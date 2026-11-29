@@ -16,6 +16,7 @@
 //! * [`ids`]: run, session, node and agent ids.
 //! * [`event`]: the stream-event vocabulary and its envelope, with type
 //!   strings identical to Python Silk's `stream_events.py`.
+//! * [`stream`]: the typed events, with Python's field names.
 //! * [`message`]: `AgentMessage`, as Python's `messaging.py` writes it.
 //! * [`tool`]: a tool call and its result.
 //! * [`contracts`]: the Weave contract files Silk vendors, by digest.
@@ -25,10 +26,12 @@ pub mod event;
 pub mod ids;
 pub mod message;
 pub mod ports;
+pub mod stream;
 pub mod tool;
 
 pub use event::{Envelope, EventType, Outcome, WireEvent};
 pub use ids::{AgentId, NodeUid, RunId, SessionId};
 pub use message::AgentMessage;
 pub use ports::{PortType, PORT_TYPES};
+pub use stream::StreamEvent;
 pub use tool::{ToolCall, ToolResult};

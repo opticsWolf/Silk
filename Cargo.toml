@@ -4,7 +4,7 @@
 # nothing here is imported by Python, and nothing in Python is built here.
 [workspace]
 resolver = "2"
-members = ["crates/silk-wire", "xtask"]
+members = ["crates/silk-wire", "crates/silk-core", "xtask"]
 
 [workspace.package]
 version = "0.2.0-dev"
@@ -19,3 +19,9 @@ serde = { version = "1", features = ["derive"] }
 # Same as Weave: key order is visible in forms.
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+# Same versions as Weave's lock (cargo xtask pins checks tokio).
+tokio = { version = "1.53", default-features = false }
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+async-trait = "0.1"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
+silk-wire = { path = "crates/silk-wire" }

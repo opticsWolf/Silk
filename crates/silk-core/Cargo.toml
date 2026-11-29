@@ -1,0 +1,20 @@
+[package]
+name = "silk-core"
+description = "Silk's agent core: the agent loop, run control, decisions, hooks, usage limits, reflection, output validation, compaction, the prefix guard and the ToolBox, behind the AgentEngine and ToolRegistry traits."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+silk-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "macros", "rt"] }
+futures.workspace = true
+async-trait.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["sync", "time", "macros", "rt", "rt-multi-thread", "test-util"] }
