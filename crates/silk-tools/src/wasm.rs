@@ -1,0 +1,362 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The WASM ToolLoader (§8.4): `weave:fn` components as tools.
+//!
+//! One contract serves Weave's `WasmFunctionNode` and this loader
+//! (`contracts/weave-fn/1.0`, vendored), on the same wasmtime as Weave
+//! (`cargo xtask pins`). A component is loaded only when a person pinned
+//! exactly its bytes ([`PinStore`]); the bytes checked are the bytes
+//! compiled, read once. The agent never pins: [`ToolLoader::approve`] is
+//! the approval surface's call.
+//!
+//! Every call gets a fresh store and instance, so nothing an earlier call
+//! left in memory is seen, under these limits:
+//!
+//! * WASI 0.2 with an empty environment, no arguments and no network
+//!   (sockets and name lookup off);
+//! * the directories the sandbox grants, as uniform preopens
+//!   ([`silk_sandbox::reach`]): the root is `/project`, and a directory
+//!   with a narrower grant inside it is split, never widened;
+//! * a linear-memory cap (64 MiB) that traps on growth, and a wall-clock
+//!   budget enforced by epoch interruption, which also stops a call when
+//!   the run is stopped with force.
+//!
+//! A function's floor is `ReadOnly` when it declares no side effects and
+//! every preopen is read-only, else `Mutating`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use serde_json::{Map, Value as J};
+use silk_core::{Floor, StopLevel, Tool, ToolCtx};
+use silk_sandbox::pins::{digest_bytes, PinStatus, PinStore};
+use silk_sandbox::{preopens, Mode, Preopen, Sandbox};
+use wasmtime::component::{Component, Linker, ResourceTable};
+use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline};
+use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+
+mod bindings {
+    wasmtime::component::bindgen!({
+        path: "../../contracts/weave-fn/1.0",
+        world: "tool-component",
+    });
+}
+
+pub const CONTRACT: &str = "weave-fn 1.0";
+
+/// How often the epoch advances (and a stop is looked at).
+pub const TICK: Duration = Duration::from_millis(10);
+
+/// What one call may use.
+#[derive(Clone, Copy, Debug)]
+pub struct FnLimits {
+    pub time: Duration,
+    pub memory: usize,
+}
+
+impl Default for FnLimits {
+    fn default() -> Self {
+        FnLimits { time: Duration::from_secs(30), memory: 64 << 20 }
+    }
+}
+
+/// One function a component offers (`fn-decl`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Function {
+    pub name: String,
+    pub description: String,
+    pub params_schema: String,
+    pub returns_schema: String,
+    pub side_effects: bool,
+}
+
+fn engine() -> &'static Engine {
+    static E: OnceLock<Engine> = OnceLock::new();
+    E.get_or_init(|| {
+        let mut c = Config::new();
+        c.wasm_component_model(true);
+        c.epoch_interruption(true);
+        let engine = Engine::new(&c).expect("a wasmtime engine");
+        let weak = engine.weak();
+        std::thread::Builder::new()
+            .name("silk-wasm-epoch".into())
+            .spawn(move || loop {
+                std::thread::sleep(TICK);
+                match weak.upgrade() {
+                    Some(e) => e.increment_epoch(),
+                    None => return,
+                }
+            })
+            .expect("the epoch thread");
+        engine
+    })
+}
+
+struct GuestState {
+    table: ResourceTable,
+    wasi: WasiCtx,
+    limits: StoreLimits,
+}
+
+impl WasiView for GuestState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView { ctx: &mut self.wasi, table: &mut self.table }
+    }
+}
+
+fn guest(dirs: &[Preopen], memory: usize) -> Result<GuestState, String> {
+    let mut b = WasiCtxBuilder::new();
+    for d in dirs {
+        let perms = if d.mode == Mode::ReadWrite { FsPerms::ReadWrite } else { FsPerms::ReadOnly };
+        b.preopened_dir(&d.host, &d.guest, perms).map_err(|e| format!("{}: {e:#}", d.host.display()))?;
+    }
+    b.allow_ip_name_lookup(false);
+    b.allow_tcp(false);
+    b.allow_udp(false);
+    b.socket_addr_check(|_, _| Box::pin(async { false }));
+    Ok(GuestState {
+        table: ResourceTable::new(),
+        wasi: b.build(),
+        limits: StoreLimitsBuilder::new().memory_size(memory).trap_on_grow_failure(true).build(),
+    })
+}
+
+fn trap_text(e: &wasmtime::Error) -> String {
+    let text = format!("{e:#}");
+    if text.contains("cancelled") {
+        "cancelled".into()
+    } else if text.contains("time budget exceeded") {
+        "time budget exceeded".into()
+    } else if text.contains("growing memory") || text.contains("memory limit") || text.contains("memory.grow")
+    {
+        "memory budget exceeded".into()
+    } else if let Some(t) = e.downcast_ref::<wasmtime::Trap>() {
+        format!("the component trapped: {t}")
+    } else {
+        format!("the component trapped: {text}")
+    }
+}
+
+/// A loaded, pinned component in a sandbox.
+pub struct LoadedComponent {
+    pub name: String,
+    pub source: PathBuf,
+    pub digest: String,
+    pre: bindings::ToolComponentPre<GuestState>,
+    dirs: Vec<Preopen>,
+    limits: FnLimits,
+    functions: Vec<Function>,
+}
+
+impl LoadedComponent {
+    /// Compile *bytes* (already checked against the pin) and list the
+    /// component's functions.
+    fn compile(
+        name: &str,
+        source: &Path,
+        bytes: &[u8],
+        sb: &Sandbox,
+        limits: FnLimits,
+    ) -> Result<Self, String> {
+        let engine = engine();
+        let component = Component::new(engine, bytes).map_err(|e| format!("{}: {e:#}", source.display()))?;
+        let mut linker: Linker<GuestState> = Linker::new(engine);
+        wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|e| format!("{e:#}"))?;
+        let ip = linker.instantiate_pre(&component).map_err(|e| format!("{}: {e:#}", source.display()))?;
+        let pre = bindings::ToolComponentPre::new(ip)
+            .map_err(|e| format!("{}: not a {CONTRACT} component: {e:#}", source.display()))?;
+        let mut c = LoadedComponent {
+            name: name.into(),
+            source: source.into(),
+            digest: digest_bytes(bytes),
+            pre,
+            dirs: preopens(sb),
+            limits,
+            functions: vec![],
+        };
+        c.functions = c.with_instance(None, |inst, store| {
+            Ok(inst
+                .call_list_functions(store)?
+                .into_iter()
+                .map(|d| Function {
+                    name: d.name,
+                    description: d.description,
+                    params_schema: d.params_schema_json,
+                    returns_schema: d.returns_schema_json,
+                    side_effects: d.side_effects,
+                })
+                .collect())
+        })?;
+        Ok(c)
+    }
+
+    pub fn functions(&self) -> &[Function] {
+        &self.functions
+    }
+
+    /// The directories its calls see.
+    pub fn preopens(&self) -> &[Preopen] {
+        &self.dirs
+    }
+
+    /// Call *name* with *args_json* in a fresh instance.
+    pub fn call(
+        &self,
+        name: &str,
+        args_json: &str,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<String, String> {
+        if !self.functions.iter().any(|f| f.name == name) {
+            let names: Vec<&str> = self.functions.iter().map(|f| f.name.as_str()).collect();
+            let has = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+            return Err(format!("the component has no function {name:?}; it has {has}"));
+        }
+        self.with_instance(cancel, |inst, store| inst.call_call(store, name, args_json))?
+    }
+
+    fn with_instance<T>(
+        &self,
+        cancel: Option<Arc<AtomicBool>>,
+        f: impl FnOnce(&bindings::ToolComponent, &mut Store<GuestState>) -> wasmtime::Result<T>,
+    ) -> Result<T, String> {
+        let mut store = Store::new(engine(), guest(&self.dirs, self.limits.memory)?);
+        store.limiter(|s| &mut s.limits);
+        let deadline = Instant::now() + self.limits.time;
+        store.epoch_deadline_callback(move |_| {
+            if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(wasmtime::Error::msg("cancelled"));
+            }
+            if Instant::now() >= deadline {
+                return Err(wasmtime::Error::msg("time budget exceeded"));
+            }
+            Ok(UpdateDeadline::Continue(1))
+        });
+        store.set_epoch_deadline(1);
+        let inst = self.pre.instantiate(&mut store).map_err(|e| trap_text(&e))?;
+        f(&inst, &mut store).map_err(|e| trap_text(&e))
+    }
+
+    /// One tool per function.
+    pub fn tools(self: &Arc<Self>) -> Vec<Arc<dyn Tool>> {
+        let writable = self.dirs.iter().any(|d| d.mode == Mode::ReadWrite);
+        self.functions
+            .iter()
+            .map(|f| {
+                let params = serde_json::from_str::<J>(&f.params_schema)
+                    .ok()
+                    .filter(J::is_object)
+                    .unwrap_or_else(|| serde_json::json!({"type": "object", "properties": {}}));
+                Arc::new(WasmTool {
+                    component: self.clone(),
+                    function: f.name.clone(),
+                    description: f.description.clone(),
+                    params,
+                    floor: if f.side_effects || writable { Floor::Mutating } else { Floor::ReadOnly },
+                    timeout: self.limits.time + Duration::from_secs(5),
+                }) as Arc<dyn Tool>
+            })
+            .collect()
+    }
+}
+
+/// One function of a component, as a tool.
+pub struct WasmTool {
+    component: Arc<LoadedComponent>,
+    function: String,
+    description: String,
+    params: J,
+    floor: Floor,
+    timeout: Duration,
+}
+
+#[async_trait]
+impl Tool for WasmTool {
+    fn name(&self) -> &str {
+        &self.function
+    }
+    fn description(&self) -> &str {
+        &self.description
+    }
+    fn parameters(&self) -> J {
+        self.params.clone()
+    }
+    fn floor(&self) -> Floor {
+        self.floor
+    }
+    fn timeout(&self) -> Option<Duration> {
+        Some(self.timeout)
+    }
+    async fn call(&self, args: Map<String, J>, ctx: &ToolCtx) -> Result<String, String> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let watch = {
+            let (cancel, control) = (cancel.clone(), ctx.control.clone());
+            tokio::spawn(async move {
+                loop {
+                    control.stopped().await;
+                    if control.stop_level() == StopLevel::Force {
+                        cancel.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+        };
+        let (c, name, json) = (self.component.clone(), self.function.clone(), J::Object(args).to_string());
+        let flag = cancel.clone();
+        let out = tokio::task::spawn_blocking(move || c.call(&name, &json, Some(flag)))
+            .await
+            .map_err(|e| format!("the call failed: {e}"))?;
+        watch.abort();
+        out
+    }
+}
+
+/// Loads pinned components.
+pub struct ToolLoader {
+    pub pins: PinStore,
+    pub quarantine: Vec<String>,
+    pub limits: FnLimits,
+}
+
+impl ToolLoader {
+    pub fn new(pins: PinStore) -> Self {
+        ToolLoader { pins, quarantine: vec![], limits: FnLimits::default() }
+    }
+
+    /// A person's approval of the component now at *path* (the approval
+    /// surface calls this; no tool does).
+    pub fn approve(&self, name: &str, path: &Path, by: &str, note: &str) -> Result<(), String> {
+        match self.pins.pin(name, path, by, note)? {
+            Some(_) => Ok(()),
+            None => Err(format!("nothing to pin at '{}'", path.display())),
+        }
+    }
+
+    /// Load *name* from *path* into *sb*: refused unless a pin names these
+    /// exact bytes.
+    pub fn load(&self, name: &str, path: &Path, sb: &Sandbox) -> Result<Arc<LoadedComponent>, String> {
+        let q: Vec<&str> = self.quarantine.iter().map(String::as_str).collect();
+        if q.contains(&name) {
+            return Err(format!("'{name}' is quarantined; a person has to approve it again"));
+        }
+        let Some(pin) = self.pins.get(name) else {
+            return Err(format!("'{name}' is not approved; a person has to pin it before it can load"));
+        };
+        let bytes = std::fs::read(path).map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let digest = digest_bytes(&bytes);
+        if pin.digests.len() != 1 || pin.digests.get(&file) != Some(&digest) {
+            let status =
+                if pin.digests.contains_key(&file) { PinStatus::Changed } else { PinStatus::Missing };
+            return Err(format!(
+                "'{name}' is pinned, but not to these bytes ({}); a person has to approve it again",
+                status.as_str()
+            ));
+        }
+        Ok(Arc::new(LoadedComponent::compile(name, path, &bytes, sb, self.limits)?))
+    }
+}

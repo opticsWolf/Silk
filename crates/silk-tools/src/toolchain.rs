@@ -1,0 +1,372 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Configured toolchains as structured tools (Python `toolchains.py`).
+//!
+//! A toolchain is a probed executable ([`ToolchainEnv`]); tools come from
+//! declarative [`CommandSpec`] packs. The model varies only whitelisted
+//! parameters: the executable and the argument skeleton live in the tool,
+//! and `path` parameters go through the sandbox.
+//!
+//! Every run goes through [`silk_sandbox::process`]: a scrubbed
+//! environment, a working directory pinned to the sandbox root, bounded
+//! output, and the whole process tree killed on a timeout or a forced
+//! stop. A spec that may write takes the root's gate exclusively for the
+//! run, so a formatter never interleaves with an `edit_file` (G19).
+//! These tools run real processes, so their floor is `Process`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Map, Value as J};
+
+use silk_core::{Floor, FnTool, RunControl, StopLevel, Tool};
+use silk_sandbox::process::{self, ChildSpec};
+use silk_sandbox::{Access, PathLocks, Sandbox};
+
+use crate::util::Args;
+
+/// A resolved, probed executable.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolchainEnv {
+    pub id: String,
+    pub executable: PathBuf,
+    pub version: String,
+    pub label: String,
+    /// Extra variables the Toolchain node configured; handed over as is.
+    pub env: Vec<(String, String)>,
+}
+
+impl ToolchainEnv {
+    pub fn describe(&self) -> String {
+        let label = if self.label.is_empty() { &self.id } else { &self.label };
+        let version = if self.version.is_empty() { "version unknown" } else { &self.version };
+        format!("{label} ({version})")
+    }
+}
+
+/// `(id, executable names, version arguments)`.
+pub const KNOWN_TOOLCHAINS: [(&str, &[&str], &[&str]); 7] = [
+    ("python", &["python", "python3"], &["--version"]),
+    ("ruff", &["ruff"], &["--version"]),
+    ("weave_lint", &["weave-lint", "weave_lint"], &["--help"]),
+    ("mypy", &["mypy"], &["--version"]),
+    ("radon", &["radon"], &["--version"]),
+    ("maturin", &["maturin"], &["--version"]),
+    ("cargo", &["cargo"], &["--version"]),
+];
+
+/// `shutil.which`: an executable path, or a name looked up on `PATH`.
+pub fn which(name: &str) -> Option<PathBuf> {
+    let p = Path::new(name);
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+            .split(';')
+            .filter(|e| !e.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    } else {
+        vec![]
+    };
+    let candidates = |base: &Path| -> Vec<PathBuf> {
+        let mut v = vec![base.to_path_buf()];
+        v.extend(exts.iter().map(|e| PathBuf::from(format!("{}{e}", base.display()))));
+        v
+    };
+    let exists = |c: &PathBuf| c.is_file();
+    if p.components().count() > 1 || p.is_absolute() {
+        return candidates(p).into_iter().find(exists);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).flat_map(|d| candidates(&d.join(name))).find(exists)
+}
+
+/// Locate and version-probe a toolchain.
+pub async fn probe(kind: &str, executable: Option<&str>) -> Result<ToolchainEnv, String> {
+    let Some((_, names, version_args)) = KNOWN_TOOLCHAINS.iter().find(|(k, _, _)| *k == kind) else {
+        let mut known: Vec<&str> = KNOWN_TOOLCHAINS.iter().map(|(k, _, _)| *k).collect();
+        known.sort();
+        return Err(format!("Unknown toolchain '{kind}'. Known: {}", known.join(", ")));
+    };
+    let exe = match executable.map(str::trim).filter(|e| !e.is_empty()) {
+        Some(e) => which(e).ok_or_else(|| format!("Executable not found: {e}"))?,
+        None => names
+            .iter()
+            .find_map(|n| which(n))
+            .ok_or_else(|| format!("'{kind}' not found on PATH — set an explicit executable."))?,
+    };
+    let args: Vec<String> = version_args.iter().map(|s| s.to_string()).collect();
+    let mut spec = ChildSpec::new(&exe, args.clone(), std::env::temp_dir());
+    spec.timeout = Duration::from_secs(10);
+    let out = process::run(&spec, std::future::pending())
+        .await
+        .map_err(|e| format!("Probing '{}' failed: {e}", exe.display()))?;
+    if out.timed_out {
+        return Err(format!("Probing '{}' failed: timed out after 10 seconds", exe.display()));
+    }
+    if out.code != Some(0) {
+        let text = if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr };
+        return Err(format!(
+            "'{} {}' exited {}: {}",
+            exe.display(),
+            args.join(" "),
+            out.code.map_or("?".into(), |c| c.to_string()),
+            crate::util::chars(text.trim(), 200)
+        ));
+    }
+    let text = if out.stdout.trim().is_empty() { &out.stderr } else { &out.stdout };
+    let version = text.trim().lines().next().unwrap_or_default().to_string();
+    Ok(ToolchainEnv { id: kind.into(), executable: exe, version, label: kind.into(), env: vec![] })
+}
+
+/// The type of a model-controllable parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamType {
+    Str,
+    Int,
+    Bool,
+    Path,
+}
+
+#[derive(Clone, Debug)]
+pub struct ParamSpec {
+    pub name: &'static str,
+    pub ty: ParamType,
+    pub description: &'static str,
+    pub required: bool,
+    pub default: J,
+    /// `None` is positional; `Some("--flag")` is flagged.
+    pub flag: Option<&'static str>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommandSpec {
+    pub tool_name: &'static str,
+    pub toolchain_id: &'static str,
+    pub description: &'static str,
+    pub base_args: Vec<&'static str>,
+    pub params: Vec<ParamSpec>,
+    pub timeout_s: f64,
+    pub output_limit: usize,
+    pub writes_files: bool,
+}
+
+fn p(
+    name: &'static str,
+    ty: ParamType,
+    default: J,
+    flag: Option<&'static str>,
+    description: &'static str,
+) -> ParamSpec {
+    ParamSpec { name, ty, description, required: false, default, flag }
+}
+
+fn path_param() -> ParamSpec {
+    p("path", ParamType::Path, json!("."), None, "File or directory to operate on, inside the sandbox.")
+}
+
+fn spec(
+    tool_name: &'static str,
+    toolchain_id: &'static str,
+    description: &'static str,
+    base_args: &[&'static str],
+    params: Vec<ParamSpec>,
+    timeout_s: f64,
+    writes_files: bool,
+) -> CommandSpec {
+    CommandSpec {
+        tool_name,
+        toolchain_id,
+        description,
+        base_args: base_args.to_vec(),
+        params,
+        timeout_s,
+        output_limit: 24_000,
+        writes_files,
+    }
+}
+
+/// The built-in packs, by toolchain id (Python `SPEC_PACKS`).
+pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
+    use ParamType::*;
+    let check = |d| p("check", Bool, json!(false), Some("--check"), d);
+    match id {
+        "python" => vec![spec(
+            "run_python",
+            "python",
+            "Execute a Python code snippet with the configured interpreter (isolated mode, cwd = sandbox root). Use print() to produce output. The code runs as a real process — request this tool only when computation or library access is genuinely needed.",
+            &["-I", "-c"],
+            vec![ParamSpec { required: true, ..p("code", Str, J::Null, None, "Python source code to execute.") }],
+            60.0,
+            true,
+        )],
+        "ruff" => vec![
+            spec("ruff_check", "ruff", "Lint Python files with ruff (no fixes applied).", &["check", "--no-fix", "--output-format=concise"], vec![path_param()], 120.0, false),
+            spec("ruff_format", "ruff", "Format Python files with ruff. With check=true only reports what would change.", &["format"], vec![path_param(), check("Only check, do not rewrite files.")], 120.0, true),
+        ],
+        "weave_lint" => vec![spec(
+            "weave_lint_check",
+            "weave_lint",
+            "Check Weave node and widget classes: port declarations, state versioning (WV520-WV522), and the node/widget contract. Run this before loading any suite you wrote -- a state-version finding means saved graphs would not survive the load, and the load will be refused.",
+            &["--no-color"],
+            vec![
+                path_param(),
+                p("select", Str, json!(""), Some("--select"), "Only these codes, e.g. 'WV521'."),
+                p("fmt", Str, json!("line"), Some("--format"), "human | line | json | github."),
+            ],
+            300.0,
+            false,
+        )],
+        "mypy" => vec![spec("mypy_check", "mypy", "Static type-check Python files with mypy.", &[], vec![path_param()], 300.0, false)],
+        "radon" => vec![
+            spec("radon_cc", "radon", "Cyclomatic complexity report (radon cc).", &["cc", "-s", "-a"], vec![path_param()], 120.0, false),
+            spec("radon_mi", "radon", "Maintainability index report (radon mi).", &["mi", "-s"], vec![path_param()], 120.0, false),
+        ],
+        "maturin" => vec![
+            spec("maturin_develop", "maturin", "Build the Rust crate and install it into the current Python environment (maturin develop).", &["develop"], vec![p("release", Bool, json!(false), Some("--release"), "Build with optimizations.")], 900.0, true),
+            spec("maturin_build", "maturin", "Build release wheels (maturin build).", &["build"], vec![p("release", Bool, json!(true), Some("--release"), "Build with optimizations.")], 900.0, true),
+        ],
+        "cargo" => vec![
+            spec("cargo_check", "cargo", "Type-check the Rust crate (cargo check).", &["check", "--message-format=short"], vec![], 600.0, true),
+            spec("cargo_build", "cargo", "Compile the Rust crate (cargo build).", &["build", "--message-format=short"], vec![p("release", Bool, json!(false), Some("--release"), "Build with optimizations.")], 900.0, true),
+            spec("cargo_test", "cargo", "Run the Rust test suite (cargo test).", &["test"], vec![p("test_filter", Str, json!(""), None, "Optional test name filter.")], 900.0, true),
+            spec("cargo_clippy", "cargo", "Lint the Rust crate (cargo clippy).", &["clippy", "--message-format=short"], vec![], 600.0, true),
+            spec("cargo_fmt", "cargo", "Format the Rust crate (cargo fmt). With check=true only reports what would change.", &["fmt"], vec![check("Only check, do not rewrite files.")], 120.0, true),
+        ],
+        _ => vec![],
+    }
+}
+
+/// The argument list: skeleton, then each parameter the model gave.
+pub fn build_argv(spec: &CommandSpec, args: &Args, sb: &Sandbox) -> Result<Vec<String>, String> {
+    let mut argv: Vec<String> = spec.base_args.iter().map(|s| s.to_string()).collect();
+    for param in &spec.params {
+        let value = args.get(param.name).cloned().unwrap_or_else(|| param.default.clone());
+        if value.is_null() || (param.ty != ParamType::Bool && value == json!("")) {
+            continue;
+        }
+        if param.ty == ParamType::Bool {
+            if value.as_bool() == Some(true) {
+                if let Some(f) = param.flag {
+                    argv.push(f.into());
+                }
+            }
+            continue;
+        }
+        let mut text = match &value {
+            J::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        if param.ty == ParamType::Path {
+            text = sb.resolve(&text, Access::Read)?.path.to_string_lossy().into_owned();
+        }
+        if let Some(f) = param.flag {
+            argv.push(f.into());
+        }
+        argv.push(text);
+    }
+    Ok(argv)
+}
+
+/// Python's `_format_output`, capped in characters.
+pub fn format_output(code: Option<i32>, stdout: &str, stderr: &str, limit: usize) -> String {
+    let mut parts = vec![format!("exit code: {}", code.map_or("None".into(), |c| c.to_string()))];
+    if !stdout.is_empty() {
+        parts.push(format!("--- stdout ---\n{stdout}"));
+    }
+    if !stderr.is_empty() {
+        parts.push(format!("--- stderr ---\n{stderr}"));
+    }
+    let text = parts.join("\n");
+    if text.chars().count() > limit {
+        format!("{}\n… (truncated at {limit} chars)", crate::util::chars(&text, limit))
+    } else {
+        text
+    }
+}
+
+/// Resolves once the run is stopped with force (a soft stop lets a
+/// running build finish).
+async fn forced(control: RunControl) {
+    loop {
+        control.stopped().await;
+        if control.stop_level() == StopLevel::Force {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn schema(spec: &CommandSpec) -> J {
+    let mut props = Map::new();
+    let mut required = Vec::new();
+    for prm in &spec.params {
+        let ty = match prm.ty {
+            ParamType::Str | ParamType::Path => "string",
+            ParamType::Int => "integer",
+            ParamType::Bool => "boolean",
+        };
+        let mut v = json!({"type": ty, "description": prm.description});
+        if prm.required {
+            required.push(prm.name);
+        } else if !prm.default.is_null() {
+            v["default"] = prm.default.clone();
+        }
+        props.insert(prm.name.into(), v);
+    }
+    json!({"type": "object", "properties": props, "required": required})
+}
+
+/// One tool per spec of every toolchain given; a second toolchain of a
+/// kind gets `_2`, `_3`, … after its tools' names.
+pub fn toolchain_tools(sb: Arc<Sandbox>, envs: &[ToolchainEnv], taken: &[String]) -> Vec<Arc<dyn Tool>> {
+    let mut names: Vec<String> = taken.to_vec();
+    let mut tools = Vec::new();
+    for env in envs {
+        for spec in spec_pack(&env.id) {
+            let mut name = spec.tool_name.to_string();
+            if names.contains(&name) {
+                let mut i = 2;
+                while names.contains(&format!("{name}_{i}")) {
+                    i += 1;
+                }
+                name = format!("{name}_{i}");
+            }
+            names.push(name.clone());
+            let description = format!("{} [{}]", spec.description, env.describe());
+            let (sb, env, spec2) = (sb.clone(), env.clone(), spec.clone());
+            let tool = FnTool::new(&name, &description, schema(&spec), move |a: Args, ctx| {
+                let (sb, env, spec) = (sb.clone(), env.clone(), spec2.clone());
+                async move {
+                    let argv = build_argv(&spec, &a, &sb)?;
+                    let mut child = ChildSpec::new(&env.executable, argv, sb.root());
+                    child.secrets = env.env.clone();
+                    child.timeout = Duration::from_secs_f64(spec.timeout_s);
+                    let _gate = if spec.writes_files {
+                        Some(PathLocks::global().exclusive(sb.root()).await)
+                    } else {
+                        None
+                    };
+                    let out = process::run(&child, forced(ctx.control.clone())).await?;
+                    if out.timed_out {
+                        return Ok(format!(
+                            "error: '{}' timed out after {:.0}s",
+                            spec.tool_name, spec.timeout_s
+                        ));
+                    }
+                    if out.cancelled {
+                        return Ok(format!("error: '{}' was stopped", spec.tool_name));
+                    }
+                    Ok(format_output(out.code, &out.stdout, &out.stderr, spec.output_limit))
+                }
+            })
+            .floor(Floor::Process)
+            .sequential()
+            .timeout(Duration::from_secs_f64(spec.timeout_s + 10.0));
+            tools.push(tool.arc());
+        }
+    }
+    tools
+}

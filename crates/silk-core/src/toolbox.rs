@@ -50,6 +50,10 @@ pub enum Floor {
     Mutating,
     External,
     Process,
+    /// Loads code into the host: always asked about, whatever the policy,
+    /// and no grant covers it or is remembered from it ("the floor nobody
+    /// may lower", D77).
+    Load,
 }
 
 /// What a tool sees of its run.
@@ -384,7 +388,8 @@ impl ToolBox {
             return Prepared::Done(r);
         }
         let floor = tool.floor();
-        if self.approval.ask.contains(&floor) && !self.grants.covers(&ctx.run_id, &name) {
+        let load = floor == Floor::Load;
+        if load || (self.approval.ask.contains(&floor) && !self.grants.covers(&ctx.run_id, &name)) {
             let decision = self.ask(&call, floor, ctx).await;
             if !decision.approved() {
                 let why = decision.reason();
@@ -398,7 +403,9 @@ impl ToolBox {
                     Some("Do the work another way, or ask the user why."),
                 ));
             }
-            self.grants.grant(&ctx.run_id, &name, &decision);
+            if !load {
+                self.grants.grant(&ctx.run_id, &name, &decision);
+            }
         }
         Prepared::Run(tool, call)
     }

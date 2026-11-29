@@ -4,7 +4,14 @@
 # nothing here is imported by Python, and nothing in Python is built here.
 [workspace]
 resolver = "2"
-members = ["crates/silk-wire", "crates/silk-core", "crates/silk-ledger", "xtask"]
+members = [
+    "crates/silk-wire",
+    "crates/silk-core",
+    "crates/silk-ledger",
+    "crates/silk-sandbox",
+    "crates/silk-tools",
+    "xtask",
+]
 
 [workspace.package]
 version = "0.2.0-dev"
@@ -28,3 +35,19 @@ silk-wire = { path = "crates/silk-wire" }
 # Python Silk's `macrame-db>=0.22` is this crate behind PyO3, so a ledger
 # file either side writes opens on the other (R5: the only task store).
 macrame-db = "0.22"
+silk-core = { path = "crates/silk-core" }
+silk-ledger = { path = "crates/silk-ledger" }
+silk-sandbox = { path = "crates/silk-sandbox" }
+# Same wasmtime as Weave (cargo xtask pins): one copy in weave-gpui.exe,
+# and a weave-fn component runs as a tool and as a Weave node.
+wasmtime = { version = "49", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "parallel-compilation", "anyhow"] }
+wasmtime-wasi = { version = "49", default-features = false, features = ["p2"] }
+globset = "0.4"
+ignore = "0.4"
+grep-searcher = "0.1"
+grep-regex = "0.1"
+similar = "2"
+windows-sys = "0.61"
+libc = "0.2"
+tempfile = "3"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

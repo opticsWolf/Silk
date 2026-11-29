@@ -1,0 +1,457 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The file sandbox (§8.1; Python `file_sandbox.py`).
+//!
+//! A [`Sandbox`] holds a root and per-path modes on canonical paths; the
+//! nearest rule wins. Every file tool goes through [`Sandbox::resolve`],
+//! which checks the spelling, resolves the path on disk and looks up its
+//! mode, and then through the handle-verified [`Sandbox::open_read`],
+//! [`Sandbox::write_atomic`] or [`Sandbox::append`]: those open the path
+//! and refuse the handle unless it names the path that was checked, so a
+//! link swapped in after the check is caught (see [`crate::handle`]).
+//!
+//! Unlike Python's, this sandbox has no switch that turns confinement off
+//! (D18): there is no way to make one that reaches outside its rules.
+
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::grants::{FileGrants, Mode};
+use crate::handle;
+use crate::locks::PathLocks;
+use crate::path;
+
+/// What a resolution is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+    Delete,
+}
+
+/// A checked path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    /// Canonical, on disk (or where it will be created).
+    pub path: PathBuf,
+    pub mode: Mode,
+    /// As shown to the model: relative to the root with forward slashes,
+    /// `.` for the root, or the full path outside it.
+    pub rel: String,
+}
+
+/// Size limits and switches.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    pub max_read_bytes: u64,
+    pub max_write_bytes: u64,
+    pub read_enabled: bool,
+    pub write_enabled: bool,
+    pub delete_enabled: bool,
+    /// Allowed extensions (lowercase, with the dot); `None` allows any.
+    pub extensions: Option<Vec<String>>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_read_bytes: 512 * 1024,
+            max_write_bytes: 256 * 1024,
+            read_enabled: true,
+            write_enabled: true,
+            delete_enabled: false,
+            extensions: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Sandbox {
+    root: PathBuf,
+    rules: Vec<(PathBuf, Mode)>,
+    pub limits: Limits,
+}
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn display(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+impl Sandbox {
+    /// A sandbox over *root*, read/write throughout.
+    pub fn open(root: &Path) -> Result<Sandbox, String> {
+        let root = path::canonical(&std::path::absolute(root).map_err(|e| e.to_string())?)?;
+        if !root.is_dir() {
+            return Err(format!("sandbox root '{}' is not a directory", root.display()));
+        }
+        PathLocks::global().register_root(&root);
+        Ok(Sandbox { rules: vec![(root.clone(), Mode::ReadWrite)], root, limits: Limits::default() })
+    }
+
+    /// A sandbox over *root* with exactly the rules of *grants*. Relative
+    /// grant paths are taken from the root; an empty grant grants nothing.
+    pub fn with_grants(root: &Path, grants: &FileGrants) -> Result<Sandbox, String> {
+        let mut sb = Sandbox::open(root)?;
+        sb.rules = sb.rules_of(grants);
+        sb.limits.write_enabled = sb.rules.iter().any(|(_, m)| m.writable());
+        for r in grants.effective_roots() {
+            if let Ok(p) = sb.absolute(&r) {
+                PathLocks::global().register_root(&p);
+            }
+        }
+        Ok(sb)
+    }
+
+    fn absolute(&self, raw: &str) -> Result<PathBuf, String> {
+        let p = Path::new(raw.trim());
+        path::canonical(&if p.is_absolute() { p.to_path_buf() } else { self.root.join(p) })
+    }
+
+    fn rules_of(&self, grants: &FileGrants) -> Vec<(PathBuf, Mode)> {
+        grants.entries.iter().filter_map(|e| self.absolute(&e.path).ok().map(|p| (p, e.mode))).collect()
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn rules(&self) -> &[(PathBuf, Mode)] {
+        &self.rules
+    }
+
+    /// This sandbox narrowed by *grants* (I6): each asked path gets the
+    /// lesser of its mode here and the mode asked, a path not covered here
+    /// stays uncovered, and an asked block stays a block.
+    pub fn narrowed(&self, grants: &FileGrants) -> Sandbox {
+        let mut rules: Vec<(PathBuf, Mode)> = self
+            .rules_of(grants)
+            .into_iter()
+            .filter_map(|(p, m)| {
+                let mode = self.mode_of(&p).lesser(m);
+                (mode != Mode::Blocked || m == Mode::Blocked).then_some((p, mode))
+            })
+            .collect();
+        rules.dedup();
+        let mut out = self.clone();
+        out.limits.write_enabled = self.limits.write_enabled && rules.iter().any(|(_, m)| m.writable());
+        out.rules = rules;
+        out
+    }
+
+    /// The mode the rules give a canonical path: the nearest rule's, the
+    /// lesser between equally near ones, `Blocked` when none covers it.
+    pub fn mode_of(&self, canonical: &Path) -> Mode {
+        let mut best: Option<(usize, Mode)> = None;
+        for (p, m) in &self.rules {
+            if !path::under(canonical, p) {
+                continue;
+            }
+            let n = p.components().count();
+            best = match best {
+                Some((b, bm)) if b > n => Some((b, bm)),
+                Some((b, bm)) if b == n => Some((b, bm.lesser(*m))),
+                _ => Some((n, *m)),
+            };
+        }
+        best.map_or(Mode::Blocked, |(_, m)| m)
+    }
+
+    /// Whether a path found on disk (a listing's entry) may be shown.
+    pub fn visible(&self, p: &Path) -> bool {
+        path::canonical(p).is_ok_and(|c| self.mode_of(&c).readable())
+    }
+
+    /// The path as shown to the model.
+    pub fn rel(&self, p: &Path) -> String {
+        path::relative(p, &self.root).unwrap_or_else(|| display(p))
+    }
+
+    /// Check *raw* for *access*: spelling, disk resolution, rules, switches.
+    pub fn resolve(&self, raw: &str, access: Access) -> Result<Resolved, String> {
+        let raw = raw.trim();
+        let raw = if raw.is_empty() { "." } else { raw };
+        path::spelling(raw)?;
+        let p = self.absolute(raw)?;
+        let mode = self.mode_of(&p);
+        if !mode.readable() {
+            return Err(format!(
+                "Path '{}' is not covered by any granted permission (blocked or outside the selection).",
+                display(&p)
+            ));
+        }
+        match access {
+            Access::Read if !self.limits.read_enabled => {
+                return Err("Read operations are disabled by sandbox policy.".into())
+            }
+            Access::Write | Access::Delete if !self.limits.write_enabled => {
+                return Err("Write operations are disabled by sandbox policy.".into())
+            }
+            _ => {}
+        }
+        if access == Access::Delete && !self.limits.delete_enabled {
+            return Err("Delete operations are disabled by sandbox policy.".into());
+        }
+        if access != Access::Read && !mode.writable() {
+            return Err(format!(
+                "Path '{}' is read-only under the current sandbox policy (no read+write grant covers it).",
+                display(&p)
+            ));
+        }
+        let rel = self.rel(&p);
+        Ok(Resolved { path: p, mode, rel })
+    }
+
+    /// Refuse an extension outside the allowed list.
+    pub fn check_extension(&self, p: &Path) -> Result<(), String> {
+        let Some(allowed) = &self.limits.extensions else { return Ok(()) };
+        let Some(ext) = p.extension() else { return Ok(()) };
+        let ext = format!(".{}", ext.to_string_lossy().to_lowercase());
+        if allowed.iter().any(|a| a.to_lowercase() == ext) {
+            Ok(())
+        } else {
+            Err(format!("File extension '{ext}' is not allowed. Allowed: {}", allowed.join(", ")))
+        }
+    }
+
+    /// Refuse a handle that is not the checked path, or a file with other
+    /// names.
+    fn verify(&self, file: &File, r: &Resolved) -> Result<(), String> {
+        if let Some(real) = handle::final_path(file) {
+            if !path::same(&real, &r.path) {
+                return Err(format!(
+                    "'{}' changed while it was being opened (it now leads to '{}'); refused.",
+                    r.rel,
+                    display(&real)
+                ));
+            }
+        }
+        let is_file = file.metadata().is_ok_and(|m| m.is_file());
+        if is_file && handle::link_count(file).is_some_and(|n| n > 1) {
+            return Err(format!(
+                "'{}' has more than one hard link; its other names may lie outside the sandbox, so it is refused.",
+                r.rel
+            ));
+        }
+        Ok(())
+    }
+
+    /// Open a checked path for reading.
+    pub fn open_read(&self, r: &Resolved) -> Result<File, String> {
+        let f = File::open(&r.path).map_err(|e| format!("cannot open '{}': {e}", r.rel))?;
+        self.verify(&f, r)?;
+        Ok(f)
+    }
+
+    /// Read a checked file whole, up to *cap* bytes. Returns the bytes and
+    /// whether there were more.
+    pub fn read_capped(&self, r: &Resolved, offset: u64, cap: u64) -> Result<(Vec<u8>, bool), String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = self.open_read(r)?;
+        if offset > 0 {
+            f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+        }
+        let mut buf = Vec::new();
+        (&mut f).take(cap + 1).read_to_end(&mut buf).map_err(|e| format!("cannot read '{}': {e}", r.rel))?;
+        let more = buf.len() as u64 > cap;
+        buf.truncate(cap as usize);
+        Ok((buf, more))
+    }
+
+    /// Check that a directory handle is where the path says.
+    pub fn verify_dir(&self, r: &Resolved) -> Result<(), String> {
+        let d = handle::open_dir(&r.path).map_err(|e| format!("cannot open '{}': {e}", r.rel))?;
+        self.verify(&d, r)
+    }
+
+    /// Make the parent directories of a checked write target, each checked
+    /// for writing as it is made.
+    pub fn ensure_parent(&self, r: &Resolved) -> Result<(), String> {
+        let Some(parent) = r.path.parent() else { return Ok(()) };
+        let mut missing = Vec::new();
+        let mut cur = parent.to_path_buf();
+        while !cur.exists() {
+            missing.push(cur.clone());
+            if !cur.pop() {
+                break;
+            }
+        }
+        for dir in missing.into_iter().rev() {
+            let checked = self.resolve(&dir.to_string_lossy(), Access::Write)?;
+            std::fs::create_dir(&checked.path).or_else(|e| {
+                if checked.path.is_dir() {
+                    Ok(())
+                } else {
+                    Err(format!("cannot create '{}': {e}", checked.rel))
+                }
+            })?;
+            self.verify_dir(&checked)?;
+        }
+        Ok(())
+    }
+
+    /// Write *bytes* to a checked path atomically: a temp file next to it,
+    /// verified, then renamed over it.
+    pub fn write_atomic(&self, r: &Resolved, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() as u64 > self.limits.max_write_bytes {
+            return Err(format!(
+                "Content is {} bytes, over the sandbox's write limit of {} bytes.",
+                bytes.len(),
+                self.limits.max_write_bytes
+            ));
+        }
+        if r.path.is_dir() {
+            return Err(format!("'{}' is a directory.", r.rel));
+        }
+        self.ensure_parent(r)?;
+        let parent = r.path.parent().ok_or_else(|| format!("'{}' has no parent", r.rel))?;
+        let name = r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{name}.silk-{}-{seq}.tmp", std::process::id()));
+        let tmp_checked = Resolved { path: tmp.clone(), mode: r.mode, rel: self.rel(&tmp) };
+        let result = (|| {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
+            self.verify(&f, &tmp_checked)?;
+            f.write_all(bytes).map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
+            f.sync_all().ok();
+            drop(f);
+            std::fs::rename(&tmp, &r.path).map_err(|e| format!("cannot write '{}': {e}", r.rel))
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
+    }
+
+    /// Open a checked path for writing from the start, creating it. The
+    /// file is truncated only after the handle is verified, so a link
+    /// swapped in never truncates what it points at.
+    pub fn open_write(&self, r: &Resolved) -> Result<File, String> {
+        if r.path.is_dir() {
+            return Err(format!("'{}' is a directory.", r.rel));
+        }
+        self.ensure_parent(r)?;
+        let f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&r.path)
+            .map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
+        self.verify(&f, r)?;
+        f.set_len(0).map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
+        Ok(f)
+    }
+
+    /// Whether every rule beneath *dir* grants read/write, so the whole
+    /// subtree may be moved or deleted without touching a narrower grant.
+    pub fn subtree_writable(&self, dir: &Path) -> bool {
+        self.mode_of(dir).writable()
+            && self.rules.iter().all(|(p, m)| !path::under(p, dir) || path::same(p, dir) || m.writable())
+    }
+
+    /// Whether *dir* or something beneath it is readable (a walk descends
+    /// into a blocked directory only to reach a grant inside it).
+    pub fn reachable(&self, dir: &Path) -> bool {
+        self.mode_of(dir).readable() || self.rules.iter().any(|(p, m)| m.readable() && path::under(p, dir))
+    }
+
+    /// Append to an existing checked file.
+    pub fn append(&self, r: &Resolved, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() as u64 > self.limits.max_write_bytes {
+            return Err(format!(
+                "Content is {} bytes, over the sandbox's write limit of {} bytes.",
+                bytes.len(),
+                self.limits.max_write_bytes
+            ));
+        }
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(&r.path)
+            .map_err(|e| format!("cannot open '{}': {e}", r.rel))?;
+        self.verify(&f, r)?;
+        f.write_all(bytes).map_err(|e| format!("cannot write '{}': {e}", r.rel))
+    }
+
+    /// The policy, for the system prompt.
+    pub fn describe_policy(&self) -> String {
+        let mut rules: Vec<String> =
+            self.rules.iter().map(|(p, m)| format!("{} → {}", display(p), m.as_str())).collect();
+        rules.sort();
+        let grants = if rules.is_empty() { "(nothing granted)".to_string() } else { rules.join("; ") };
+        let onoff = |b: bool| if b { "enabled" } else { "disabled" };
+        let mut lines = vec![
+            format!("Sandbox root: {}", display(&self.root)),
+            format!("Granted paths (subtrees inherit; new files included): {grants}"),
+            format!("Read: {}", onoff(self.limits.read_enabled)),
+            format!("Write: {}", onoff(self.limits.write_enabled)),
+            format!("Delete: {}", onoff(self.limits.delete_enabled)),
+            format!("Max read size: {} bytes", self.limits.max_read_bytes),
+            format!("Max write size: {} bytes", self.limits.max_write_bytes),
+        ];
+        if let Some(ext) = &self.limits.extensions {
+            lines.push(format!("Allowed extensions: {}", ext.join(", ")));
+        }
+        lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grants::FileGrant;
+
+    #[test]
+    fn modes_and_switches_gate_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("ro/inner")).unwrap();
+        std::fs::create_dir_all(dir.path().join("hidden")).unwrap();
+        let g = FileGrants {
+            entries: vec![
+                FileGrant::new(".", Mode::ReadWrite),
+                FileGrant::new("ro", Mode::Read),
+                FileGrant::new("hidden", Mode::Blocked),
+            ],
+            ..Default::default()
+        };
+        let sb = Sandbox::with_grants(dir.path(), &g).unwrap();
+        assert_eq!(sb.resolve("a.txt", Access::Write).unwrap().rel, "a.txt");
+        assert_eq!(sb.resolve("", Access::Read).unwrap().rel, ".");
+        assert!(sb.resolve("ro/inner/x", Access::Read).is_ok());
+        assert!(sb.resolve("ro/inner/x", Access::Write).unwrap_err().contains("read-only"));
+        assert!(sb.resolve("hidden/x", Access::Read).unwrap_err().contains("not covered"));
+        assert!(sb.resolve("../outside", Access::Read).unwrap_err().contains("not covered"));
+        assert!(sb.resolve("a.txt", Access::Delete).unwrap_err().contains("Delete operations"));
+        let narrow = sb.narrowed(&FileGrants {
+            entries: vec![FileGrant::new("ro", Mode::ReadWrite)],
+            ..Default::default()
+        });
+        assert_eq!(
+            narrow.mode_of(&dir.path().canonicalize().map(path::strip_verbatim).unwrap().join("ro")),
+            Mode::Read
+        );
+        assert!(!narrow.limits.write_enabled);
+        assert!(narrow.resolve("a.txt", Access::Read).is_err(), "narrowing drops what was not asked for");
+    }
+
+    #[test]
+    fn atomic_writes_land_and_make_parents() {
+        let dir = tempfile::tempdir().unwrap();
+        let sb = Sandbox::open(dir.path()).unwrap();
+        let r = sb.resolve("deep/er/f.txt", Access::Write).unwrap();
+        sb.write_atomic(&r, b"one").unwrap();
+        sb.write_atomic(&r, b"two").unwrap();
+        sb.append(&r, b"!").unwrap();
+        let (bytes, more) =
+            sb.read_capped(&sb.resolve("deep/er/f.txt", Access::Read).unwrap(), 1, 2).unwrap();
+        assert_eq!((bytes.as_slice(), more), (&b"wo"[..], true));
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path().join("deep/er")).unwrap().collect();
+        assert_eq!(leftovers.len(), 1, "no temp file is left behind");
+    }
+}

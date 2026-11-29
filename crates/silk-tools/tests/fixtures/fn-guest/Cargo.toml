@@ -1,0 +1,17 @@
+[package]
+name = "fn-guest"
+version = "0.1.0"
+edition = "2021"
+
+# A weave-fn 1.0 function component for Silk's ToolLoader tests (and the
+# Weave side of the M-S3 gate), built for wasm32-wasip2. The tests stage it
+# under target/fn-guests with this lock and the contract's WIT in `wit/`.
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.46"
+serde_json = "1"
+
+[workspace]
