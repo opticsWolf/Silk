@@ -1,0 +1,52 @@
+# cargo-deny for Silk's Rust workspace (SILK_RUST_PLAN §3, R5).
+#
+#   cargo deny check
+#
+# `cargo xtask pins` checks the same bans from Cargo.lock without cargo-deny,
+# and also that the crates shared with Weave resolve to Weave's versions.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+  "AGPL-3.0-only",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "ISC",
+  "MIT",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+  # ONNX Runtime runs in silk-onnx-serve only; add it there as a wrapper
+  # exception when that binary lands (Phase 4, M-S7).
+  { crate = "ort", reason = "ONNX Runtime stays in the silk-onnx-serve sidecar" },
+  { crate = "lbug", reason = "LadybugDB stays in okf serve" },
+  { crate = "pyo3", reason = "Rust Silk has no Python" },
+  # macrame (libsql) is Silk's only SQLite: a second statically linked
+  # SQLite in weave-gpui.exe clashes with it (R5).
+  { crate = "rusqlite", reason = "macrame is the only task store (R5)" },
+  { crate = "libsqlite3-sys", reason = "macrame's libsql is the only SQLite (R5)" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = ["https://github.com/opticsWolf/Lace-gpui"]

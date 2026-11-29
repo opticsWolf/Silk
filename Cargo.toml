@@ -1,0 +1,21 @@
+# Silk in Rust (docs: Weave's docs/SILK_RUST_PLAN.md).
+#
+# The workspace grows next to the Python package until the Phase 6 cutover;
+# nothing here is imported by Python, and nothing in Python is built here.
+[workspace]
+resolver = "2"
+members = ["crates/silk-wire", "xtask"]
+
+[workspace.package]
+version = "0.2.0-dev"
+edition = "2021"
+license = "AGPL-3.0-only"
+authors = ["opticsWolf"]
+# macrame-db and okfgraph need 1.88.
+rust-version = "1.88"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+# Same as Weave: key order is visible in forms.
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"

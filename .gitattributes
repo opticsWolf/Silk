@@ -1,0 +1,6 @@
+# LF for the Rust workspace and the vendored contracts, so the SHA-256 checks
+# in crates/silk-wire/tests/contracts.rs hold on Windows checkouts too.
+contracts/** -text
+*.rs text eol=lf
+*.toml text eol=lf
+Cargo.lock text eol=lf

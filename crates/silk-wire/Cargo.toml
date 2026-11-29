@@ -1,0 +1,15 @@
+[package]
+name = "silk-wire"
+description = "Silk's wire vocabulary: port types, ids, the stream-event envelope, agent messages and tool calls. Plain serde types, no runtime."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true

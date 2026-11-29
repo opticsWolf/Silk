@@ -1,0 +1,71 @@
+# Silk's Rust workspace (Weave's docs/SILK_RUST_PLAN.md, M-S0).
+#
+# Runs next to checks.yml (the Python package) until the Phase 6 cutover.
+# Weave's lock file and contract folder are fetched so the pin and contract
+# checks compare against the Weave branch this one tracks.
+
+name: rust
+
+on:
+  push:
+    branches: [main, dev, dev_rustify]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The Weave branch the Rust port tracks.
+  WEAVE_REF: dev_rustify
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch Weave's lock file and contracts
+        id: weave
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: opticsWolf/Weave
+          ref: ${{ env.WEAVE_REF }}
+          path: weave-src
+          sparse-checkout: |
+            rust/Cargo.lock
+            rust/crates/weave-contracts/contracts
+          sparse-checkout-cone-mode: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: tests
+        env:
+          WEAVE_CONTRACTS: ${{ github.workspace }}/weave-src/rust/crates/weave-contracts/contracts
+        run: cargo test --workspace
+
+      - name: pins
+        run: |
+          if [ -f weave-src/rust/Cargo.lock ]; then
+            cargo xtask pins --weave weave-src/rust/Cargo.lock
+          else
+            echo "::warning::Weave's lock file could not be fetched; checking bans only"
+            cargo xtask pins
+          fi
+
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check bans licenses sources

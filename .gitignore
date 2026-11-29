@@ -8,3 +8,6 @@ __pycache__/
 
 # personal review / reference artifacts (do not commit)
 docs/references/
+
+# Rust workspace
+/target/

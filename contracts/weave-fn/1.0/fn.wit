@@ -1,0 +1,40 @@
+// weave-fn 1.0: a function component (RUST_MASTER_PLAN 5.3).
+//
+// One contract for Weave's WasmFunctionNode and Silk's ToolLoader
+// (`silk:tool@1.0` is this world): a component lists the functions it
+// offers and is called by name with JSON arguments, answering JSON or an
+// error message.
+//
+// The host gives every call a fresh instance with WASI 0.2: no
+// environment variables, no network, only the directories it was granted
+// (preopens), a 64 MiB linear-memory cap and a wall-clock timeout. A
+// component may import wasi:cli/environment and wasi:filesystem/types and
+// preopens (and what the WASI preview 1 adapter brings with them); it
+// sees an empty environment and the granted directories only.
+//
+// The record is the world's own rather than in an interface: a package
+// interface would be bound as a module named after the package, and `fn`
+// is a keyword in Rust.
+package weave:fn@1.0.0;
+
+world tool-component {
+  /// One function a component offers.
+  record fn-decl {
+    /// What it is called by (`call`'s name).
+    name: string,
+    /// What it does, for a person or a model choosing it.
+    description: string,
+    /// A JSON Schema of its arguments (an object).
+    params-schema-json: string,
+    /// A JSON Schema of what it answers.
+    returns-schema-json: string,
+    /// Whether it changes anything outside its answer (writes a file).
+    side-effects: bool,
+  }
+
+  /// The functions this component offers.
+  export list-functions: func() -> list<fn-decl>;
+  /// Call function *name* with its arguments as a JSON object; its answer
+  /// as JSON, or why it failed.
+  export call: func(name: string, args-json: string) -> result<string, string>;
+}
