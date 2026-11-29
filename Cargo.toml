@@ -4,7 +4,7 @@
 # nothing here is imported by Python, and nothing in Python is built here.
 [workspace]
 resolver = "2"
-members = ["crates/silk-wire", "crates/silk-core", "xtask"]
+members = ["crates/silk-wire", "crates/silk-core", "crates/silk-ledger", "xtask"]
 
 [workspace.package]
 version = "0.2.0-dev"
@@ -25,3 +25,6 @@ futures = { version = "0.3", default-features = false, features = ["std", "async
 async-trait = "0.1"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 silk-wire = { path = "crates/silk-wire" }
+# Python Silk's `macrame-db>=0.22` is this crate behind PyO3, so a ledger
+# file either side writes opens on the other (R5: the only task store).
+macrame-db = "0.22"

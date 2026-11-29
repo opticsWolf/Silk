@@ -1,0 +1,399 @@
+{
+ "checkpoint": "2026-11-29T13:37:49.258756Z",
+ "plan": {
+  "plan_id": "cd73e58167986926",
+  "created_at": "2026-11-29T10:00:00Z",
+  "updated_at": "2026-11-29T10:06:00Z",
+  "revision": 8,
+  "goal": {
+   "text": "ship the lexer and parser",
+   "original_text": "ship the lexer",
+   "acceptance": [
+    "tests pass",
+    "fast"
+   ],
+   "revised": true
+  },
+  "tasks": [
+   {
+    "id": "t1",
+    "title": "tokenize",
+    "status": "done",
+    "parent": null,
+    "order": 0,
+    "note": "",
+    "origin": "initial",
+    "added_by": "planner",
+    "claimed_by": "alice",
+    "done_by": "alice",
+    "created_at": "2026-11-29T10:00:00Z",
+    "updated_at": "2026-11-29T10:04:00Z"
+   },
+   {
+    "id": "t2",
+    "title": "unicode",
+    "status": "in_progress",
+    "parent": "t1",
+    "order": 1,
+    "note": "started",
+    "origin": "initial",
+    "added_by": "planner",
+    "claimed_by": null,
+    "done_by": null,
+    "created_at": "2026-11-29T10:00:00Z",
+    "updated_at": "2026-11-29T10:03:00Z"
+   },
+   {
+    "id": "t3",
+    "title": "parse later",
+    "status": "blocked",
+    "parent": null,
+    "order": 2,
+    "note": "",
+    "origin": "added",
+    "added_by": "alice",
+    "claimed_by": null,
+    "done_by": null,
+    "created_at": "2026-11-29T10:02:00Z",
+    "updated_at": "2026-11-29T10:05:00Z"
+   }
+  ],
+  "deviations": [
+   {
+    "at": "2026-11-29T10:05:00Z",
+    "actor": "bob",
+    "kind": "rescope_task",
+    "target": "t3",
+    "from_val": {
+     "title": "parse",
+     "status": "pending"
+    },
+    "to_val": {
+     "title": "parse later",
+     "status": "blocked"
+    },
+    "rationale": "waiting on t2"
+   },
+   {
+    "at": "2026-11-29T10:06:00Z",
+    "actor": "planner",
+    "kind": "revise_goal",
+    "target": "goal",
+    "from_val": {
+     "text": "ship the lexer",
+     "acceptance": [
+      "tests pass"
+     ]
+    },
+    "to_val": {
+     "text": "ship the lexer and parser",
+     "acceptance": [
+      "tests pass",
+      "fast"
+     ]
+    },
+    "rationale": "scope grew"
+   }
+  ]
+ },
+ "plan_at_checkpoint": {
+  "plan_id": "cd73e58167986926",
+  "created_at": "2026-11-29T10:00:00Z",
+  "updated_at": "2026-11-29T10:01:00Z",
+  "revision": 3,
+  "goal": {
+   "text": "ship the lexer",
+   "original_text": "ship the lexer",
+   "acceptance": [
+    "tests pass"
+   ],
+   "revised": false
+  },
+  "tasks": [
+   {
+    "id": "t1",
+    "title": "tokenize",
+    "status": "pending",
+    "parent": null,
+    "order": 0,
+    "note": "",
+    "origin": "initial",
+    "added_by": "planner",
+    "claimed_by": "alice",
+    "done_by": null,
+    "created_at": "2026-11-29T10:00:00Z",
+    "updated_at": "2026-11-29T10:01:00Z"
+   },
+   {
+    "id": "t2",
+    "title": "unicode",
+    "status": "pending",
+    "parent": "t1",
+    "order": 1,
+    "note": "ü and 漢",
+    "origin": "initial",
+    "added_by": "planner",
+    "claimed_by": null,
+    "done_by": null,
+    "created_at": "2026-11-29T10:00:00Z",
+    "updated_at": "2026-11-29T10:00:00Z"
+   }
+  ],
+  "deviations": []
+ },
+ "history": [
+  {
+   "revision": 7,
+   "at": "2026-11-29T10:06:00Z",
+   "actor": "planner",
+   "op": "goal_revise",
+   "args": {
+    "new_text": "ship the lexer and parser",
+    "acceptance_add": [
+     "fast"
+    ],
+    "acceptance_remove": null
+   },
+   "rationale": "scope grew"
+  },
+  {
+   "revision": 6,
+   "at": "2026-11-29T10:05:00Z",
+   "actor": "bob",
+   "op": "task_rescope",
+   "args": {
+    "id": "t3",
+    "new_status": "blocked",
+    "new_title": "parse later"
+   },
+   "rationale": "waiting on t2"
+  },
+  {
+   "revision": 5,
+   "at": "2026-11-29T10:04:00Z",
+   "actor": "alice",
+   "op": "task_complete",
+   "args": {
+    "id": "t1"
+   },
+   "rationale": "done"
+  },
+  {
+   "revision": 4,
+   "at": "2026-11-29T10:03:00Z",
+   "actor": "bob",
+   "op": "task_update",
+   "args": {
+    "id": "t2",
+    "status": "in_progress",
+    "title": null,
+    "note": "started"
+   },
+   "rationale": null
+  },
+  {
+   "revision": 3,
+   "at": "2026-11-29T10:02:00Z",
+   "actor": "alice",
+   "op": "task_add",
+   "args": {
+    "id": "t3",
+    "title": "parse",
+    "parent": null
+   },
+   "rationale": "the parser is next"
+  },
+  {
+   "revision": 2,
+   "at": "2026-11-29T10:01:00Z",
+   "actor": "alice",
+   "op": "task_claim",
+   "args": {
+    "id": "t1"
+   },
+   "rationale": null
+  },
+  {
+   "revision": 1,
+   "at": "2026-11-29T10:00:00Z",
+   "actor": "planner",
+   "op": "plan_start",
+   "args": {
+    "goal": "ship the lexer",
+    "acceptance": [
+     "tests pass"
+    ],
+    "tasks": 2
+   },
+   "rationale": null
+  }
+ ],
+ "run": {
+  "kind": "run",
+  "run_id": "r1",
+  "agent": "coder",
+  "session": "s1",
+  "goal": "fix the lexer",
+  "started_at": "2026-11-29T11:00:00Z",
+  "status": "finished",
+  "turns": 3,
+  "updated_at": "2026-11-29T11:00:03Z",
+  "summary": "lexer fixed",
+  "finished_at": "2026-11-29T11:00:05Z"
+ },
+ "turns": [
+  {
+   "kind": "turn",
+   "run_id": "r1",
+   "index": 0,
+   "role": "user",
+   "text": "please fix the lexer bug",
+   "at": "2026-11-29T11:00:01Z",
+   "tools": [],
+   "files": []
+  },
+  {
+   "kind": "turn",
+   "run_id": "r1",
+   "index": 1,
+   "role": "assistant",
+   "text": "the tokenizer drops unicode",
+   "at": "2026-11-29T11:00:02Z",
+   "tools": [
+    "read"
+   ],
+   "files": [
+    "src/lex.rs"
+   ]
+  },
+  {
+   "kind": "turn",
+   "run_id": "r1",
+   "index": 2,
+   "role": "assistant",
+   "text": "patched it",
+   "at": "2026-11-29T11:00:03Z",
+   "tools": [
+    "read",
+    "write"
+   ],
+   "files": [
+    "src/lex.rs"
+   ]
+  }
+ ],
+ "turns_seen": [
+  {
+   "kind": "turn",
+   "run_id": "r1",
+   "index": 1,
+   "role": "assistant",
+   "text": "the tokenizer drops unicode",
+   "at": "2026-11-29T11:00:02Z",
+   "tools": [
+    "read"
+   ],
+   "files": [
+    "src/lex.rs"
+   ]
+  },
+  {
+   "kind": "turn",
+   "run_id": "r1",
+   "index": 2,
+   "role": "assistant",
+   "text": "patched it",
+   "at": "2026-11-29T11:00:03Z",
+   "tools": [
+    "read",
+    "write"
+   ],
+   "files": [
+    "src/lex.rs"
+   ]
+  }
+ ],
+ "compactions": [
+  {
+   "kind": "compaction",
+   "run_id": "r1",
+   "dropped": [
+    0
+   ],
+   "kept": 2,
+   "rationale": "squeeze",
+   "at": "2026-11-29T11:00:04Z"
+  }
+ ],
+ "touched": [
+  "src/lex.rs"
+ ],
+ "used": [
+  "read",
+  "write"
+ ],
+ "recall": [
+  "turn:r1:1"
+ ],
+ "spend": [
+  {
+   "schema": 1,
+   "ts": "2026-11-29T13:37:49+00:00",
+   "run_id": "r1",
+   "session_id": "",
+   "agent": "coder",
+   "elapsed_s": 1.5,
+   "outcome": "completed",
+   "cost": 0.25,
+   "currency": "USD",
+   "models": [
+    {
+     "model": "big",
+     "backend": "api",
+     "requests": 2,
+     "input_tokens": 100,
+     "output_tokens": 50,
+     "cost": 0.25
+    },
+    {
+     "model": "llama",
+     "backend": "local",
+     "requests": 1,
+     "input_tokens": 10,
+     "output_tokens": 5,
+     "cost": null
+    }
+   ]
+  }
+ ],
+ "summary": {
+  "days": null,
+  "runs": 1,
+  "cost": 0.25,
+  "currency": "USD",
+  "input_tokens": 110,
+  "output_tokens": 55,
+  "first": "2026-11-29T13:37:49+00:00",
+  "last": "2026-11-29T13:37:49+00:00",
+  "models": [
+   {
+    "model": "big",
+    "runs": 1,
+    "requests": 2,
+    "input_tokens": 100,
+    "output_tokens": 50,
+    "cost": 0.25,
+    "unpriced": false
+   },
+   {
+    "model": "llama",
+    "runs": 1,
+    "requests": 1,
+    "input_tokens": 10,
+    "output_tokens": 5,
+    "cost": 0.0,
+    "unpriced": true
+   }
+  ]
+ }
+}

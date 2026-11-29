@@ -1,0 +1,21 @@
+[package]
+name = "silk-ledger"
+description = "Silk's ledgers on Macrame: the registry, tasks, history and recall, the transcript tree, and the plain-file stores beside them (cost, run events, spill)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+macrame-db.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+regex.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["sync", "rt", "macros", "rt-multi-thread"] }
+tempfile = "3"
+proptest = "1"
