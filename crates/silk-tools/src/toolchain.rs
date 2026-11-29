@@ -289,7 +289,7 @@ pub fn format_output(code: Option<i32>, stdout: &str, stderr: &str, limit: usize
 
 /// Resolves once the run is stopped with force (a soft stop lets a
 /// running build finish).
-async fn forced(control: RunControl) {
+pub(crate) async fn forced(control: RunControl) {
     loop {
         control.stopped().await;
         if control.stop_level() == StopLevel::Force {
