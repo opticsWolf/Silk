@@ -463,6 +463,58 @@ async fn d36_no_answerer_means_deny() {
     assert_eq!(error_type(&body).as_deref(), Some("approval_denied"));
 }
 
+/// One mutating call answered by `answerer`: whether it was approved, and
+/// whether the tool ran.
+async fn one_decision(answerer: Arc<dyn Answerer>, timeout: Option<Duration>) -> (Option<bool>, usize) {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let r = ran.clone();
+    let write = FnTool::new("write", "w", json!({"type": "object"}), move |_, _| {
+        r.fetch_add(1, Ordering::SeqCst);
+        async { Ok("written".to_string()) }
+    })
+    .floor(Floor::Mutating)
+    .arc();
+    let mut tb = ToolBox::new().with(write);
+    tb.approval = ApprovalPolicy::standard();
+    let mut scope = DecisionScope::new(answerer);
+    if let Some(t) = timeout {
+        scope = scope.with_timeout(t);
+    }
+    let mut lp = AgentLoop::new(FakeEngine::answers([call0("write"), "fine".into()]).boxed())
+        .tools(Arc::new(tb))
+        .decisions(scope);
+    let (_, events) = run(&mut lp, "hi").await;
+    let approved = events.iter().find_map(|e| match &e.event {
+        StreamEvent::DecisionResponse { approved, .. } => Some(*approved),
+        _ => None,
+    });
+    (approved, ran.load(Ordering::SeqCst))
+}
+
+struct Says(Decision);
+#[async_trait]
+impl Answerer for Says {
+    async fn answer(&self, _r: &DecisionRequest) -> Decision {
+        self.0.clone()
+    }
+}
+
+struct Never;
+#[async_trait]
+impl Answerer for Never {
+    async fn answer(&self, _r: &DecisionRequest) -> Decision {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn d36_allow_deny_and_timeout() {
+    assert_eq!(one_decision(Arc::new(Says(Decision::AllowOnce)), None).await, (Some(true), 1));
+    assert_eq!(one_decision(Arc::new(Says(Decision::deny("no"))), None).await, (Some(false), 0));
+    let late = one_decision(Arc::new(Never), Some(Duration::from_millis(20))).await;
+    assert_eq!(late, (Some(false), 0), "no answer in time is a deny");
+}
+
 #[tokio::test]
 async fn d35_allow_run_is_asked_once() {
     struct Count(AtomicUsize);

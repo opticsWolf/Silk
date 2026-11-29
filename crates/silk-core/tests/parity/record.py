@@ -34,6 +34,7 @@ sys.path[:0] = [str(HERE.parents[4]), str(HERE.parents[6])]
 
 from silk.functions import agent_loop as agent_loop_mod  # noqa: E402
 from silk.functions.agent_loop import AgentLoop  # noqa: E402
+from silk.functions.compaction import Compactor  # noqa: E402
 from silk.functions.reflection import ReflectionConfig  # noqa: E402
 from silk.functions.run_control import RunControl  # noqa: E402
 from silk.functions.stream_events import event_type  # noqa: E402
@@ -63,7 +64,11 @@ def render(reply: dict) -> dict:
         return reply
     parts = [reply["text"]] if reply.get("text") else []
     parts += [fence(n, a) for n, a in reply.get("calls", [])]
-    return {"text": "\n".join(parts)}
+    out = {"text": "\n".join(parts)}
+    for key in ("fail_after", "stats"):
+        if key in reply:
+            out[key] = reply[key]
+    return out
 
 
 class Engine:
@@ -79,6 +84,10 @@ class Engine:
         self._prompt = spec.get("prompt_tokens", 1)
         if spec.get("system_prompt") is not None:
             self.system_prompt = spec["system_prompt"]
+        # The fallback chain after the first model (D89), as FakeEngine.chain.
+        self._chain = list(spec.get("chain", []))
+        self._position = 0
+        self._window = spec.get("window")
 
     def stream_response(self, gen_params):
         self.usage_limits.reserve_request()
@@ -87,12 +96,47 @@ class Engine:
             self.last_stats = {}
             raise RuntimeError(reply["fail"])
         text = reply["text"]
+        words = text.split(" ")
+        if "fail_after" in reply:
+            # Reply::FailAfter: n deltas, then the connection drops.
+            self.last_stats = {}
+            for word in words[:reply["fail_after"]]:
+                self.usage_limits.reserve_output_tokens(1)
+                yield word + " "
+            raise RuntimeError("connection reset mid-stream")
         self.last_stats = {"tokens": len(text.split()), "input_tokens": 1,
                            "tps": 1.0, "finish_reason": "stop"}
-        for word in text.split(" "):
+        if "stats" in reply:
+            # Reply::WithStats: the stats replace the defaults whole.
+            self.last_stats = dict(reply["stats"])
+        for word in words:
             self.usage_limits.reserve_output_tokens(1)
             yield word + " "
         self.usage_limits.record_input_tokens(self._prompt)
+
+    def advance_model(self):
+        if self._position >= len(self._chain):
+            return None
+        self._position += 1
+        return self._chain[self._position - 1]
+
+    def chain_position(self):
+        return self._position + 1, len(self._chain) + 1
+
+    def model_description(self):
+        return "fake" if self._position == 0 else self._chain[self._position - 1]
+
+    def clear_stop(self):
+        self._stopped = False
+
+    def context_length(self):
+        return self._window
+
+    def replace_history_prefix(self, count, summary, *, role="user"):
+        # GraphEngine's rewrite, without its I9 guard (the cut is planned
+        # on round boundaries either way).
+        self.history[:count] = [{"role": role, "content": summary}]
+        return count
 
     def append_message(self, role, content, **stats):
         self.history.append({"role": role, "content": content})
@@ -143,11 +187,18 @@ def record(spec: dict) -> list[dict]:
             control.post(text, mode)
         if spec.get("stop"):
             control.request_stop(force=spec["stop"] == "force")
+    compactor = None
+    if spec.get("compactor") is not None:
+        # The real Compactor; only the summary request is scripted.
+        summary = spec["compactor"].get("summary", "the summary")
+        settings = {k: v for k, v in spec["compactor"].items() if k != "summary"}
+        compactor = Compactor(summarizer=lambda prompt: summary, **settings)
     loop = AgentLoop(
         engine, tools,
         max_rounds=spec.get("max_rounds", agent_loop_mod.DEFAULT_MAX_ROUNDS),
         transient_retries=spec.get("transient_retries", 3),
         control=control,
+        compactor=compactor,
     )
     events = []
     for ev in loop.run("do the thing", {"max_tokens": 32}):

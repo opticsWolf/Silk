@@ -1,4 +1,815 @@
 {
+ "compaction_length_finish": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":1}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":1}}\n``` ",
+   "total_tokens": 1,
+   "tps": 47662.545454545456,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_bade5e247017",
+   "tool_args": {
+    "n": 1
+   },
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_bade5e247017",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":2}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":2}}\n``` ",
+   "total_tokens": 2,
+   "tps": 3892.6255220417634,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_840ce4b61356",
+   "tool_args": {
+    "n": 2
+   },
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_840ce4b61356",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":3}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":3}}\n``` ",
+   "total_tokens": 3,
+   "tps": 2990.946517708581,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_c1a6c36009c5",
+   "tool_args": {
+    "n": 3
+   },
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_c1a6c36009c5",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "cumulative_text": "ran ",
+   "delta": "ran ",
+   "total_tokens": 4,
+   "tps": 2686.0736471341656,
+   "type": "model.delta"
+  },
+  {
+   "cumulative_text": "ran out ",
+   "delta": "out ",
+   "total_tokens": 5,
+   "tps": 3329.3411652643276,
+   "type": "model.delta"
+  },
+  {
+   "prefill_tokens": 311,
+   "summary_ref": "",
+   "tokens_after": 1,
+   "tokens_before": 1,
+   "turns_dropped": 5,
+   "type": "compaction"
+  },
+  {
+   "cumulative_text": "fits ",
+   "delta": "fits ",
+   "total_tokens": 6,
+   "tps": 3772.4215260080946,
+   "type": "model.delta"
+  },
+  {
+   "cumulative_text": "fits now ",
+   "delta": "now ",
+   "total_tokens": 7,
+   "tps": 4370.367371241441,
+   "type": "model.delta"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "text": "fits now ",
+   "tokens": 2,
+   "tps": 1.0,
+   "type": "final_result"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "outcome": "completed",
+   "text": "fits now ",
+   "tokens": 2,
+   "tool_calls": [
+    {
+     "name": "a"
+    },
+    {
+     "name": "a"
+    },
+    {
+     "name": "a"
+    }
+   ],
+   "tool_results": [
+    {
+     "name": "a",
+     "result": "A"
+    },
+    {
+     "name": "a",
+     "result": "A"
+    },
+    {
+     "name": "a",
+     "result": "A"
+    }
+   ],
+   "tps": 1.0,
+   "type": "run.result",
+   "usage_stats": {
+    "_cost_used": 0.0,
+    "_input_tokens_used": 5,
+    "_output_tokens_used": 7,
+    "_request_count": 5,
+    "_tool_call_count": 3,
+    "elapsed_s": 0.0016131401062011719,
+    "total_tokens": 7
+   }
+  }
+ ],
+ "compaction_overflow": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":1}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":1}}\n``` ",
+   "total_tokens": 1,
+   "tps": 44620.255319148935,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_952aa714a010",
+   "tool_args": {
+    "n": 1
+   },
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_952aa714a010",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":2}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":2}}\n``` ",
+   "total_tokens": 2,
+   "tps": 3785.4729241877258,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_f11019e0a09a",
+   "tool_args": {
+    "n": 2
+   },
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_f11019e0a09a",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":3}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":3}}\n``` ",
+   "total_tokens": 3,
+   "tps": 2939.9327102803736,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_33991562125b",
+   "tool_args": {
+    "n": 3
+   },
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_33991562125b",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "context": "stream_response",
+   "error": "This model's maximum context length is 4096 tokens",
+   "kind": "overflow",
+   "recoverable": false,
+   "type": "error"
+  },
+  {
+   "prefill_tokens": 311,
+   "summary_ref": "",
+   "tokens_after": 1,
+   "tokens_before": 1,
+   "turns_dropped": 5,
+   "type": "compaction"
+  },
+  {
+   "cumulative_text": "fits ",
+   "delta": "fits ",
+   "total_tokens": 4,
+   "tps": 2477.438865918488,
+   "type": "model.delta"
+  },
+  {
+   "cumulative_text": "fits now ",
+   "delta": "now ",
+   "total_tokens": 5,
+   "tps": 3074.101436528877,
+   "type": "model.delta"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "text": "fits now ",
+   "tokens": 2,
+   "tps": 1.0,
+   "type": "final_result"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "outcome": "completed",
+   "text": "fits now ",
+   "tokens": 2,
+   "tool_calls": [
+    {
+     "name": "a"
+    },
+    {
+     "name": "a"
+    },
+    {
+     "name": "a"
+    }
+   ],
+   "tool_results": [
+    {
+     "name": "a",
+     "result": "A"
+    },
+    {
+     "name": "a",
+     "result": "A"
+    },
+    {
+     "name": "a",
+     "result": "A"
+    }
+   ],
+   "tps": 1.0,
+   "type": "run.result",
+   "usage_stats": {
+    "_cost_used": 0.0,
+    "_input_tokens_used": 4,
+    "_output_tokens_used": 5,
+    "_request_count": 5,
+    "_tool_call_count": 3,
+    "elapsed_s": 0.0016384124755859375,
+    "total_tokens": 5
+   }
+  }
+ ],
+ "compaction_pressure": [
+  {
+   "context_length": 2000,
+   "input_tokens": 1500,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":1}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":1}}\n``` ",
+   "total_tokens": 1,
+   "tps": 29537.352112676057,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_42e8c6b818d7",
+   "tool_args": {
+    "n": 1
+   },
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_42e8c6b818d7",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":2}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":2}}\n``` ",
+   "total_tokens": 2,
+   "tps": 3116.124814264487,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_f990175710fd",
+   "tool_args": {
+    "n": 2
+   },
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_f990175710fd",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "prefill_tokens": 1788,
+   "summary_ref": "",
+   "tokens_after": 1500,
+   "tokens_before": 1500,
+   "turns_dropped": 3,
+   "type": "compaction"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":3}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":3}}\n``` ",
+   "total_tokens": 3,
+   "tps": 2410.981414063997,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_c1707ea6cbcb",
+   "tool_args": {
+    "n": 3
+   },
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_c1707ea6cbcb",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "cumulative_text": "all ",
+   "delta": "all ",
+   "total_tokens": 4,
+   "tps": 2253.4877098723978,
+   "type": "model.delta"
+  },
+  {
+   "cumulative_text": "all done ",
+   "delta": "done ",
+   "total_tokens": 5,
+   "tps": 2795.829889348087,
+   "type": "model.delta"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "text": "all done ",
+   "tokens": 2,
+   "tps": 1.0,
+   "type": "final_result"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "outcome": "completed",
+   "text": "all done ",
+   "tokens": 2,
+   "tool_calls": [
+    {
+     "name": "a"
+    },
+    {
+     "name": "a"
+    },
+    {
+     "name": "a"
+    }
+   ],
+   "tool_results": [
+    {
+     "name": "a",
+     "result": "A"
+    },
+    {
+     "name": "a",
+     "result": "A"
+    },
+    {
+     "name": "a",
+     "result": "A"
+    }
+   ],
+   "tps": 1.0,
+   "type": "run.result",
+   "usage_stats": {
+    "_cost_used": 0.0,
+    "_input_tokens_used": 6000,
+    "_output_tokens_used": 5,
+    "_request_count": 4,
+    "_tool_call_count": 3,
+    "elapsed_s": 0.0018010139465332031,
+    "total_tokens": 5
+   }
+  }
+ ],
+ "cost_cap_unpriceable": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "current_value": 0,
+   "limit_type": "cost",
+   "limit_value": 0,
+   "scope": "own",
+   "type": "usage_limit"
+  },
+  {
+   "context": "usage_limits",
+   "error": "This run sets a cost limit of $1.00, but the model does not quote a price, so the limit cannot be measured against anything. Remove the cost limit, or use an endpoint that advertises pricing. A local model has no price to quote -- and no bill either.",
+   "kind": "",
+   "recoverable": false,
+   "type": "error"
+  },
+  {
+   "error": null,
+   "finish_reason": "usage_limit",
+   "input_tokens": 0,
+   "outcome": "usage_limited",
+   "text": "",
+   "tokens": 0,
+   "tool_calls": [],
+   "tool_results": [],
+   "tps": 0.0,
+   "type": "run.result",
+   "usage_stats": {
+    "total_tokens": 0
+   }
+  }
+ ],
+ "fallback_after_retries": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "context": "stream_response",
+   "error": "Error code: 503 - Service Unavailable",
+   "kind": "retryable",
+   "recoverable": true,
+   "type": "error"
+  },
+  {
+   "context": "stream_response",
+   "error": "Error code: 503 - Service Unavailable",
+   "kind": "retryable",
+   "recoverable": true,
+   "type": "error"
+  },
+  {
+   "chain_length": 2,
+   "error": "Error code: 503 - Service Unavailable",
+   "from_model": "fake",
+   "kind": "retryable",
+   "position": 2,
+   "to_model": "backup",
+   "type": "model.switch"
+  },
+  {
+   "cumulative_text": "from ",
+   "delta": "from ",
+   "total_tokens": 1,
+   "tps": 527.7845727947653,
+   "type": "model.delta"
+  },
+  {
+   "cumulative_text": "from backup ",
+   "delta": "backup ",
+   "total_tokens": 2,
+   "tps": 1045.569986289418,
+   "type": "model.delta"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "text": "from backup ",
+   "tokens": 2,
+   "tps": 1.0,
+   "type": "final_result"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "outcome": "completed",
+   "text": "from backup ",
+   "tokens": 2,
+   "tool_calls": [],
+   "tool_results": [],
+   "tps": 1.0,
+   "type": "run.result",
+   "usage_stats": {
+    "_cost_used": 0.0,
+    "_input_tokens_used": 1,
+    "_output_tokens_used": 2,
+    "_request_count": 3,
+    "_tool_call_count": 0,
+    "elapsed_s": 0.0019316673278808594,
+    "total_tokens": 2
+   }
+  }
+ ],
+ "fallback_chain_exhausted": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "context": "stream_response",
+   "error": "Error code: 401 - Unauthorized",
+   "kind": "terminal",
+   "recoverable": false,
+   "type": "error"
+  },
+  {
+   "chain_length": 2,
+   "error": "Error code: 401 - Unauthorized",
+   "from_model": "fake",
+   "kind": "terminal",
+   "position": 2,
+   "to_model": "backup",
+   "type": "model.switch"
+  },
+  {
+   "context": "stream_response",
+   "error": "Error code: 401 - Unauthorized",
+   "kind": "terminal",
+   "recoverable": false,
+   "type": "error"
+  }
+ ],
+ "fallback_mid_tool_run": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n``` ",
+   "total_tokens": 1,
+   "tps": 45590.260869565216,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_fdab0d04fd02",
+   "tool_args": {},
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_fdab0d04fd02",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "context": "stream_response",
+   "error": "Error code: 401 - Unauthorized",
+   "kind": "terminal",
+   "recoverable": false,
+   "type": "error"
+  },
+  {
+   "chain_length": 2,
+   "error": "Error code: 401 - Unauthorized",
+   "from_model": "fake",
+   "kind": "terminal",
+   "position": 2,
+   "to_model": "backup",
+   "type": "model.switch"
+  },
+  {
+   "cumulative_text": "done ",
+   "delta": "done ",
+   "total_tokens": 2,
+   "tps": 2087.757093081135,
+   "type": "model.delta"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "text": "done ",
+   "tokens": 1,
+   "tps": 1.0,
+   "type": "final_result"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "outcome": "completed",
+   "text": "done ",
+   "tokens": 1,
+   "tool_calls": [
+    {
+     "name": "a"
+    }
+   ],
+   "tool_results": [
+    {
+     "name": "a",
+     "result": "A"
+    }
+   ],
+   "tps": 1.0,
+   "type": "run.result",
+   "usage_stats": {
+    "_cost_used": 0.0,
+    "_input_tokens_used": 2,
+    "_output_tokens_used": 2,
+    "_request_count": 3,
+    "_tool_call_count": 1,
+    "elapsed_s": 0.0009720325469970703,
+    "total_tokens": 2
+   }
+  }
+ ],
+ "fallback_on_terminal_error": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "context": "stream_response",
+   "error": "Error code: 401 - Unauthorized: invalid api key",
+   "kind": "terminal",
+   "recoverable": false,
+   "type": "error"
+  },
+  {
+   "chain_length": 2,
+   "error": "Error code: 401 - Unauthorized: invalid api key",
+   "from_model": "fake",
+   "kind": "terminal",
+   "position": 2,
+   "to_model": "backup",
+   "type": "model.switch"
+  },
+  {
+   "cumulative_text": "from ",
+   "delta": "from ",
+   "total_tokens": 1,
+   "tps": 9020.008602150538,
+   "type": "model.delta"
+  },
+  {
+   "cumulative_text": "from backup ",
+   "delta": "backup ",
+   "total_tokens": 2,
+   "tps": 16416.062622309197,
+   "type": "model.delta"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "text": "from backup ",
+   "tokens": 2,
+   "tps": 1.0,
+   "type": "final_result"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "outcome": "completed",
+   "text": "from backup ",
+   "tokens": 2,
+   "tool_calls": [],
+   "tool_results": [],
+   "tps": 1.0,
+   "type": "run.result",
+   "usage_stats": {
+    "_cost_used": 0.0,
+    "_input_tokens_used": 1,
+    "_output_tokens_used": 2,
+    "_request_count": 2,
+    "_tool_call_count": 0,
+    "elapsed_s": 0.00013327598571777344,
+    "total_tokens": 2
+   }
+  }
+ ],
  "fanout_errors": [
   {
    "context_length": null,
@@ -14,29 +825,29 @@
    "cumulative_text": "```tool_call\n{\"name\":\"x\",\"arguments\":{}}\n```\n```tool_call\n{\"name\":\"z\",\"arguments\":{}}\n```\n```tool_call\n{\"name\":\"y\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"x\",\"arguments\":{}}\n```\n```tool_call\n{\"name\":\"z\",\"arguments\":{}}\n```\n```tool_call\n{\"name\":\"y\",\"arguments\":{}}\n``` ",
    "total_tokens": 1,
-   "tps": 50533.78313253012,
+   "tps": 49344.75294117647,
    "type": "model.delta"
   },
   {
-   "call_id": "call_c9e4e308ba1c",
+   "call_id": "call_8442e7a40290",
    "tool_args": {},
    "tool_name": "x",
    "type": "tool.call"
   },
   {
-   "call_id": "call_e49d3b1932a5",
+   "call_id": "call_5f257985d634",
    "tool_args": {},
    "tool_name": "z",
    "type": "tool.call"
   },
   {
-   "call_id": "call_76eefb3f470f",
+   "call_id": "call_c9f8a42dab5a",
    "tool_args": {},
    "tool_name": "y",
    "type": "tool.call"
   },
   {
-   "call_id": "call_c9e4e308ba1c",
+   "call_id": "call_8442e7a40290",
    "error": true,
    "error_message": "x failed",
    "result": "{\"error\": \"x failed\"}",
@@ -44,7 +855,7 @@
    "type": "tool.result"
   },
   {
-   "call_id": "call_e49d3b1932a5",
+   "call_id": "call_5f257985d634",
    "error": false,
    "error_message": null,
    "result": "fine",
@@ -52,7 +863,7 @@
    "type": "tool.result"
   },
   {
-   "call_id": "call_76eefb3f470f",
+   "call_id": "call_c9f8a42dab5a",
    "error": true,
    "error_message": "y failed",
    "result": "{\"error\": \"y failed\"}",
@@ -70,7 +881,7 @@
    "cumulative_text": "done ",
    "delta": "done ",
    "total_tokens": 2,
-   "tps": 3342.0749003984065,
+   "tps": 3090.865143699337,
    "type": "model.delta"
   },
   {
@@ -122,7 +933,7 @@
     "_output_tokens_used": 2,
     "_request_count": 2,
     "_tool_call_count": 3,
-    "elapsed_s": 0.0006127357482910156,
+    "elapsed_s": 0.0006613731384277344,
     "total_tokens": 2
    }
   }
@@ -142,7 +953,7 @@
    "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n``` ",
    "total_tokens": 1,
-   "tps": 51150.04878048781,
+   "tps": 49344.75294117647,
    "type": "model.delta"
   },
   {
@@ -171,7 +982,56 @@
     "_output_tokens_used": 1,
     "_request_count": 1,
     "_tool_call_count": 0,
-    "elapsed_s": 4.673004150390625e-05,
+    "elapsed_s": 4.7206878662109375e-05,
+    "total_tokens": 1
+   }
+  }
+ ],
+ "force_stop_before_first_request": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "never ",
+   "delta": "never ",
+   "total_tokens": 1,
+   "tps": 47127.011235955055,
+   "type": "model.delta"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "text": "never ",
+   "tokens": 1,
+   "tps": 1.0,
+   "type": "final_result"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "outcome": "completed",
+   "text": "never ",
+   "tokens": 1,
+   "tool_calls": [],
+   "tool_results": [],
+   "tps": 1.0,
+   "type": "run.result",
+   "usage_stats": {
+    "_cost_used": 0.0,
+    "_input_tokens_used": 1,
+    "_output_tokens_used": 1,
+    "_request_count": 1,
+    "_tool_call_count": 0,
+    "elapsed_s": 3.600120544433594e-05,
     "total_tokens": 1
    }
   }
@@ -218,8 +1078,119 @@
     "_output_tokens_used": 0,
     "_request_count": 0,
     "_tool_call_count": 0,
-    "elapsed_s": 3.981590270996094e-05,
+    "elapsed_s": 4.0531158447265625e-05,
     "total_tokens": 0
+   }
+  }
+ ],
+ "interrupt_before_first_request": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "interrupted": true,
+   "mode": "interrupt",
+   "text": "stop that, do this",
+   "type": "run.steered"
+  },
+  {
+   "cumulative_text": "switching ",
+   "delta": "switching ",
+   "total_tokens": 1,
+   "tps": 30615.357664233576,
+   "type": "model.delta"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "text": "switching ",
+   "tokens": 1,
+   "tps": 1.0,
+   "type": "final_result"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "outcome": "completed",
+   "text": "switching ",
+   "tokens": 1,
+   "tool_calls": [],
+   "tool_results": [],
+   "tps": 1.0,
+   "type": "run.result",
+   "usage_stats": {
+    "_cost_used": 0.0,
+    "_input_tokens_used": 1,
+    "_output_tokens_used": 1,
+    "_request_count": 1,
+    "_tool_call_count": 0,
+    "elapsed_s": 4.553794860839844e-05,
+    "total_tokens": 1
+   }
+  }
+ ],
+ "length_finish_without_compactor": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "long ",
+   "delta": "long ",
+   "total_tokens": 1,
+   "tps": 54471.48051948052,
+   "type": "model.delta"
+  },
+  {
+   "cumulative_text": "long answer ",
+   "delta": "answer ",
+   "total_tokens": 2,
+   "tps": 70492.50420168067,
+   "type": "model.delta"
+  },
+  {
+   "error": null,
+   "finish_reason": "length",
+   "input_tokens": 1,
+   "text": "long answer ",
+   "tokens": 2,
+   "tps": 1.0,
+   "type": "final_result"
+  },
+  {
+   "error": null,
+   "finish_reason": "length",
+   "input_tokens": 1,
+   "outcome": "completed",
+   "text": "long answer ",
+   "tokens": 2,
+   "tool_calls": [],
+   "tool_results": [],
+   "tps": 1.0,
+   "type": "run.result",
+   "usage_stats": {
+    "_cost_used": 0.0,
+    "_input_tokens_used": 1,
+    "_output_tokens_used": 2,
+    "_request_count": 1,
+    "_tool_call_count": 0,
+    "elapsed_s": 4.172325134277344e-05,
+    "total_tokens": 2
    }
   }
  ],
@@ -242,13 +1213,13 @@
    "type": "model.delta"
   },
   {
-   "call_id": "call_33ac8895629f",
+   "call_id": "call_229d0ba31b96",
    "tool_args": {},
    "tool_name": "a",
    "type": "tool.call"
   },
   {
-   "call_id": "call_33ac8895629f",
+   "call_id": "call_229d0ba31b96",
    "error": false,
    "error_message": null,
    "result": "A",
@@ -259,17 +1230,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n``` ",
    "total_tokens": 2,
-   "tps": 3878.228386500231,
+   "tps": 3887.2140871177016,
    "type": "model.delta"
   },
   {
-   "call_id": "call_bfad4ff24772",
+   "call_id": "call_c54d6f8ccda3",
    "tool_args": {},
    "tool_name": "a",
    "type": "tool.call"
   },
   {
-   "call_id": "call_bfad4ff24772",
+   "call_id": "call_c54d6f8ccda3",
    "error": false,
    "error_message": null,
    "result": "A",
@@ -325,9 +1296,42 @@
     "_output_tokens_used": 2,
     "_request_count": 2,
     "_tool_call_count": 2,
-    "elapsed_s": 0.001009225845336914,
+    "elapsed_s": 0.001005411148071289,
     "total_tokens": 2
    }
+  }
+ ],
+ "mid_stream_failure": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "half ",
+   "delta": "half ",
+   "total_tokens": 1,
+   "tps": 60787.014492753624,
+   "type": "model.delta"
+  },
+  {
+   "cumulative_text": "half an ",
+   "delta": "an ",
+   "total_tokens": 2,
+   "tps": 76959.70642201835,
+   "type": "model.delta"
+  },
+  {
+   "context": "stream_response",
+   "error": "connection reset mid-stream",
+   "kind": "retryable",
+   "recoverable": true,
+   "type": "error"
   }
  ],
  "model_error_terminal": [
@@ -349,6 +1353,39 @@
    "type": "error"
   }
  ],
+ "no_fallback_after_deltas": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "half ",
+   "delta": "half ",
+   "total_tokens": 1,
+   "tps": 38479.85321100918,
+   "type": "model.delta"
+  },
+  {
+   "cumulative_text": "half an ",
+   "delta": "an ",
+   "total_tokens": 2,
+   "tps": 51463.8527607362,
+   "type": "model.delta"
+  },
+  {
+   "context": "stream_response",
+   "error": "connection reset mid-stream",
+   "kind": "retryable",
+   "recoverable": true,
+   "type": "error"
+  }
+ ],
  "null_error_field": [
   {
    "context_length": null,
@@ -364,17 +1401,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"fine\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"fine\",\"arguments\":{}}\n``` ",
    "total_tokens": 1,
-   "tps": 51150.04878048781,
+   "tps": 50533.78313253012,
    "type": "model.delta"
   },
   {
-   "call_id": "call_c9106b1974ac",
+   "call_id": "call_27efdb4a2bda",
    "tool_args": {},
    "tool_name": "fine",
    "type": "tool.call"
   },
   {
-   "call_id": "call_c9106b1974ac",
+   "call_id": "call_27efdb4a2bda",
    "error": false,
    "error_message": null,
    "result": "{\"error\": null, \"value\": 3}",
@@ -385,7 +1422,7 @@
    "cumulative_text": "three ",
    "delta": "three ",
    "total_tokens": 2,
-   "tps": 4052.4676328502414,
+   "tps": 3883.614814814815,
    "type": "model.delta"
   },
   {
@@ -423,7 +1460,7 @@
     "_output_tokens_used": 2,
     "_request_count": 2,
     "_tool_call_count": 1,
-    "elapsed_s": 0.0005078315734863281,
+    "elapsed_s": 0.000530242919921875,
     "total_tokens": 2
    }
   }
@@ -443,21 +1480,21 @@
    "cumulative_text": "one ",
    "delta": "one ",
    "total_tokens": 1,
-   "tps": 55924.05333333334,
+   "tps": 58254.22222222222,
    "type": "model.delta"
   },
   {
    "cumulative_text": "one two ",
    "delta": "two ",
    "total_tokens": 2,
-   "tps": 69327.33884297521,
+   "tps": 71089.89830508475,
    "type": "model.delta"
   },
   {
    "cumulative_text": "one two three ",
    "delta": "three ",
    "total_tokens": 3,
-   "tps": 78643.2,
+   "tps": 76725.0731707317,
    "type": "model.delta"
   },
   {
@@ -491,9 +1528,131 @@
     "_output_tokens_used": 3,
     "_request_count": 1,
     "_tool_call_count": 0,
-    "elapsed_s": 6.532669067382812e-05,
+    "elapsed_s": 6.651878356933594e-05,
     "total_tokens": 3
    }
+  }
+ ],
+ "overflow_once_per_run": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":1}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":1}}\n``` ",
+   "total_tokens": 1,
+   "tps": 48210.3908045977,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_2a89e0a92479",
+   "tool_args": {
+    "n": 1
+   },
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_2a89e0a92479",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":2}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":2}}\n``` ",
+   "total_tokens": 2,
+   "tps": 3881.8176770013883,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_adbb71cf5b3d",
+   "tool_args": {
+    "n": 2
+   },
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_adbb71cf5b3d",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":3}}\n``` ",
+   "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{\"n\":3}}\n``` ",
+   "total_tokens": 3,
+   "tps": 2964.172438162544,
+   "type": "model.delta"
+  },
+  {
+   "call_id": "call_4d9cf82fc150",
+   "tool_args": {
+    "n": 3
+   },
+   "tool_name": "a",
+   "type": "tool.call"
+  },
+  {
+   "call_id": "call_4d9cf82fc150",
+   "error": false,
+   "error_message": null,
+   "result": "A",
+   "tool_name": "a",
+   "type": "tool.result"
+  },
+  {
+   "context": "stream_response",
+   "error": "This model's maximum context length is 4096 tokens",
+   "kind": "overflow",
+   "recoverable": false,
+   "type": "error"
+  },
+  {
+   "prefill_tokens": 311,
+   "summary_ref": "",
+   "tokens_after": 1,
+   "tokens_before": 1,
+   "turns_dropped": 5,
+   "type": "compaction"
+  },
+  {
+   "context": "stream_response",
+   "error": "This model's maximum context length is 4096 tokens",
+   "kind": "overflow",
+   "recoverable": false,
+   "type": "error"
+  }
+ ],
+ "overflow_without_compactor": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "context": "stream_response",
+   "error": "This model's maximum context length is 4096 tokens",
+   "kind": "overflow",
+   "recoverable": false,
+   "type": "error"
   }
  ],
  "parallel_tools": [
@@ -511,17 +1670,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n```\n```tool_call\n{\"name\":\"b\",\"arguments\":{\"n\":2}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n```\n```tool_call\n{\"name\":\"b\",\"arguments\":{\"n\":2}}\n``` ",
    "total_tokens": 1,
-   "tps": 42799.02040816326,
+   "tps": 42366.707070707074,
    "type": "model.delta"
   },
   {
-   "call_id": "call_f4592e505a0a",
+   "call_id": "call_d9897a517f04",
    "tool_args": {},
    "tool_name": "a",
    "type": "tool.call"
   },
   {
-   "call_id": "call_b34591544f7a",
+   "call_id": "call_efe5fc68a3af",
    "tool_args": {
     "n": 2
    },
@@ -529,7 +1688,7 @@
    "type": "tool.call"
   },
   {
-   "call_id": "call_f4592e505a0a",
+   "call_id": "call_d9897a517f04",
    "error": false,
    "error_message": null,
    "result": "A",
@@ -537,7 +1696,7 @@
    "type": "tool.result"
   },
   {
-   "call_id": "call_b34591544f7a",
+   "call_id": "call_efe5fc68a3af",
    "error": false,
    "error_message": null,
    "result": "B",
@@ -548,14 +1707,14 @@
    "cumulative_text": "both ",
    "delta": "both ",
    "total_tokens": 2,
-   "tps": 3097.7134416543577,
+   "tps": 2914.735232800556,
    "type": "model.delta"
   },
   {
    "cumulative_text": "both done ",
    "delta": "done ",
    "total_tokens": 3,
-   "tps": 4555.724837074584,
+   "tps": 4291.579809004093,
    "type": "model.delta"
   },
   {
@@ -600,7 +1759,7 @@
     "_output_tokens_used": 3,
     "_request_count": 2,
     "_tool_call_count": 2,
-    "elapsed_s": 0.0006716251373291016,
+    "elapsed_s": 0.0007152557373046875,
     "total_tokens": 3
    }
   }
@@ -620,14 +1779,14 @@
    "cumulative_text": "hello ",
    "delta": "hello ",
    "total_tokens": 1,
-   "tps": 15420.235294117647,
+   "tps": 14768.676056338029,
    "type": "model.delta"
   },
   {
    "cumulative_text": "hello world ",
    "delta": "world ",
    "total_tokens": 2,
-   "tps": 23301.68888888889,
+   "tps": 22550.021505376346,
    "type": "model.delta"
   },
   {
@@ -656,7 +1815,7 @@
     "_output_tokens_used": 2,
     "_request_count": 1,
     "_tool_call_count": 0,
-    "elapsed_s": 0.00010442733764648438,
+    "elapsed_s": 0.00010800361633300781,
     "total_tokens": 2
    }
   }
@@ -676,17 +1835,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"raw\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"raw\",\"arguments\":{}}\n``` ",
    "total_tokens": 1,
-   "tps": 51150.04878048781,
+   "tps": 49344.75294117647,
    "type": "model.delta"
   },
   {
-   "call_id": "call_df56ee4241bd",
+   "call_id": "call_1d32aa2677dc",
    "tool_args": {},
    "tool_name": "raw",
    "type": "tool.call"
   },
   {
-   "call_id": "call_df56ee4241bd",
+   "call_id": "call_1d32aa2677dc",
    "error": true,
    "error_message": "Error: boom",
    "result": "Error: boom",
@@ -704,7 +1863,7 @@
    "cumulative_text": "hm ",
    "delta": "hm ",
    "total_tokens": 2,
-   "tps": 3846.2209995414946,
+   "tps": 3731.5871886120995,
    "type": "model.delta"
   },
   {
@@ -742,8 +1901,57 @@
     "_output_tokens_used": 2,
     "_request_count": 2,
     "_tool_call_count": 1,
-    "elapsed_s": 0.0005338191986083984,
+    "elapsed_s": 0.0005500316619873047,
     "total_tokens": 2
+   }
+  }
+ ],
+ "queued_message_waits": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "answered ",
+   "delta": "answered ",
+   "total_tokens": 1,
+   "tps": 49932.19047619047,
+   "type": "model.delta"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "text": "answered ",
+   "tokens": 1,
+   "tps": 1.0,
+   "type": "final_result"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "outcome": "completed",
+   "text": "answered ",
+   "tokens": 1,
+   "tool_calls": [],
+   "tool_results": [],
+   "tps": 1.0,
+   "type": "run.result",
+   "usage_stats": {
+    "_cost_used": 0.0,
+    "_input_tokens_used": 1,
+    "_output_tokens_used": 1,
+    "_request_count": 1,
+    "_tool_call_count": 0,
+    "elapsed_s": 3.24249267578125e-05,
+    "total_tokens": 1
    }
   }
  ],
@@ -762,17 +1970,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"bad\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"bad\",\"arguments\":{}}\n``` ",
    "total_tokens": 1,
-   "tps": 50533.78313253012,
+   "tps": 43240.24742268041,
    "type": "model.delta"
   },
   {
-   "call_id": "call_0d7106505a9b",
+   "call_id": "call_57b9bf296a31",
    "tool_args": {},
    "tool_name": "bad",
    "type": "tool.call"
   },
   {
-   "call_id": "call_0d7106505a9b",
+   "call_id": "call_57b9bf296a31",
    "error": true,
    "error_message": "nope",
    "result": "{\"error\": \"nope\", \"error_type\": \"execution_error\"}",
@@ -790,17 +1998,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"bad\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"bad\",\"arguments\":{}}\n``` ",
    "total_tokens": 2,
-   "tps": 3760.0215150156882,
+   "tps": 3684.0614844093107,
    "type": "model.delta"
   },
   {
-   "call_id": "call_388ef820a702",
+   "call_id": "call_fba064d31905",
    "tool_args": {},
    "tool_name": "bad",
    "type": "tool.call"
   },
   {
-   "call_id": "call_388ef820a702",
+   "call_id": "call_fba064d31905",
    "error": true,
    "error_message": "nope",
    "result": "{\"error\": \"nope\", \"error_type\": \"execution_error\"}",
@@ -818,17 +2026,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"bad\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"bad\",\"arguments\":{}}\n``` ",
    "total_tokens": 3,
-   "tps": 2895.2857800276115,
+   "tps": 2770.9561770535124,
    "type": "model.delta"
   },
   {
-   "call_id": "call_3cf2e86e0454",
+   "call_id": "call_cab829c798a2",
    "tool_args": {},
    "tool_name": "bad",
    "type": "tool.call"
   },
   {
-   "call_id": "call_3cf2e86e0454",
+   "call_id": "call_cab829c798a2",
    "error": true,
    "error_message": "nope",
    "result": "{\"error\": \"nope\", \"error_type\": \"execution_error\"}",
@@ -839,17 +2047,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"bad\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"bad\",\"arguments\":{}}\n``` ",
    "total_tokens": 4,
-   "tps": 2611.239844357977,
+   "tps": 2450.659655273152,
    "type": "model.delta"
   },
   {
-   "call_id": "call_b56a2ad21ba0",
+   "call_id": "call_27df3e74ffdf",
    "tool_args": {},
    "tool_name": "bad",
    "type": "tool.call"
   },
   {
-   "call_id": "call_b56a2ad21ba0",
+   "call_id": "call_27df3e74ffdf",
    "error": true,
    "error_message": "nope",
    "result": "{\"error\": \"nope\", \"error_type\": \"execution_error\"}",
@@ -860,14 +2068,14 @@
    "cumulative_text": "giving ",
    "delta": "giving ",
    "total_tokens": 5,
-   "tps": 2461.1571411806126,
+   "tps": 2334.3187889581477,
    "type": "model.delta"
   },
   {
    "cumulative_text": "giving up ",
    "delta": "up ",
    "total_tokens": 6,
-   "tps": 2934.4477611940297,
+   "tps": 2783.2143331121433,
    "type": "model.delta"
   },
   {
@@ -926,7 +2134,7 @@
     "_output_tokens_used": 6,
     "_request_count": 5,
     "_tool_call_count": 4,
-    "elapsed_s": 0.002057790756225586,
+    "elapsed_s": 0.0021734237670898438,
     "total_tokens": 6
    }
   }
@@ -946,17 +2154,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n``` ",
    "total_tokens": 1,
-   "tps": 49344.75294117647,
+   "tps": 42799.02040816326,
    "type": "model.delta"
   },
   {
-   "call_id": "call_ea88550b9548",
+   "call_id": "call_80413cb57192",
    "tool_args": {},
    "tool_name": "a",
    "type": "tool.call"
   },
   {
-   "call_id": "call_ea88550b9548",
+   "call_id": "call_80413cb57192",
    "error": false,
    "error_message": null,
    "result": "A",
@@ -1003,7 +2211,7 @@
     "_output_tokens_used": 1,
     "_request_count": 1,
     "_tool_call_count": 1,
-    "elapsed_s": 0.0005311965942382812,
+    "elapsed_s": 0.000545501708984375,
     "total_tokens": 1
    }
   }
@@ -1023,17 +2231,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"secret\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"secret\",\"arguments\":{}}\n``` ",
    "total_tokens": 1,
-   "tps": 49932.19047619047,
+   "tps": 47127.011235955055,
    "type": "model.delta"
   },
   {
-   "call_id": "call_e0896b22fc3d",
+   "call_id": "call_10f2ce9f10ee",
    "tool_args": {},
    "tool_name": "secret",
    "type": "tool.call"
   },
   {
-   "call_id": "call_e0896b22fc3d",
+   "call_id": "call_10f2ce9f10ee",
    "error": true,
    "error_message": "Tool 'secret' is not available to the active role.",
    "result": "{\"error\": \"Tool 'secret' is not available to the active role.\", \"error_type\": \"role_denied\"}",
@@ -1044,7 +2252,7 @@
    "cumulative_text": "ok ",
    "delta": "ok ",
    "total_tokens": 2,
-   "tps": 3958.7579046720152,
+   "tps": 3814.737608003638,
    "type": "model.delta"
   },
   {
@@ -1082,7 +2290,63 @@
     "_output_tokens_used": 2,
     "_request_count": 2,
     "_tool_call_count": 1,
-    "elapsed_s": 0.0005204677581787109,
+    "elapsed_s": 0.0005402565002441406,
+    "total_tokens": 2
+   }
+  }
+ ],
+ "soft_stop_before_first_request": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "short ",
+   "delta": "short ",
+   "total_tokens": 1,
+   "tps": 55188.21052631579,
+   "type": "model.delta"
+  },
+  {
+   "cumulative_text": "short answer ",
+   "delta": "answer ",
+   "total_tokens": 2,
+   "tps": 72315.58620689655,
+   "type": "model.delta"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "text": "short answer ",
+   "tokens": 2,
+   "tps": 1.0,
+   "type": "final_result"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "outcome": "completed",
+   "text": "short answer ",
+   "tokens": 2,
+   "tool_calls": [],
+   "tool_results": [],
+   "tps": 1.0,
+   "type": "run.result",
+   "usage_stats": {
+    "_cost_used": 0.0,
+    "_input_tokens_used": 1,
+    "_output_tokens_used": 2,
+    "_request_count": 1,
+    "_tool_call_count": 0,
+    "elapsed_s": 3.981590270996094e-05,
     "total_tokens": 2
    }
   }
@@ -1102,21 +2366,21 @@
    "cumulative_text": "let ",
    "delta": "let ",
    "total_tokens": 1,
-   "tps": 43240.24742268041,
+   "tps": 40721.398058252424,
    "type": "model.delta"
   },
   {
    "cumulative_text": "let me ",
    "delta": "me ",
    "total_tokens": 2,
-   "tps": 58661.594405594406,
+   "tps": 56679.78378378379,
    "type": "model.delta"
   },
   {
    "cumulative_text": "let me look\n```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n``` ",
    "delta": "look\n```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n``` ",
    "total_tokens": 3,
-   "tps": 69518.85082872928,
+   "tps": 64860.37113402062,
    "type": "model.delta"
   },
   {
@@ -1145,8 +2409,70 @@
     "_output_tokens_used": 3,
     "_request_count": 1,
     "_tool_call_count": 0,
-    "elapsed_s": 6.818771362304688e-05,
+    "elapsed_s": 7.152557373046875e-05,
     "total_tokens": 3
+   }
+  }
+ ],
+ "steer_and_interrupt_merged": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "interrupted": true,
+   "mode": "interrupt",
+   "text": "first note\n\nsecond note",
+   "type": "run.steered"
+  },
+  {
+   "cumulative_text": "both ",
+   "delta": "both ",
+   "total_tokens": 1,
+   "tps": 33825.032258064515,
+   "type": "model.delta"
+  },
+  {
+   "cumulative_text": "both heard ",
+   "delta": "heard ",
+   "total_tokens": 2,
+   "tps": 51781.53086419753,
+   "type": "model.delta"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "text": "both heard ",
+   "tokens": 2,
+   "tps": 1.0,
+   "type": "final_result"
+  },
+  {
+   "error": null,
+   "finish_reason": "stop",
+   "input_tokens": 1,
+   "outcome": "completed",
+   "text": "both heard ",
+   "tokens": 2,
+   "tool_calls": [],
+   "tool_results": [],
+   "tps": 1.0,
+   "type": "run.result",
+   "usage_stats": {
+    "_cost_used": 0.0,
+    "_input_tokens_used": 1,
+    "_output_tokens_used": 2,
+    "_request_count": 1,
+    "_tool_call_count": 0,
+    "elapsed_s": 5.0067901611328125e-05,
+    "total_tokens": 2
    }
   }
  ],
@@ -1200,9 +2526,35 @@
     "_output_tokens_used": 1,
     "_request_count": 1,
     "_tool_call_count": 0,
-    "elapsed_s": 5.054473876953125e-05,
+    "elapsed_s": 5.0067901611328125e-05,
     "total_tokens": 1
    }
+  }
+ ],
+ "stream_reported_error": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "partial ",
+   "delta": "partial ",
+   "total_tokens": 1,
+   "tps": 50533.78313253012,
+   "type": "model.delta"
+  },
+  {
+   "context": "stream_response",
+   "error": "Error code: 500 - server said no",
+   "kind": "retryable",
+   "recoverable": true,
+   "type": "error"
   }
  ],
  "structured_error_reflection": [
@@ -1220,17 +2572,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"strict\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"strict\",\"arguments\":{}}\n``` ",
    "total_tokens": 1,
-   "tps": 46091.25274725275,
+   "tps": 49344.75294117647,
    "type": "model.delta"
   },
   {
-   "call_id": "call_08c487e03023",
+   "call_id": "call_a534c6cd20c7",
    "tool_args": {},
    "tool_name": "strict",
    "type": "tool.call"
   },
   {
-   "call_id": "call_08c487e03023",
+   "call_id": "call_a534c6cd20c7",
    "error": true,
    "error_message": "Invalid arguments for 'strict'.",
    "result": "{\"error\": \"Invalid arguments for 'strict'.\", \"error_type\": \"validation_error\", \"correct_schema\": {\"type\": \"object\", \"required\": [\"x\"]}}",
@@ -1248,7 +2600,7 @@
    "cumulative_text": "fixed ",
    "delta": "fixed ",
    "total_tokens": 2,
-   "tps": 3650.3951261966927,
+   "tps": 3615.7793103448275,
    "type": "model.delta"
   },
   {
@@ -1286,7 +2638,7 @@
     "_output_tokens_used": 2,
     "_request_count": 2,
     "_tool_call_count": 1,
-    "elapsed_s": 0.0005621910095214844,
+    "elapsed_s": 0.0005671977996826172,
     "total_tokens": 2
    }
   }
@@ -1306,7 +2658,7 @@
    "cumulative_text": "hi ",
    "delta": "hi ",
    "total_tokens": 1,
-   "tps": 42799.02040816326,
+   "tps": 40721.398058252424,
    "type": "model.delta"
   },
   {
@@ -1335,7 +2687,7 @@
     "_output_tokens_used": 1,
     "_request_count": 1,
     "_tool_call_count": 0,
-    "elapsed_s": 3.910064697265625e-05,
+    "elapsed_s": 3.981590270996094e-05,
     "total_tokens": 1
    }
   }
@@ -1355,17 +2707,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n``` ",
    "total_tokens": 1,
-   "tps": 49344.75294117647,
+   "tps": 47127.011235955055,
    "type": "model.delta"
   },
   {
-   "call_id": "call_7e748ad5c668",
+   "call_id": "call_b1af5defefa6",
    "tool_args": {},
    "tool_name": "a",
    "type": "tool.call"
   },
   {
-   "call_id": "call_7e748ad5c668",
+   "call_id": "call_b1af5defefa6",
    "error": false,
    "error_message": null,
    "result": "A",
@@ -1376,24 +2728,24 @@
    "cumulative_text": "now ",
    "delta": "now ",
    "total_tokens": 2,
-   "tps": 3760.0215150156882,
+   "tps": 3608.003440860215,
    "type": "model.delta"
   },
   {
    "cumulative_text": "now b\n```tool_call\n{\"name\":\"b\",\"arguments\":{}}\n``` ",
    "delta": "b\n```tool_call\n{\"name\":\"b\",\"arguments\":{}}\n``` ",
    "total_tokens": 3,
-   "tps": 5504.335958005249,
+   "tps": 5280.281997482165,
    "type": "model.delta"
   },
   {
-   "call_id": "call_14dd4052c40f",
+   "call_id": "call_802b74ced2ac",
    "tool_args": {},
    "tool_name": "b",
    "type": "tool.call"
   },
   {
-   "call_id": "call_14dd4052c40f",
+   "call_id": "call_802b74ced2ac",
    "error": false,
    "error_message": null,
    "result": "B",
@@ -1404,7 +2756,7 @@
    "cumulative_text": "finished ",
    "delta": "finished ",
    "total_tokens": 4,
-   "tps": 3847.1029580371473,
+   "tps": 3703.5796909492274,
    "type": "model.delta"
   },
   {
@@ -1449,7 +2801,7 @@
     "_output_tokens_used": 4,
     "_request_count": 3,
     "_tool_call_count": 2,
-    "elapsed_s": 0.0010554790496826172,
+    "elapsed_s": 0.0010957717895507812,
     "total_tokens": 4
    }
   }
@@ -1469,7 +2821,7 @@
    "cumulative_text": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n```\n```tool_call\n{\"name\":\"b\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"a\",\"arguments\":{}}\n```\n```tool_call\n{\"name\":\"b\",\"arguments\":{}}\n``` ",
    "total_tokens": 1,
-   "tps": 49344.75294117647,
+   "tps": 49932.19047619047,
    "type": "model.delta"
   },
   {
@@ -1503,7 +2855,7 @@
     "_output_tokens_used": 1,
     "_request_count": 1,
     "_tool_call_count": 0,
-    "elapsed_s": 8.630752563476562e-05,
+    "elapsed_s": 8.392333984375e-05,
     "total_tokens": 1
    }
   }
@@ -1523,11 +2875,11 @@
    "cumulative_text": "```tool_call\n{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"}}\n``` ",
    "total_tokens": 1,
-   "tps": 48770.976744186046,
+   "tps": 43240.24742268041,
    "type": "model.delta"
   },
   {
-   "call_id": "call_13ea92e60a5a",
+   "call_id": "call_977f581f56df",
    "tool_args": {
     "text": "hi"
    },
@@ -1535,7 +2887,7 @@
    "type": "tool.call"
   },
   {
-   "call_id": "call_13ea92e60a5a",
+   "call_id": "call_977f581f56df",
    "error": false,
    "error_message": null,
    "result": "echoed",
@@ -1546,7 +2898,7 @@
    "cumulative_text": "done ",
    "delta": "done ",
    "total_tokens": 2,
-   "tps": 1855.0659000442283,
+   "tps": 1847.711013215859,
    "type": "model.delta"
   },
   {
@@ -1584,7 +2936,7 @@
     "_output_tokens_used": 2,
     "_request_count": 2,
     "_tool_call_count": 1,
-    "elapsed_s": 0.0010967254638671875,
+    "elapsed_s": 0.001100301742553711,
     "total_tokens": 2
    }
   }
@@ -1611,7 +2963,7 @@
    "cumulative_text": "recovered ",
    "delta": "recovered ",
    "total_tokens": 1,
-   "tps": 634.155427880254,
+   "tps": 632.9114229666516,
    "type": "model.delta"
   },
   {
@@ -1640,9 +2992,42 @@
     "_output_tokens_used": 1,
     "_request_count": 2,
     "_tool_call_count": 0,
-    "elapsed_s": 0.001604318618774414,
+    "elapsed_s": 0.0016014575958251953,
     "total_tokens": 1
    }
+  }
+ ],
+ "truncated_stream": [
+  {
+   "context_length": null,
+   "input_tokens": 1,
+   "model": null,
+   "settings": {
+    "max_tokens": 32
+   },
+   "system_prompt": null,
+   "type": "run.start"
+  },
+  {
+   "cumulative_text": "cut ",
+   "delta": "cut ",
+   "total_tokens": 1,
+   "tps": 32263.876923076925,
+   "type": "model.delta"
+  },
+  {
+   "cumulative_text": "cut off ",
+   "delta": "off ",
+   "total_tokens": 2,
+   "tps": 43690.666666666664,
+   "type": "model.delta"
+  },
+  {
+   "context": "stream_response",
+   "error": "The response stream ended without a finish reason — the answer was truncated. If two agents share one llama.cpp server, start it with interrupt_requests disabled.",
+   "kind": "truncated",
+   "recoverable": false,
+   "type": "error"
   }
  ],
  "unknown_tool": [
@@ -1660,17 +3045,17 @@
    "cumulative_text": "```tool_call\n{\"name\":\"ghost\",\"arguments\":{}}\n``` ",
    "delta": "```tool_call\n{\"name\":\"ghost\",\"arguments\":{}}\n``` ",
    "total_tokens": 1,
-   "tps": 49344.75294117647,
+   "tps": 49932.19047619047,
    "type": "model.delta"
   },
   {
-   "call_id": "call_ec70b0e587a9",
+   "call_id": "call_e07cfbfac3f4",
    "tool_args": {},
    "tool_name": "ghost",
    "type": "tool.call"
   },
   {
-   "call_id": "call_ec70b0e587a9",
+   "call_id": "call_e07cfbfac3f4",
    "error": true,
    "error_message": "Tool 'ghost' is not registered.",
    "result": "{\"error\": \"Tool 'ghost' is not registered.\"}",
@@ -1688,7 +3073,7 @@
    "cumulative_text": "sorry ",
    "delta": "sorry ",
    "total_tokens": 2,
-   "tps": 3685.6801405975393,
+   "tps": 3587.941830624465,
    "type": "model.delta"
   },
   {
@@ -1726,7 +3111,7 @@
     "_output_tokens_used": 2,
     "_request_count": 2,
     "_tool_call_count": 1,
-    "elapsed_s": 0.0005567073822021484,
+    "elapsed_s": 0.0005724430084228516,
     "total_tokens": 2
    }
   }

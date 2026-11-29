@@ -84,7 +84,70 @@ pub fn has_tool_call(text: &str) -> bool {
 
 /// The JSON a `tool` turn stores: `{"name", "content"}`.
 pub fn tool_result_content(name: &str, content: &str) -> String {
-    json!({"name": name, "content": content}).to_string()
+    py_dumps(&json!({"name": name, "content": content}), false)
+}
+
+/// Python's `json.dumps(v, ensure_ascii=...)` byte for byte: `", "` and
+/// `": "` separators, and with `ensure_ascii` every non-ASCII character
+/// as `\uXXXX` (surrogate pairs above the BMP). What the model reads has
+/// to be what Python Silk sent, or a resumed history reads differently.
+pub fn py_dumps(v: &J, ensure_ascii: bool) -> String {
+    let mut out = String::new();
+    write_py(v, ensure_ascii, &mut out);
+    out
+}
+
+fn write_py(v: &J, ascii: bool, out: &mut String) {
+    match v {
+        J::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_py(x, ascii, out);
+            }
+            out.push(']');
+        }
+        J::Object(m) => {
+            out.push('{');
+            for (i, (k, x)) in m.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_py_str(k, ascii, out);
+                out.push_str(": ");
+                write_py(x, ascii, out);
+            }
+            out.push('}');
+        }
+        J::String(s) => write_py_str(s, ascii, out),
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+fn write_py_str(s: &str, ascii: bool, out: &mut String) {
+    use std::fmt::Write as _;
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || (ascii && !c.is_ascii()) => {
+                let mut units = [0u16; 2];
+                for u in c.encode_utf16(&mut units) {
+                    let _ = write!(out, "\\u{u:04x}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// Fence text for one call, as a model writes it (tests, transcripts).
@@ -127,5 +190,22 @@ impl Transport {
     /// A nudge in a template-safe slot: a user turn.
     pub fn append_nudge(self, engine: &mut dyn AgentEngine, text: &str) {
         engine.append(Message::user(text));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn py_dumps_writes_what_python_writes() {
+        // python -c "import json; print(json.dumps(...))"
+        let v = json!({"k": "é😀\n\u{1}", "n": [1, 2.5, null, true]});
+        // The backslash apart, so no editor or shell decodes the escapes.
+        let b = '\\';
+        let want = format!(r#"{{"k": "{b}u00e9{b}ud83d{b}ude00{b}n{b}u0001", "n": [1, 2.5, null, true]}}"#);
+        assert_eq!(py_dumps(&v, true), want);
+        assert_eq!(py_dumps(&json!({"k": "é"}), false), r#"{"k": "é"}"#);
+        assert_eq!(tool_result_content("a", "A"), r#"{"name": "a", "content": "A"}"#);
     }
 }

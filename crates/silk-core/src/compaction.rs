@@ -175,21 +175,18 @@ fn clip(text: &str, max: usize) -> String {
 /// The dropped turns as plain text for the summarizer.
 pub fn render_transcript(entries: &[Message], max_turn_chars: usize, max_arg_chars: usize) -> String {
     let fences = crate::calling::parse_tool_calls;
+    // Python's `json.dumps(args)`: its separators, ASCII-escaped.
+    let dumps = |args: serde_json::Map<String, serde_json::Value>| {
+        crate::calling::py_dumps(&serde_json::Value::Object(args), true)
+    };
     let mut lines = Vec::new();
     for m in entries {
         let mut role = m.role.as_str().to_string();
         let mut content = m.content.clone();
-        let mut calls: Vec<(String, String)> = m
-            .tool_calls
-            .iter()
-            .map(|c| (c.tool_name.clone(), serde_json::Value::Object(c.tool_args.clone()).to_string()))
-            .collect();
+        let mut calls: Vec<(String, String)> =
+            m.tool_calls.iter().map(|c| (c.tool_name.clone(), dumps(c.tool_args.clone()))).collect();
         if m.role == Role::Assistant && has_tool_call(&content) {
-            calls.extend(
-                fences(&content)
-                    .into_iter()
-                    .map(|c| (c.tool_name, serde_json::Value::Object(c.tool_args).to_string())),
-            );
+            calls.extend(fences(&content).into_iter().map(|c| (c.tool_name, dumps(c.tool_args))));
             content = strip_fences(&content);
         }
         let content = clip(content.trim(), max_turn_chars);
@@ -361,7 +358,9 @@ impl Compactor {
 
     async fn summarize(&self, engine: &dyn AgentEngine, prompt: String) -> Option<(String, Option<u64>)> {
         if let Some(s) = &self.summarizer {
-            return s(prompt).await.ok().map(|t| (t, None));
+            // Python's `_estimate_chars`: four characters a token, at least one.
+            let estimate = (prompt.chars().count() as u64 / 4).max(1);
+            return s(prompt).await.ok().map(|t| (t, Some(estimate)));
         }
         let mut sibling = engine.sibling()?;
         sibling.append(Message::user(prompt));

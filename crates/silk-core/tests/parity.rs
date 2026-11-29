@@ -15,7 +15,12 @@
 //! * fields only Rust carries (Python's keys are compared, Rust's extras
 //!   are not);
 //! * `run.result` after a model error: Rust always says how a run ended
-//!   (G13), Python ends a failed run with the error alone.
+//!   (G13), Python ends a failed run with the error alone;
+//! * a scenario's `deviations`, each a field where Rust is meant to differ
+//!   and why (`deviate`).
+//!
+//! Compaction runs the real compactor on both sides with a scripted
+//! summary.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -23,10 +28,11 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value as J};
 use silk_core::calling::fence;
+use silk_core::compaction::Summarizer;
 use silk_core::fake::{FakeEngine, FakeTools, Reply};
 use silk_core::{
-    AgentLoop, Caps, Mode, ReflectionConfig, RetryPolicy, RunControl, RunEvent, RunInput, UsageLimits,
-    DEFAULT_MAX_ROUNDS,
+    AgentLoop, Caps, Compactor, Mode, ReflectionConfig, RequestStats, RetryPolicy, RunControl, RunEvent,
+    RunInput, UsageLimits, DEFAULT_MAX_ROUNDS,
 };
 
 const RUST_ONLY: [&str; 6] =
@@ -56,13 +62,35 @@ fn reply(r: &J) -> Reply {
     for c in r.get("calls").and_then(J::as_array).into_iter().flatten() {
         parts.push(fence(c[0].as_str().unwrap(), c[1].clone()));
     }
-    Reply::Text(parts.join("\n"))
+    let text = parts.join("\n");
+    if let Some(n) = r.get("fail_after").and_then(J::as_u64) {
+        return Reply::FailAfter(text, n as usize);
+    }
+    if let Some(s) = r.get("stats") {
+        let stats = RequestStats {
+            tokens: s.get("tokens").and_then(J::as_u64),
+            input_tokens: s.get("input_tokens").and_then(J::as_u64),
+            tps: s.get("tps").and_then(J::as_f64),
+            finish_reason: s.get("finish_reason").and_then(J::as_str).map(str::to_string),
+            error: s.get("error").and_then(J::as_str).map(str::to_string),
+            truncated: s.get("truncated").and_then(J::as_bool).unwrap_or(false),
+            cost: None,
+        };
+        return Reply::WithStats(text, stats);
+    }
+    Reply::Text(text)
 }
 
 async fn run_rust(spec: &J) -> Vec<J> {
     let mut engine = FakeEngine::new(spec["replies"].as_array().unwrap().iter().map(reply));
     engine.prompt_tokens = Some(spec.get("prompt_tokens").and_then(J::as_u64).unwrap_or(1));
     engine.system = spec.get("system_prompt").and_then(J::as_str).map(str::to_string);
+    engine.window = spec.get("window").and_then(J::as_u64);
+    engine.chain = spec
+        .get("chain")
+        .and_then(J::as_array)
+        .map(|c| c.iter().map(|m| m.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default();
 
     let caps = spec.get("caps").cloned().unwrap_or(json!({}));
     let cap = |k: &str| caps.get(k).and_then(J::as_u64);
@@ -103,6 +131,29 @@ async fn run_rust(spec: &J) -> Vec<J> {
         .retry(retry)
         .control(control)
         .max_rounds(spec.get("max_rounds").and_then(J::as_u64).map_or(DEFAULT_MAX_ROUNDS, |n| n as u32));
+    if let Some(c) = spec.get("compactor") {
+        // The real Compactor; only the summary request is scripted.
+        let summary = c.get("summary").and_then(J::as_str).unwrap_or("the summary").to_string();
+        // `prefill_tokens` counts the prompt's characters, so a transcript
+        // that renders differently shows there. PARITY_DUMP=<file> writes
+        // the last prompt out to diff against Python's.
+        let summarizer: Summarizer = Arc::new(move |prompt| {
+            if let Ok(p) = std::env::var("PARITY_DUMP") {
+                std::fs::write(p, &prompt).unwrap();
+            }
+            let s = summary.clone();
+            Box::pin(async move { Ok(s) })
+        });
+        let mut compactor = Compactor::default();
+        compactor.summarizer = Some(summarizer);
+        if let Some(n) = c.get("keep_recent").and_then(J::as_u64) {
+            compactor.keep_recent = Some(n as usize);
+        }
+        if let Some(n) = c.get("min_dropped").and_then(J::as_u64) {
+            compactor.min_dropped = n as usize;
+        }
+        lp = lp.compactor(compactor);
+    }
     if let Some(tools) = spec.get("tools").and_then(J::as_object) {
         lp = lp.tools(Arc::new(FakeTools::new(
             tools.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())),
@@ -152,6 +203,18 @@ fn project(py: &J, rs: &J) -> J {
     }
 }
 
+/// A scenario's `deviations`: `[event type, field, Rust's value, why]`.
+/// Python's value for that field is replaced by Rust's before comparing,
+/// so the rest of the event is still held to Python's.
+fn deviate(spec: &J, py: &mut [J]) {
+    for d in spec.get("deviations").and_then(J::as_array).into_iter().flatten() {
+        let (kind, field, value) = (d[0].as_str().unwrap(), d[1].as_str().unwrap(), &d[2]);
+        assert!(d[3].as_str().is_some_and(|w| !w.is_empty()), "a deviation says why");
+        let ev = py.iter_mut().find(|e| e["type"] == kind).expect("the deviating event is recorded");
+        ev[field] = value.clone();
+    }
+}
+
 fn compare(name: &str, py: &[J], rs: &[J]) -> Result<(), String> {
     let py: Vec<J> = py.iter().map(scrub).collect();
     let mut rs: Vec<J> =
@@ -191,9 +254,11 @@ async fn recorded_python_streams_match() {
     let scenarios = spec["scenarios"].as_array().unwrap();
     for s in scenarios {
         let name = s["name"].as_str().unwrap();
-        let py = recorded[name].as_array().unwrap_or_else(|| panic!("{name} not recorded: run record.py"));
+        let mut py =
+            recorded[name].as_array().unwrap_or_else(|| panic!("{name} not recorded: run record.py")).clone();
+        deviate(s, &mut py);
         let rs = run_rust(s).await;
-        match compare(name, py, &rs) {
+        match compare(name, &py, &rs) {
             Ok(()) => matched += 1,
             Err(e) => {
                 failures.insert(name.into(), e);
@@ -202,5 +267,5 @@ async fn recorded_python_streams_match() {
     }
     let report: Vec<_> = failures.values().cloned().collect();
     assert!(failures.is_empty(), "{matched}/{} scenarios match\n{}", scenarios.len(), report.join("\n\n"));
-    assert!(matched >= 20, "the M-S1 gate is 20 scenarios, {matched} match");
+    assert!(matched >= 40, "Phase 3's gate is 40 scenarios, {matched} match");
 }
