@@ -1,0 +1,234 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! `silk-cli`: Silk from a terminal (SILK_RUST_PLAN §3.1, M-S5).
+//!
+//! ```text
+//! silk-cli run --script <file> [--cwd <dir>] [--yes] [--max-rounds N] <prompt>
+//! silk-cli acp --script <file> [--approval standard|none] [--max-rounds N]
+//! ```
+//!
+//! `run` streams one run: the answer on stdout, tool calls and approvals
+//! on stderr. Ctrl+C once is a soft stop, twice a force stop (§6.4.1).
+//! `acp` serves the Agent Client Protocol on stdio (Zed's external agent).
+//!
+//! Model clients arrive with silk-models (M-S6). Until then the engine is
+//! a script ([`script`]): a JSON file of the answers, in order.
+
+mod script;
+
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use silk_acp::{AcpConfig, EngineFactory};
+use silk_core::{
+    AgentLoop, Answerer, ApprovalPolicy, Decision, DecisionRequest, DecisionScope, RunControl, RunInput,
+    RunOutcome, ToolBox,
+};
+use silk_sandbox::{FileGrant, FileGrants, Mode, Sandbox};
+use silk_wire::StreamEvent;
+
+const USAGE: &str = "\
+usage:
+  silk-cli run --script <file> [--cwd <dir>] [--yes] [--max-rounds N] <prompt>
+  silk-cli acp --script <file> [--approval standard|none] [--max-rounds N]
+
+--script names a JSON file of scripted answers; Silk's model clients
+arrive with silk-models (M-S6).";
+
+#[derive(Default)]
+struct Opts {
+    script: Option<PathBuf>,
+    cwd: Option<PathBuf>,
+    yes: bool,
+    approval: Option<String>,
+    max_rounds: Option<u32>,
+    rest: Vec<String>,
+}
+
+fn parse(args: &[String]) -> Result<Opts, String> {
+    let mut o = Opts::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        match a.as_str() {
+            "--script" => o.script = Some(value("--script")?.into()),
+            "--cwd" => o.cwd = Some(value("--cwd")?.into()),
+            "--approval" => o.approval = Some(value("--approval")?),
+            "--max-rounds" => {
+                o.max_rounds =
+                    Some(value("--max-rounds")?.parse().map_err(|_| "--max-rounds takes a number")?)
+            }
+            "--yes" => o.yes = true,
+            s if s.starts_with("--") => return Err(format!("unknown option {s}")),
+            s => o.rest.push(s.to_string()),
+        }
+    }
+    Ok(o)
+}
+
+fn engines(o: &Opts) -> Result<Arc<dyn EngineFactory>, String> {
+    let path = o.script.as_ref().ok_or("no engine: pass --script <file> (model clients arrive with M-S6)")?;
+    Ok(Arc::new(script::Script::load(path)?))
+}
+
+fn approval(o: &Opts) -> Result<ApprovalPolicy, String> {
+    match o.approval.as_deref() {
+        None | Some("standard") => Ok(ApprovalPolicy::standard()),
+        Some("none") => Ok(ApprovalPolicy::none()),
+        Some(other) => Err(format!("--approval is 'standard' or 'none', not '{other}'")),
+    }
+}
+
+/// Asks on the terminal; `--yes` allows everything once.
+struct TerminalAnswerer {
+    yes: bool,
+}
+
+#[async_trait]
+impl Answerer for TerminalAnswerer {
+    async fn answer(&self, r: &DecisionRequest) -> Decision {
+        if self.yes {
+            return Decision::AllowOnce;
+        }
+        let prompt = format!("Allow '{}' {}? [y]es / [r]un / [a]lways / [N]o: ", r.tool, r.args_preview);
+        let line = tokio::task::spawn_blocking(move || {
+            eprint!("{prompt}");
+            let _ = std::io::stderr().flush();
+            let mut line = String::new();
+            std::io::stdin().lock().read_line(&mut line).map(|_| line)
+        })
+        .await;
+        match line.ok().and_then(Result::ok).as_deref().map(str::trim) {
+            Some("y" | "yes") => Decision::AllowOnce,
+            Some("r" | "run") => Decision::AllowRun,
+            Some("a" | "always") => Decision::AllowAlways,
+            _ => Decision::deny("the user said no"),
+        }
+    }
+}
+
+async fn run(o: Opts) -> Result<ExitCode, String> {
+    let prompt = o.rest.join(" ");
+    if prompt.trim().is_empty() {
+        return Err("run needs a prompt".into());
+    }
+    let cwd = match &o.cwd {
+        Some(c) => std::path::absolute(c).map_err(|e| e.to_string())?,
+        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    };
+    let grants = FileGrants {
+        root: String::new(),
+        roots: vec![],
+        entries: vec![
+            FileGrant::new(cwd.to_string_lossy(), Mode::ReadWrite),
+            FileGrant::new(cwd.join(silk_acp::STATE_DIR).to_string_lossy(), Mode::Blocked),
+        ],
+    };
+    let sandbox = Arc::new(Sandbox::with_grants(&cwd, &grants)?);
+    let mut tools = ToolBox::new();
+    for t in (silk_acp::default_tools())(sandbox) {
+        tools.add(t);
+    }
+    tools.approval = approval(&o)?;
+    let control = RunControl::new("silk-cli");
+    let mut lp = AgentLoop::new(engines(&o)?.engine(Vec::new())?)
+        .tools(Arc::new(tools))
+        .control(control.clone())
+        .decisions(DecisionScope::new(Arc::new(TerminalAnswerer { yes: o.yes })));
+    if let Some(n) = o.max_rounds {
+        lp = lp.max_rounds(n);
+    }
+
+    let stopper = control.clone();
+    tokio::spawn(async move {
+        let mut presses = 0;
+        while tokio::signal::ctrl_c().await.is_ok() {
+            presses += 1;
+            eprintln!(
+                "\n[{}]",
+                if presses == 1 { "stopping after this step; Ctrl+C again to cut it" } else { "cut" }
+            );
+            stopper.request_stop(presses > 1);
+        }
+    });
+
+    let (handle, mut events) = lp.spawn(RunInput::text(prompt));
+    let mut out = std::io::stdout();
+    while let Some(ev) = events.recv().await {
+        match ev.event {
+            StreamEvent::Delta { delta, .. } => {
+                let _ = out.write_all(delta.as_bytes());
+                let _ = out.flush();
+            }
+            StreamEvent::ToolCall { tool_name, tool_args, .. } => {
+                eprintln!("\n→ {tool_name} {}", serde_json::Value::Object(tool_args));
+            }
+            StreamEvent::ToolResult { tool_name, error, error_message, result, .. } => {
+                // A file tool reports a refusal in its body's `error`.
+                let body_error = serde_json::from_str::<serde_json::Value>(&result)
+                    .ok()
+                    .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
+                match (error, body_error) {
+                    (true, _) => eprintln!("← {tool_name} failed: {}", error_message.unwrap_or_default()),
+                    (false, Some(e)) => eprintln!("← {tool_name}: {e}"),
+                    (false, None) => eprintln!("← {tool_name} ok"),
+                }
+            }
+            StreamEvent::Error { error, recoverable: false, .. } => eprintln!("\nerror: {error}"),
+            _ => {}
+        }
+    }
+    let (_, outcome) = handle.await.map_err(|e| format!("the run failed: {e}"))?;
+    println!();
+    Ok(match outcome {
+        RunOutcome::Final { .. } | RunOutcome::SignoffParked { .. } => ExitCode::SUCCESS,
+        RunOutcome::Stopped { .. } => ExitCode::from(130),
+        other => {
+            eprintln!("the run ended: {}", serde_json::to_string(&other).unwrap_or_default());
+            ExitCode::FAILURE
+        }
+    })
+}
+
+async fn acp(o: Opts) -> Result<ExitCode, String> {
+    let mut cfg = AcpConfig::new(engines(&o)?);
+    cfg.approval = approval(&o)?;
+    if let Some(n) = o.max_rounds {
+        cfg.max_rounds = n;
+    }
+    silk_acp::serve(cfg, agent_client_protocol::Stdio::new()).await.map_err(|e| e.to_string())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some((cmd, rest)) = args.split_first() else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let opts = match parse(rest) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let done = match cmd.as_str() {
+        "run" => run(opts).await,
+        "acp" => acp(opts).await,
+        "-h" | "--help" | "help" => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        other => Err(format!("unknown command '{other}'\n\n{USAGE}")),
+    };
+    done.unwrap_or_else(|e| {
+        eprintln!("silk-cli: {e}");
+        ExitCode::FAILURE
+    })
+}

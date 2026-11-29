@@ -1,0 +1,28 @@
+[package]
+name = "silk-cli"
+description = "Silk from a terminal: `silk-cli run` streams one run, `silk-cli acp` serves the Agent Client Protocol on stdio."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "silk-cli"
+path = "src/main.rs"
+
+[dependencies]
+silk-acp.workspace = true
+silk-core.workspace = true
+silk-sandbox.workspace = true
+silk-wire.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+agent-client-protocol = { workspace = true, features = ["stdio"] }
+tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros", "signal", "io-std", "io-util"] }
+
+[dev-dependencies]
+agent-client-protocol = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros"] }
+tempfile.workspace = true
+serde_json.workspace = true

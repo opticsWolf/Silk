@@ -10,6 +10,8 @@ members = [
     "crates/silk-ledger",
     "crates/silk-sandbox",
     "crates/silk-tools",
+    "crates/silk-acp",
+    "bins/silk-cli",
     "xtask",
 ]
 
@@ -38,6 +40,10 @@ macrame-db = "0.22"
 silk-core = { path = "crates/silk-core" }
 silk-ledger = { path = "crates/silk-ledger" }
 silk-sandbox = { path = "crates/silk-sandbox" }
+silk-tools = { path = "crates/silk-tools" }
+silk-acp = { path = "crates/silk-acp" }
+# Pinned exactly (§3.3): its schema crate is an `=` pin of its own.
+agent-client-protocol = "=5.6.1"
 # Same wasmtime as Weave (cargo xtask pins): one copy in weave-gpui.exe,
 # and a weave-fn component runs as a tool and as a Weave node.
 wasmtime = { version = "49", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "parallel-compilation", "anyhow"] }

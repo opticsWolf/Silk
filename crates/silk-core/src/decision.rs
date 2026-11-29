@@ -26,6 +26,9 @@ pub struct DecisionRequest {
     /// The relay label: which worker under which orchestrator asks.
     pub chain: Vec<String>,
     pub tool: String,
+    /// The call asked about (ACP's permission request names it).
+    #[serde(default)]
+    pub call_id: String,
     /// Redacted per floor; never the full arguments of a write.
     pub args_preview: String,
     pub floor: Floor,

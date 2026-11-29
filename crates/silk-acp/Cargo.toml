@@ -1,0 +1,26 @@
+[package]
+name = "silk-acp"
+description = "Silk as an Agent Client Protocol agent: sessions on the transcript ledger, runs on the agent loop, approvals answered by the ACP client."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+silk-core.workspace = true
+silk-ledger.workspace = true
+silk-sandbox.workspace = true
+silk-tools.workspace = true
+silk-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+similar.workspace = true
+agent-client-protocol.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros"] }
+tempfile.workspace = true

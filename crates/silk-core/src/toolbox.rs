@@ -421,6 +421,7 @@ impl ToolBox {
             run_id: ctx.run_id.clone(),
             chain: ctx.decisions.chain().to_vec(),
             tool: call.tool_name.clone(),
+            call_id: call.call_id.clone(),
             args_preview: preview,
             floor,
             reason: String::new(),
