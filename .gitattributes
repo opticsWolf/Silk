@@ -4,3 +4,6 @@ contracts/** -text
 *.rs text eol=lf
 *.toml text eol=lf
 Cargo.lock text eol=lf
+# Test fixtures are byte-exact (PDF xref offsets break under CRLF).
+*.pdf binary
+*.docx binary
