@@ -254,8 +254,21 @@ impl LlamaSpec {
     }
 }
 
+/// The file name without its extension. Both separators are split, so a
+/// Windows path in a saved config reads the same on every platform
+/// (`Path::file_stem` keeps `C:\models\x.gguf` whole on Unix).
 fn model_stem(path: &Path) -> String {
-    path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "model".into())
+    let text = path.to_string_lossy();
+    let name = text.rsplit(['/', '\\']).next().unwrap_or("");
+    let stem = match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => name,
+    };
+    if stem.is_empty() {
+        "model".into()
+    } else {
+        stem.to_string()
+    }
 }
 
 /// What `llama-server --version` said.
