@@ -34,9 +34,12 @@ Bootstrap, in order:
 4. **Weave's settings go to a throwaway INI file,** as in Weave's own
    suite: a promotion remembers its plugin folder there, and a test run
    must not add folders to the user's startup roots.
+5. **Qt garbage is freed on the main thread, between tests** (see
+   ``_free_qt_garbage_on_the_main_thread``).
 """
 from __future__ import annotations
 
+import gc
 import importlib.util
 import os
 import shutil
@@ -44,7 +47,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parent.parent
+import pytest
+
+_ROOT =Path(__file__).resolve().parent.parent
 
 
 def _weave_root() -> str | None:
@@ -89,3 +94,57 @@ def pytest_configure(config):
 def pytest_unconfigure(config):
     if _SETTINGS_DIR:
         shutil.rmtree(_SETTINGS_DIR, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _free_qt_garbage_on_the_main_thread():
+    """Collect what a test left behind here, not on some later thread.
+
+    The widget tests leave Qt objects in reference cycles, and only the
+    cycle collector frees them -- on whichever thread happens to trip its
+    threshold. When that was a worker in a threaded test (a contested
+    ledger claim), ``~QWidget`` closed its window and waited on the GUI
+    thread to flush window-system events, while the GUI thread (pytest's
+    main thread) sat in ``join()`` on that worker, and the worker held the
+    GIL: the whole run hung. Draining and collecting here, on the main
+    thread, frees each test's widgets before the next test starts threads.
+
+    The same barrier as Weave's conftest (``tests/conftest.py``), scene
+    teardown included: a collected node whose C++ half is still alive
+    aborts the process (the split-form tests' standalone nodes did), so
+    the leftover canvases and nodes are deleted first, deliberately, and
+    the collector then only meets wrappers shiboken knows are invalid.
+
+    Does nothing until Qt is imported, so the no-Qt tests are untouched.
+    """
+    yield
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    app = widgets.QApplication.instance() if widgets is not None else None
+    if app is None:
+        return
+    app.processEvents()
+    _destroy_leftover_scenes()
+    app.processEvents()
+    gc.collect()
+    app.processEvents()
+
+
+def _destroy_leftover_scenes() -> None:
+    """Delete the C++ half of every Weave ``Canvas`` and ``Node`` still alive.
+
+    Scenes first, then the nodes that survived them (a node outside a
+    scene owns its own C++ half). Mirrors Weave's conftest.
+    """
+    canvas_cls = getattr(sys.modules.get("weave.canvas.core"), "Canvas", None)
+    node_cls = getattr(sys.modules.get("weave.node.core"), "Node", None)
+    wanted = tuple(c for c in (canvas_cls, node_cls) if c is not None)
+    if not wanted:
+        return
+    import shiboken6
+    scenes, nodes = [], []
+    for obj in gc.get_objects():      # one walk: this is the expensive part
+        if isinstance(obj, wanted):
+            (scenes if canvas_cls and isinstance(obj, canvas_cls) else nodes).append(obj)
+    for obj in scenes + nodes:
+        if shiboken6.isValid(obj):
+            shiboken6.delete(obj)
