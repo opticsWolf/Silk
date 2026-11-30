@@ -1,0 +1,597 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The Hugging Face cache and the Hub (SILK_RUST_PLAN §10.4, Python
+//! `hf_cache.py` and `hf_hub.py`).
+//!
+//! **Reading the cache touches no network.** A hub cache holds one directory
+//! per repository (`models--org--name/`), content-addressed `blobs/`, the
+//! pinned commit in `refs/main`, and a `snapshots/<commit>/` tree of links
+//! or copies. Listing what is already on disk needs no Hub client, and on an
+//! air-gapped machine that is the whole point.
+//!
+//! **A download is never implicit.** Per the "explicit permission" rule, a
+//! download runs only when a person pressed *Download* on the HF Download
+//! node; the node shows the file name, its size and where it comes from
+//! first. Everything here is the machinery behind that button: resolve
+//! `org/name:file.gguf@rev`, resume with an HTTP range request, verify the
+//! SHA-256 the LFS pointer names, and say what went wrong in terms of the
+//! thing to change.
+//!
+//! The token is a *name* (D22), resolved by the caller, never stored here.
+
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+/// Suffixes that count as model weights for the file picker.
+pub const WEIGHT_SUFFIXES: [&str; 7] = [".safetensors", ".bin", ".gguf", ".onnx", ".pt", ".pth", ".ckpt"];
+
+/// One file inside a snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachedFile {
+    /// The repo-relative name.
+    pub name: String,
+    /// Where it actually is on disk (a link target or a copy).
+    pub path: PathBuf,
+    pub size: u64,
+}
+
+impl CachedFile {
+    /// Whether this is one shard of a split file
+    /// (`model-00001-of-00004.safetensors`), which sorts behind a whole
+    /// file.
+    pub fn is_shard(&self) -> bool {
+        is_shard_name(&self.name)
+    }
+
+    pub fn is_weights(&self) -> bool {
+        let low = self.name.to_ascii_lowercase();
+        WEIGHT_SUFFIXES.iter().any(|suffix| low.ends_with(suffix))
+    }
+}
+
+fn is_shard_name(name: &str) -> bool {
+    // `model-00001-of-00004.safetensors`: digits, `-of-`, a count.
+    let Some(position) = name.find("-of-") else { return false };
+    let head = name[..position].rsplit('-').next().unwrap_or("");
+    let tail: String = name[position + 4..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    !head.is_empty() && head.chars().all(|c| c.is_ascii_digit()) && !tail.is_empty()
+}
+
+/// One `models--*` directory: display id, directory, revision, weight files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachedRepo {
+    /// `org/name`.
+    pub repo_id: String,
+    pub repo_dir: PathBuf,
+    /// The commit hash, `refs/main` preferred.
+    pub revision: Option<String>,
+    /// Whether `refs/main` pinned it, rather than the snapshots listing.
+    pub via_ref: bool,
+    pub files: Vec<CachedFile>,
+    /// A plain folder rather than a hub layout (`loose`).
+    pub loose: bool,
+}
+
+impl CachedRepo {
+    /// The GGUF files, which is what a loader picker offers.
+    pub fn ggufs(&self) -> Vec<&CachedFile> {
+        self.files.iter().filter(|f| f.name.to_ascii_lowercase().ends_with(".gguf")).collect()
+    }
+
+    /// The weight files, shards last.
+    pub fn weights(&self) -> Vec<&CachedFile> {
+        let mut files: Vec<&CachedFile> = self.files.iter().filter(|f| f.is_weights()).collect();
+        files.sort_by_key(|f| (f.is_shard(), f.name.clone()));
+        files
+    }
+
+    /// The first file whose name contains `needle`, case-insensitively.
+    pub fn find(&self, needle: &str) -> Option<&CachedFile> {
+        let needle = needle.to_ascii_lowercase();
+        self.files.iter().find(|f| f.name.to_ascii_lowercase().contains(&needle))
+    }
+}
+
+/// The hub directory by huggingface_hub's documented precedence: env, then
+/// `HF_HOME/hub`, then the XDG cache, then `~/.cache/huggingface/hub`.
+///
+/// Returns the first *existing* candidate; otherwise the platform default
+/// with `" (missing)"` after its source, so a caller can say so rather than
+/// showing an empty picker with no explanation.
+pub fn default_cache_dir() -> (PathBuf, String) {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let xdg = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_default();
+    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+    for name in ["HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"] {
+        if let Some(value) = std::env::var_os(name) {
+            if !value.is_empty() {
+                candidates.push((format!("env:{name}"), PathBuf::from(value)));
+            }
+        }
+    }
+    if let Some(value) = std::env::var_os("HF_HOME") {
+        if !value.is_empty() {
+            candidates.push(("env:HF_HOME".into(), PathBuf::from(value).join("hub")));
+        }
+    }
+    if !xdg.as_os_str().is_empty() {
+        candidates.push(("env:XDG_CACHE_HOME".into(), xdg.join("huggingface").join("hub")));
+    }
+    candidates.push(("default".into(), home.join(".cache").join("huggingface").join("hub")));
+    for (source, path) in &candidates {
+        if path.is_dir() {
+            return (path.clone(), source.clone());
+        }
+    }
+    candidates
+        .pop()
+        .map(|(source, path)| (path, format!("{source} (missing)")))
+        .expect("the default is always a candidate")
+}
+
+/// Scan a hub directory: one entry per cached repository.
+///
+/// A directory that is not a `models--*` name is offered as a `loose` folder
+/// when it holds weights directly, because people do drop a GGUF into a
+/// folder and expect the picker to see it.
+pub fn scan_cache(dir: &Path) -> Vec<CachedRepo> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut repos = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if let Some(repo_id) = name.strip_prefix("models--") {
+            repos.push(read_repo(&repo_id.replace("--", "/"), &path));
+            continue;
+        }
+        let loose = read_files(&path, &path);
+        if !loose.is_empty() {
+            repos.push(CachedRepo {
+                repo_id: name,
+                repo_dir: path.clone(),
+                revision: None,
+                via_ref: false,
+                files: loose,
+                loose: true,
+            });
+        }
+    }
+    repos.sort_by(|a, b| a.repo_id.cmp(&b.repo_id));
+    repos
+}
+
+fn read_repo(repo_id: &str, repo_dir: &Path) -> CachedRepo {
+    let mut revision = None;
+    let mut via_ref = false;
+    if let Ok(text) = std::fs::read_to_string(repo_dir.join("refs").join("main")) {
+        let pinned = text.trim().to_string();
+        if !pinned.is_empty() {
+            revision = Some(pinned);
+            via_ref = true;
+        }
+    }
+    let snapshots = repo_dir.join("snapshots");
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&snapshots) {
+        // Prefer the pinned revision; otherwise the newest snapshot.
+        let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        if let Some(pinned) = &revision {
+            if !dirs.iter().any(|d| d.file_name().map(|n| n.to_string_lossy() == *pinned).unwrap_or(false)) {
+                revision = None;
+            }
+        }
+        if revision.is_none() {
+            revision = dirs.last().and_then(|d| d.file_name().map(|n| n.to_string_lossy().to_string()));
+        }
+        if let Some(dir) = revision
+            .as_ref()
+            .and_then(|rev| {
+                dirs.iter().find(|d| d.file_name().map(|n| n.to_string_lossy() == *rev).unwrap_or(false))
+            })
+            .or_else(|| dirs.last())
+        {
+            files = read_files(dir, repo_dir);
+        }
+    }
+    CachedRepo {
+        repo_id: repo_id.to_string(),
+        repo_dir: repo_dir.to_path_buf(),
+        revision,
+        via_ref,
+        files,
+        loose: false,
+    }
+}
+
+fn read_files(root: &Path, _repo_dir: &Path) -> Vec<CachedFile> {
+    let mut files = Vec::new();
+    walk(root, root, &mut files, 0);
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    files
+}
+
+fn walk(root: &Path, dir: &Path, files: &mut Vec<CachedFile>, depth: usize) {
+    if depth > 6 || files.len() > 5000 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = std::fs::metadata(&path) else { continue };
+        if metadata.is_dir() {
+            walk(root, &path, files, depth + 1);
+            continue;
+        }
+        let name = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        if is_hub_metadata(&name) {
+            continue;
+        }
+        files.push(CachedFile { name, path, size: metadata.len() });
+    }
+}
+
+fn is_hub_metadata(name: &str) -> bool {
+    name.ends_with(".metadata") || name == ".gitattributes" || name == "README.md"
+}
+
+// -- the Hub ----------------------------------------------------------------
+
+/// `org/name:file.gguf@rev`, as a person types it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HubRef {
+    pub repo: String,
+    /// The file, when the reference named one.
+    pub file: Option<String>,
+    pub revision: Option<String>,
+}
+
+impl HubRef {
+    /// `org/name` for a URL.
+    pub fn id(&self) -> &str {
+        &self.repo
+    }
+
+    /// The URL of one file on the Hub, at a revision.
+    pub fn file_url(&self, file: &str) -> String {
+        let revision = self.revision.as_deref().unwrap_or("main");
+        format!("https://huggingface.co/{}/resolve/{}/{}", self.repo, revision, file)
+    }
+
+    /// The URL of the repository's file listing.
+    pub fn api_url(&self) -> String {
+        match &self.revision {
+            Some(revision) => format!("https://huggingface.co/api/models/{}?revision={revision}", self.repo),
+            None => format!("https://huggingface.co/api/models/{}", self.repo),
+        }
+    }
+}
+
+/// Parse `org/name:file.gguf@rev`. Every part but the repository is
+/// optional, and a Windows drive letter is not a revision (`C:\...`).
+pub fn parse_ref(text: &str) -> Result<HubRef, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(
+            "a Hugging Face reference is required, for example bartowski/Qwen3-8B-GGUF:Q4_K_M.gguf".into()
+        );
+    }
+    let (left, revision) = match text.rsplit_once('@') {
+        Some((left, rev)) if !rev.is_empty() && !rev.contains('/') => (left, Some(rev.to_string())),
+        _ => (text, None),
+    };
+    let (repo, file) = match left.split_once(':') {
+        Some((repo, file)) if !file.is_empty() => (repo, Some(file.to_string())),
+        _ => (left, None),
+    };
+    let repo = repo.trim_matches('/');
+    let parts: Vec<&str> = repo.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() != 2 {
+        return Err(format!(
+            "'{repo}' is not a repository id: it must be 'org/name', as in bartowski/Qwen3-8B-GGUF"
+        ));
+    }
+    Ok(HubRef { repo: parts.join("/"), file, revision })
+}
+
+/// The SHA-256 a git-LFS pointer names, or `None` when the text is not one.
+pub fn lfs_sha256(pointer: &str) -> Option<String> {
+    let mut version_ok = false;
+    let mut oid = None;
+    for line in pointer.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("version ") {
+            version_ok = rest.trim().starts_with("https://git-lfs");
+        } else if let Some(rest) = line.strip_prefix("oid sha256:") {
+            let hash = rest.trim();
+            if hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+                oid = Some(hash.to_ascii_lowercase());
+            }
+        }
+    }
+    if version_ok {
+        oid
+    } else {
+        None
+    }
+}
+
+/// The SHA-256 of a file, lower-case hex.
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// What one download produced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadReport {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub sha256: Option<String>,
+    /// Bytes already present when the download started (a resumed one).
+    pub resumed_from: u64,
+}
+
+/// How a download ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadError {
+    /// The request failed (no network, refused, a bad token).
+    Http(String),
+    /// The bytes arrived and did not match the digest the Hub named. The
+    /// partial file is removed: a corrupt cache entry is worse than none.
+    Checksum { expected: String, actual: String },
+    /// The local file could not be written.
+    Io(String),
+}
+
+impl std::fmt::Display for DownloadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DownloadError::Http(message) => f.write_str(message),
+            DownloadError::Checksum { expected, actual } => write!(
+                f,
+                "the downloaded file does not match its SHA-256 (expected {expected}, got {actual}); \
+it was removed. Try the download again."
+            ),
+            DownloadError::Io(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for DownloadError {}
+
+/// Download one file, resuming what is already there.
+///
+/// `expected_sha256` is the digest from the LFS pointer; when it is `None`
+/// the file is kept as it arrives and the report says the digest is unknown
+/// (some files are small enough that the Hub serves them directly).
+pub async fn download(
+    http: &reqwest::Client,
+    url: &str,
+    destination: &Path,
+    token: Option<&str>,
+    expected_sha256: Option<&str>,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<DownloadReport, DownloadError> {
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| DownloadError::Io(e.to_string()))?;
+    }
+    let existing = std::fs::metadata(destination).map(|m| m.len()).unwrap_or(0);
+    let partial = destination.with_extension("part");
+    let already = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+
+    let mut request = http.get(url);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    if already > 0 {
+        request = request.header("Range", format!("bytes={already}-"));
+    }
+    let response =
+        request.send().await.map_err(|e| DownloadError::Http(format!("could not reach {url}: {e}")))?;
+    let status = response.status();
+    if !status.is_success() && status.as_u16() != 206 {
+        if matches!(status.as_u16(), 401 | 403) {
+            return Err(DownloadError::Http(format!(
+                "{url} refused the request ({}). If this repository is gated, set the token that \
+holds it and try again.",
+                status.as_u16()
+            )));
+        }
+        return Err(DownloadError::Http(format!("{url} answered {}", status.as_u16())));
+    }
+    let resumed_from = if status.as_u16() == 206 { already } else { 0 };
+    let total = response.content_length().map(|length| length + resumed_from);
+
+    use futures::StreamExt;
+    let mut file = if resumed_from > 0 {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&partial)
+            .map_err(|e| DownloadError::Io(e.to_string()))?
+    } else {
+        std::fs::File::create(&partial).map_err(|e| DownloadError::Io(e.to_string()))?
+    };
+    use std::io::Write;
+    let mut written = resumed_from;
+    let mut body = response.bytes_stream();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(|e| DownloadError::Http(format!("the download stopped mid-file: {e}")))?;
+        file.write_all(&chunk).map_err(|e| DownloadError::Io(e.to_string()))?;
+        written += chunk.len() as u64;
+        progress(written, total);
+    }
+    file.flush().map_err(|e| DownloadError::Io(e.to_string()))?;
+    drop(file);
+
+    let actual = sha256_file(&partial).map_err(|e| DownloadError::Io(e.to_string()))?;
+    if let Some(expected) = expected_sha256 {
+        if !expected.eq_ignore_ascii_case(&actual) {
+            let _ = std::fs::remove_file(&partial);
+            return Err(DownloadError::Checksum { expected: expected.to_string(), actual });
+        }
+    }
+    std::fs::rename(&partial, destination).map_err(|e| DownloadError::Io(e.to_string()))?;
+    let _ = existing;
+    Ok(DownloadReport { path: destination.to_path_buf(), bytes: written, sha256: Some(actual), resumed_from })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ref_reads_repo_file_and_revision() {
+        let parsed = parse_ref("bartowski/Qwen3-8B-GGUF:Q4_K_M.gguf@main").unwrap();
+        assert_eq!(parsed.repo, "bartowski/Qwen3-8B-GGUF");
+        assert_eq!(parsed.file.as_deref(), Some("Q4_K_M.gguf"));
+        assert_eq!(parsed.revision.as_deref(), Some("main"));
+        assert_eq!(
+            parsed.file_url("Q4_K_M.gguf"),
+            "https://huggingface.co/bartowski/Qwen3-8B-GGUF/resolve/main/Q4_K_M.gguf"
+        );
+    }
+
+    #[test]
+    fn a_bare_repo_and_a_revision_are_both_fine() {
+        assert_eq!(parse_ref("org/name").unwrap().file, None);
+        assert_eq!(parse_ref("org/name@abc123").unwrap().revision.as_deref(), Some("abc123"));
+        assert_eq!(parse_ref("org/name:file.gguf").unwrap().revision, None);
+        let error = parse_ref("just-a-name").unwrap_err();
+        assert!(error.contains("org/name"), "{error}");
+        assert!(parse_ref("").is_err());
+    }
+
+    #[test]
+    fn an_lfs_pointer_names_its_digest() {
+        let pointer = "version https://git-lfs.github.com/spec/v1\n\
+oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\n\
+size 12345\n";
+        assert_eq!(
+            lfs_sha256(pointer).as_deref(),
+            Some("4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393")
+        );
+        assert_eq!(lfs_sha256("version https://git-lfs.github.com/spec/v1\noid sha256:short"), None);
+        assert_eq!(lfs_sha256("a plain file"), None);
+    }
+
+    #[test]
+    fn a_sha256_is_the_hex_everyone_else_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.bin");
+        std::fs::write(&path, b"abc").unwrap();
+        assert_eq!(
+            sha256_file(&path).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn a_hub_layout_is_read_with_the_pinned_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("models--org--name");
+        std::fs::create_dir_all(repo.join("refs")).unwrap();
+        std::fs::create_dir_all(repo.join("blobs")).unwrap();
+        std::fs::write(repo.join("blobs").join("abc"), b"weights").unwrap();
+        std::fs::write(repo.join("refs").join("main"), "abc123\n").unwrap();
+        let snapshot = repo.join("snapshots").join("abc123").join("Q4_K_M.gguf");
+        std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+        std::fs::write(&snapshot, b"gguf-bytes").unwrap();
+
+        let repos = scan_cache(dir.path());
+        assert_eq!(repos.len(), 1);
+        let found = &repos[0];
+        assert_eq!(found.repo_id, "org/name");
+        assert_eq!(found.revision.as_deref(), Some("abc123"));
+        assert!(found.via_ref);
+        assert!(!found.loose);
+        assert_eq!(found.ggufs().len(), 1);
+        assert_eq!(found.ggufs()[0].name, "Q4_K_M.gguf");
+        assert_eq!(found.ggufs()[0].size, 10);
+        assert!(found.find("q4_k_m").is_some());
+    }
+
+    #[test]
+    fn a_snapshot_without_a_ref_still_lists_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("models--org--name");
+        let snapshot = repo.join("snapshots").join("deadbeef");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::write(snapshot.join("model.safetensors"), b"x").unwrap();
+        let repos = scan_cache(dir.path());
+        assert_eq!(repos[0].revision.as_deref(), Some("deadbeef"));
+        assert!(!repos[0].via_ref);
+        assert_eq!(repos[0].weights().len(), 1);
+    }
+
+    #[test]
+    fn a_plain_folder_of_weights_is_offered_as_loose() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("my-models");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("qwen3-8b.gguf"), b"gguf").unwrap();
+        std::fs::write(folder.join("README.md"), b"docs").unwrap();
+        let repos = scan_cache(dir.path());
+        assert_eq!(repos.len(), 1);
+        assert!(repos[0].loose);
+        assert_eq!(repos[0].repo_id, "my-models");
+        assert_eq!(repos[0].files.len(), 1, "README is not a weight");
+    }
+
+    #[test]
+    fn shards_sort_behind_whole_files_and_are_recognised() {
+        assert!(is_shard_name("model-00001-of-00004.safetensors"));
+        assert!(!is_shard_name("model.safetensors"));
+        assert!(!is_shard_name("qwen3-8b.gguf"));
+        let repo = CachedRepo {
+            repo_id: "o/n".into(),
+            repo_dir: PathBuf::from("/tmp"),
+            revision: None,
+            via_ref: false,
+            files: vec![
+                CachedFile {
+                    name: "model-00001-of-00002.safetensors".into(),
+                    path: PathBuf::from("a"),
+                    size: 1,
+                },
+                CachedFile { name: "model.safetensors".into(), path: PathBuf::from("b"), size: 2 },
+            ],
+            loose: false,
+        };
+        let weights = repo.weights();
+        assert_eq!(weights[0].name, "model.safetensors");
+    }
+
+    #[test]
+    fn an_empty_or_missing_cache_directory_scans_to_nothing() {
+        assert!(scan_cache(Path::new("C:\\surely\\not\\a\\cache")).is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(scan_cache(dir.path()).is_empty());
+    }
+}

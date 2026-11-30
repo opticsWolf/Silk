@@ -1,0 +1,33 @@
+[package]
+name = "silk-models"
+description = "Silk's model layer: the four chat clients behind one trait, error classification, GGUF metadata, the llama-server pool, the Hugging Face cache, the catalog, fallback chains, pricing, the classifier chain and the ensemble."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+silk-wire.workspace = true
+silk-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "macros", "rt", "process", "io-util", "net", "fs"] }
+futures.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+eventsource-stream.workspace = true
+bytes.workspace = true
+sha2.workspace = true
+chrono.workspace = true
+regex.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "macros", "rt", "rt-multi-thread", "test-util", "net", "io-util", "process"] }

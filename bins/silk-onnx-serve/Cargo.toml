@@ -1,0 +1,34 @@
+[package]
+name = "silk-onnx-serve"
+description = "ONNX Runtime sidecar: embroider's models and bobine's converter behind one HTTP host (SILK_RUST_PLAN §11.2)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+# This is the one crate allowed ONNX Runtime: embroider and bobine link `ort`,
+# and every other crate in this workspace must stay free of it. `deny.toml`
+# and `cargo xtask pins` both grant the exception only to this package.
+[[bin]]
+name = "silk-onnx-serve"
+path = "src/main.rs"
+
+[dependencies]
+embroider.workspace = true
+bobine.workspace = true
+# Not imported: a version pin. embroider 0.16.0 is built against ONNX Runtime
+# 2.0-rc.13's API and does not compile against 2.0-rc.15, which is what a bare
+# `ort = "2.0.0-rc.13"` requirement resolves to. This crate is the only one in
+# the workspace that may link ONNX Runtime, so the pin lives here.
+ort = "=2.0.0-rc.13"
+axum.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+base64.workspace = true
+image.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

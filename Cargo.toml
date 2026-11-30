@@ -11,7 +11,9 @@ members = [
     "crates/silk-sandbox",
     "crates/silk-tools",
     "crates/silk-acp",
+    "crates/silk-models",
     "bins/silk-cli",
+    "bins/silk-onnx-serve",
     "xtask",
 ]
 
@@ -42,6 +44,11 @@ silk-ledger = { path = "crates/silk-ledger" }
 silk-sandbox = { path = "crates/silk-sandbox" }
 silk-tools = { path = "crates/silk-tools" }
 silk-acp = { path = "crates/silk-acp" }
+silk-models = { path = "crates/silk-models" }
+# Model clients (SILK_RUST_PLAN §10.1).
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+eventsource-stream = "0.2"
+bytes = "1"
 # Pinned exactly (§3.3): its schema crate is an `=` pin of its own.
 agent-client-protocol = "=5.6.1"
 # Same wasmtime as Weave (cargo xtask pins): one copy in weave-gpui.exe,
@@ -57,3 +64,11 @@ windows-sys = "0.61"
 libc = "0.2"
 tempfile = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# `silk-onnx-serve` (SILK_RUST_PLAN §11.2, M-S7). The only place ONNX Runtime
+# enters the workspace: embroider and bobine link `ort`, and this binary is the
+# process boundary that keeps it out of every library crate.
+embroider = "=0.16.0"
+bobine = "0.10"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

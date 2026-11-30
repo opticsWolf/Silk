@@ -1,0 +1,1138 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The native clients: Anthropic, Gemini and Ollama (SILK_RUST_PLAN §10.1).
+//!
+//! These three do not speak the OpenAI chat API, so each gets its own
+//! envelope and its own parser. What they share is the contract: one
+//! normalised [`ModelDelta`] stream, so the engine above never learns which
+//! backend it is talking to.
+//!
+//! * **Anthropic** (`POST /messages`, native SSE events): `content_block_delta`
+//!   text and `input_json_delta` tool arguments, `message_delta`'s stop
+//!   reason, and prompt caching as `cache_control` on the system block —
+//!   which is why `cached_tokens` is read from
+//!   `cache_read_input_tokens` rather than guessed.
+//! * **Gemini** (`streamGenerateContent?alt=sse`): `parts` carry text and
+//!   `functionCall` as whole objects, so there are no argument fragments to
+//!   join; the key travels as a query parameter, not a header.
+//! * **Ollama** (`POST /api/chat`, NDJSON): one JSON object per line, with
+//!   whole tool calls and the counts on the `done` line.
+//!
+//! All three keep the request in their own shape and hand the caller only
+//! deltas. Tool names and arguments are ordinary JSON on the way in; the
+//! fence/native decision was made above, in the engine.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use eventsource_stream::Eventsource;
+use futures::stream::{self, BoxStream, StreamExt};
+use serde_json::{json, Value as J};
+use silk_core::engine::{CancelToken, ModelError};
+
+use crate::client::{Capabilities, ChatClient, ChatRequest, ModelDelta, Tokenizer, ToolSupport, WireMessage};
+use crate::endpoint::EndpointSpec;
+use crate::errors::{http_failure, stream_failure, transport_failure};
+use crate::secrets::SecretResolver;
+
+/// Shared request plumbing: headers, JSON body, and a failure that names
+/// the endpoint.
+#[derive(Clone)]
+struct Http {
+    http: reqwest::Client,
+    spec: EndpointSpec,
+    headers: BTreeMap<String, String>,
+}
+
+#[derive(Clone)]
+pub struct Anthropic {
+    http: Http,
+    model: String,
+    caps: Capabilities,
+    max_tokens: u32,
+}
+
+impl Anthropic {
+    pub fn new(
+        http: reqwest::Client,
+        spec: EndpointSpec,
+        model: impl Into<String>,
+        secrets: &dyn SecretResolver,
+    ) -> Result<Self, String> {
+        let headers = spec.headers(secrets)?;
+        let mut caps = Capabilities {
+            tools: ToolSupport::Native,
+            vision: true,
+            json_schema: true,
+            tokenizer: Tokenizer::Estimate,
+            context_length: None,
+            ..Default::default()
+        };
+        caps.reasoning = true;
+        Ok(Anthropic { http: Http { http, spec, headers }, model: model.into(), caps, max_tokens: 4096 })
+    }
+
+    pub fn with_context_window(mut self, context_length: Option<u64>) -> Self {
+        self.caps.context_length = context_length;
+        self
+    }
+
+    /// The body a request turns into. Split out so a test can look at it
+    /// without a server: the message shape is where Anthropic differs most.
+    pub fn body(&self, req: &ChatRequest) -> J {
+        let mut system: Option<J> = None;
+        let mut messages: Vec<J> = Vec::new();
+        for message in &req.messages {
+            match message.role.as_str() {
+                "system" => {
+                    // Prompt caching is a `cache_control` on the system
+                    // block, and it is the cheapest win on a long system
+                    // prompt (D88's cached rate).
+                    system = Some(json!([{
+                        "type": "text",
+                        "text": message.content,
+                        "cache_control": {"type": "ephemeral"}
+                    }]));
+                }
+                "tool" => messages.push(json!({
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": message.tool_call_id.clone().unwrap_or_default(),
+                        "content": message.content,
+                    }]
+                })),
+                "assistant" => {
+                    let mut content: Vec<J> = Vec::new();
+                    if !message.content.is_empty() {
+                        content.push(json!({"type": "text", "text": message.content}));
+                    }
+                    for call in &message.tool_calls {
+                        content.push(json!({
+                            "type": "tool_use",
+                            "id": call.call_id,
+                            "name": call.tool_name,
+                            "input": call.tool_args,
+                        }));
+                    }
+                    if content.is_empty() {
+                        content.push(json!({"type": "text", "text": ""}));
+                    }
+                    messages.push(json!({"role": "assistant", "content": content}));
+                }
+                _ => messages.push(json!({
+                    "role": "user",
+                    "content": [{"type": "text", "text": message.content}]
+                })),
+            }
+        }
+        let mut body = serde_json::Map::new();
+        body.insert("model".into(), json!(if req.model.is_empty() { &self.model } else { &req.model }));
+        body.insert("messages".into(), json!(messages));
+        body.insert("stream".into(), json!(true));
+        body.insert("max_tokens".into(), json!(self.max_tokens));
+        if let Some(system) = system {
+            body.insert("system".into(), system);
+        }
+        for (key, value) in &req.gen {
+            match key.as_str() {
+                "max_tokens" => {
+                    body.insert("max_tokens".into(), value.clone());
+                }
+                // Anthropic names them differently; anything it does not
+                // know is dropped rather than refused.
+                "stop" => {
+                    body.insert("stop_sequences".into(), value.clone());
+                }
+                "temperature" | "top_p" | "top_k" | "metadata" => {
+                    body.insert(key.clone(), value.clone());
+                }
+                _ => {}
+            }
+        }
+        if !req.tools.is_empty() {
+            let tools: Vec<J> = req
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "input_schema": crate::client::sanitize_parameters(&t.parameters),
+                    })
+                })
+                .collect();
+            body.insert("tools".into(), json!(tools));
+            body.insert(
+                "tool_choice".into(),
+                match req.tool_choice.as_deref() {
+                    Some(name) => json!({"type": "tool", "name": name}),
+                    None => json!({"type": "auto"}),
+                },
+            );
+        }
+        J::Object(body)
+    }
+}
+
+#[async_trait]
+impl ChatClient for Anthropic {
+    fn label(&self) -> String {
+        crate::client::model_label("anthropic", &self.model)
+    }
+
+    fn base_url(&self) -> &str {
+        &self.http.spec.base_url
+    }
+
+    fn capabilities(&self) -> &Capabilities {
+        &self.caps
+    }
+
+    fn headers(&self) -> BTreeMap<String, String> {
+        self.http.headers.clone()
+    }
+
+    fn stream(
+        &self,
+        req: ChatRequest,
+        cancel: CancelToken,
+    ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
+        let url = format!("{}/messages", self.http.spec.url());
+        let body = self.body(&req);
+        let http = self.http.http.clone();
+        let headers = self.http.headers.clone();
+        stream::once(async move {
+            let mut request = http.post(&url).timeout(Duration::from_secs(600)).json(&body);
+            for (name, value) in &headers {
+                request = request.header(name, value);
+            }
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(e) => return error_once(transport_failure(&url, &e.to_string()).message()),
+            };
+            if !response.status().is_success() {
+                let status = response.status().as_u16();
+                let body = response.text().await.unwrap_or_default();
+                return error_once(http_failure(&url, status, &body, None).message());
+            }
+            sse_stream(response, cancel, url.clone(), anthropic_event)
+        })
+        .flatten()
+        .boxed()
+    }
+}
+
+/// One Anthropic SSE event as the deltas it carries. An `error` event sets
+/// `reported` instead: the caller turns that into a failed request.
+pub fn anthropic_event(event: &str, data: &J, reported: &mut Option<String>) -> Vec<ModelDelta> {
+    let event =
+        if event.is_empty() { data.get("type").and_then(|t| t.as_str()).unwrap_or("") } else { event };
+    match event {
+        "message_start" => {
+            let usage = data.get("message").and_then(|m| m.get("usage"));
+            usage.map(usage_delta).into_iter().collect()
+        }
+        "content_block_start" => {
+            let index = data.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as u32;
+            let block = data.get("content_block");
+            if block.and_then(|b| b.get("type")).and_then(|t| t.as_str()) == Some("tool_use") {
+                return vec![ModelDelta::ToolCall {
+                    index,
+                    id: block.and_then(|b| b.get("id")).and_then(|i| i.as_str()).map(|s| s.to_string()),
+                    name_part: block
+                        .and_then(|b| b.get("name"))
+                        .and_then(|n| n.as_str())
+                        .map(|s| s.to_string()),
+                    args_part: None,
+                }];
+            }
+            Vec::new()
+        }
+        "content_block_delta" => {
+            let index = data.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as u32;
+            let delta = data.get("delta");
+            match delta.and_then(|d| d.get("type")).and_then(|t| t.as_str()) {
+                Some("text_delta") => delta
+                    .and_then(|d| d.get("text"))
+                    .and_then(|t| t.as_str())
+                    .filter(|t| !t.is_empty())
+                    .map(|t| vec![ModelDelta::Text(t.to_string())])
+                    .unwrap_or_default(),
+                Some("input_json_delta") => delta
+                    .and_then(|d| d.get("partial_json"))
+                    .and_then(|t| t.as_str())
+                    .filter(|t| !t.is_empty())
+                    .map(|t| {
+                        vec![ModelDelta::ToolCall {
+                            index,
+                            id: None,
+                            name_part: None,
+                            args_part: Some(t.to_string()),
+                        }]
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            }
+        }
+        "message_delta" => {
+            let mut out = Vec::new();
+            if let Some(reason) =
+                data.get("delta").and_then(|d| d.get("stop_reason")).and_then(|r| r.as_str())
+            {
+                out.push(ModelDelta::Done { finish_reason: Some(anthropic_reason(reason).into()) });
+            }
+            if let Some(usage) = data.get("usage") {
+                out.push(usage_delta(usage));
+            }
+            out
+        }
+        "error" => {
+            let message = data
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|m| m.as_str())
+                .unwrap_or("the Anthropic stream reported an error");
+            *reported = Some(format!("the Anthropic stream reported: {message}"));
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn anthropic_reason(reason: &str) -> &'static str {
+    match reason {
+        "end_turn" | "stop_sequence" => "stop",
+        "tool_use" => "tool_calls",
+        "max_tokens" => "length",
+        _ => "stop",
+    }
+}
+
+fn usage_delta(usage: &J) -> ModelDelta {
+    ModelDelta::Usage {
+        input_tokens: usage.get("input_tokens").and_then(|v| v.as_u64()),
+        output_tokens: usage.get("output_tokens").and_then(|v| v.as_u64()),
+        cached_tokens: usage
+            .get("cache_read_input_tokens")
+            .or_else(|| usage.get("cache_creation_input_tokens"))
+            .and_then(|v| v.as_u64()),
+    }
+}
+
+// -- Gemini -----------------------------------------------------------------
+
+/// The `streamGenerateContent` client.
+#[derive(Clone)]
+pub struct Gemini {
+    http: Http,
+    model: String,
+    caps: Capabilities,
+    api_key: Option<String>,
+}
+
+impl Gemini {
+    pub fn new(
+        http: reqwest::Client,
+        spec: EndpointSpec,
+        model: impl Into<String>,
+        secrets: &dyn SecretResolver,
+    ) -> Result<Self, String> {
+        let headers = spec.headers(secrets)?;
+        let api_key = if spec.credential.trim().is_empty() {
+            None
+        } else {
+            Some(
+                secrets
+                    .resolve(&spec.credential)
+                    .ok_or_else(|| crate::secrets::missing_credential(&spec.credential))?,
+            )
+        };
+        let caps = Capabilities {
+            tools: ToolSupport::Native,
+            vision: true,
+            json_schema: true,
+            tokenizer: Tokenizer::Estimate,
+            ..Default::default()
+        };
+        Ok(Gemini { http: Http { http, spec, headers }, model: model.into(), caps, api_key })
+    }
+
+    pub fn with_context_window(mut self, context_length: Option<u64>) -> Self {
+        self.caps.context_length = context_length;
+        self
+    }
+
+    pub fn body(&self, req: &ChatRequest) -> J {
+        let mut contents: Vec<J> = Vec::new();
+        let mut system: Option<J> = None;
+        for message in &req.messages {
+            match message.role.as_str() {
+                "system" => {
+                    system = Some(json!({"parts": [{"text": message.content}]}));
+                }
+                "tool" => contents.push(json!({
+                    "role": "user",
+                    "parts": [{
+                        "functionResponse": {
+                            "name": message.name.clone().unwrap_or_default(),
+                            "response": {"result": message.content},
+                        }
+                    }]
+                })),
+                "assistant" => {
+                    let mut parts: Vec<J> = Vec::new();
+                    if !message.content.is_empty() {
+                        parts.push(json!({"text": message.content}));
+                    }
+                    for call in &message.tool_calls {
+                        parts.push(json!({
+                            "functionCall": {
+                                "name": call.tool_name,
+                                "args": call.tool_args,
+                            }
+                        }));
+                    }
+                    if parts.is_empty() {
+                        parts.push(json!({"text": ""}));
+                    }
+                    contents.push(json!({"role": "model", "parts": parts}));
+                }
+                _ => contents.push(json!({"role": "user", "parts": [{"text": message.content}]})),
+            }
+        }
+        let mut body = serde_json::Map::new();
+        body.insert("contents".into(), json!(contents));
+        if let Some(system) = system {
+            body.insert("systemInstruction".into(), system);
+        }
+        let mut config = serde_json::Map::new();
+        for (key, value) in &req.gen {
+            match key.as_str() {
+                "temperature" | "top_p" | "top_k" | "seed" => {
+                    config.insert(key.clone(), value.clone());
+                }
+                "max_tokens" => {
+                    config.insert("maxOutputTokens".into(), value.clone());
+                }
+                "stop" => {
+                    config.insert("stopSequences".into(), value.clone());
+                }
+                _ => {}
+            }
+        }
+        if !config.is_empty() {
+            body.insert("generationConfig".into(), J::Object(config));
+        }
+        if !req.tools.is_empty() {
+            let declarations: Vec<J> = req
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": crate::client::sanitize_parameters(&t.parameters),
+                    })
+                })
+                .collect();
+            body.insert("tools".into(), json!([{"functionDeclarations": declarations}]));
+        }
+        J::Object(body)
+    }
+}
+
+#[async_trait]
+impl ChatClient for Gemini {
+    fn label(&self) -> String {
+        crate::client::model_label("gemini", &self.model)
+    }
+
+    fn base_url(&self) -> &str {
+        &self.http.spec.base_url
+    }
+
+    fn capabilities(&self) -> &Capabilities {
+        &self.caps
+    }
+
+    fn headers(&self) -> BTreeMap<String, String> {
+        self.http.headers.clone()
+    }
+
+    fn stream(
+        &self,
+        req: ChatRequest,
+        cancel: CancelToken,
+    ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
+        let model = if req.model.is_empty() { self.model.clone() } else { req.model.clone() };
+        let model = model.rsplit('/').next().unwrap_or(&model).to_string();
+        let url = match &self.api_key {
+            Some(key) => format!(
+                "{}/models/{}:streamGenerateContent?alt=sse&key={}",
+                self.http.spec.url(),
+                model,
+                urlencode(key)
+            ),
+            None => format!("{}/models/{}:streamGenerateContent?alt=sse", self.http.spec.url(), model),
+        };
+        let body = self.body(&req);
+        let http = self.http.http.clone();
+        let headers = self.http.headers.clone();
+        stream::once(async move {
+            let mut request = http.post(&url).timeout(Duration::from_secs(600)).json(&body);
+            for (name, value) in &headers {
+                request = request.header(name, value);
+            }
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(e) => return error_once(transport_failure(&url, &e.to_string()).message()),
+            };
+            if !response.status().is_success() {
+                let status = response.status().as_u16();
+                let body = response.text().await.unwrap_or_default();
+                return error_once(http_failure(&url, status, &body, None).message());
+            }
+            sse_stream(response, cancel, url.clone(), gemini_chunk)
+        })
+        .flatten()
+        .boxed()
+    }
+}
+
+/// A minimal query-string encoder: the key is base64-ish already, but a
+/// credential may hold a character that has to be escaped.
+fn urlencode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// One `streamGenerateContent` chunk as deltas.
+pub fn gemini_chunk(_event: &str, data: &J, reported: &mut Option<String>) -> Vec<ModelDelta> {
+    let mut out = Vec::new();
+    if let Some(error) = data.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
+        *reported = Some(format!("Gemini reported: {error}"));
+        return out;
+    }
+    let candidate = data.get("candidates").and_then(|c| c.get(0));
+    if let Some(parts) =
+        candidate.and_then(|c| c.get("content")).and_then(|c| c.get("parts")).and_then(|p| p.as_array())
+    {
+        for (index, part) in parts.iter().enumerate() {
+            if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
+                if !text.is_empty() {
+                    out.push(ModelDelta::Text(text.to_string()));
+                }
+            }
+            if let Some(call) = part.get("functionCall") {
+                let name = call.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                if name.is_empty() {
+                    continue;
+                }
+                let args = call.get("args").map(|a| a.to_string()).unwrap_or_else(|| "{}".into());
+                out.push(ModelDelta::ToolCall {
+                    index: index as u32,
+                    id: None,
+                    name_part: Some(name.to_string()),
+                    args_part: Some(args),
+                });
+            }
+        }
+    }
+    if let Some(reason) = candidate.and_then(|c| c.get("finishReason")).and_then(|r| r.as_str()) {
+        out.push(ModelDelta::Done { finish_reason: Some(gemini_reason(reason).into()) });
+    }
+    if let Some(usage) = data.get("usageMetadata") {
+        out.push(ModelDelta::Usage {
+            input_tokens: usage.get("promptTokenCount").and_then(|v| v.as_u64()),
+            output_tokens: usage.get("candidatesTokenCount").and_then(|v| v.as_u64()),
+            cached_tokens: usage.get("cachedContentTokenCount").and_then(|v| v.as_u64()),
+        });
+    }
+    out
+}
+
+fn gemini_reason(reason: &str) -> &'static str {
+    match reason {
+        "STOP" => "stop",
+        "MAX_TOKENS" => "length",
+        "SAFETY" | "RECITATION" | "BLOCKLIST" => "content_filter",
+        _ => "stop",
+    }
+}
+
+// -- Ollama -----------------------------------------------------------------
+
+/// The native `/api/chat` client: NDJSON, whole tool calls, counts on the
+/// `done` line.
+#[derive(Clone)]
+pub struct Ollama {
+    http: Http,
+    model: String,
+    caps: Capabilities,
+}
+
+impl Ollama {
+    pub fn new(
+        http: reqwest::Client,
+        spec: EndpointSpec,
+        model: impl Into<String>,
+        secrets: &dyn SecretResolver,
+    ) -> Result<Self, String> {
+        let headers = spec.headers(secrets)?;
+        let caps =
+            Capabilities { tools: ToolSupport::Native, tokenizer: Tokenizer::Estimate, ..Default::default() };
+        Ok(Ollama { http: Http { http, spec, headers }, model: model.into(), caps })
+    }
+
+    pub fn with_context_window(mut self, context_length: Option<u64>) -> Self {
+        self.caps.context_length = context_length;
+        self
+    }
+
+    /// `/api/chat` lives at the server root, not under `/v1`.
+    fn url(&self) -> String {
+        format!("{}/api/chat", self.http.spec.root_url())
+    }
+
+    pub fn body(&self, req: &ChatRequest) -> J {
+        let messages: Vec<J> = req
+            .messages
+            .iter()
+            .map(|m: &WireMessage| {
+                let mut row = serde_json::Map::new();
+                row.insert("role".into(), json!(m.role));
+                row.insert("content".into(), json!(m.content));
+                if !m.tool_calls.is_empty() {
+                    let calls: Vec<J> = m
+                        .tool_calls
+                        .iter()
+                        .map(|c| json!({"function": {"name": c.tool_name, "arguments": c.tool_args}}))
+                        .collect();
+                    row.insert("tool_calls".into(), json!(calls));
+                }
+                J::Object(row)
+            })
+            .collect();
+        let mut body = serde_json::Map::new();
+        body.insert("model".into(), json!(if req.model.is_empty() { &self.model } else { &req.model }));
+        body.insert("messages".into(), json!(messages));
+        body.insert("stream".into(), json!(true));
+        let mut options = serde_json::Map::new();
+        for (key, value) in &req.gen {
+            match key.as_str() {
+                "temperature" | "top_p" | "top_k" | "seed" | "num_predict" | "repeat_penalty" => {
+                    options.insert(key.clone(), value.clone());
+                }
+                "max_tokens" => {
+                    options.insert("num_predict".into(), value.clone());
+                }
+                _ => {}
+            }
+        }
+        if !options.is_empty() {
+            body.insert("options".into(), J::Object(options));
+        }
+        if !req.tools.is_empty() {
+            let tools: Vec<J> = req
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({"type": "function", "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": crate::client::sanitize_parameters(&t.parameters),
+                    }})
+                })
+                .collect();
+            body.insert("tools".into(), json!(tools));
+        }
+        J::Object(body)
+    }
+}
+
+#[async_trait]
+impl ChatClient for Ollama {
+    fn label(&self) -> String {
+        crate::client::model_label("ollama", &self.model)
+    }
+
+    fn base_url(&self) -> &str {
+        &self.http.spec.base_url
+    }
+
+    fn capabilities(&self) -> &Capabilities {
+        &self.caps
+    }
+
+    fn headers(&self) -> BTreeMap<String, String> {
+        self.http.headers.clone()
+    }
+
+    fn stream(
+        &self,
+        req: ChatRequest,
+        cancel: CancelToken,
+    ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
+        let url = self.url();
+        let body = self.body(&req);
+        let http = self.http.http.clone();
+        let headers = self.http.headers.clone();
+        stream::once(async move {
+            let mut request = http.post(&url).timeout(Duration::from_secs(600)).json(&body);
+            for (name, value) in &headers {
+                request = request.header(name, value);
+            }
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(e) => return error_once(transport_failure(&url, &e.to_string()).message()),
+            };
+            if !response.status().is_success() {
+                let status = response.status().as_u16();
+                let body = response.text().await.unwrap_or_default();
+                return error_once(http_failure(&url, status, &body, None).message());
+            }
+            ndjson_stream(response, cancel, url.clone())
+        })
+        .flatten()
+        .boxed()
+    }
+}
+
+/// One `/api/chat` NDJSON line as deltas.
+pub fn ollama_line(line: &J) -> Vec<ModelDelta> {
+    let mut out = Vec::new();
+    if let Some(error) = line.get("error").and_then(|e| e.as_str()) {
+        out.push(ModelDelta::Text(String::new()));
+        out.push(ModelDelta::Done { finish_reason: Some(format!("error: {error}")) });
+        return out;
+    }
+    if let Some(message) = line.get("message") {
+        if let Some(text) = message.get("content").and_then(|c| c.as_str()) {
+            if !text.is_empty() {
+                out.push(ModelDelta::Text(text.to_string()));
+            }
+        }
+        if let Some(calls) = message.get("tool_calls").and_then(|c| c.as_array()) {
+            for (index, call) in calls.iter().enumerate() {
+                let function = call.get("function");
+                let name = function.and_then(|f| f.get("name")).and_then(|n| n.as_str()).unwrap_or("");
+                if name.is_empty() {
+                    continue;
+                }
+                let args = function
+                    .and_then(|f| f.get("arguments"))
+                    .map(|a| a.to_string())
+                    .unwrap_or_else(|| "{}".into());
+                out.push(ModelDelta::ToolCall {
+                    index: index as u32,
+                    id: None,
+                    name_part: Some(name.to_string()),
+                    args_part: Some(args),
+                });
+            }
+        }
+    }
+    if line.get("done").and_then(|d| d.as_bool()).unwrap_or(false) {
+        let reason = line
+            .get("done_reason")
+            .and_then(|r| r.as_str())
+            .map(|r| if r == "length" { "length".to_string() } else { "stop".to_string() })
+            .unwrap_or_else(|| "stop".into());
+        out.push(ModelDelta::Usage {
+            input_tokens: line.get("prompt_eval_count").and_then(|v| v.as_u64()),
+            output_tokens: line.get("eval_count").and_then(|v| v.as_u64()),
+            cached_tokens: None,
+        });
+        out.push(ModelDelta::Done { finish_reason: Some(reason) });
+    }
+    out
+}
+
+// -- shared stream plumbing -------------------------------------------------
+
+fn error_once(message: String) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
+    stream::once(async move { Err(ModelError(message)) }).boxed()
+}
+
+/// An SSE stream read through a mapper: one event may carry several deltas,
+/// which are queued and handed out one at a time.
+fn sse_stream(
+    response: reqwest::Response,
+    cancel: CancelToken,
+    endpoint: String,
+    map: fn(&str, &J, &mut Option<String>) -> Vec<ModelDelta>,
+) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
+    let events = response.bytes_stream().eventsource();
+    let state = (events, std::collections::VecDeque::new(), cancel, false, endpoint, map);
+    stream::unfold(state, |(mut events, mut queue, cancel, mut done, endpoint, map)| async move {
+        loop {
+            if let Some(delta) = queue.pop_front() {
+                return Some((Ok(delta), (events, queue, cancel, done, endpoint, map)));
+            }
+            if done {
+                return None;
+            }
+            if cancel.is_cancelled() {
+                return Some((
+                    Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) }),
+                    (events, queue, cancel, true, endpoint, map),
+                ));
+            }
+            match events.next().await {
+                None => {
+                    return Some((
+                        Ok(ModelDelta::Done { finish_reason: None }),
+                        (events, queue, cancel, true, endpoint, map),
+                    ));
+                }
+                Some(Err(error)) => {
+                    let failure =
+                        stream_failure(&endpoint, &format!("the stream stopped mid-answer: {error}"));
+                    return Some((
+                        Err(ModelError(failure.message())),
+                        (events, queue, cancel, true, endpoint, map),
+                    ));
+                }
+                Some(Ok(event)) => {
+                    if event.data.trim().is_empty() {
+                        continue;
+                    }
+                    if event.data.trim() == "[DONE]" {
+                        done = true;
+                        continue;
+                    }
+                    match serde_json::from_str::<J>(&event.data) {
+                        Ok(data) => {
+                            // A backend error event is a failure, not a
+                            // finished answer: it must reach the loop as
+                            // one so it can be classified.
+                            let mut reported: Option<String> = None;
+                            queue.extend(map(&event.event, &data, &mut reported));
+                            if let Some(message) = reported {
+                                return Some((
+                                    Err(ModelError(message)),
+                                    (events, queue, cancel, true, endpoint, map),
+                                ));
+                            }
+                        }
+                        Err(_) => continue,
+                    }
+                }
+            }
+        }
+    })
+    .boxed()
+}
+
+/// An NDJSON stream (Ollama): one object per line.
+fn ndjson_stream(
+    response: reqwest::Response,
+    cancel: CancelToken,
+    endpoint: String,
+) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
+    let body = response.bytes_stream();
+    let state = (body, std::collections::VecDeque::new(), Vec::<u8>::new(), cancel, false, endpoint);
+    stream::unfold(state, |(mut body, mut queue, mut buffer, cancel, done, endpoint)| async move {
+        loop {
+            if let Some(delta) = queue.pop_front() {
+                return Some((Ok(delta), (body, queue, buffer, cancel, done, endpoint)));
+            }
+            if done {
+                return None;
+            }
+            if cancel.is_cancelled() {
+                return Some((
+                    Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) }),
+                    (body, queue, buffer, cancel, true, endpoint),
+                ));
+            }
+            match body.next().await {
+                None => {
+                    return Some((
+                        Ok(ModelDelta::Done { finish_reason: None }),
+                        (body, queue, buffer, cancel, true, endpoint),
+                    ));
+                }
+                Some(Err(error)) => {
+                    let failure =
+                        stream_failure(&endpoint, &format!("the stream stopped mid-answer: {error}"));
+                    return Some((
+                        Err(ModelError(failure.message())),
+                        (body, queue, buffer, cancel, true, endpoint),
+                    ));
+                }
+                Some(Ok(chunk)) => {
+                    buffer.extend_from_slice(&chunk);
+                    while let Some(position) = buffer.iter().position(|b| *b == b'\n') {
+                        let line: Vec<u8> = buffer.drain(..=position).collect();
+                        let line = String::from_utf8_lossy(&line);
+                        let line = line.trim();
+                        if line.is_empty() {
+                            continue;
+                        }
+                        if let Ok(value) = serde_json::from_str::<J>(line) {
+                            queue.extend(ollama_line(&value));
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .boxed()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::endpoint::EndpointSpec;
+    use crate::secrets::Secrets;
+    use silk_wire::ToolCall;
+
+    fn spec(base: &str, provider: &str) -> EndpointSpec {
+        let mut spec = EndpointSpec::openai(base);
+        spec.provider = provider.into();
+        spec
+    }
+
+    #[test]
+    fn the_anthropic_body_folds_the_system_prompt_and_pairs_tool_results() {
+        let client = Anthropic::new(
+            reqwest::Client::new(),
+            spec("https://api.anthropic.com/v1", "anthropic"),
+            "claude-3",
+            &Secrets::environment_only(),
+        )
+        .unwrap();
+        let mut assistant = WireMessage::new("assistant", "let me look");
+        assistant.tool_calls = vec![ToolCall {
+            call_id: "tu_1".into(),
+            tool_name: "read_file".into(),
+            tool_args: serde_json::json!({"path": "a"}).as_object().unwrap().clone(),
+        }];
+        let mut gen = serde_json::Map::new();
+        gen.insert("max_tokens".into(), json!(512));
+        gen.insert("temperature".into(), json!(0.2));
+        gen.insert("top_k".into(), json!(40));
+        gen.insert("stop".into(), json!(["END"]));
+        let req = ChatRequest {
+            model: String::new(),
+            messages: vec![
+                WireMessage::new("system", "be brief"),
+                WireMessage::new("user", "hi"),
+                assistant,
+                WireMessage {
+                    role: "tool".into(),
+                    content: "file body".into(),
+                    tool_call_id: Some("tu_1".into()),
+                    ..Default::default()
+                },
+            ],
+            gen,
+            tools: vec![silk_core::tools::ToolSchema {
+                name: "read_file".into(),
+                description: "read".into(),
+                parameters: json!({"type": "object", "properties": {}}),
+            }],
+            tool_choice: None,
+            session_id: None,
+        };
+        let body = client.body(&req);
+        assert_eq!(body["model"], "claude-3");
+        assert_eq!(body["max_tokens"], 512);
+        assert_eq!(body["temperature"], 0.2);
+        assert_eq!(body["top_k"], 40);
+        assert_eq!(body["stop_sequences"][0], "END");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][1]["content"][1]["type"], "tool_use");
+        assert_eq!(body["messages"][2]["content"][0]["type"], "tool_result");
+        assert_eq!(body["messages"][2]["content"][0]["tool_use_id"], "tu_1");
+        assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
+        assert_eq!(body["tool_choice"]["type"], "auto");
+    }
+
+    #[test]
+    fn anthropic_events_are_normalised() {
+        let start = json!({"type": "message_start", "message": {"usage": {
+            "input_tokens": 12, "cache_read_input_tokens": 8
+        }}});
+        assert_eq!(
+            anthropic_event("", &start, &mut None),
+            vec![ModelDelta::Usage { input_tokens: Some(12), output_tokens: None, cached_tokens: Some(8) }]
+        );
+        let text = json!({"type": "content_block_delta", "index": 0,
+                          "delta": {"type": "text_delta", "text": "Hello"}});
+        assert_eq!(
+            anthropic_event("content_block_delta", &text, &mut None),
+            vec![ModelDelta::Text("Hello".into())]
+        );
+        let tool = json!({"type": "content_block_start", "index": 1, "content_block":
+                          {"type": "tool_use", "id": "tu_1", "name": "read_file"}});
+        assert_eq!(
+            anthropic_event("", &tool, &mut None),
+            vec![ModelDelta::ToolCall {
+                index: 1,
+                id: Some("tu_1".into()),
+                name_part: Some("read_file".into()),
+                args_part: None
+            }]
+        );
+        let args = json!({"type": "content_block_delta", "index": 1,
+                          "delta": {"type": "input_json_delta", "partial_json": "{\"path\":"}});
+        assert_eq!(
+            anthropic_event("", &args, &mut None),
+            vec![ModelDelta::ToolCall {
+                index: 1,
+                id: None,
+                name_part: None,
+                args_part: Some("{\"path\":".into())
+            }]
+        );
+        let end = json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"},
+                          "usage": {"output_tokens": 5}});
+        let deltas = anthropic_event("", &end, &mut None);
+        assert_eq!(deltas[0], ModelDelta::Done { finish_reason: Some("tool_calls".into()) });
+        assert_eq!(
+            deltas[1],
+            ModelDelta::Usage { input_tokens: None, output_tokens: Some(5), cached_tokens: None }
+        );
+        assert_eq!(anthropic_reason("max_tokens"), "length");
+        assert_eq!(anthropic_reason("end_turn"), "stop");
+    }
+
+    #[test]
+    fn the_gemini_body_uses_its_own_names() {
+        let client = Gemini::new(
+            reqwest::Client::new(),
+            spec("https://generativelanguage.googleapis.com/v1beta", "gemini"),
+            "gemini-2.0-flash",
+            &Secrets::environment_only(),
+        )
+        .unwrap();
+        let mut gen = serde_json::Map::new();
+        gen.insert("max_tokens".into(), json!(256));
+        gen.insert("temperature".into(), json!(0.1));
+        gen.insert("stop".into(), json!(["END"]));
+        let req = ChatRequest {
+            model: String::new(),
+            messages: vec![WireMessage::new("system", "be brief"), WireMessage::new("user", "hi")],
+            gen,
+            tools: vec![silk_core::tools::ToolSchema {
+                name: "read_file".into(),
+                description: "read".into(),
+                parameters: json!({"type": "object", "properties": {}}),
+            }],
+            ..Default::default()
+        };
+        let body = client.body(&req);
+        assert_eq!(body["systemInstruction"]["parts"][0]["text"], "be brief");
+        assert_eq!(body["contents"][0]["role"], "user");
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], 256);
+        assert_eq!(body["generationConfig"]["stopSequences"][0], "END");
+        assert_eq!(body["tools"][0]["functionDeclarations"][0]["name"], "read_file");
+    }
+
+    #[test]
+    fn a_gemini_chunk_carries_text_tool_calls_and_usage() {
+        let chunk = json!({
+            "candidates": [{"content": {"parts": [
+                {"text": "Hi"},
+                {"functionCall": {"name": "read_file", "args": {"path": "a"}}}
+            ]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 3}
+        });
+        let deltas = gemini_chunk("", &chunk, &mut None);
+        assert_eq!(deltas[0], ModelDelta::Text("Hi".into()));
+        assert_eq!(
+            deltas[1],
+            ModelDelta::ToolCall {
+                index: 1,
+                id: None,
+                name_part: Some("read_file".into()),
+                args_part: Some("{\"path\":\"a\"}".into())
+            }
+        );
+        assert_eq!(deltas[2], ModelDelta::Done { finish_reason: Some("stop".into()) });
+        assert_eq!(
+            deltas[3],
+            ModelDelta::Usage { input_tokens: Some(9), output_tokens: Some(3), cached_tokens: None }
+        );
+        assert_eq!(gemini_reason("MAX_TOKENS"), "length");
+        assert_eq!(gemini_reason("SAFETY"), "content_filter");
+    }
+
+    #[test]
+    fn the_ollama_body_speaks_its_own_options() {
+        let client = Ollama::new(
+            reqwest::Client::new(),
+            spec("http://localhost:11434/v1", "ollama"),
+            "llama3",
+            &Secrets::environment_only(),
+        )
+        .unwrap();
+        assert_eq!(client.url(), "http://localhost:11434/api/chat");
+        let mut gen = serde_json::Map::new();
+        gen.insert("max_tokens".into(), json!(64));
+        gen.insert("seed".into(), json!(7));
+        let req = ChatRequest { messages: vec![WireMessage::new("user", "hi")], gen, ..Default::default() };
+        let body = client.body(&req);
+        assert_eq!(body["model"], "llama3");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["options"]["num_predict"], 64);
+        assert_eq!(body["options"]["seed"], 7);
+        assert_eq!(body["messages"][0]["role"], "user");
+    }
+
+    #[test]
+    fn an_ollama_line_carries_text_tools_and_the_counts() {
+        let text = json!({"message": {"role": "assistant", "content": "Hel"}, "done": false});
+        assert_eq!(ollama_line(&text), vec![ModelDelta::Text("Hel".into())]);
+        let tool = json!({"message": {"role": "assistant", "content": "",
+            "tool_calls": [{"function": {"name": "read_file", "arguments": {"path": "a"}}}]}});
+        assert_eq!(
+            ollama_line(&tool),
+            vec![ModelDelta::ToolCall {
+                index: 0,
+                id: None,
+                name_part: Some("read_file".into()),
+                args_part: Some("{\"path\":\"a\"}".into())
+            }]
+        );
+        let done = json!({"message": {"content": ""}, "done": true, "done_reason": "stop",
+                          "prompt_eval_count": 10, "eval_count": 4});
+        let deltas = ollama_line(&done);
+        assert_eq!(
+            deltas[0],
+            ModelDelta::Usage { input_tokens: Some(10), output_tokens: Some(4), cached_tokens: None }
+        );
+        assert_eq!(deltas[1], ModelDelta::Done { finish_reason: Some("stop".into()) });
+    }
+
+    #[test]
+    fn a_gemini_key_is_escaped_into_the_query_string() {
+        assert_eq!(urlencode("abc-123_."), "abc-123_.");
+        assert_eq!(urlencode("a/b+c="), "a%2Fb%2Bc%3D");
+    }
+
+    #[test]
+    fn a_missing_credential_says_where_to_put_it() {
+        let mut spec = spec("https://generativelanguage.googleapis.com/v1beta", "gemini");
+        spec.credential = "SILK_GEMINI_KEY_UNSET".into();
+        let error =
+            match Gemini::new(reqwest::Client::new(), spec, "gemini-2.0-flash", &Secrets::environment_only())
+            {
+                Ok(_) => panic!("a named but unset credential must be an error"),
+                Err(error) => error,
+            };
+        assert!(error.contains("secrets.json"), "{error}");
+    }
+}
