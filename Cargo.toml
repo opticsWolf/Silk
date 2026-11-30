@@ -66,8 +66,10 @@ tempfile = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # `silk-onnx-serve` (SILK_RUST_PLAN §11.2, M-S7). The only place ONNX Runtime
 # enters the workspace: embroider and bobine link `ort`, and this binary is the
-# process boundary that keeps it out of every library crate.
-embroider = "=0.16.0"
+# process boundary that keeps it out of every library crate. embroider 0.16.1
+# pins `ort = "=2.0.0-rc.13"` itself (0.16.0 did not, and 2.0-rc.15 does not
+# compile against it), so nothing in this workspace names `ort` directly.
+embroider = "=0.16.1"
 bobine = "0.10"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
 base64 = "0.22"

@@ -22,8 +22,8 @@ pub const CONTRACT: &str = "0.15";
 pub const VECTOR_CONTRACT: &str = "v1";
 
 /// The linked embroider release, as Python reads `embroider.__version__`.
-/// Kept beside the `=0.16.0` pin in the workspace `Cargo.toml`.
-pub const ENGINE_VERSION: &str = "0.16.0";
+/// Kept beside the `=0.16.1` pin in the workspace `Cargo.toml`.
+pub const ENGINE_VERSION: &str = "0.16.1";
 
 /// The kinds this host serves, in the order `/v1/models` lists them.
 pub const KINDS: [&str; 6] = ["embed", "vision", "rerank", "decide", "decide-laya", "decide-2b"];

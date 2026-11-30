@@ -95,11 +95,12 @@ loaded one.
 ## ONNX Runtime stays in this binary
 
 `ort` is banned for every other crate: `deny.toml` names `ort`'s direct parents
-(`embroider`, `bobine`, and this package's version pin) as its only wrappers,
-and `cargo xtask pins` fails when any other workspace member reaches `ort` — the
+(`embroider` and `bobine`) as its only wrappers, and `cargo xtask pins` fails
+when any other workspace member reaches `ort` — the
 `cargo tree -e normal -p <library>` answer, read out of `Cargo.lock` without
-building. The pin `ort = "=2.0.0-rc.13"` is a version pin, not an import:
-embroider 0.16.0 does not compile against 2.0-rc.15.
+building. This package names `ort` nowhere: embroider 0.16.1 requires
+`ort = "=2.0.0-rc.13"` itself, and embroider does not compile against
+2.0-rc.15.
 
 ## Tests
 

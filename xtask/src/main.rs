@@ -275,12 +275,11 @@ name = "silk-onnx-serve"
 version = "0.2.0-dev"
 dependencies = [
  "embroider",
- "ort",
 ]
 
 [[package]]
 name = "embroider"
-version = "0.16.0"
+version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 dependencies = [
  "ort",

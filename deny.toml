@@ -51,12 +51,13 @@ wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
   # ONNX Runtime runs in silk-onnx-serve only (SILK_RUST_PLAN §11.2). cargo-deny
-  # names the *direct* parents here: embroider and bobine link `ort`, and
-  # silk-onnx-serve names it only to pin the version (embroider 0.16.0 does not
-  # compile against 2.0-rc.15). The half this cannot say — "no library crate may
-  # reach those wrappers" — is enforced exactly by `cargo xtask pins`, which
-  # fails when any workspace member other than silk-onnx-serve reaches `ort`.
-  { crate = "ort", wrappers = ["embroider", "bobine", "silk-onnx-serve"], reason = "ONNX Runtime stays in the silk-onnx-serve sidecar" },
+  # names the *direct* parents here: embroider and bobine link `ort`. Nothing
+  # else names it — embroider 0.16.1 requires `ort = "=2.0.0-rc.13"` itself, so
+  # silk-onnx-serve no longer carries a version pin. The half this cannot say —
+  # "no library crate may reach those wrappers" — is enforced exactly by
+  # `cargo xtask pins`, which fails when any workspace member other than
+  # silk-onnx-serve reaches `ort`.
+  { crate = "ort", wrappers = ["embroider", "bobine"], reason = "ONNX Runtime stays in the silk-onnx-serve sidecar" },
   { crate = "lbug", reason = "LadybugDB stays in okf serve" },
   { crate = "pyo3", reason = "Rust Silk has no Python" },
   # macrame (libsql) is Silk's only SQLite: a second statically linked

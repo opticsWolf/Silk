@@ -44,7 +44,7 @@ fn health_reports_engine_providers_and_no_models_loaded() {
     assert_eq!(health["ok"], true);
     assert_eq!(health["status"], "ok");
     assert_eq!(health["engine"], "embroider");
-    assert_eq!(health["engine_version"], "0.16.0");
+    assert_eq!(health["engine_version"], "0.16.1");
     assert_eq!(health["device"], "cpu");
     assert_eq!(health["providers"][0], "cpu");
     assert_eq!(health["loaded"].as_array().map(Vec::len), Some(0));
