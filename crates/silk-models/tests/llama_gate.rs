@@ -20,7 +20,8 @@
 //!
 //! A test whose environment is missing prints what it needed and returns;
 //! it does not fail, because "this machine has no GGUF" is not a bug in the
-//! crate. Everything a test starts, it stops — including on panic, through
+//! crate. A test whose environment is set fails when its server will not
+//! start: a gate that was asked to run must not pass by skipping. Everything a test starts, it stops — including on panic, through
 //! [`GateServer`]'s `Drop`.
 //!
 //! Run them with:
@@ -35,10 +36,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use serde_json::{json, Value as J};
+use serde_json::json;
 use silk_core::{AgentLoop, RetryPolicy, RunEvent, RunInput, RunOutcome, ToolBox};
-use silk_models::client::{ChatClient, ChatRequest, ModelDelta};
-use silk_models::errors::ErrorKind;
+use silk_models::client::{ChatClient, ChatRequest, ModelDelta, WireMessage};
 use silk_models::job::{configure_command, ProcessGroup};
 use silk_models::llama_pool::{find_free_port, LlamaSpec, MIN_BUILD};
 use silk_models::openai::llama_capabilities;
@@ -210,10 +210,7 @@ async fn chat_server() -> Option<GateServer> {
                     log: PathBuf::new(),
                 })
             }
-            Err(error) => {
-                eprintln!("SILK_TEST_LLAMA_URL is set but unusable: {error}");
-                return None;
-            }
+            Err(error) => panic!("SILK_TEST_LLAMA_URL is set but unusable: {error}"),
         }
     }
     let (Some(binary), Some(gguf)) = (binary(), env_path("SILK_TEST_GGUF")) else {
@@ -221,13 +218,19 @@ async fn chat_server() -> Option<GateServer> {
         return None;
     };
     let spec = LlamaSpec::new(&gguf).with_binary(binary).with_context(4096).with_slots(1);
-    match GateServer::start(&spec).await {
-        Ok(server) => Some(server),
-        Err(error) => {
-            eprintln!("the chat server would not start: {error}");
-            None
-        }
+    Some(start_or_fail(&spec, "chat").await)
+}
+
+/// Start a server the environment asked for, or fail the gate.
+async fn start_or_fail(spec: &LlamaSpec, what: &str) -> GateServer {
+    match GateServer::start(spec).await {
+        Ok(server) => server,
+        Err(error) => panic!("the {what} server would not start: {error}"),
     }
+}
+
+fn user(text: &str) -> Vec<WireMessage> {
+    vec![WireMessage::new("user", text)]
 }
 
 async fn report_version(binary: &Path) {
@@ -250,6 +253,7 @@ async fn gate_chat_streams_text() {
     let client = server.client();
     let mut stream = client.stream(
         ChatRequest {
+            messages: user("Name one colour. Answer with the word only."),
             gen: [("temperature".to_string(), json!(0.0))].into_iter().collect(),
             ..Default::default()
         },
@@ -325,13 +329,7 @@ async fn gate_embeddings() {
     };
     report_version(&binary).await;
     let spec = LlamaSpec::new(&gguf).with_binary(binary).with_context(2048).embedding(true);
-    let server = match GateServer::start(&spec).await {
-        Ok(server) => server,
-        Err(error) => {
-            eprintln!("the embedding server would not start: {error}");
-            return;
-        }
-    };
+    let server = start_or_fail(&spec, "embedding").await;
     let vectors = server
         .client()
         .embed(&["a silk thread".to_string(), "a silk worm".to_string()])
@@ -357,13 +355,7 @@ async fn gate_rerank_with_qwen3_logprobs() {
         return;
     };
     let spec = LlamaSpec::new(&gguf).with_binary(binary).with_context(4096);
-    let server = match GateServer::start(&spec).await {
-        Ok(server) => server,
-        Err(error) => {
-            eprintln!("the rerank server would not start: {error}");
-            return;
-        }
-    };
+    let server = start_or_fail(&spec, "rerank").await;
     let client = server.client();
     let query = "how do I weave silk?";
     let documents = vec![
@@ -413,13 +405,11 @@ async fn gate_systemone_answers_typed_questions() {
             assert!(response.answers.get("fine").is_some(), "{:?}", response.answers);
         }
         Err(error) => {
-            // A build older than MIN_BUILD has no route: the gate says so
-            // rather than pretending.
-            println!("no /v1/systemone route: {}", error.message());
-            assert!(
-                error.status == Some(404) || error.kind == ErrorKind::Terminal,
-                "unexpected failure: {error:?}"
-            );
+            // 404: a build older than MIN_BUILD has no route. 501: the route
+            // exists and says this model is not a decision model. Anything
+            // else is a failure of the client or the server.
+            println!("systemone refused: {}", error.message());
+            assert!(matches!(error.status, Some(404) | Some(501)), "unexpected failure: {error:?}");
         }
     }
 }
@@ -433,36 +423,57 @@ async fn gate_kill_mid_stream_is_transient_and_retried() {
         skip("the kill-mid-stream gate", &["SILK_LLAMA_SERVER", "SILK_TEST_GGUF"]);
         return;
     };
-    let port = find_free_port().await.expect("a free port");
     let spec = LlamaSpec::new(&gguf).with_binary(&binary).with_context(4096);
-    let mut server = match GateServer::start(&spec).await {
-        Ok(server) => server,
-        Err(error) => {
-            eprintln!("the server would not start: {error}");
-            return;
-        }
-    };
-    assert_eq!(server.base, format!("http://127.0.0.1:{port}"));
+    let mut server = start_or_fail(&spec, "kill-gate").await;
     let client = server.client();
 
-    // First: the classification, on a stream that is cut with no text yet.
+    // A long answer, killed while it streams: after its first text, or after
+    // a few seconds if a thinking model has streamed no answer text yet.
     let mut stream = client.stream(
         ChatRequest {
-            gen: [("temperature".to_string(), json!(0.0)), ("max_tokens".to_string(), json!(8))]
+            messages: user("Count from 1 to 400, one number per line."),
+            gen: [("temperature".to_string(), json!(0.0)), ("max_tokens".to_string(), json!(4000))]
                 .into_iter()
                 .collect(),
             ..Default::default()
         },
         silk_core::CancelToken::new(),
     );
-    let first = stream.next().await;
+    let started = Instant::now();
+    let mut texts = 0usize;
+    let mut killed = false;
+    let mut failure: Option<String> = None;
+    loop {
+        if !killed && (texts > 0 || started.elapsed() > Duration::from_secs(5)) {
+            server.drop_now();
+            killed = true;
+        }
+        let next = match tokio::time::timeout(Duration::from_millis(250), stream.next()).await {
+            Err(_) => continue,
+            Ok(next) => next,
+        };
+        match next {
+            None => break,
+            Some(Ok(ModelDelta::Text(_))) => texts += 1,
+            Some(Ok(ModelDelta::Done { finish_reason })) => {
+                panic!("the stream finished ({finish_reason:?}) before the server was killed")
+            }
+            Some(Ok(_)) => {}
+            Some(Err(error)) => {
+                failure = Some(error.0);
+                break;
+            }
+        }
+    }
+    assert!(killed, "the stream ended before the kill");
     drop(stream);
-    println!("first delta before the kill: {first:?}");
+    let message = failure.expect("a stream cut by a dead server must fail, not end quietly");
+    let class = silk_core::classify_model_error(&message, false);
+    println!("cut mid-stream after {texts} text delta(s): {:?} {message}", class.kind);
+    assert!(class.is_retryable(), "a server killed mid-stream must classify transient: {message}");
 
-    // Kill the server the test started (its own Job Object), then ask
-    // again: the failure must be a transport failure, classified transient,
-    // and the loop must retry it (D87).
-    server.drop_now();
+    // The server stays dead: the loop must ask again (D87) before it gives up
+    // with the transient class.
     let engine = GraphEngine::new(vec![ResolvedModel::new(Arc::new(client))]);
     let mut run = AgentLoop::new(Box::new(engine)).retry(RetryPolicy {
         retries: 2,
@@ -471,7 +482,7 @@ async fn gate_kill_mid_stream_is_transient_and_retried() {
     });
     let mut events: Vec<RunEvent> = Vec::new();
     let outcome = run.run(RunInput::text("Say hello."), &mut events).await;
-    match outcome {
+    match &outcome {
         RunOutcome::ModelError { kind, message } => {
             println!("after the kill: {kind:?} {message}");
             assert!(
@@ -481,13 +492,14 @@ async fn gate_kill_mid_stream_is_transient_and_retried() {
         }
         other => panic!("expected a transient model error, got {other:?}"),
     }
-    let errors: Vec<&str> = events.iter().filter(|e| e.kind() == "error").map(|e| e.kind()).collect();
-    println!("the run produced {} error event(s)", errors.len());
-    // The retry happened: more than one request was attempted before the
-    // loop gave up.
-    let requests = events.iter().filter(|e| e.kind() == "model.request").count();
-    println!("model.request events: {requests}");
-    let _ = server;
+    let errors = events.iter().filter(|e| e.kind() == "error").count();
+    println!("the run produced {errors} error event(s)");
+    assert_eq!(
+        errors,
+        3,
+        "one first attempt and two retries: {:?}",
+        events.iter().map(|e| e.kind()).collect::<Vec<_>>()
+    );
 }
 
 trait DropNow {
@@ -525,7 +537,6 @@ async fn gate_report_what_is_available() {
             None => println!("{name} = (unset)"),
         }
     }
-    let _: Option<J> = None;
 }
 
 // -- the pool actor, on a real process --------------------------------------
@@ -547,9 +558,8 @@ async fn gate_pool_manager_starts_reports_and_stops_a_real_server() {
     let pool = match manager.ensure(spec).await {
         Ok(pool) => pool,
         Err(error) => {
-            eprintln!("the pool did not come up: {error}");
             manager.shutdown().await;
-            return;
+            panic!("the pool did not come up: {error}");
         }
     };
     assert_eq!(pool.base_url, format!("http://127.0.0.1:{}/v1", pool.port));

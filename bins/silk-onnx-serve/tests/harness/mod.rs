@@ -113,15 +113,23 @@ impl Host {
         self.request("POST", path, Some(body))
     }
 
+    /// A POST that names another `Host` (the DNS-rebinding shape).
+    pub fn post_as(&self, host: &str, path: &str, body: &str) -> Answer {
+        self.request_as(host, "POST", path, Some(body))
+    }
+
     fn request(&self, method: &str, path: &str, body: Option<&str>) -> Answer {
+        self.request_as(&self.address(), method, path, body)
+    }
+
+    fn request_as(&self, host: &str, method: &str, path: &str, body: Option<&str>) -> Answer {
         let mut stream = TcpStream::connect(self.address())
             .unwrap_or_else(|err| panic!("cannot reach {}: {err}", self.url));
         stream.set_read_timeout(Some(Duration::from_secs(600))).unwrap();
         let body = body.unwrap_or("");
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            self.address(),
             body.len()
         );
         stream.write_all(request.as_bytes()).unwrap();

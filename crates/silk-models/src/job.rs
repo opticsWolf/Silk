@@ -80,8 +80,6 @@ impl ProcessGroup {
 
     #[cfg(unix)]
     pub fn attach(child: &tokio::process::Child) -> std::io::Result<ProcessGroup> {
-        use std::os::unix::process::ChildExt;
-        let _ = child;
         // The process group id is the child's own pid, because
         // `configure_command` made it a group leader.
         match child.id() {

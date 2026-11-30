@@ -386,6 +386,15 @@ it was removed. Try the download again."
 
 impl std::error::Error for DownloadError {}
 
+/// SHA-256 of a file on a blocking thread: a GGUF is gigabytes, and hashing
+/// it on the runtime would stall every other task.
+async fn hash_off_thread(path: std::path::PathBuf) -> Result<String, DownloadError> {
+    tokio::task::spawn_blocking(move || sha256_file(&path))
+        .await
+        .map_err(|e| DownloadError::Io(e.to_string()))?
+        .map_err(|e| DownloadError::Io(e.to_string()))
+}
+
 /// Download one file, resuming what is already there.
 ///
 /// `expected_sha256` is the digest from the LFS pointer; when it is `None`
@@ -402,8 +411,24 @@ pub async fn download(
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent).map_err(|e| DownloadError::Io(e.to_string()))?;
     }
-    let existing = std::fs::metadata(destination).map(|m| m.len()).unwrap_or(0);
-    let partial = destination.with_extension("part");
+    // A finished file whose digest matches is not fetched again.
+    if let (Some(expected), true) = (expected_sha256, destination.is_file()) {
+        let actual = hash_off_thread(destination.to_path_buf()).await?;
+        if expected.eq_ignore_ascii_case(&actual) {
+            let bytes = std::fs::metadata(destination).map(|m| m.len()).unwrap_or(0);
+            return Ok(DownloadReport {
+                path: destination.to_path_buf(),
+                bytes,
+                sha256: Some(actual),
+                resumed_from: bytes,
+            });
+        }
+    }
+    // `<name>.<ext>.part`, not `with_extension`: `model.gguf` and
+    // `model.safetensors` in one folder must not share `model.part`.
+    let mut partial_name = destination.as_os_str().to_os_string();
+    partial_name.push(".part");
+    let partial = std::path::PathBuf::from(partial_name);
     let already = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
 
     let mut request = http.get(url);
@@ -450,7 +475,7 @@ holds it and try again.",
     file.flush().map_err(|e| DownloadError::Io(e.to_string()))?;
     drop(file);
 
-    let actual = sha256_file(&partial).map_err(|e| DownloadError::Io(e.to_string()))?;
+    let actual = hash_off_thread(partial.clone()).await?;
     if let Some(expected) = expected_sha256 {
         if !expected.eq_ignore_ascii_case(&actual) {
             let _ = std::fs::remove_file(&partial);
@@ -458,7 +483,6 @@ holds it and try again.",
         }
     }
     std::fs::rename(&partial, destination).map_err(|e| DownloadError::Io(e.to_string()))?;
-    let _ = existing;
     Ok(DownloadReport { path: destination.to_path_buf(), bytes: written, sha256: Some(actual), resumed_from })
 }
 

@@ -232,8 +232,9 @@ impl OpenAiCompat {
                 "prompt": prompt,
                 "max_tokens": 1,
                 "temperature": 0.0,
-                "top_logprobs": 20,
-                "logprobs": true,
+                // `/completions` takes the legacy integer form; `true` plus
+                // `top_logprobs` returns only the sampled token there.
+                "logprobs": 20,
                 "stream": false,
             });
             let response = self
@@ -426,45 +427,68 @@ pub fn rerank_prompt(query: &str, document: &str) -> String {
         "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query \
 provided. Note that the answer must be exactly \"yes\" or \"no\".<|im_end|>\n\
 <|im_start|>user\n<Query>: {query}\n<Document>: {document}<|im_end|>\n\
-<|im_start|>assistant\n"
+<|im_start|>assistant\n<think>\n\n</think>\n\n"
     )
 }
 
-/// `P(yes) / (P(yes) + P(no))` from a `/completions` response's first
-/// token's top log-probabilities. 0.5 when neither was offered: an answer
-/// this endpoint could not give must not become a confident score.
-pub fn score_from_logprobs(payload: &J) -> f32 {
-    let top = payload
-        .get("choices")
+/// The first token's top log-probabilities as `(token, logprob)` pairs.
+///
+/// llama-server answers `/completions` in the chat shape
+/// (`logprobs.content[0].top_logprobs` = `[{token, logprob}]`); OpenAI's
+/// legacy shape is `logprobs.top_logprobs[0]` = `{token: logprob}`. Both
+/// are read.
+fn first_token_top(payload: &J) -> Vec<(String, f64)> {
+    let Some(logprobs) = payload.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("logprobs")) else {
+        return Vec::new();
+    };
+    if let Some(rows) = logprobs
+        .get("content")
         .and_then(|c| c.get(0))
-        .and_then(|c| c.get("logprobs"))
-        .and_then(|l| l.get("top_logprobs"))
+        .and_then(|c| c.get("top_logprobs"))
+        .and_then(|t| t.as_array())
+    {
+        return rows
+            .iter()
+            .filter_map(|row| Some((row.get("token")?.as_str()?.to_string(), row.get("logprob")?.as_f64()?)))
+            .collect();
+    }
+    logprobs
+        .get("top_logprobs")
         .and_then(|t| t.get(0))
-        .and_then(|t| t.as_object());
-    let Some(top) = top else { return 0.5 };
-    let mut yes: Option<f64> = None;
-    let mut no: Option<f64> = None;
-    for (token, logprob) in top {
-        let token = token.trim().to_lowercase();
-        let Some(value) = logprob.as_f64() else { continue };
-        if token == "yes" || token == " yes" {
-            yes = Some(value);
-        } else if token == "no" || token == " no" {
-            no = Some(value);
+        .and_then(|t| t.as_object())
+        .map(|top| top.iter().filter_map(|(token, value)| Some((token.clone(), value.as_f64()?))).collect())
+        .unwrap_or_default()
+}
+
+/// `P(yes) / (P(yes) + P(no))` from a `/completions` response's first
+/// token's top log-probabilities. Case and spacing variants (`yes`, ` Yes`)
+/// add up. A side the top list did not offer is bounded by the smallest
+/// probability it did offer. 0.5 when neither was offered: an answer this
+/// endpoint could not give must not become a confident score.
+pub fn score_from_logprobs(payload: &J) -> f32 {
+    let top = first_token_top(payload);
+    let mut p_yes = 0.0f64;
+    let mut p_no = 0.0f64;
+    let mut floor = f64::INFINITY;
+    for (token, logprob) in &top {
+        let p = logprob.exp();
+        floor = floor.min(p);
+        match token.trim().to_lowercase().as_str() {
+            "yes" => p_yes += p,
+            "no" => p_no += p,
+            _ => {}
         }
     }
-    match (yes, no) {
-        (Some(yes), Some(no)) => {
-            let p_yes = yes.exp();
-            let p_no = no.exp();
-            if p_yes + p_no <= 0.0 {
-                0.5
-            } else {
-                (p_yes / (p_yes + p_no)) as f32
-            }
-        }
-        _ => 0.5,
+    if p_yes == 0.0 && p_no == 0.0 {
+        return 0.5;
     }
+    if p_yes == 0.0 {
+        p_yes = floor;
+    }
+    if p_no == 0.0 {
+        p_no = floor;
+    }
+    (p_yes / (p_yes + p_no)) as f32
 }
 
 #[async_trait]
@@ -777,10 +801,31 @@ mod tests {
     }
 
     #[test]
+    fn llama_servers_content_shape_is_read_and_case_variants_add_up() {
+        // llama-server b12870's `/v1/completions` answer with `logprobs: 20`.
+        let payload = json!({"choices": [{"logprobs": {"content": [{"token": "yes", "top_logprobs": [
+            {"token": "yes", "logprob": -0.394},
+            {"token": "no", "logprob": -1.225},
+            {"token": "Yes", "logprob": -5.77},
+            {"token": "<think>", "logprob": -4.09}
+        ]}]}}]});
+        let score = score_from_logprobs(&payload);
+        // A later "Yes" must not overwrite "yes": both count.
+        assert!(score > 0.69 && score < 0.71, "score was {score}");
+        // One side missing: bounded by the smallest offered probability.
+        let only_no = json!({"choices": [{"logprobs": {"content": [{"top_logprobs": [
+            {"token": "no", "logprob": -0.02}, {"token": "The", "logprob": -5.5}
+        ]}]}}]});
+        assert!(score_from_logprobs(&only_no) < 0.01);
+    }
+
+    #[test]
     fn the_rerank_prompt_names_the_query_and_the_document() {
         let prompt = rerank_prompt("q1", "d1");
         assert!(prompt.contains("<Query>: q1"));
         assert!(prompt.contains("<Document>: d1"));
-        assert!(prompt.contains("assistant"));
+        // Qwen3-Reranker's template closes an empty think block, so a
+        // thinking model's first token is the answer, not `<think>`.
+        assert!(prompt.ends_with("<|im_start|>assistant\n<think>\n\n</think>\n\n"));
     }
 }

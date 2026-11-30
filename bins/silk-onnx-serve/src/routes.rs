@@ -77,6 +77,35 @@ impl IntoResponse for ApiError {
 }
 
 /// The router, ready for `axum::serve`.
+/// Whether a `Host` header names this machine's loopback (`localhost`,
+/// `127.x.x.x`, `[::1]`, with or without a port).
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim();
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host.rsplit_once(':').map(|(name, _)| name).unwrap_or(host)
+    };
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    name == "localhost" || name.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false)
+}
+
+/// Refuse a request whose `Host` is not loopback with 421, as okfgraph's
+/// `okf serve` does. The process has no token, and `/v1/convert` reads and
+/// writes paths it is given, so a web page that rebinds its own name to
+/// 127.0.0.1 must not reach it.
+pub async fn loopback_host_only(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let host = request.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    if !is_loopback_host(host) {
+        return (
+            StatusCode::MISDIRECTED_REQUEST,
+            Json(json!({"error": {"message": format!("Host {host:?} is not a loopback name"), "type": "host_refused"}})),
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/health", get(health))

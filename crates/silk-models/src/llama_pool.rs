@@ -287,6 +287,14 @@ pub fn parse_version(text: &str) -> LlamaVersion {
         {
             version.line = trimmed.to_string();
         }
+        // Since the semver switch llama.cpp prints
+        // `version: 1.1.0-dev (build 12870, commit c2d2fc6a1)`: the build
+        // number is in the parentheses, the leading number is not a build.
+        if let Some(rest) = trimmed.split_once("(build ") {
+            if let Some(build) = first_number(rest.1) {
+                version.build = Some(build);
+            }
+        }
         if version.build.is_none() {
             if let Some(rest) = trimmed.split_once("version:") {
                 version.build = first_number(rest.1);
@@ -376,7 +384,14 @@ pub async fn probe_version(binary: &Path) -> LlamaVersion {
             let mut text = String::from_utf8_lossy(&output.stdout).to_string();
             text.push('\n');
             text.push_str(&String::from_utf8_lossy(&output.stderr));
-            let version = parse_version(&text);
+            let mut version = parse_version(&text);
+            // Current builds name no backend in `--version`; the backend
+            // library beside the binary does (`ggml-cuda.dll`).
+            if version.backend == "CPU" {
+                if let Some(backend) = backend_library_beside(binary) {
+                    version.backend = backend;
+                }
+            }
             // Some builds (LM Studio's repackaged server) print nothing for
             // `--version`; others print a bare `version: 1`, which is not a
             // llama.cpp build. Their manifests beside the binary still say
@@ -389,6 +404,24 @@ pub async fn probe_version(binary: &Path) -> LlamaVersion {
         }
         _ => LlamaVersion::default(),
     }
+}
+
+/// The GPU backend whose ggml library sits beside the binary
+/// (`ggml-cuda.dll`, `libggml-vulkan.so`), if any.
+fn backend_library_beside(binary: &Path) -> Option<String> {
+    let dir = binary.parent()?;
+    for (stem, backend) in
+        [("cuda", "CUDA"), ("vulkan", "Vulkan"), ("metal", "Metal"), ("hip", "HIP"), ("opencl", "OpenCL")]
+    {
+        for name in
+            [format!("ggml-{stem}.dll"), format!("libggml-{stem}.so"), format!("libggml-{stem}.dylib")]
+        {
+            if dir.join(&name).is_file() {
+                return Some(backend.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Take the manifest's build when the binary's own line did not name one
@@ -1154,6 +1187,22 @@ mod tests {
         assert!(version.line.starts_with("version:"));
         assert!(!version.has_systemone());
         assert!(parse_version("version: 11361 (abc)").has_systemone());
+        // The semver line: the build is in the parentheses.
+        let semver = parse_version(
+            "version: 1.1.0-dev (build 12870, commit c2d2fc6a1)\nbuilt with Clang 22.1.8 for Windows x86_64",
+        );
+        assert_eq!(semver.build, Some(12870));
+        assert!(semver.has_systemone());
+    }
+
+    #[test]
+    fn the_backend_library_beside_the_binary_names_the_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("llama-server.exe");
+        std::fs::write(&binary, b"").unwrap();
+        assert_eq!(backend_library_beside(&binary), None);
+        std::fs::write(dir.path().join("ggml-cuda.dll"), b"").unwrap();
+        assert_eq!(backend_library_beside(&binary).as_deref(), Some("CUDA"));
     }
 
     #[test]

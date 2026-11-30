@@ -24,6 +24,18 @@ fn announces_one_json_line_with_url_and_pid() {
 }
 
 #[test]
+fn a_non_loopback_host_is_refused_with_421() {
+    let host = Host::start(&["--device", "cpu", "--model", EMBED]);
+    // A page that rebinds its own name to 127.0.0.1 sends its name as Host.
+    let answer = host.post_as("attacker.example:8080", "/v1/convert", r#"{"path": "x", "output_dir": "y"}"#);
+    assert_eq!(answer.status, 421, "{}", answer.body);
+    for name in ["localhost:1", "127.0.0.1", "[::1]:9", "LOCALHOST."] {
+        let answer = host.post_as(name, "/v1/convert", "{}");
+        assert_ne!(answer.status, 421, "{name} is loopback: {}", answer.body);
+    }
+}
+
+#[test]
 fn health_reports_engine_providers_and_no_models_loaded() {
     let host = Host::start(&["--device", "cpu", "--model", EMBED]);
     let answer = host.get("/health");

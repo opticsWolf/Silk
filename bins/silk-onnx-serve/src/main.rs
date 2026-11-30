@@ -263,7 +263,15 @@ async fn serve(options: Options) -> Result<(), String> {
         });
     }
 
-    axum::serve(listener, routes::router(app))
+    // A loopback bind answers loopback names only (DNS rebinding); an
+    // address chosen on purpose is served as asked.
+    let router = routes::router(app);
+    let router = if address.ip().is_loopback() {
+        router.layer(axum::middleware::from_fn(routes::loopback_host_only))
+    } else {
+        router
+    };
+    axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
         .await
         .map_err(|err| format!("server failed: {err}"))?;
