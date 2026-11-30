@@ -173,7 +173,9 @@ mod tests {
         }
         #[cfg(not(windows))]
         {
-            tokio::process::Command::new("sleep").arg("30")
+            let mut command = tokio::process::Command::new("sleep");
+            command.arg("30");
+            command
         }
     }
 
