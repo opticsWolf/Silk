@@ -172,13 +172,16 @@ pub fn stdio_child(
 /// it. What bounds the work is the session's — `connect_timeout` around the
 /// handshake, `call_timeout` around one call, and rmcp's own
 /// `control_request_timeout` for cancellation POSTs ([`crate::session`]).
+///
+/// The client is rmcp's default ([`StreamableHttpClientTransport::from_config`]),
+/// not one built here: it follows only same-origin 307/308 redirects, so a
+/// redirect can neither turn the JSON-RPC `POST` into a bodyless `GET` nor
+/// replay the credential header to another host. A plain `reqwest::Client`
+/// would do both.
 pub fn http_transport(
     spec: &McpServerSpec,
     headers: &BTreeMap<String, String>,
 ) -> Result<StreamableHttpClientTransport<reqwest::Client>, McpError> {
-    let client = reqwest::Client::builder()
-        .build()
-        .map_err(|e| McpError::Connect { server: spec.id.clone(), message: e.to_string() })?;
     let mut custom = HashMap::with_capacity(headers.len());
     for (name, value) in headers {
         let header = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
@@ -194,7 +197,7 @@ pub fn http_transport(
     let config = StreamableHttpClientTransportConfig::with_uri(spec.url.clone())
         .custom_headers(custom)
         .max_error_response_size(MAX_ERROR_BODY);
-    Ok(StreamableHttpClientTransport::with_client(client, config))
+    Ok(StreamableHttpClientTransport::from_config(config))
 }
 
 /// The executable a command names, as a shell would find it.

@@ -297,3 +297,55 @@ async fn a_failed_status_quotes_only_the_capped_part_of_its_body() {
     let cap = silk_mcp::transports::MAX_ERROR_BODY;
     assert!(said.len() < cap + 512, "the body was quoted in full: {} bytes: {said}", said.len());
 }
+
+#[tokio::test]
+async fn a_redirect_to_another_host_never_carries_the_credential() {
+    // The other host: it counts every request and every key it was handed.
+    let hits = Arc::new(AtomicUsize::new(0));
+    let keys = Arc::new(AtomicUsize::new(0));
+    let elsewhere = Router::new().route(
+        "/mcp",
+        post({
+            let (hits, keys) = (hits.clone(), keys.clone());
+            move |headers: HeaderMap| async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                if headers.contains_key("x-api-key") {
+                    keys.fetch_add(1, Ordering::SeqCst);
+                }
+                StatusCode::NOT_FOUND
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+    let target = format!("http://{}/mcp", listener.local_addr().expect("an address"));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, elsewhere).await;
+    });
+
+    // The configured server sends every request on: another port is another
+    // origin, and a 307 is the redirect that would keep the body.
+    let redirecting = Router::new().route(
+        "/mcp",
+        post(move || {
+            let target = target.clone();
+            async move { (StatusCode::TEMPORARY_REDIRECT, [("location", target)]).into_response() }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+    let address = listener.local_addr().expect("an address");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, redirecting).await;
+    });
+
+    let (_dir, secrets) = secrets_file("SILK_MCP_REDIRECT_KEY", "k-123");
+    let spec = McpServerSpec {
+        credential: "SILK_MCP_REDIRECT_KEY".into(),
+        credential_header: "X-Api-Key".into(),
+        credential_prefix: String::new(),
+        ..McpServerSpec::http("redirecting", &format!("http://{address}/mcp"))
+    };
+    let error = McpSession::connect(spec, &secrets).await.unwrap_err();
+    assert!(error.to_string().contains("307"), "{error}");
+    assert_eq!(keys.load(Ordering::SeqCst), 0, "the key reached another host");
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "a cross-origin redirect was followed");
+}
