@@ -60,6 +60,13 @@ impl ModelRegistry {
         self
     }
 
+    /// The pool manager behind this registry, for the runtime that owns it:
+    /// `status()` and `shutdown()` need the same handle `resolve` uses, and a
+    /// second one would be a second actor.
+    pub fn pools(&self) -> Option<&LlamaPoolManager> {
+        self.pools.as_ref()
+    }
+
     /// The HTTP client the layer shares. Nothing else builds one.
     pub fn http(&self) -> &reqwest::Client {
         &self.http

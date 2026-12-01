@@ -43,12 +43,26 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum StopLevel {
     #[default]
     None,
     Soft,
     Force,
+}
+
+impl StopLevel {
+    /// The word a status row and a decision log carry (§6.4.1).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StopLevel::None => "none",
+            StopLevel::Soft => "soft",
+            StopLevel::Force => "force",
+        }
+    }
 }
 
 pub type ItemId = u64;

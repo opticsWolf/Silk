@@ -14,6 +14,7 @@ members = [
     "crates/silk-models",
     "crates/silk-okf",
     "crates/silk-mcp",
+    "crates/silk-runtime",
     "bins/silk-cli",
     "bins/silk-onnx-serve",
     "xtask",
@@ -51,6 +52,11 @@ silk-sandbox = { path = "crates/silk-sandbox" }
 silk-tools = { path = "crates/silk-tools" }
 silk-acp = { path = "crates/silk-acp" }
 silk-mcp = { path = "crates/silk-mcp" }
+silk-models = { path = "crates/silk-models" }
+silk-okf = { path = "crates/silk-okf" }
+# §4.1: the one `Arc<SilkRuntime>`. `silk-acp` and `silk-cli` depend on it;
+# it depends on no front end (there is no `acp` feature: that would be a cycle).
+silk-runtime = { path = "crates/silk-runtime" }
 # The OKFgraph client (R4, §12.1): settings, model metadata, the typed op
 # contract `okf-ops/1`, discovery and the async `OkfClient` -- and no
 # LadybugDB, SQLite, embroider runtime or ORT, because `client` is the whole

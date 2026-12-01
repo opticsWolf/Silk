@@ -5558,8 +5558,8 @@ dependencies = [
  "serde_json",
  "silk-core",
  "silk-ledger",
+ "silk-runtime",
  "silk-sandbox",
- "silk-tools",
  "silk-wire",
  "similar",
  "tempfile",
@@ -5576,6 +5576,7 @@ dependencies = [
  "silk-acp",
  "silk-core",
  "silk-mcp",
+ "silk-runtime",
  "silk-sandbox",
  "silk-wire",
  "tempfile",
@@ -5675,6 +5676,25 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "silk-runtime"
+version = "0.2.0-dev"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "silk-core",
+ "silk-ledger",
+ "silk-mcp",
+ "silk-models",
+ "silk-okf",
+ "silk-sandbox",
+ "silk-tools",
+ "silk-wire",
  "tempfile",
  "tokio",
 ]

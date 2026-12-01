@@ -1,0 +1,328 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! M-S9's first gate: one `Arc<SilkRuntime>`, built from a temporary
+//! directory, reported as a snapshot, and torn down in §4.1's order with its
+//! bounds honoured.
+//!
+//! Every test here drives the public surface only — that is the interface
+//! `silk-acp`, `silk-cli` and (later) `silk-nodes` hold, so a test that passes
+//! here is a statement about them too.
+
+use std::time::{Duration, Instant};
+
+use silk_core::decision::{Decision, DecisionRequest};
+use silk_core::toolbox::ApprovalPolicy;
+use silk_ledger::registry::{LedgerKind, LedgerRegistry};
+use silk_runtime::runs::RunSpec;
+use silk_runtime::{Limits, RuntimeConfig, ShutdownStep, SilkRuntime, StepOutcome};
+use silk_sandbox::Sandbox;
+
+/// A runtime over a fresh temporary root, on the test's own tokio runtime.
+fn built(root: &std::path::Path, limits: Limits) -> std::sync::Arc<SilkRuntime> {
+    let config = RuntimeConfig::at(root).environment_only().with_limits(limits);
+    SilkRuntime::builder()
+        .config(config)
+        .handle(tokio::runtime::Handle::current())
+        .build()
+        .expect("the runtime builds")
+}
+
+fn request(id: &str, run: &str, tool: &str) -> DecisionRequest {
+    DecisionRequest {
+        id: id.into(),
+        run_id: run.into(),
+        chain: Vec::new(),
+        tool: tool.into(),
+        call_id: "c1".into(),
+        args_preview: "{}".into(),
+        floor: silk_core::toolbox::Floor::Mutating,
+        reason: String::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_builder_makes_the_directories_it_needs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("silk");
+    let rt = built(&root, Limits::default());
+    assert!(rt.config.runs_dir.is_dir(), "the event-log directory is created");
+    assert_eq!(rt.config.root, root);
+    assert_eq!(rt.config.pins_file, root.join("suite_pins.json"));
+    assert!(rt.config.secrets_file.is_none(), "environment only, as the test asked");
+    assert!(!rt.is_shutting_down());
+    // §4.2's managers are all there and all empty.
+    assert!(rt.runs.is_empty());
+    assert!(rt.decisions.is_empty());
+    assert_eq!(rt.ledgers.len().await, 0);
+    assert!(rt.pins().all().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_serialises_every_manager() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+    // Something in every collection the snapshot reports.
+    let run = rt.runs.start(RunSpec::new("run-a").node("node-1").agent("silk"));
+    run.request_stop(true);
+    let _ticket = rt.decisions.open(request("d1", "run-a", "write_file"));
+    let ledger = rt.ledgers.acquire(tmp.path().join("transcript.macrame"), LedgerKind::Transcript).await;
+    assert!(ledger.is_ok(), "a temporary ledger opens");
+
+    let status = rt.status().await;
+    let json = serde_json::to_value(&status).expect("a snapshot is serialisable");
+    assert_eq!(json["version"], silk_runtime::CRATE_VERSION);
+    assert_eq!(json["threads"]["external_handle"], true);
+    assert_eq!(json["shutting_down"], false);
+    assert_eq!(json["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(json["runs"][0]["stop_level"], "force");
+    assert_eq!(json["runs"][0]["node"], "node-1");
+    assert_eq!(json["decisions"].as_array().unwrap().len(), 1);
+    assert_eq!(json["decisions"][0]["tool"], "write_file");
+    assert_eq!(json["ledgers"].as_array().unwrap().len(), 1);
+    assert_eq!(json["tools"]["loaded"].as_array().unwrap().len(), 0);
+    assert_eq!(json["pins"], 0);
+    assert_eq!(json["grants"]["always"].as_array().unwrap().len(), 0);
+    assert!(json["bounds"]["mcp_ms"].as_u64().unwrap() >= 1000, "§4.1's MCP bound is reported");
+    // The one-line form a terminal prints, so it cannot drift from the fields.
+    let text = status.describe();
+    assert!(text.contains("runs: 1"), "{text}");
+    assert!(text.contains("decisions open: 1"), "{text}");
+    assert!(text.contains("ledgers: 1"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_standing_grant_is_reported_and_revocable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+    rt.grants.grant("run-a", "write_file", &Decision::AllowAlways);
+    rt.grants.grant("run-a", "read_file", &Decision::AllowOnce);
+    assert_eq!(rt.status().await.grants.always, vec!["write_file".to_string()]);
+    assert!(rt.grants.covers("any-run", "write_file"), "a standing grant covers every run");
+    assert!(rt.grants.revoke("write_file"));
+    assert!(!rt.grants.covers("run-a", "write_file"));
+    assert!(rt.status().await.grants.always.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_toolbox_a_run_gets_is_the_catalog_plus_the_grants() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+    let sandbox = std::sync::Arc::new(Sandbox::open(tmp.path()).expect("a sandbox over the temp dir"));
+    let tools = rt.toolbox(sandbox, ApprovalPolicy::standard());
+    let names = tools.names();
+    assert!(names.iter().any(|name| name.as_str() == "read_file"), "{names:?}");
+    assert!(names.iter().any(|name| name.as_str() == "ripgrep_search"), "{names:?}");
+    assert_eq!(tools.approval, ApprovalPolicy::standard(), "the policy the run was started with");
+    assert!(std::sync::Arc::ptr_eq(&tools.grants, &rt.grants), "one grant store, not a copy");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_runs_the_five_steps_in_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+    let report = rt.shutdown().await;
+    let steps: Vec<ShutdownStep> = report.steps.iter().map(|row| row.step).collect();
+    assert_eq!(steps, ShutdownStep::ORDER, "§4.1's order: runs, decisions, mcp, sidecars, ledgers");
+    assert!(report.complete, "nothing to stop is still a clean teardown: {}", report.describe());
+    assert!(report.unfinished().is_empty());
+    assert!(!report.repeated);
+    // And every step says what it did, not just that it ran.
+    assert!(report.step(ShutdownStep::Runs).unwrap().detail.contains("0 run(s)"));
+    assert!(report.step(ShutdownStep::Ledgers).unwrap().detail.contains("0 of 0"));
+    assert!(rt.is_shutting_down(), "the flag is up for whoever asks next");
+    let json = serde_json::to_value(&report).expect("the report is serialisable");
+    assert_eq!(json["steps"][0]["step"], "runs");
+    assert_eq!(json["steps"][4]["step"], "ledgers");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_stops_runs_denies_decisions_and_closes_ledgers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+    let run = rt.runs.start(RunSpec::new("run-a").agent("silk"));
+    let ticket = rt.decisions.open(request("d1", "run-a", "write_file"));
+    let ledger = rt.ledgers.acquire(tmp.path().join("transcript.macrame"), LedgerKind::Transcript).await;
+    assert!(ledger.is_ok());
+    drop(ledger); // the session that opened it is gone; the registry still holds it
+
+    // A real run: it hears the stop and leaves the registry when it ends, which
+    // is what makes the drain succeed rather than time out.
+    let control = run.control().clone();
+    let registry = rt.runs.clone();
+    let id = run.run_id().clone();
+    let task = tokio::spawn(async move {
+        control.stopped().await;
+        registry.finish(&id);
+    });
+    run.attach(&task);
+
+    let report = rt.shutdown().await;
+    task.await.expect("the run's task ended");
+    assert_eq!(report.outcome(ShutdownStep::Runs), Some(StepOutcome::Done), "{}", report.describe());
+    assert_eq!(
+        run.control().stop_level(),
+        silk_core::control::StopLevel::Force,
+        "§4.4: a teardown is a force stop"
+    );
+    match ticket.wait().await {
+        Decision::Deny { reason } => {
+            let reason = reason.unwrap_or_default();
+            assert!(
+                reason.contains("cancelled") || reason.contains("shutting down"),
+                "D36: an open decision is denied, and says why: {reason}"
+            );
+        }
+        other => panic!("an open decision must deny, not {other:?}"),
+    }
+    assert!(rt.decisions.is_empty());
+    assert_eq!(rt.ledgers.len().await, 0, "the ledger is flushed and closed");
+    assert_eq!(report.outcome(ShutdownStep::Ledgers), Some(StepOutcome::Done), "{}", report.describe());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_will_not_end_is_cut_at_the_bound() {
+    let tmp = tempfile::tempdir().unwrap();
+    let limits = Limits { runs: Duration::from_millis(120), ..Limits::default() };
+    let rt = built(&tmp.path().join("silk"), limits);
+    // A run that never finishes, and attached no abort handle: exactly the
+    // shape of a wedged tool call.
+    rt.runs.start(RunSpec::new("run-a").agent("silk"));
+
+    let started = Instant::now();
+    let report = rt.shutdown().await;
+    let waited = started.elapsed();
+    let runs = report.step(ShutdownStep::Runs).expect("the runs step ran");
+    assert_eq!(runs.outcome, StepOutcome::TimedOut, "{}", report.describe());
+    assert!(runs.elapsed_ms >= 100, "it waited its bound: {runs:?}");
+    assert!(waited < Duration::from_secs(2), "and no longer: {waited:?}");
+    assert!(runs.detail.contains("still live"), "{}", runs.detail);
+    // Teardown moved on, and said the whole thing was not clean.
+    assert!(!report.complete);
+    assert_eq!(report.unfinished(), vec!["runs"]);
+    assert_eq!(report.outcome(ShutdownStep::Ledgers), Some(StepOutcome::Done), "{}", report.describe());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_twice_is_the_same_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+    let first = rt.shutdown().await;
+    let second = rt.shutdown().await;
+    assert!(second.repeated, "the second call says it is a repeat");
+    assert_eq!(second.steps.len(), first.steps.len());
+    assert_eq!(second.complete, first.complete);
+    // Nothing was touched again: no step ran a second time.
+    assert!(second.describe().contains("(already)"));
+
+    let concurrent = tokio::join!(rt.shutdown(), rt.shutdown());
+    assert!(concurrent.0.repeated || concurrent.1.repeated, "one of two concurrent calls is the repeat");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owned_runtime_and_an_external_one_are_both_supported() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Weave's case: somebody else owns the pool, `weave-silk` passes the handle.
+    let external = built(&tmp.path().join("external"), Limits::default());
+    assert!(external.status().await.threads.external_handle, "the handle was given, not built");
+    assert!(external.rt.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+
+    // `silk-cli`'s case without a handle: the runtime builds its own.
+    let own_config = RuntimeConfig::at(tmp.path().join("own")).environment_only();
+    let limited = RuntimeConfig::at(tmp.path().join("own-limited"))
+        .environment_only()
+        .with_limits(Limits { worker_threads: 2, ..Limits::default() });
+    let own = SilkRuntime::builder().config(own_config.clone()).build().expect("an own runtime builds");
+    assert!(!own.status().await.threads.external_handle, "it built its own");
+    assert_eq!(own.status().await.threads.worker_threads, silk_runtime::config::default_workers());
+    let report = own.shutdown().await;
+    assert!(report.complete, "{}", report.describe());
+    drop(own); // dropping an owned runtime inside async code must not panic
+
+    let narrowed = SilkRuntime::builder().config(limited).build().expect("a narrowed runtime builds");
+    assert_eq!(narrowed.status().await.threads.worker_threads, 2, "§4.3's worker count is configurable");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_registry_keeps_one_sink_per_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+    let mut first = rt.run_sink();
+    let mut second = rt.run_sink();
+    let event = |run: &str| {
+        let mut map = serde_json::Map::new();
+        map.insert("run_id".into(), serde_json::json!(run));
+        map.insert("type".into(), serde_json::json!("run_start"));
+        map
+    };
+    assert!(first.write(&event("run-a")));
+    assert!(second.write(&event("run-b")));
+    first.close();
+    second.close();
+    let a = first.path().expect("run a wrote its file").to_path_buf();
+    let b = second.path().expect("run b wrote its file").to_path_buf();
+    assert_ne!(a, b, "one file per run, as python's event_sink does");
+    assert!(a.exists() && b.exists());
+    assert_eq!(a.parent(), Some(rt.config.runs_dir.as_path()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_ledger_that_someone_still_holds_is_not_closed_silently() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+    let path = tmp.path().join("transcript.macrame");
+    let held = rt.ledgers.acquire(&path, LedgerKind::Transcript).await.expect("it opens");
+    let report = rt.shutdown().await;
+    // The registry cannot close a file another holder shares; it says so
+    // instead of pretending (§4.2: `close_all`'s refusal is kept).
+    let ledgers = report.step(ShutdownStep::Ledgers).expect("the step ran");
+    assert_eq!(ledgers.outcome, StepOutcome::Failed, "{}", report.describe());
+    assert!(ledgers.detail.contains("still held"), "{}", ledgers.detail);
+    drop(held);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ledger_shared_by_two_holders_is_closed_when_both_let_go() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = LedgerRegistry::new();
+    let path = tmp.path().join("history.macrame");
+    let one = registry.acquire(&path, LedgerKind::History).await.expect("it opens");
+    let two = registry.acquire(&path, LedgerKind::History).await.expect("the same handle comes back");
+    assert!(std::sync::Arc::ptr_eq(&one, &two), "one handle per file, refcounted (D62)");
+    drop(one);
+    drop(two);
+    assert_eq!(registry.close_all().await.expect("nothing else holds it"), 1);
+    assert!(registry.is_empty().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_flushes_a_transcript_that_a_later_reader_finds() {
+    use silk_ledger::registry::LedgerRegistry as Registry;
+    use silk_ledger::transcript::{Links, TranscriptLedger};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+    let path = LedgerKind::Transcript.path_in(&state);
+    let transcript = TranscriptLedger::open_at(&rt.ledgers, &path).await.expect("the transcript opens");
+    let conversation = transcript.create("a test conversation", "silk").await.expect("a conversation");
+    let mut message = serde_json::Map::new();
+    message.insert("role".into(), serde_json::json!("user"));
+    message.insert("content".into(), serde_json::json!("a turn that must survive the shutdown"));
+    transcript.append(&conversation, message, Links { run_id: Some("run-a"), files: &[] }).await.unwrap();
+    drop(transcript);
+
+    let report = rt.shutdown().await;
+    assert_eq!(report.outcome(ShutdownStep::Ledgers), Some(StepOutcome::Done), "{}", report.describe());
+
+    // A fresh registry opening the same file sees the turn: the flush wrote it,
+    // the close did not lose it.
+    let reopened = Registry::new();
+    let reader = TranscriptLedger::open_at(&reopened, &path).await.expect("it reopens");
+    let turns = reader.build_context(&conversation, None).await.expect("the context reads back");
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    assert_eq!(turns[0].get("content"), Some(&serde_json::json!("a turn that must survive the shutdown")));
+    drop(reader);
+    assert_eq!(reopened.close_all().await.expect("and closes again"), 1);
+}

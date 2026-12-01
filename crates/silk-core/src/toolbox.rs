@@ -233,6 +233,13 @@ impl GrantStore {
     pub fn revoke(&self, tool: &str) -> bool {
         self.always.lock().unwrap_or_else(|e| e.into_inner()).remove(tool)
     }
+
+    /// The standing grants (`AllowAlways`, D35), sorted: what the
+    /// `GrantManagerDock` lists so a person can revoke one, and what
+    /// `silk.runtime.status` reports.
+    pub fn standing(&self) -> Vec<String> {
+        self.always.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+    }
 }
 
 /// The default call timeout.

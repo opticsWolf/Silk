@@ -18,6 +18,11 @@
 //!
 //! Model clients arrive with silk-models (M-S6). Until then the engine is
 //! a script ([`script`]): a JSON file of the answers, in order.
+//!
+//! Both commands that run an agent share one [`SilkRuntime`] (§4.1): the
+//! terminal run and the ACP server are two front ends over the same ledger
+//! registry, tool catalog and grants, and the runtime is torn down in §4.1's
+//! order on the way out.
 
 mod script;
 
@@ -29,11 +34,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use silk_acp::{AcpConfig, EngineFactory};
 use silk_core::{
-    AgentLoop, Answerer, ApprovalPolicy, Decision, DecisionRequest, DecisionScope, RunControl, RunInput,
-    RunOutcome, ToolBox,
+    AgentLoop, Answerer, ApprovalPolicy, Decision, DecisionRequest, DecisionScope, RunControl, RunIds,
+    RunInput, RunOutcome,
 };
+use silk_runtime::runs::RunSpec;
+use silk_runtime::SilkRuntime;
 use silk_sandbox::{FileGrant, FileGrants, Mode, Sandbox};
-use silk_wire::StreamEvent;
+use silk_wire::{RunId, StreamEvent};
 
 const USAGE: &str = "\
 usage:
@@ -126,7 +133,7 @@ impl Answerer for TerminalAnswerer {
     }
 }
 
-async fn run(o: Opts) -> Result<ExitCode, String> {
+async fn run(o: Opts, runtime: Arc<SilkRuntime>) -> Result<ExitCode, String> {
     let prompt = o.rest.join(" ");
     if prompt.trim().is_empty() {
         return Err("run needs a prompt".into());
@@ -144,16 +151,21 @@ async fn run(o: Opts) -> Result<ExitCode, String> {
         ],
     };
     let sandbox = Arc::new(Sandbox::with_grants(&cwd, &grants)?);
-    let mut tools = ToolBox::new();
-    for t in (silk_acp::default_tools())(sandbox) {
-        tools.add(t);
-    }
-    tools.approval = approval(&o)?;
-    let control = RunControl::new("silk-cli");
+    // §9: the runtime's catalog, over this run's sandbox, with the process's
+    // standing grants (D35).
+    let tools = runtime.toolbox(sandbox, approval(&o)?);
+    let run_id = RunId::new(format!("cli-{}", DecisionScope::next_id()));
+    let control = RunControl::new(run_id.as_str());
     let mut lp = AgentLoop::new(engines(&o)?.engine(Vec::new())?)
         .tools(Arc::new(tools))
         .control(control.clone())
-        .decisions(DecisionScope::new(Arc::new(TerminalAnswerer { yes: o.yes })));
+        .decisions(DecisionScope::new(Arc::new(TerminalAnswerer { yes: o.yes })))
+        .ids(RunIds {
+            run_id: run_id.clone(),
+            agent: "silk-cli".into(),
+            agent_id: "cli".into(),
+            worker: None,
+        });
     if let Some(n) = o.max_rounds {
         lp = lp.max_rounds(n);
     }
@@ -172,6 +184,9 @@ async fn run(o: Opts) -> Result<ExitCode, String> {
     });
 
     let (handle, mut events) = lp.spawn(RunInput::text(prompt));
+    // §4.2: one entry, so a status line sees the run and a teardown can cut it.
+    let registered = runtime.runs.start(RunSpec::new(run_id.clone()).agent("silk-cli"));
+    registered.attach(&handle);
     let mut out = std::io::stdout();
     while let Some(ev) = events.recv().await {
         match ev.event {
@@ -197,7 +212,9 @@ async fn run(o: Opts) -> Result<ExitCode, String> {
             _ => {}
         }
     }
-    let (_, outcome) = handle.await.map_err(|e| format!("the run failed: {e}"))?;
+    let joined = handle.await;
+    runtime.runs.finish(&run_id);
+    let (_, outcome) = joined.map_err(|e| format!("the run failed: {e}"))?;
     println!();
     Ok(match outcome {
         RunOutcome::Final { .. } | RunOutcome::SignoffParked { .. } => ExitCode::SUCCESS,
@@ -241,14 +258,23 @@ async fn mcp_check(o: Opts) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn acp(o: Opts) -> Result<ExitCode, String> {
-    let mut cfg = AcpConfig::new(engines(&o)?);
+async fn acp(o: Opts, runtime: Arc<SilkRuntime>) -> Result<ExitCode, String> {
+    let mut cfg = AcpConfig::new(runtime, engines(&o)?);
     cfg.approval = approval(&o)?;
     if let Some(n) = o.max_rounds {
         cfg.max_rounds = n;
     }
     silk_acp::serve(cfg, agent_client_protocol::Stdio::new()).await.map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// §4.1: the process's one runtime. `#[tokio::main]` already owns the runtime
+/// this binary runs on, so it is passed in rather than built again (§4.3).
+fn runtime() -> Result<Arc<SilkRuntime>, String> {
+    SilkRuntime::builder()
+        .handle(tokio::runtime::Handle::current())
+        .build()
+        .map_err(|e| format!("silk-cli: {e}"))
 }
 
 #[tokio::main]
@@ -265,9 +291,19 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let shared = match cmd.as_str() {
+        "run" | "acp" => match runtime() {
+            Ok(runtime) => Some(runtime),
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        _ => None,
+    };
     let done = match cmd.as_str() {
-        "run" => run(opts).await,
-        "acp" => acp(opts).await,
+        "run" => run(opts, shared.clone().expect("the runtime was built")).await,
+        "acp" => acp(opts, shared.clone().expect("the runtime was built")).await,
         "mcp-check" => mcp_check(opts).await,
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
@@ -275,6 +311,14 @@ async fn main() -> ExitCode {
         }
         other => Err(format!("unknown command '{other}'\n\n{USAGE}")),
     };
+    // §4.1: the teardown runs on every exit, and says what it left behind when
+    // it could not finish a step.
+    if let Some(runtime) = shared {
+        let report = runtime.shutdown().await;
+        if !report.complete {
+            eprintln!("{}", report.describe());
+        }
+    }
     done.unwrap_or_else(|e| {
         eprintln!("silk-cli: {e}");
         ExitCode::FAILURE

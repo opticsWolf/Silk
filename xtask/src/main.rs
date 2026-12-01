@@ -66,6 +66,22 @@ const EDGE_CUTS: [(&str, &str, &str); 1] = [(
     "silk-okf links okfgraph's client build, which takes embroider's registry feature only (OKF-2)",
 )];
 
+/// §3.3 invariant 2's crate: `cargo tree -p silk-runtime -e normal` shows none
+/// of [`RUNTIME_BANNED`]. It is checked only when the lock carries it, so a
+/// branch before M-S9 is not a failure.
+const RUNTIME: &str = "silk-runtime";
+
+/// What the runtime may not reach: ONNX Runtime and LadybugDB (sidecars),
+/// PyO3 and Qt (gone with the Python app), a second SQLite (R5), and any
+/// `llama*` crate (the pool talks to `llama-server`, it never links llama.cpp).
+const RUNTIME_BANNED: [&str; 6] = ["ort", "lbug", "pyo3", "rusqlite", "libsqlite3-sys", "qt_core"];
+
+/// Whether `name` is one of §3.3 invariant 2's banned crates: the list above,
+/// or the `qt*` and `llama*` families the plan names.
+fn banned_for_runtime(name: &str) -> bool {
+    RUNTIME_BANNED.contains(&name) || name.starts_with("qt") || name.starts_with("llama")
+}
+
 /// Crates Silk and OKFgraph must resolve to the same version (OKF-11), and
 /// what drifts when they do not: `(crate, reason)`.
 const OKFGRAPH_SHARED: [(&str, &str); 6] = [
@@ -298,6 +314,37 @@ fn weave_lock(arg: Option<String>) -> Option<PathBuf> {
     next_door.is_file().then_some(next_door)
 }
 
+/// Everything *root* depends on, directly or through any other package: the
+/// forward walk §3.3 invariant 2 asks of `cargo tree -p silk-runtime -e normal`,
+/// read out of the lock instead of built. The same cut edges apply.
+fn reaches_from(packages: &[Package], root: &str) -> BTreeSet<String> {
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for package in packages {
+        for dependency in &package.dependencies {
+            let cut = EDGE_CUTS
+                .iter()
+                .any(|(parent, child, _)| *parent == package.name && *child == dependency.as_str());
+            if cut {
+                continue;
+            }
+            children.entry(package.name.as_str()).or_default().push(dependency.as_str());
+        }
+    }
+    let mut found = BTreeSet::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut queue: Vec<&str> = vec![root];
+    while let Some(name) = queue.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        for child in children.get(name).into_iter().flatten() {
+            found.insert((*child).to_string());
+            queue.push(child);
+        }
+    }
+    found
+}
+
 /// Every workspace member that depends on *banned*, directly or through any
 /// other package (the `cargo tree -e normal` answer, without building).
 fn members_reaching(packages: &[Package], banned: &str) -> BTreeSet<String> {
@@ -367,6 +414,28 @@ fn pins(weave: Option<String>, okfgraph: Option<String>) -> Result<Vec<String>, 
             "{name} reaches {} — {why}",
             offenders.iter().map(|member| member.as_str()).collect::<Vec<_>>().join(", ")
         ));
+    }
+    // §3.3 invariant 2, in the shape the plan writes it: the runtime's own
+    // normal tree has no `ort`, `lbug`, `pyo3`, `qt*` or `llama*`. Armed only
+    // when the crate exists, so this branch of the check can land before M-S9.
+    if silk.contains_key(RUNTIME) {
+        let reached = reaches_from(&packages, RUNTIME);
+        let offenders: Vec<&str> =
+            reached.iter().map(String::as_str).filter(|name| banned_for_runtime(name)).collect();
+        if offenders.is_empty() {
+            println!(
+                "pins: {RUNTIME} reaches none of {} or qt*/llama*: §3.3 invariant 2 holds",
+                RUNTIME_BANNED.join(", ")
+            );
+        } else {
+            problems.push(format!(
+                "{RUNTIME} reaches {} — §3.3 invariant 2 keeps ONNX Runtime, LadybugDB, PyO3, Qt \
+                 and llama.cpp bindings out of the runtime; silk-onnx-serve is the process boundary",
+                offenders.join(", ")
+            ));
+        }
+    } else {
+        println!("pins: no {RUNTIME} in the lock yet; §3.3 invariant 2 not checked");
     }
     match weave_lock(weave) {
         None => println!(
@@ -598,6 +667,81 @@ version = "1"
     fn a_bare_requirement_is_a_pin_as_well() {
         let pins = parse_manifest_pins("[dependencies]\nembroider = \"=0.16.1\"\nbobine = \"0.10\"\n");
         assert_eq!(pins, BTreeMap::from([("embroider".to_string(), "0.16.1".to_string())]));
+    }
+
+    /// §3.3 invariant 2's forward walk: what the runtime reaches, with the
+    /// feature-decided edge cut.
+    #[test]
+    fn the_runtime_tree_is_walked_forward() {
+        const RUNTIME_LOCK: &str = r#"
+[[package]]
+name = "silk-runtime"
+version = "0.2.0-dev"
+dependencies = [
+ "silk-okf",
+ "tokio",
+]
+
+[[package]]
+name = "silk-okf"
+version = "0.2.0-dev"
+dependencies = [
+ "okfgraph",
+]
+
+[[package]]
+name = "okfgraph"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = [
+ "embroider",
+ "rmcp",
+]
+
+[[package]]
+name = "embroider"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = [
+ "ort",
+]
+
+[[package]]
+name = "rmcp"
+version = "3.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
+name = "ort"
+version = "2.0.0-rc.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "tokio"
+version = "1.53.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let packages = lock(RUNTIME_LOCK);
+        let reached = reaches_from(&packages, RUNTIME);
+        assert!(reached.contains("silk-okf") && reached.contains("rmcp"), "{reached:?}");
+        // okfgraph -> embroider is the one cut edge, so `ort` is not reached…
+        assert!(!reached.contains("embroider") && !reached.contains("ort"), "{reached:?}");
+        assert!(reached.iter().all(|name| !banned_for_runtime(name)), "{reached:?}");
+        // …but a direct `ort` under the runtime is: the ban is on the runtime's
+        // own tree, not on the cut.
+        let leaky = RUNTIME_LOCK
+            .replace(" \"silk-okf\",\n \"tokio\",\n]", " \"silk-okf\",\n \"tokio\",\n \"ort\",\n]");
+        assert!(leaky.contains("\"ort\",\n]"), "the replacement missed");
+        let packages = lock(&leaky);
+        let reached = reaches_from(&packages, RUNTIME);
+        assert!(reached.iter().any(|name| banned_for_runtime(name)), "{reached:?}");
+        // The `qt*` and `llama*` families are banned by prefix, not by name.
+        assert!(banned_for_runtime("qt_core") && banned_for_runtime("qt_gui"));
+        assert!(banned_for_runtime("llama-cpp-sys") && banned_for_runtime("llamafile"));
+        assert!(!banned_for_runtime("tokio") && !banned_for_runtime("macrame"));
     }
 
     /// A version Silk resolves differently from OKFgraph's pin names both.

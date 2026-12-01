@@ -12,7 +12,8 @@ publish.workspace = true
 silk-core.workspace = true
 silk-ledger.workspace = true
 silk-sandbox.workspace = true
-silk-tools.workspace = true
+# §3.2: the ACP server depends on the runtime, never the other way round.
+silk-runtime.workspace = true
 silk-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -19,6 +19,15 @@
 //! Each turn a run adds to the engine's history is appended to the
 //! transcript when the run ends, so a cancelled run's partial answer is
 //! kept as well.
+//!
+//! ## Where the resources come from
+//!
+//! Nothing here builds a manager (SILK_RUST_PLAN §4.1): the
+//! [`SilkRuntime`] it is given owns the process's transcript ledger
+//! registry, the tool catalog and the standing grants, so a prompt is one
+//! more run in *that* process rather than a second set of file handles. The
+//! run is registered in `runtime.runs`, which is what lets a teardown
+//! force-stop an in-flight prompt.
 
 pub mod updates;
 
@@ -39,12 +48,14 @@ use agent_client_protocol::{Agent, Client, ConnectTo, Error};
 use async_trait::async_trait;
 use serde_json::Value as J;
 use silk_core::limits::LimitKind;
-use silk_core::toolbox::GrantStore;
 use silk_core::{
     AgentEngine, AgentLoop, Answerer, ApprovalPolicy, Decision, DecisionRequest, DecisionScope, Message,
-    RunControl, RunIds, RunInput, RunOutcome, Tool, ToolBox,
+    RunControl, RunIds, RunInput, RunOutcome,
 };
+use silk_ledger::registry::LedgerKind;
 use silk_ledger::transcript::{Links, TranscriptLedger};
+use silk_runtime::runs::RunSpec;
+use silk_runtime::SilkRuntime;
 use silk_sandbox::{FileGrant, FileGrants, Mode, Sandbox};
 use silk_wire::RunId;
 
@@ -67,21 +78,11 @@ where
     }
 }
 
-/// Makes the tools for a session, over its sandbox.
-pub type ToolFactory = Arc<dyn Fn(Arc<Sandbox>) -> Vec<Arc<dyn Tool>> + Send + Sync>;
-
-/// The file tools and `ripgrep_search`.
-pub fn default_tools() -> ToolFactory {
-    Arc::new(|sb: Arc<Sandbox>| {
-        let mut tools = silk_tools::file_tools(sb.clone());
-        tools.push(silk_tools::ripgrep_search(sb));
-        tools
-    })
-}
-
 pub struct AcpConfig {
+    /// §4.1: the process's one runtime. Its ledger registry, tool catalog and
+    /// grants are the ones a session uses; none of them is built here.
+    pub runtime: Arc<SilkRuntime>,
     pub engines: Arc<dyn EngineFactory>,
-    pub tools: ToolFactory,
     /// Which floors the client is asked about (`Load` always is).
     pub approval: ApprovalPolicy,
     pub max_rounds: u32,
@@ -89,10 +90,10 @@ pub struct AcpConfig {
 }
 
 impl AcpConfig {
-    pub fn new(engines: Arc<dyn EngineFactory>) -> Self {
+    pub fn new(runtime: Arc<SilkRuntime>, engines: Arc<dyn EngineFactory>) -> Self {
         AcpConfig {
+            runtime,
             engines,
-            tools: default_tools(),
             approval: ApprovalPolicy::standard(),
             max_rounds: silk_core::DEFAULT_MAX_ROUNDS,
             name: "silk".into(),
@@ -119,8 +120,6 @@ struct Session {
 
 struct Server {
     cfg: AcpConfig,
-    /// "Always" grants, for every session this process serves (D35).
-    grants: Arc<GrantStore>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
 }
 
@@ -231,7 +230,13 @@ impl Server {
         }
         let state = cwd.join(STATE_DIR);
         std::fs::create_dir_all(&state).map_err(internal)?;
-        let transcript = TranscriptLedger::open(&state).await.map_err(internal)?;
+        // §4.2: the process's one ledger registry, so two sessions — and a
+        // later Weave node — share one handle per file rather than opening it
+        // twice.
+        let transcript =
+            TranscriptLedger::open_at(&self.cfg.runtime.ledgers, LedgerKind::Transcript.path_in(&state))
+                .await
+                .map_err(internal)?;
         let (id, history) = match conv {
             None => (transcript.create("acp session", &self.cfg.name).await.map_err(internal)?, Vec::new()),
             Some(id) => {
@@ -256,12 +261,9 @@ impl Server {
             ],
         };
         let sandbox = Arc::new(Sandbox::with_grants(cwd, &grants).map_err(invalid)?);
-        let mut tools = ToolBox::new();
-        for t in (self.cfg.tools)(sandbox.clone()) {
-            tools.add(t);
-        }
-        tools.approval = self.cfg.approval.clone();
-        tools.grants = self.grants.clone();
+        // §9: the catalog's tools and the process's standing grants (D35), from
+        // the runtime rather than from a factory of this crate's own.
+        let tools = self.cfg.runtime.toolbox(sandbox.clone(), self.cfg.approval.clone());
         let engine = self.cfg.engines.engine(history.clone()).map_err(internal)?;
         let lp = AgentLoop::new(engine).tools(Arc::new(tools)).max_rounds(self.cfg.max_rounds);
         let persisted = lp.engine.history().len();
@@ -297,6 +299,12 @@ impl Server {
         };
 
         let (handle, mut events) = lp.spawn(RunInput::text(text));
+        // §4.2: the run is in the process's registry, so a teardown force-stops
+        // it (§4.4) and a status line can see it. Not registered before the
+        // spawn: the control is already the loop's, so nothing can be lost.
+        let registered =
+            self.cfg.runtime.runs.start(RunSpec::new(run_id.clone()).agent(self.cfg.name.clone()));
+        registered.attach(&handle);
         let mut updates = Updates::new(s.sandbox.clone());
         while let Some(ev) = events.recv().await {
             for u in updates.update(&ev.event) {
@@ -306,6 +314,7 @@ impl Server {
             }
         }
         let joined = handle.await;
+        self.cfg.runtime.runs.finish(&run_id);
         lock(&s.slot).control = None;
         let (lp, outcome) =
             joined.map_err(|e| internal(format!("the run failed: {e}; start a new session")))?;
@@ -374,7 +383,7 @@ fn initialize(req: &InitializeRequest) -> InitializeResponse {
 
 /// Serve ACP on `transport` until the client closes it.
 pub async fn serve(cfg: AcpConfig, transport: impl ConnectTo<Agent> + 'static) -> Result<(), Error> {
-    let server = Arc::new(Server { cfg, grants: Arc::default(), sessions: Mutex::default() });
+    let server = Arc::new(Server { cfg, sessions: Mutex::default() });
     let (s_new, s_prompt, s_cancel, s_load) = (server.clone(), server.clone(), server.clone(), server);
     Agent
         .v1()
