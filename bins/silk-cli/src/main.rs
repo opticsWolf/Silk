@@ -39,9 +39,12 @@ const USAGE: &str = "\
 usage:
   silk-cli run --script <file> [--cwd <dir>] [--yes] [--max-rounds N] <prompt>
   silk-cli acp --script <file> [--approval standard|none] [--max-rounds N]
+  silk-cli mcp-check --config <file> [--server <id>] [--tool <name>] [--args <json>]
 
 --script names a JSON file of scripted answers; Silk's model clients
-arrive with silk-models (M-S6).";
+arrive with silk-models (M-S6).
+--config for mcp-check is a file with the mcpServers shape Claude Desktop
+and Cursor use; --tool and --args name the one probe call it makes.";
 
 #[derive(Default)]
 struct Opts {
