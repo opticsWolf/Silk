@@ -19,8 +19,6 @@ futures.workspace = true
 async-trait.workspace = true
 reqwest.workspace = true
 http = "1"
-# The streamable-HTTP client's SSE type (already in the tree through rmcp).
-sse-stream = "0.2"
 # Job Object / process group around a stdio server (§8.3). The same
 # crate rmcp's child transport uses, so there is one answer, not two.
 process-wrap = { version = "10", features = ["tokio1"] }

@@ -4774,6 +4774,7 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "process-wrap",
+ "reqwest",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5340,7 +5341,6 @@ dependencies = [
  "silk-core",
  "silk-sandbox",
  "silk-wire",
- "sse-stream",
  "tempfile",
  "tokio",
 ]

@@ -130,7 +130,7 @@ impl McpSession {
                 Ok(session)
             }
             crate::spec::Transport::Http | crate::spec::Transport::Sse => {
-                let transport = crate::http::transport(&spec, &headers)?;
+                let transport = crate::transports::http_transport(&spec, &headers)?;
                 McpSession::adopt(spec, transport).await
             }
         }

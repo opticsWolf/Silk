@@ -37,12 +37,15 @@ pub enum Transport {
     /// A child process speaking JSON-RPC on stdin/stdout.
     #[default]
     Stdio,
-    /// Streamable HTTP. Older servers are reached through the client's
-    /// built-in SSE fallback.
+    /// Streamable HTTP, which is also how a server that pushes messages
+    /// down an event stream is reached: the `GET` half is the same
+    /// transport's, not a second one.
     Http,
-    /// The old HTTP+SSE spelling. A server that only speaks this is
-    /// reached by the same client: the fallback is the transport's job,
-    /// not a second code path here.
+    /// The old spelling for a remote server, kept because a config file in
+    /// the wild uses it. It reaches the same client as [`Transport::Http`]:
+    /// there is one HTTP transport here, and rmcp 3.11 has no client for a
+    /// server that speaks *only* the 2024-11-05 `GET /sse` + `POST /messages`
+    /// handshake.
     Sse,
 }
 

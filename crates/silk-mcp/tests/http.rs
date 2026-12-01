@@ -6,8 +6,9 @@
 //! The route below is a second implementation of the transport's half — a
 //! POST that answers `initialize` as an event stream and everything else as
 //! JSON, and a `Mcp-Session-Id` it refuses to accept back wrongly. It is
-//! what proves Silk's HTTP client (not rmcp's, which pins another reqwest)
-//! speaks the protocol.
+//! what proves the wiring Silk owns — the spec's headers/credential, the
+//! session's budgets, the transport rmcp builds over the workspace's
+//! reqwest — speaks the protocol.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -187,4 +188,112 @@ async fn a_header_that_cannot_be_sent_is_refused_before_the_connection() {
     };
     let error = McpSession::connect(spec, &Secrets::environment_only()).await.unwrap_err();
     assert!(matches!(error, McpError::Config(_)), "{error}");
+}
+
+/// A route that answers 401 unless the credential arrived in the header the
+/// spec names, and speaks just enough protocol to finish a handshake.
+async fn guarded(headers: HeaderMap, body: Bytes) -> Response {
+    let message: Value = match serde_json::from_slice(&body) {
+        Ok(message) => message,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("not JSON: {e}")).into_response(),
+    };
+    if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("k-123") {
+        return (StatusCode::UNAUTHORIZED, "the credential was not sent").into_response();
+    }
+    let Some(id) = message.get("id").cloned() else {
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let result = match message.get("method").and_then(Value::as_str).unwrap_or("") {
+        "initialize" => json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "guarded", "version": "1.0.0"}
+        }),
+        "tools/list" => json!({"tools": []}),
+        other => json!({"error": {"code": -32601, "message": format!("no {other}")}}),
+    };
+    let payload = if result.get("error").is_some() {
+        json!({"jsonrpc": "2.0", "id": id, "error": result["error"]})
+    } else {
+        json!({"jsonrpc": "2.0", "id": id, "result": result})
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "application/json")
+        .header("mcp-session-id", SESSION)
+        .body(Body::from(payload.to_string()))
+        .expect("a valid response")
+}
+
+async fn serve_guarded() -> String {
+    let app = Router::new()
+        .route("/mcp", post(guarded))
+        .route("/mcp", get(stream))
+        .route("/mcp", delete(end_session));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+    let address = listener.local_addr().expect("an address");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{address}/mcp")
+}
+
+/// A secrets file with one name in it, and a resolver over that file.
+fn secrets_file(name: &str, value: &str) -> (tempfile::TempDir, Secrets) {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let path = dir.path().join("secrets.json");
+    std::fs::write(&path, json!({ (name): value }).to_string()).expect("a secrets file");
+    (dir, Secrets::at(&path))
+}
+
+#[tokio::test]
+async fn the_resolved_credential_travels_in_the_header_the_spec_names() {
+    let url = serve_guarded().await;
+    // `X-Api-Key: k-123`, raw: the name and the prefix both come from the
+    // spec, so a server that wants neither `Authorization` nor `Bearer `
+    // is configuration, not a code path.
+    let (_dir, secrets) = secrets_file("SILK_MCP_GUARDED_KEY", "k-123");
+    let spec = McpServerSpec {
+        credential: "SILK_MCP_GUARDED_KEY".into(),
+        credential_header: "X-Api-Key".into(),
+        credential_prefix: String::new(),
+        ..McpServerSpec::http("guarded", &url)
+    };
+    let session = McpSession::connect(spec.clone(), &secrets).await.unwrap();
+    assert_eq!(session.server().name, "guarded");
+    assert!(session.tools().is_empty());
+    session.close().await;
+
+    // The same URL with the wrong value is refused, and the refusal is the
+    // server's: the header is what the difference was.
+    let (_other, wrong) = secrets_file("SILK_MCP_GUARDED_KEY", "k-999");
+    let error = McpSession::connect(spec, &wrong).await.unwrap_err();
+    let said = error.to_string();
+    assert!(said.contains("401"), "{said}");
+    assert!(said.contains("the credential was not sent"), "{said}");
+}
+
+#[tokio::test]
+async fn a_failed_status_quotes_only_the_capped_part_of_its_body() {
+    // A 4xx can carry a page of HTML — middleware does it all the time. A
+    // status line reads the first few kilobytes of it, not the page.
+    let page = "x".repeat(64 * 1024);
+    let app = Router::new().route(
+        "/mcp",
+        post(move || {
+            let page = page.clone();
+            async move { (StatusCode::BAD_REQUEST, page).into_response() }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+    let address = listener.local_addr().expect("an address");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let spec = McpServerSpec::http("capped", &format!("http://{address}/mcp"));
+    let error = McpSession::connect(spec, &Secrets::environment_only()).await.unwrap_err();
+    let said = error.to_string();
+    assert!(said.contains("400"), "{said}");
+    let cap = silk_mcp::transports::MAX_ERROR_BODY;
+    assert!(said.len() < cap + 512, "the body was quoted in full: {} bytes: {said}", said.len());
 }

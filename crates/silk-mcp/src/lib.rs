@@ -24,10 +24,10 @@
 //!   the *name* of a credential. No secret, no socket, no session.
 //! * [`session`]: one connection, its handshake, its tool/resource/prompt
 //!   lists, and the timeouts that bound a wedged server.
-//! * [`transports`]: the scrubbed stdio child (Job Object on Windows,
-//!   process group on Unix, stderr kept for diagnosis).
-//! * [`http`]: Streamable HTTP over the workspace's reqwest, with rmcp's
-//!   built-in SSE fallback for older servers.
+//! * [`transports`]: how a server is reached — the scrubbed stdio child
+//!   (Job Object on Windows, process group on Unix, stderr kept for
+//!   diagnosis), and Streamable HTTP through rmcp's own reqwest client with
+//!   the spec's headers and the resolved credential.
 //! * [`supervisor`]: the actor that owns sessions, keeps them across runs,
 //!   closes them on a node delete or a config change, and reconnects.
 //! * [`tools`]: MCP tools as `silk_core::Tool`s — never re-wrapped, and
@@ -48,7 +48,6 @@ pub mod aggregator;
 pub mod check;
 pub mod content;
 pub mod error;
-pub mod http;
 pub mod reach;
 pub mod session;
 pub mod spec;
