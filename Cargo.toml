@@ -50,8 +50,11 @@ silk-sandbox = { path = "crates/silk-sandbox" }
 silk-tools = { path = "crates/silk-tools" }
 silk-acp = { path = "crates/silk-acp" }
 silk-mcp = { path = "crates/silk-mcp" }
-# Model clients (SILK_RUST_PLAN §10.1).
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+# Model clients (SILK_RUST_PLAN §10.1) and silk-mcp's Streamable HTTP.
+# rustls, never native-tls: the workspace has no OpenSSL to link. `query` and
+# `form` are opt-in in 0.13 and nothing here builds a query string or a form
+# body, so neither is enabled.
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
 eventsource-stream = "0.2"
 bytes = "1"
 # Pinned exactly (§3.3): its schema crate is an `=` pin of its own.
