@@ -12,6 +12,7 @@ members = [
     "crates/silk-tools",
     "crates/silk-acp",
     "crates/silk-models",
+    "crates/silk-mcp",
     "bins/silk-cli",
     "bins/silk-onnx-serve",
     "xtask",
@@ -49,12 +50,22 @@ silk-sandbox = { path = "crates/silk-sandbox" }
 silk-tools = { path = "crates/silk-tools" }
 silk-acp = { path = "crates/silk-acp" }
 silk-models = { path = "crates/silk-models" }
+silk-mcp = { path = "crates/silk-mcp" }
 # Model clients (SILK_RUST_PLAN §10.1).
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 eventsource-stream = "0.2"
 bytes = "1"
 # Pinned exactly (§3.3): its schema crate is an `=` pin of its own.
 agent-client-protocol = "=5.6.1"
+# §3.3: the same pin as okfgraph (OKF-11), and only the client half: a
+# stdio child process, and Streamable HTTP with its built-in SSE fallback
+# for older servers. No `server` feature, no macros.
+#
+# `transport-streamable-http-client` deliberately comes without its
+# `-reqwest` companion: that one pins reqwest 0.13, and Silk's HTTP stack
+# is reqwest 0.12. silk-mcp implements the trait over the workspace's
+# client instead (crates/silk-mcp/src/http.rs).
+rmcp = { version = "=3.11.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client"] }
 # Same wasmtime as Weave (cargo xtask pins): one copy in weave-gpui.exe,
 # and a weave-fn component runs as a tool and as a Weave node.
 wasmtime = { version = "49", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "parallel-compilation", "anyhow"] }

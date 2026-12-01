@@ -6,11 +6,15 @@
 //! ```text
 //! silk-cli run --script <file> [--cwd <dir>] [--yes] [--max-rounds N] <prompt>
 //! silk-cli acp --script <file> [--approval standard|none] [--max-rounds N]
+//! silk-cli mcp-check --config <file> [--server <id>] [--tool <name>] [--args <json>]
 //! ```
 //!
 //! `run` streams one run: the answer on stdout, tool calls and approvals
 //! on stderr. Ctrl+C once is a soft stop, twice a force stop (§6.4.1).
 //! `acp` serves the Agent Client Protocol on stdio (Zed's external agent).
+//! `mcp-check` connects to a configured MCP server, lists its tools with
+//! their approval floors, makes one call and prints the reach report — the
+//! support tool and the M-S8 gate (§13, §20).
 //!
 //! Model clients arrive with silk-models (M-S6). Until then the engine is
 //! a script ([`script`]): a JSON file of the answers, in order.
@@ -35,9 +39,12 @@ const USAGE: &str = "\
 usage:
   silk-cli run --script <file> [--cwd <dir>] [--yes] [--max-rounds N] <prompt>
   silk-cli acp --script <file> [--approval standard|none] [--max-rounds N]
+  silk-cli mcp-check --config <file> [--server <id>] [--tool <name>] [--args <json>]
 
 --script names a JSON file of scripted answers; Silk's model clients
-arrive with silk-models (M-S6).";
+arrive with silk-models (M-S6).
+--config for mcp-check is a file with the mcpServers shape Claude Desktop
+and Cursor use; --tool and --args name the one probe call it makes.";
 
 #[derive(Default)]
 struct Opts {
@@ -46,6 +53,10 @@ struct Opts {
     yes: bool,
     approval: Option<String>,
     max_rounds: Option<u32>,
+    config: Option<PathBuf>,
+    server: Option<String>,
+    tool: Option<String>,
+    args: Option<String>,
     rest: Vec<String>,
 }
 
@@ -62,6 +73,10 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                 o.max_rounds =
                     Some(value("--max-rounds")?.parse().map_err(|_| "--max-rounds takes a number")?)
             }
+            "--config" => o.config = Some(value("--config")?.into()),
+            "--server" => o.server = Some(value("--server")?),
+            "--tool" => o.tool = Some(value("--tool")?),
+            "--args" => o.args = Some(value("--args")?),
             "--yes" => o.yes = true,
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             s => o.rest.push(s.to_string()),
@@ -194,6 +209,38 @@ async fn run(o: Opts) -> Result<ExitCode, String> {
     })
 }
 
+/// `mcp-check`: connect, list, call one probe, print the reach report (§13).
+async fn mcp_check(o: Opts) -> Result<ExitCode, String> {
+    let path = o.config.as_ref().ok_or(
+        "mcp-check needs --config <file>: a JSON file with the mcpServers shape Claude Desktop \
+         and Cursor use.",
+    )?;
+    let args = match &o.args {
+        Some(text) => Some(
+            serde_json::from_str::<serde_json::Value>(text)
+                .map_err(|e| format!("--args is not JSON ({e}). Try --args '{{\"query\": \"x\"}}'."))?,
+        ),
+        None => None,
+    };
+    let reports = silk_mcp::check::check_config(
+        path,
+        o.server.as_deref(),
+        &silk_mcp::Secrets::from_home(),
+        o.tool.as_deref(),
+        args,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut out = std::io::stdout();
+    for (index, report) in reports.iter().enumerate() {
+        if index > 0 {
+            let _ = out.write_all(b"\n");
+        }
+        let _ = writeln!(out, "{}", silk_mcp::check::render(report));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 async fn acp(o: Opts) -> Result<ExitCode, String> {
     let mut cfg = AcpConfig::new(engines(&o)?);
     cfg.approval = approval(&o)?;
@@ -221,6 +268,7 @@ async fn main() -> ExitCode {
     let done = match cmd.as_str() {
         "run" => run(opts).await,
         "acp" => acp(opts).await,
+        "mcp-check" => mcp_check(opts).await,
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
