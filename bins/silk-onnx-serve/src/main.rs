@@ -53,8 +53,9 @@ OPTIONS:
     --revision <REV>       Branch, tag or sha to open the models at
     --dim <N>              Embed/vision width (0 = the model's native width)
     --max-length <N>       Token ceiling (the model's own by default)
-    --idle <SECS>          Unload a model after this long unused (default 600,
-                           0 keeps everything until the process stops)
+    --idle <SECS>          Unload a model (and close an idle converter) after
+                           this long unused (default 600, 0 keeps everything
+                           until the process stops)
     -h, --help             This text
     -V, --version          The version
 
@@ -228,27 +229,34 @@ async fn serve(options: Options) -> Result<(), String> {
         dim: options.dim,
         max_length: options.max_length,
     };
+    let listener = tokio::net::TcpListener::bind(options.listen)
+        .await
+        .map_err(|err| format!("cannot bind {}: {err}", options.listen))?;
+    let address = listener.local_addr().map_err(|err| format!("cannot read the bound address: {err}"))?;
     let app = Arc::new(routes::App {
         pool: Arc::new(models::Pool::new(host.clone())),
         converters: Arc::new(convert::ConverterPool::new(options.cache_dir.clone(), options.idle)),
         declared: options.models.clone(),
         host,
         runtime: report,
+        bound: address,
     });
 
-    let listener = tokio::net::TcpListener::bind(options.listen)
-        .await
-        .map_err(|err| format!("cannot bind {}: {err}", options.listen))?;
-    let address = listener.local_addr().map_err(|err| format!("cannot read the bound address: {err}"))?;
     // One line, one JSON object: a manager reads the port and the pid and
     // never parses a log.
     println!("{}", json!({"url": format!("http://{address}"), "pid": std::process::id()}));
     use std::io::Write;
     let _ = std::io::stdout().flush();
     eprintln!("silk-onnx-serve: listening http://{address}");
+    // An address chosen on purpose is served as asked, but never silently: no
+    // authentication, and `/v1/convert` touches any path it is given.
+    if let Some(warning) = routes::exposure_warning(&address) {
+        eprintln!("silk-onnx-serve: WARNING: {warning}");
+    }
 
     if !options.idle.is_zero() {
         let pool = Arc::clone(&app.pool);
+        let converters = Arc::clone(&app.converters);
         let idle = options.idle;
         let period = Duration::from_secs((idle.as_secs() / 4).clamp(1, 60));
         tokio::spawn(async move {
@@ -256,9 +264,7 @@ async fn serve(options: Options) -> Result<(), String> {
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                for id in pool.sweep(idle).await {
-                    eprintln!("silk-onnx-serve: {id} unloaded after {}s idle", idle.as_secs());
-                }
+                idle_tick(Arc::clone(&pool), Arc::clone(&converters), idle).await;
             }
         });
     }
@@ -277,6 +283,18 @@ async fn serve(options: Options) -> Result<(), String> {
         .map_err(|err| format!("server failed: {err}"))?;
     eprintln!("silk-onnx-serve: stopped");
     Ok(())
+}
+
+/// One idle tick: close idle converters and unload idle models. Both tear down
+/// ONNX sessions, so neither runs on an async thread.
+async fn idle_tick(pool: Arc<models::Pool>, converters: Arc<convert::ConverterPool>, idle: Duration) {
+    let closed = tokio::task::spawn_blocking(move || converters.release_idle()).await.unwrap_or(0);
+    if closed > 0 {
+        eprintln!("silk-onnx-serve: closed {closed} idle converter(s)");
+    }
+    for id in pool.sweep(idle).await {
+        eprintln!("silk-onnx-serve: {id} unloaded after {}s idle", idle.as_secs());
+    }
 }
 
 /// Ctrl+C, or SIGTERM where the platform has it.
@@ -304,5 +322,34 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {}
         _ = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> identity::Host {
+        identity::Host {
+            device: DeviceReq::Cpu,
+            precision: Precision::Auto,
+            cache_dir: None,
+            revision: None,
+            dim: 0,
+            max_length: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_idle_tick_releases_a_warm_converter() {
+        let pool = Arc::new(models::Pool::new(host()));
+        let converters =
+            Arc::new(convert::ConverterPool::new(Some(std::env::temp_dir()), Duration::from_secs(1)));
+        let entry = converters.acquire(&json!({"routing_mode": "never"})).expect("acquire");
+        assert_eq!(converters.report().len(), 1, "the converter is warm");
+        entry.age(10);
+
+        idle_tick(Arc::clone(&pool), Arc::clone(&converters), Duration::from_secs(1)).await;
+        assert!(converters.report().is_empty(), "the idle tick must close an idle converter");
     }
 }

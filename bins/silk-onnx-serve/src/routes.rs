@@ -7,6 +7,7 @@
 //! for the first group, and lane B attaches to it.
 
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -21,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::convert::ConverterPool;
-use crate::identity::{self, Host};
+use crate::identity::{self, Facts, Host};
 use crate::models::{Need, Pool, PoolError, Session};
 use crate::systemone;
 use crate::vision;
@@ -39,6 +40,9 @@ pub struct App {
     pub host: Host,
     /// `configure_runtime`'s report, answered by `/health`.
     pub runtime: Value,
+    /// The address actually bound (after `--listen`/`--host`/`--port`):
+    /// `/health` says whether serving it exposes an unauthenticated host.
+    pub bound: SocketAddr,
 }
 
 /// A refusal, in the shape the Python hosts answer.
@@ -106,6 +110,24 @@ pub async fn loopback_host_only(request: axum::extract::Request, next: axum::mid
     next.run(request).await
 }
 
+/// Why a bind outside loopback is dangerous, or `None` for a loopback bind.
+///
+/// This wire has no authentication and `/v1/convert` reads the file it is given
+/// and writes into the directory it is given: anything that can reach the port
+/// can convert (and so read) any path this user can. A loopback bind is the
+/// default; an address chosen on purpose is served as asked, with this warning
+/// on stderr at startup and in `/health`.
+pub fn exposure_warning(address: &SocketAddr) -> Option<String> {
+    if address.ip().is_loopback() {
+        return None;
+    }
+    Some(format!(
+        "bound {address}, which is not loopback, and this host has no authentication: anything that \
+         can reach {address} can call /v1/convert, which reads any path and writes into any directory \
+         this user can. Bind 127.0.0.1 (the default) unless that exposure is intended."
+    ))
+}
+
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -155,16 +177,21 @@ fn check_kind(model_id: &str, need: Need) -> Result<identity::RegistryRow, ApiEr
 
 async fn health(State(app): State<Arc<App>>) -> Json<Value> {
     let loaded = app.pool.ids().await;
-    let mut pins = Map::new();
+    let mut rows = Vec::new();
     for id in &loaded {
         if let Some(model) = app.pool.get(id).await {
-            let facts = model.facts();
-            pins.insert(
-                id.clone(),
-                json!(identity::describe(id, &model.row, &app.host, facts)["space"].clone()),
-            );
+            // `facts()` is a field read: a model in the middle of a run (its
+            // session lock held) still answers here at once.
+            rows.push((id.clone(), model.row.clone(), model.facts()));
         }
     }
+    let pins = space_pins(rows, app.host.clone()).await;
+    // `report()` takes the pool's map lock (briefly) and `describe()` probes
+    // the device: neither belongs on an async thread, and `try_lock` inside
+    // means a converter mid-conversion answers `busy: true` instead of holding
+    // this request for minutes.
+    let converters = Arc::clone(&app.converters);
+    let warm_converters = blocking(move || Ok(converters.report())).await.unwrap_or_default();
     let cuda = app.runtime.get("cuda_usable").and_then(Value::as_bool).unwrap_or(false);
     let providers = if cuda { json!(["cuda", "cpu"]) } else { json!(["cpu"]) };
     Json(json!({
@@ -185,9 +212,28 @@ async fn health(State(app): State<Arc<App>>) -> Json<Value> {
         },
         "loaded": loaded,
         "pins": pins,
-        "warm_converters": app.converters.report(),
+        "warm_converters": warm_converters,
+        "exposed": !app.bound.ip().is_loopback(),
+        "warning": exposure_warning(&app.bound),
         "runtime": app.runtime,
     }))
+}
+
+/// `space` per loaded model, the pins okfgraph reads. `describe()` stats the hub
+/// cache, so it runs on a blocking thread like every other filesystem read.
+async fn space_pins(rows: Vec<(String, identity::RegistryRow, Facts)>, host: Host) -> Map<String, Value> {
+    if rows.is_empty() {
+        return Map::new();
+    }
+    blocking(move || {
+        let pins = rows
+            .iter()
+            .map(|(id, row, facts)| (id.clone(), identity::describe(id, row, &host, *facts)["space"].clone()))
+            .collect::<Map<String, Value>>();
+        Ok(pins)
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[derive(Debug, Deserialize)]
@@ -206,7 +252,7 @@ async fn models_list(
             ids.push(id);
         }
     }
-    let mut data = Vec::new();
+    let mut rows: Vec<(String, identity::RegistryRow, Option<Facts>)> = Vec::new();
     for id in ids {
         if let Some(wanted) = &query.model {
             if wanted != &id {
@@ -221,12 +267,24 @@ async fn models_list(
                 continue;
             }
         }
-        let facts = match app.pool.get(&id).await {
-            Some(model) => model.facts(),
-            None => app.host.facts(&row),
-        };
-        data.push(identity::describe(&id, &row, &app.host, facts));
+        // A loaded model's facts are stored (`facts()` takes no lock); an
+        // unloaded one's are computed with the cache and device reads below.
+        let facts = app.pool.get(&id).await.map(|model| model.facts());
+        rows.push((id, row, facts));
     }
+    // `describe()` stats the hub cache and probes the device: both block, so
+    // they run off the async threads like every other filesystem read.
+    let host = app.host.clone();
+    let data = blocking(move || {
+        Ok(rows
+            .iter()
+            .map(|(id, row, facts)| {
+                let facts = facts.unwrap_or_else(|| host.facts(row));
+                identity::describe(id, row, &host, facts)
+            })
+            .collect::<Vec<Value>>())
+    })
+    .await?;
     Ok(Json(json!({"object": "list", "data": data})))
 }
 
@@ -243,7 +301,10 @@ async fn embeddings(
     let task = task_of(&body);
     let model_id = resolve_model(&app, &body, Need::Text).await?;
     let row = check_kind(&model_id, Need::Text)?;
-    let served_dim = app.host.facts(&row).dim;
+    // `Host::facts` probes the device (once) and the cache: it belongs on a
+    // blocking thread, not on an async one.
+    let host = app.host.clone();
+    let served_dim = blocking(move || Ok(host.facts(&row).dim)).await?;
     if let Some(dimensions) = body.get("dimensions").and_then(Value::as_u64) {
         if dimensions != 0 && dimensions as usize != served_dim {
             return Err(ApiError::BadRequest(format!(
@@ -498,13 +559,14 @@ async fn convert_document(
             }
         };
         let progress = tx.clone();
+        let hooks = crate::convert::progress_hooks(&tx, move |page, total| {
+            let _ = progress.blocking_send(format!("{{\"page\":{page},\"total\":{total}}}\n"));
+        });
         let result = crate::convert::convert(
             &entry,
             std::path::Path::new(&path),
             std::path::Path::new(&output_dir),
-            |page, total| {
-                let _ = progress.blocking_send(format!("{{\"page\":{page},\"total\":{total}}}\n"));
-            },
+            &hooks,
         );
         match result {
             Ok(line) => send(line),
@@ -534,12 +596,13 @@ async fn admin_load(
     let model_id = body
         .get("model")
         .and_then(Value::as_str)
-        .ok_or_else(|| ApiError::BadRequest("missing field 'model'".to_string()))?;
-    let model = app.pool.ensure(model_id, Need::Any).await?;
-    let facts = model.facts();
-    Ok(Json(json!({
-        "loaded": identity::describe(model_id, &model.row, &app.host, facts),
-    })))
+        .ok_or_else(|| ApiError::BadRequest("missing field 'model'".to_string()))?
+        .to_string();
+    let model = app.pool.ensure(&model_id, Need::Any).await?;
+    let host = app.host.clone();
+    let loaded =
+        blocking(move || Ok(identity::describe(&model_id, &model.row, &host, model.facts()))).await?;
+    Ok(Json(json!({"loaded": loaded})))
 }
 
 async fn admin_unload(
@@ -667,5 +730,75 @@ async fn blocking<T: Send + 'static>(
     match tokio::task::spawn_blocking(work).await {
         Ok(result) => result,
         Err(err) => Err(ApiError::Internal(format!("blocking task failed: {err}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    /// How long a test thread pretends a conversion is running.
+    const HELD: Duration = Duration::from_millis(1500);
+
+    fn test_app() -> Arc<App> {
+        let host = Host {
+            device: embroider::DeviceReq::Cpu,
+            precision: embroider::Precision::Auto,
+            cache_dir: None,
+            revision: None,
+            dim: 0,
+            max_length: None,
+        };
+        Arc::new(App {
+            pool: Arc::new(Pool::new(host.clone())),
+            converters: Arc::new(ConverterPool::new(Some(std::env::temp_dir()), Duration::from_secs(600))),
+            declared: Vec::new(),
+            host,
+            runtime: json!({}),
+            bound: SocketAddr::from(([127, 0, 0, 1], 8099)),
+        })
+    }
+
+    #[tokio::test]
+    async fn health_answers_at_once_while_a_converter_is_busy() {
+        let app = test_app();
+        let entry = app.converters.acquire(&json!({"routing_mode": "never"})).expect("acquire");
+        let (held_tx, held_rx) = channel::<()>();
+        let (release_tx, release_rx) = channel::<()>();
+        let holder = {
+            let entry = Arc::clone(&entry);
+            std::thread::spawn(move || {
+                let guard = entry.hold_lock();
+                held_tx.send(()).expect("signal");
+                let _ = release_rx.recv_timeout(HELD);
+                drop(guard);
+            })
+        };
+        held_rx.recv_timeout(Duration::from_secs(10)).expect("the holder took the lock");
+
+        let started = Instant::now();
+        let Json(body) = health(State(Arc::clone(&app))).await;
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(200), "/health waited {elapsed:?} on a converter in use");
+        assert_eq!(body["warm_converters"][0]["busy"], json!(true), "{body}");
+        assert!(body["warm_converters"][0]["describe"].is_null(), "{body}");
+        assert_eq!(body["exposed"], json!(false), "a loopback bind is not exposed: {body}");
+        assert!(body["warning"].is_null(), "{body}");
+
+        release_tx.send(()).expect("release");
+        holder.join().expect("holder");
+    }
+
+    #[test]
+    fn a_non_loopback_bind_explains_its_exposure() {
+        let loopback = SocketAddr::from(([127, 0, 0, 1], 8099));
+        assert_eq!(exposure_warning(&loopback), None);
+        let all = SocketAddr::from(([0, 0, 0, 0], 8099));
+        let warning = exposure_warning(&all).expect("a 0.0.0.0 bind is exposed");
+        assert!(warning.contains("0.0.0.0:8099"), "{warning}");
+        assert!(warning.contains("no authentication"), "{warning}");
+        assert!(warning.contains("/v1/convert"), "{warning}");
     }
 }

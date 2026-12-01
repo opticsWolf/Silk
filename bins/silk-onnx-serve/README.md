@@ -19,7 +19,7 @@ down gracefully.
 
 | Route | Serves | Shape |
 |---|---|---|
-| `GET /health` | — | `{ok, status, engine, engine_version, ort_dylib, providers, device, loaded[], pins{}, warm_converters[], runtime{}}` |
+| `GET /health` | — | `{ok, status, engine, engine_version, ort_dylib, providers, device, loaded[], pins{}, warm_converters[] (each with `busy`), exposed, warning, runtime{}}` |
 | `GET /v1/models` (and `/models`) | identity | `{"object":"list","data":[identity, ...]}` — okfgraph's `docs/external-api.md` |
 | `POST /v1/embeddings` | `embed` | OpenAI embeddings shape, `task`/`input_type`, `dimensions` must equal the served width |
 | `POST /v1/images/embeddings` | `vision` | base64 images, one embedding each |
@@ -42,7 +42,7 @@ against okfgraph's in-process lane (lane A) at `abs = 0` over a 42-row bundle.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--listen` | `127.0.0.1:0` | bind address; `--host`/`--port` override its parts |
+| `--listen` | `127.0.0.1:0` | bind address; `--host`/`--port` override its parts. A non-loopback bind prints a warning at startup |
 | `--model <id>` | none | a model this host serves (repeatable); the kind comes from embroider's registry |
 | `--device` | `auto` | `auto`, `cpu`, `cuda` |
 | `--precision` | `auto` | `auto`, `fp32`, `fp16`, `int8`, `q8` |
@@ -50,13 +50,29 @@ against okfgraph's in-process lane (lane A) at `abs = 0` over a 42-row bundle.
 | `--revision` | tier pin | branch, tag or sha |
 | `--dim` | `0` (native) | embed/vision width |
 | `--max-length` | the model's | token ceiling |
-| `--idle` | `600` | unload a model after this long unused; `0` keeps everything |
+| `--idle` | `600` | unload a model (and close an idle converter) after this long unused; `0` keeps everything |
 
 Models open lazily on the first request that names them (or `/admin/load`) and
-stay warm until the idle sweep. `/v1/models` answers identities without opening
-a session: the precision tier, revision, width and ceiling are the ones
-`open()` would resolve, and a test pins that the pre-load row equals the
-loaded one.
+stay warm until the idle sweep; a converter follows the same rule. `/v1/models`
+answers identities without opening a session: the precision tier, revision,
+width and ceiling are the ones `open()` would resolve, and a test pins that the
+pre-load row equals the loaded one.
+
+`/health` never waits for a model or a converter that is in use: the session
+facts are read once at load, and a converter busy with a conversion reports
+`"busy": true` with its `describe` omitted. Only `/v1/convert` itself waits for
+its converter, and a conversion stops at the next page when its client stops
+reading the NDJSON answer.
+
+## Exposure
+
+This host has no authentication, and `/v1/convert` reads the file it is given
+and writes into the directory it is given. It binds `127.0.0.1` by default and,
+on a loopback bind, refuses requests whose `Host` header is not a loopback name
+(DNS rebinding). A bind outside loopback (`--host 0.0.0.0`, a LAN address) is
+served as asked, but it prints a warning naming the risk at startup, and
+`/health` answers `"exposed": true` with that same warning as a string. Only
+expose it to something that could call `/v1/convert` anyway.
 
 ## Deliberate differences from the Python hosts and the plan
 

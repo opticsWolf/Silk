@@ -79,44 +79,73 @@ impl ConverterPool {
         Ok(entry)
     }
 
-    /// Close converters idle for at least the configured timeout.
-    pub fn release_idle(&self) {
+    /// Close converters idle for at least the configured timeout. Returns how
+    /// many it closed.
+    ///
+    /// Nothing is closed under the map lock: `close()` tears down ONNX sessions
+    /// and can take a moment, and `/health` nor `acquire` may queue behind it.
+    pub fn release_idle(&self) -> usize {
         if self.idle.is_zero() {
-            return;
+            return 0;
         }
-        let Ok(mut warm) = self.warm.lock() else {
-            return;
-        };
-        let now = now_secs();
-        warm.retain(|_, entry| {
-            if now.saturating_sub(entry.last_used.load(Ordering::Relaxed)) < self.idle.as_secs() {
-                return true;
-            }
-            // A busy converter is skipped: its request owns it.
-            match entry.converter.try_lock() {
-                Ok(mut converter) => {
-                    converter.close();
-                    false
+        let closing: Vec<Arc<Warm>> = {
+            let Ok(mut warm) = self.warm.lock() else {
+                return 0;
+            };
+            let now = now_secs();
+            let mut keys = Vec::new();
+            let mut closing = Vec::new();
+            for (key, entry) in warm.iter() {
+                if now.saturating_sub(entry.last_used.load(Ordering::Relaxed)) < self.idle.as_secs() {
+                    continue;
                 }
-                Err(_) => true,
+                // A busy converter is skipped: its request owns it.
+                if entry.converter.try_lock().is_err() {
+                    continue;
+                }
+                keys.push(key.clone());
+                closing.push(Arc::clone(entry));
             }
-        });
+            // Taken out of the map under the same lock that found them idle, so
+            // no `acquire` can hand a closing converter to a request.
+            for key in keys {
+                warm.remove(&key);
+            }
+            closing
+        };
+        let closed = closing.len();
+        for entry in closing {
+            if let Ok(mut converter) = entry.converter.lock() {
+                converter.close();
+            }
+        }
+        closed
     }
 
-    /// `/v1/models`' warm section: settings, last use, documents converted.
+    /// `/health`/`/v1/models`' warm section: settings, last use, documents
+    /// converted.
     pub fn report(&self) -> Vec<Value> {
-        let Ok(warm) = self.warm.lock() else {
-            return Vec::new();
+        let entries: Vec<Arc<Warm>> = {
+            let Ok(warm) = self.warm.lock() else {
+                return Vec::new();
+            };
+            warm.values().cloned().collect()
         };
-        warm.values()
+        // The map lock is released before any converter is touched: a
+        // conversion holds its own lock for minutes, and /health may not wait
+        // for it (nor block every other `acquire` behind that wait).
+        entries
+            .iter()
             .map(|entry| {
-                let describe =
-                    entry.converter.lock().map(|converter| describe(&converter)).unwrap_or(Value::Null);
+                // `try_lock`, never `lock`: a conversion holds this lock for
+                // minutes, and /health answers now either way.
+                let describe = entry.converter.try_lock().ok().map(|converter| describe(&converter));
                 json!({
                     "settings": entry.settings,
                     "last_used": entry.last_used.load(Ordering::Relaxed),
                     "documents": entry.documents.load(Ordering::Relaxed),
-                    "describe": describe,
+                    "busy": describe.is_none(),
+                    "describe": describe.unwrap_or(Value::Null),
                 })
             })
             .collect()
@@ -186,18 +215,38 @@ pub fn result_line(document: &bobine::ConvertedDocument, converter: &HybridConve
     })
 }
 
-/// Convert one document, reporting each page through *on_page*.
+/// The hooks `/v1/convert` runs bobine with: page lines while the client is
+/// still reading the answer, and a stop as soon as it is not.
+pub fn progress_hooks<'a>(
+    tx: &tokio::sync::mpsc::Sender<String>,
+    on_page: impl Fn(usize, usize) + 'a,
+) -> ProgressHooks<'a> {
+    let answer = tx.clone();
+    ProgressHooks {
+        // bobine asks this before each page: a client that hung up closes the
+        // answer channel, and its conversion must stop and free the converter
+        // instead of running to the end for nobody.
+        should_continue: Box::new(move || !answer.is_closed()),
+        on_page: Box::new(on_page),
+    }
+}
+
+/// Convert one document, reporting each page through *hooks*.
 pub fn convert(
     entry: &Warm,
     path: &Path,
     output_dir: &Path,
-    on_page: impl Fn(usize, usize),
+    hooks: &ProgressHooks<'_>,
 ) -> Result<Value, String> {
     let mut converter = entry.converter.lock().map_err(|_| "converter lock poisoned".to_string())?;
-    let hooks = ProgressHooks { should_continue: Box::new(|| true), on_page: Box::new(on_page) };
     entry.last_used.store(now_secs(), Ordering::Relaxed);
     let document =
-        converter.ingest_document(path, output_dir, None, &hooks).map_err(|err| format!("{err}"))?;
+        converter.ingest_document(path, output_dir, None, hooks).map_err(|err| format!("{err}"))?;
+    if !(hooks.should_continue)() {
+        // bobine ends a stopped run with `Ok`: the pages it managed, no error.
+        // Report the stop as one instead of a document nobody asked for.
+        return Err("stopped: the client stopped reading the answer".to_string());
+    }
     entry.documents.fetch_add(1, Ordering::Relaxed);
     Ok(result_line(&document, &converter))
 }
@@ -221,4 +270,80 @@ fn hub_cache_root() -> PathBuf {
 
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[cfg(test)]
+impl Warm {
+    /// Hold this converter's lock the way a running conversion does.
+    pub(crate) fn hold_lock(&self) -> std::sync::MutexGuard<'_, HybridConverter> {
+        self.converter.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Backdate the entry, for the idle-sweep test (no weights needed).
+    pub(crate) fn age(&self, seconds: u64) {
+        self.last_used.store(now_secs().saturating_sub(seconds), Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::Instant;
+
+    /// How long a test thread pretends a conversion is running.
+    const HELD: Duration = Duration::from_millis(1500);
+
+    /// A pool with a converter for `routing_mode: never`. No weights: bobine
+    /// opens its ONNX sessions lazily, on the first page that needs one.
+    fn pool() -> ConverterPool {
+        ConverterPool::new(Some(std::env::temp_dir()), Duration::from_secs(600))
+    }
+
+    #[test]
+    fn report_never_waits_on_a_converter_in_use() {
+        let pool = pool();
+        let entry = pool.acquire(&json!({"routing_mode": "never"})).expect("acquire");
+        let (held_tx, held_rx) = channel::<()>();
+        let (release_tx, release_rx) = channel::<()>();
+        let holder = {
+            let entry = Arc::clone(&entry);
+            std::thread::spawn(move || {
+                let guard = entry.hold_lock();
+                held_tx.send(()).expect("signal");
+                let _ = release_rx.recv_timeout(HELD);
+                drop(guard);
+            })
+        };
+        held_rx.recv_timeout(Duration::from_secs(10)).expect("the holder took the lock");
+
+        let started = Instant::now();
+        let report = pool.report();
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(200), "report() waited {elapsed:?} on a converter in use");
+        assert_eq!(report.len(), 1, "{report:?}");
+        assert_eq!(report[0]["busy"], json!(true), "a converter in use reports busy: {:?}", report[0]);
+        assert!(report[0]["describe"].is_null(), "busy converters carry no describe: {:?}", report[0]);
+
+        // Another settings key must not queue behind the held converter.
+        let started = Instant::now();
+        let other = pool.acquire(&json!({"routing_mode": "auto"})).expect("acquire while busy");
+        assert!(started.elapsed() < Duration::from_millis(200), "acquire queued behind a busy converter");
+        drop(other);
+
+        release_tx.send(()).expect("release");
+        holder.join().expect("holder");
+        let report = pool.report();
+        assert_eq!(report[0]["busy"], json!(false), "{report:?}");
+        assert!(report[0]["describe"].is_object(), "{report:?}");
+    }
+
+    #[test]
+    fn a_conversion_stops_when_the_answer_is_no_longer_read() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<String>(8);
+        let hooks = progress_hooks(&tx, |_, _| {});
+        assert!((hooks.should_continue)(), "a client that is reading keeps the conversion going");
+        drop(rx);
+        assert!(!(hooks.should_continue)(), "a closed answer channel stops the conversion");
+    }
 }

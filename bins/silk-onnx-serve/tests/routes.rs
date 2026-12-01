@@ -52,6 +52,16 @@ fn health_reports_engine_providers_and_no_models_loaded() {
 }
 
 #[test]
+fn health_marks_a_loopback_bind_as_not_exposed() {
+    let host = Host::start(&["--device", "cpu", "--model", EMBED]);
+    let answer = host.get("/health");
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let health = answer.json();
+    assert_eq!(health["exposed"], false, "a loopback bind is not exposed: {health}");
+    assert!(health["warning"].is_null(), "no warning on a loopback bind: {health}");
+}
+
+#[test]
 fn models_publishes_the_embeddinggemma_identity_okfgraph_pins() {
     let host = Host::start(&["--device", "cpu", "--model", EMBED, "--dim", "512"]);
     let answer = host.get("/v1/models");

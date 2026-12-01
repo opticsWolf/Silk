@@ -13,8 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use embroider::{
-    Decider, Decider2B, DeviceReq, GemmaVision, JinaV5, JinaV5Vision, LayaDecider, Precision, Reranker,
-    TokenizerHandle,
+    Decider, Decider2B, DeviceReq, GemmaVision, JinaV5, JinaV5Vision, LayaDecider, Reranker, TokenizerHandle,
 };
 
 use crate::identity::{self, Facts, Host, RegistryRow};
@@ -28,6 +27,9 @@ pub enum Session {
     Decide(Box<Decider>),
     Laya(Box<LayaDecider>),
     Decider2B(Box<Decider2B>),
+    /// Unit tests only: a real session needs weights on disk.
+    #[cfg(test)]
+    Stub,
 }
 
 /// A loaded model plus the bookkeeping the pool needs.
@@ -41,6 +43,10 @@ pub struct Model {
     tokenizer: Mutex<Option<Option<TokenizerHandle>>>,
     /// Unix seconds of the last use, for the idle sweep.
     last_used: AtomicU64,
+    /// What the session reported about itself when it opened. Read once: these
+    /// do not change after `open()`, and `/health` and `/v1/models` must never
+    /// wait on the session lock an inference holds for minutes.
+    facts: Facts,
 }
 
 /// What a caller wants from a model, in route vocabulary.
@@ -99,12 +105,14 @@ pub enum PoolError {
 
 impl Model {
     pub fn new(id: String, row: RegistryRow, session: Session) -> Self {
+        let facts = facts_of(&session);
         Model {
             id,
             row,
             session: Mutex::new(session),
             tokenizer: Mutex::new(None),
             last_used: AtomicU64::new(now_secs()),
+            facts,
         }
     }
 
@@ -133,54 +141,62 @@ impl Model {
         slot.as_ref()?.as_ref()?.encode_ids(text).ok()
     }
 
-    /// The session facts `describe()` reads, as the loaded session reports them.
+    /// The session facts `describe()` reads, as the loaded session reported
+    /// them when it opened. No lock: `/health` reads this while an inference is
+    /// running.
     pub fn facts(&self) -> Facts {
-        match self.session.lock() {
-            Ok(guard) => match &*guard {
-                Session::Embed(model) => Facts {
-                    used_cuda: model.used_cuda(),
-                    precision: model.precision(),
-                    dim: model.dim(),
-                    max_length: model.max_len(),
-                },
-                Session::VisionGemma(model) => Facts {
-                    used_cuda: model.used_cuda(),
-                    precision: model.precision(),
-                    dim: model.dim(),
-                    max_length: 0,
-                },
-                Session::VisionJina(model) => Facts {
-                    used_cuda: model.used_cuda(),
-                    precision: model.precision(),
-                    dim: model.dim(),
-                    max_length: 0,
-                },
-                Session::Rerank(model) => Facts {
-                    used_cuda: model.used_cuda(),
-                    precision: model.precision(),
-                    dim: 0,
-                    max_length: model.max_len(),
-                },
-                Session::Decide(model) => Facts {
-                    used_cuda: model.used_cuda(),
-                    precision: model.precision(),
-                    dim: 0,
-                    max_length: model.max_len(),
-                },
-                Session::Laya(model) => Facts {
-                    used_cuda: model.used_cuda(),
-                    precision: model.precision(),
-                    dim: 0,
-                    max_length: model.max_len(),
-                },
-                Session::Decider2B(model) => Facts {
-                    used_cuda: model.used_cuda(),
-                    precision: model.precision(),
-                    dim: 0,
-                    max_length: model.max_len(),
-                },
-            },
-            Err(_) => Facts { used_cuda: false, precision: Precision::Fp32, dim: 0, max_length: 0 },
+        self.facts
+    }
+}
+
+/// The facts an opened session reports. Called once, from `Model::new`.
+fn facts_of(session: &Session) -> Facts {
+    match session {
+        Session::Embed(model) => Facts {
+            used_cuda: model.used_cuda(),
+            precision: model.precision(),
+            dim: model.dim(),
+            max_length: model.max_len(),
+        },
+        Session::VisionGemma(model) => Facts {
+            used_cuda: model.used_cuda(),
+            precision: model.precision(),
+            dim: model.dim(),
+            max_length: 0,
+        },
+        Session::VisionJina(model) => Facts {
+            used_cuda: model.used_cuda(),
+            precision: model.precision(),
+            dim: model.dim(),
+            max_length: 0,
+        },
+        Session::Rerank(model) => Facts {
+            used_cuda: model.used_cuda(),
+            precision: model.precision(),
+            dim: 0,
+            max_length: model.max_len(),
+        },
+        Session::Decide(model) => Facts {
+            used_cuda: model.used_cuda(),
+            precision: model.precision(),
+            dim: 0,
+            max_length: model.max_len(),
+        },
+        Session::Laya(model) => Facts {
+            used_cuda: model.used_cuda(),
+            precision: model.precision(),
+            dim: 0,
+            max_length: model.max_len(),
+        },
+        Session::Decider2B(model) => Facts {
+            used_cuda: model.used_cuda(),
+            precision: model.precision(),
+            dim: 0,
+            max_length: model.max_len(),
+        },
+        #[cfg(test)]
+        Session::Stub => {
+            Facts { used_cuda: false, precision: embroider::Precision::Fp32, dim: 0, max_length: 0 }
         }
     }
 }
@@ -209,16 +225,12 @@ impl Pool {
 
     /// Model ids currently warm, oldest load first.
     pub async fn ids(&self) -> Vec<String> {
+        // The load log is a std lock: take it before awaiting, so no async
+        // guard is held while a short blocking one is taken.
+        let log = self.loaded_at.lock().map(|log| log.clone()).unwrap_or_default();
         let models = self.models.read().await;
-        let mut ids: Vec<(SystemTime, String)> = self
-            .loaded_at
-            .lock()
-            .map(|log| log.clone())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(id, _)| models.contains_key(id))
-            .map(|(id, at)| (at, id))
-            .collect();
+        let mut ids: Vec<(SystemTime, String)> =
+            log.into_iter().filter(|(id, _)| models.contains_key(id)).map(|(id, at)| (at, id)).collect();
         ids.sort_by_key(|(at, _)| *at);
         ids.into_iter().map(|(_, id)| id).collect()
     }
@@ -271,10 +283,15 @@ impl Pool {
         let host = self.host.clone();
         let open_id = id.clone();
         let open_row = row.clone();
-        let session = tokio::task::spawn_blocking(move || open(&open_id, &open_row, &host))
-            .await
-            .map_err(|err| PoolError::Internal(format!("{model_id}: load task failed: {err}")))??;
-        let model: Slot = Arc::new(Model::new(id.clone(), row, session));
+        // Opening reads weights and the session's own facts: both belong on the
+        // blocking thread, never on an async one.
+        let opened_id = id.clone();
+        let model: Slot = tokio::task::spawn_blocking(move || {
+            let session = open(&open_id, &open_row, &host)?;
+            Ok::<Slot, PoolError>(Arc::new(Model::new(opened_id, row, session)))
+        })
+        .await
+        .map_err(|err| PoolError::Internal(format!("{model_id}: load task failed: {err}")))??;
         self.models.write().await.insert(id.clone(), model.clone());
         if let Ok(mut log) = self.loaded_at.lock() {
             log.push((id, SystemTime::now()));
@@ -285,12 +302,18 @@ impl Pool {
 
     /// Drop the model. Returns false when it was not open.
     pub async fn unload(&self, model_id: &str) -> bool {
-        let dropped = self.models.write().await.remove(model_id).is_some();
+        let removed = self.models.write().await.remove(model_id);
+        let dropped = removed.is_some();
         if dropped {
             if let Ok(mut log) = self.loaded_at.lock() {
                 log.retain(|(id, _)| id != model_id);
             }
             eprintln!("silk-onnx-serve: unloaded {model_id}");
+        }
+        if let Some(model) = removed {
+            // The last Arc releases the ONNX session, which tears down runtime
+            // state: not work for an async thread.
+            let _ = tokio::task::spawn_blocking(move || drop(model)).await;
         }
         dropped
     }
@@ -363,4 +386,41 @@ fn open(model_id: &str, row: &RegistryRow, host: &Host) -> Result<Session, PoolE
 
 fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::Instant;
+
+    /// How long a test thread pretends inference is running.
+    const HELD: Duration = Duration::from_millis(1500);
+
+    #[test]
+    fn facts_never_wait_on_the_session_lock() {
+        let model = Arc::new(Model::new("test/stub".to_string(), RegistryRow::default(), Session::Stub));
+        let (held_tx, held_rx) = channel::<()>();
+        let (release_tx, release_rx) = channel::<()>();
+        let holder = {
+            let model = Arc::clone(&model);
+            std::thread::spawn(move || {
+                let guard = model.lock().expect("session lock");
+                held_tx.send(()).expect("signal");
+                let _ = release_rx.recv_timeout(HELD);
+                drop(guard);
+            })
+        };
+        held_rx.recv_timeout(Duration::from_secs(10)).expect("the holder took the lock");
+
+        let started = Instant::now();
+        let facts = model.facts();
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(200), "facts() waited {elapsed:?} on a session in use");
+        assert_eq!(facts.dim, 0);
+        assert_eq!(facts.max_length, 0);
+
+        release_tx.send(()).expect("release");
+        holder.join().expect("holder");
+    }
 }
