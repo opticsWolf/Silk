@@ -24,6 +24,10 @@ license = "AGPL-3.0-only"
 authors = ["opticsWolf"]
 # macrame-db and okfgraph need 1.88.
 rust-version = "1.88"
+# Silk is an application, not a set of crates on crates.io: nothing here is
+# published. cargo-deny's `allow-wildcard-paths` only covers crates that say
+# so, and every member depends on its siblings by path.
+publish = false
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
