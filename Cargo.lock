@@ -5348,6 +5348,7 @@ dependencies = [
  "serde",
  "serde_json",
  "silk-wire",
+ "tempfile",
  "tokio",
 ]
 
@@ -5379,7 +5380,6 @@ dependencies = [
  "serde",
  "serde_json",
  "silk-core",
- "silk-models",
  "silk-sandbox",
  "silk-wire",
  "sse-stream",

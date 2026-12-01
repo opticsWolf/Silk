@@ -196,7 +196,7 @@ async fn chat_server() -> Option<GateServer> {
             &http,
             &spec,
             "",
-            &silk_models::Secrets::environment_only(),
+            &silk_core::secrets::Secrets::environment_only(),
             Duration::from_secs(5),
         )
         .await

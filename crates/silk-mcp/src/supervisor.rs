@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::{Map as JsonMap, Value as J};
-use silk_models::secrets::{SecretResolver, Secrets};
+use silk_core::secrets::{SecretResolver, Secrets};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 

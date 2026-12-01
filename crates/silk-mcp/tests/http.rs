@@ -19,7 +19,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::Router;
 use serde_json::{json, Value};
-use silk_mcp::{McpError, McpServerSpec, McpSession, Secrets};
+use silk_core::secrets::Secrets;
+use silk_mcp::{McpError, McpServerSpec, McpSession};
 
 const SESSION: &str = "silk-test-session";
 

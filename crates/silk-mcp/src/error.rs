@@ -10,6 +10,8 @@
 
 use std::fmt;
 
+use silk_core::secrets::missing_credential;
+
 /// One failure from `silk-mcp`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum McpError {
@@ -39,7 +41,7 @@ pub enum McpError {
 impl McpError {
     /// A missing credential, said where a person will look for it.
     pub fn credential(name: &str) -> Self {
-        McpError::Credential(crate::missing_credential(name))
+        McpError::Credential(missing_credential(name))
     }
 
     /// Whether the failure means the connection is gone, so a supervisor

@@ -225,7 +225,7 @@ async fn mcp_check(o: Opts) -> Result<ExitCode, String> {
     let reports = silk_mcp::check::check_config(
         path,
         o.server.as_deref(),
-        &silk_mcp::Secrets::from_home(),
+        &silk_core::secrets::Secrets::from_home(),
         o.tool.as_deref(),
         args,
     )

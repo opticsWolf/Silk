@@ -21,11 +21,11 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use silk_core::engine::{CancelToken, ModelError};
+use silk_core::secrets::Secrets;
 use silk_models::client::{ChatClient, ChatRequest, ModelDelta, WireMessage};
 use silk_models::endpoint::Api;
 use silk_models::openai::OpenAiCompat;
 use silk_models::providers::{Anthropic, Gemini, Ollama};
-use silk_models::secrets::Secrets;
 use silk_models::EndpointSpec;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};

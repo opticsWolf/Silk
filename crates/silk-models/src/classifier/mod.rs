@@ -373,7 +373,7 @@ impl SystemOne {
         base_url: &str,
         model: &str,
         credential: &str,
-        secrets: &dyn crate::secrets::SecretResolver,
+        secrets: &dyn silk_core::secrets::SecretResolver,
     ) -> Result<Self, String> {
         if model.trim().is_empty() {
             return Err("a decision model id is required (for example jev/jev-1.13.0)".into());
@@ -769,7 +769,7 @@ mod tests {
             "https://api.typesafe.ai/v1",
             "jev/latest",
             "",
-            &crate::secrets::Secrets::environment_only(),
+            &silk_core::secrets::Secrets::environment_only(),
         ) {
             Ok(_) => panic!("latest must be refused: bands are per version"),
             Err(error) => error,

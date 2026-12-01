@@ -5,8 +5,9 @@
 //! its tools with their floors, make one call, print the reach report.
 
 use serde_json::json;
+use silk_core::secrets::Secrets;
 use silk_mcp::check::{check, check_config, render};
-use silk_mcp::{McpError, McpServerSpec, Secrets};
+use silk_mcp::{McpError, McpServerSpec};
 
 fn fake_server() -> String {
     env!("CARGO_BIN_EXE_fake-mcp-server").to_string()

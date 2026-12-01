@@ -51,7 +51,6 @@ pub mod openai;
 pub mod pricing;
 pub mod providers;
 pub mod registry;
-pub mod secrets;
 pub mod testing;
 
 pub use classifier::{
@@ -76,4 +75,3 @@ pub use openai::{OpenAiCompat, RerankScore};
 pub use pricing::{cost_of, price_from_spec, Pricing};
 pub use providers::{Anthropic, Gemini, Ollama};
 pub use registry::ModelRegistry;
-pub use secrets::{SecretResolver, Secrets};

@@ -23,8 +23,9 @@
 
 use std::sync::Arc;
 
+use silk_core::secrets::Secrets;
 use silk_mcp::check::{check, render};
-use silk_mcp::{McpServerSpec, McpSession, McpSupervisor, Secrets, SupervisorConfig};
+use silk_mcp::{McpServerSpec, McpSession, McpSupervisor, SupervisorConfig};
 
 fn everything() -> McpServerSpec {
     McpServerSpec {

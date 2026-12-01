@@ -14,7 +14,7 @@
 use std::path::Path;
 
 use serde_json::Value as J;
-use silk_models::secrets::SecretResolver;
+use silk_core::secrets::SecretResolver;
 
 use crate::error::McpError;
 use crate::reach::ReachReport;

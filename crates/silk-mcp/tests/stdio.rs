@@ -11,8 +11,9 @@
 
 use std::time::Duration;
 
+use silk_core::secrets::Secrets;
 use silk_core::Floor;
-use silk_mcp::{McpError, McpServerSpec, McpSession, Secrets};
+use silk_mcp::{McpError, McpServerSpec, McpSession};
 
 fn fake_server() -> String {
     env!("CARGO_BIN_EXE_fake-mcp-server").to_string()

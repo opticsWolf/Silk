@@ -25,7 +25,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
 use rmcp::transport::TokioChildProcess;
-use silk_models::secrets::SecretResolver;
+use silk_core::secrets::SecretResolver;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::ChildStderr;
 
@@ -187,7 +187,7 @@ fn drain(stderr: ChildStderr) -> StderrTail {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use silk_models::secrets::Secrets;
+    use silk_core::secrets::Secrets;
 
     #[test]
     fn the_tail_keeps_the_last_lines_and_names_the_last_one() {

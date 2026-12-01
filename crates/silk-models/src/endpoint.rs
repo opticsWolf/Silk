@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as J;
 
-use crate::secrets::{missing_credential, SecretResolver};
+use silk_core::secrets::{missing_credential, SecretResolver};
 
 /// How long to wait on a model listing before calling the endpoint down.
 /// Generous for a cold local server, short enough that a wrong URL is a
@@ -549,7 +549,7 @@ provider documents."
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::Secrets;
+    use silk_core::secrets::Secrets;
 
     #[test]
     fn a_bare_host_gains_its_v1() {

@@ -5,13 +5,18 @@
 //!
 //! Python Silk's `agent_loop`, `run_control`, `usage_limits`, `reflection`,
 //! `output_schema`, `compaction`, `prefix_guard`, `model_errors`, `hooks`,
-//! `decision_seam`, `tool_box`, `toolset`, `role` and `capabilities`, behind
-//! the two traits the loop binds to (SILK_RUST_PLAN §6):
+//! `decision_seam`, `tool_box`, `toolset`, `role`, `capabilities` and
+//! `credentials`, behind the two traits the loop binds to
+//! (SILK_RUST_PLAN §6):
 //!
 //! * [`AgentEngine`]: one model request, owning the history;
 //! * [`ToolRegistry`]: one batch of tool calls, one result per call.
 //!
 //! [`fake::FakeEngine`] and [`fake::FakeTools`] drive every test.
+//!
+//! [`secrets`] is the D22 rule in one place: a graph carries the *name* of a
+//! credential, and the value is resolved at connect time. Model endpoints
+//! and MCP servers both go through it; neither owns a copy.
 //!
 //! The invariants this crate holds are tested in `tests/invariants.rs`:
 //! I1 one result per call, I2 `after_run` exactly once, I3 the loop never
@@ -35,6 +40,7 @@ pub mod outcome;
 pub mod prefix;
 pub mod reflection;
 pub mod role;
+pub mod secrets;
 pub mod toolbox;
 pub mod tools;
 pub mod validate;
@@ -54,6 +60,7 @@ pub use outcome::RunOutcome;
 pub use prefix::{BreakKind, PrefixBreak, PrefixGuard};
 pub use reflection::ReflectionConfig;
 pub use role::{RoleGate, RoleSpec};
+pub use secrets::{missing_credential, SecretResolver, Secrets};
 pub use toolbox::{ApprovalPolicy, Capability, Floor, FnTool, Tool, ToolBox, ToolCtx, ToolSet};
 pub use tools::{BatchCtx, Signals, ToolRegistry, ToolSchema};
 pub use validate::OutputValidator;

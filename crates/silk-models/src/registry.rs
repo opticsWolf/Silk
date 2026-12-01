@@ -21,13 +21,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use silk_core::secrets::{SecretResolver, Secrets};
+
 use crate::client::ChatClient;
 use crate::endpoint::{Api, EndpointSpec};
 use crate::engine::{GraphEngine, ResolvedModel};
 use crate::handle::{ModelHandle, ModelRoute};
 use crate::llama_pool::LlamaPoolManager;
 use crate::providers::{Anthropic, Gemini, Ollama};
-use crate::secrets::{SecretResolver, Secrets};
 
 /// The live clients behind model handles.
 pub struct ModelRegistry {

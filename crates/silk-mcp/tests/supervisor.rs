@@ -11,8 +11,8 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use silk_mcp::{McpServerSpec, McpSupervisor, SecretResolver, ServerState, SupervisorConfig, Transport};
-use silk_models::secrets::Secrets;
+use silk_core::secrets::{SecretResolver, Secrets};
+use silk_mcp::{McpServerSpec, McpSupervisor, ServerState, SupervisorConfig, Transport};
 
 fn spec(env: &[(&str, &str)]) -> McpServerSpec {
     McpServerSpec {

@@ -21,11 +21,11 @@ use eventsource_stream::Eventsource;
 use futures::stream::{self, BoxStream, StreamExt};
 use serde_json::{json, Value as J};
 use silk_core::engine::{CancelToken, ModelError};
+use silk_core::secrets::SecretResolver;
 
 use crate::client::{Capabilities, ChatClient, ChatRequest, ModelDelta, Tokenizer, ToolSupport};
 use crate::endpoint::{root_url, EndpointSpec};
 use crate::errors::{idle_failure, transport_failure, Idle, ModelFailure, STREAM_IDLE_TIMEOUT};
-use crate::secrets::SecretResolver;
 
 /// One relevant document, as a reranker scored it.
 #[derive(Clone, Debug, PartialEq)]

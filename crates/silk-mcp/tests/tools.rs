@@ -9,12 +9,9 @@ mod support;
 
 use std::sync::Arc;
 
+use silk_core::secrets::{SecretResolver, Secrets};
 use silk_core::{BatchCtx, Floor, ToolBox, ToolRegistry};
-use silk_mcp::{
-    attach, Attached, McpBundle, McpServerSpec, McpSessionRef, McpSupervisor, SecretResolver,
-    SupervisorConfig,
-};
-use silk_models::secrets::Secrets as ModelSecrets;
+use silk_mcp::{attach, Attached, McpBundle, McpServerSpec, McpSessionRef, McpSupervisor, SupervisorConfig};
 use silk_wire::ToolCall;
 
 fn spec(env: &[(&str, &str)]) -> McpServerSpec {
@@ -29,7 +26,7 @@ async fn setup(
     bundle: McpBundle,
 ) -> (ToolBox, McpSupervisor, Attached) {
     let supervisor = McpSupervisor::start(
-        SupervisorConfig::new(Arc::new(ModelSecrets::environment_only()) as Arc<dyn SecretResolver>)
+        SupervisorConfig::new(Arc::new(Secrets::environment_only()) as Arc<dyn SecretResolver>)
             .with_connector(connector),
     );
     for reference in &bundle.servers {
@@ -131,7 +128,7 @@ async fn an_mcp_tool_runs_through_the_real_toolbox() {
 async fn a_server_that_is_not_up_is_a_note_not_a_failure() {
     let connector = support::InProcConnector::new();
     let supervisor = McpSupervisor::start(
-        SupervisorConfig::new(Arc::new(ModelSecrets::environment_only()) as Arc<dyn SecretResolver>)
+        SupervisorConfig::new(Arc::new(Secrets::environment_only()) as Arc<dyn SecretResolver>)
             .with_connector(connector),
     );
     // Opened but never waited for: the attach sees no session yet.

@@ -49,7 +49,6 @@ silk-ledger = { path = "crates/silk-ledger" }
 silk-sandbox = { path = "crates/silk-sandbox" }
 silk-tools = { path = "crates/silk-tools" }
 silk-acp = { path = "crates/silk-acp" }
-silk-models = { path = "crates/silk-models" }
 silk-mcp = { path = "crates/silk-mcp" }
 # Model clients (SILK_RUST_PLAN §10.1).
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }

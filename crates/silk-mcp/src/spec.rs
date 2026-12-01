@@ -16,9 +16,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use silk_models::secrets::SecretResolver;
+use silk_core::secrets::{missing_credential, SecretResolver};
 
-use crate::{error::McpError, missing_credential};
+use crate::error::McpError;
 
 /// The separator between a server id and a tool name (D21).
 pub const SEPARATOR: &str = "__";
@@ -469,7 +469,7 @@ impl McpBundle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use silk_models::secrets::Secrets;
+    use silk_core::secrets::Secrets;
 
     struct Named;
     impl SecretResolver for Named {

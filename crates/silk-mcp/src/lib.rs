@@ -64,7 +64,3 @@ pub use supervisor::{
     Connector, LiveConnector, McpSupervisor, ServerState, ServerStatus, SessionKey, SupervisorConfig,
 };
 pub use tools::{attach, Attached, McpTool};
-
-/// D22: the message a person acts on when a named secret has no value.
-pub use silk_models::secrets::missing_credential;
-pub use silk_models::secrets::{SecretResolver, Secrets};

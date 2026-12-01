@@ -116,7 +116,7 @@ impl McpSession {
     /// now (D22) and never storing the value.
     pub async fn connect(
         spec: McpServerSpec,
-        secrets: &dyn silk_models::secrets::SecretResolver,
+        secrets: &dyn silk_core::secrets::SecretResolver,
     ) -> Result<McpSession, McpError> {
         if let Some(why) = spec.incomplete() {
             return Err(McpError::Config(why));
@@ -505,7 +505,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_spec_that_cannot_connect_says_so_before_anything_starts() {
-        let secrets = silk_models::secrets::Secrets::environment_only();
+        let secrets = silk_core::secrets::Secrets::environment_only();
         let spec = McpServerSpec { transport: Transport::Stdio, ..Default::default() };
         let error = McpSession::connect(spec, &secrets).await.unwrap_err();
         assert!(matches!(error, McpError::Config(_)), "{error}");
@@ -513,7 +513,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_credential_stops_a_remote_session_at_the_door() {
-        let secrets = silk_models::secrets::Secrets::environment_only();
+        let secrets = silk_core::secrets::Secrets::environment_only();
         let spec = McpServerSpec {
             credential: "SILK_MCP_SURELY_UNSET_TOKEN".into(),
             ..McpServerSpec::http("x", "http://127.0.0.1:9/mcp")

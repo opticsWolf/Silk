@@ -39,13 +39,13 @@ use eventsource_stream::Eventsource;
 use futures::stream::{self, BoxStream, StreamExt};
 use serde_json::{json, Value as J};
 use silk_core::engine::{CancelToken, ModelError};
+use silk_core::secrets::SecretResolver;
 
 use crate::client::{Capabilities, ChatClient, ChatRequest, ModelDelta, Tokenizer, ToolSupport, WireMessage};
 use crate::endpoint::EndpointSpec;
 use crate::errors::{
     http_failure, idle_failure, stream_failure, transport_failure, Idle, STREAM_IDLE_TIMEOUT,
 };
-use crate::secrets::SecretResolver;
 
 /// Shared request plumbing: headers, JSON body, and a failure that names
 /// the endpoint.
@@ -366,7 +366,7 @@ impl Gemini {
             Some(
                 secrets
                     .resolve(&spec.credential)
-                    .ok_or_else(|| crate::secrets::missing_credential(&spec.credential))?,
+                    .ok_or_else(|| silk_core::secrets::missing_credential(&spec.credential))?,
             )
         };
         let caps = Capabilities {
@@ -993,7 +993,7 @@ fn ndjson_stream_with_idle(
 mod tests {
     use super::*;
     use crate::endpoint::EndpointSpec;
-    use crate::secrets::Secrets;
+    use silk_core::secrets::Secrets;
     use silk_wire::ToolCall;
 
     fn spec(base: &str, provider: &str) -> EndpointSpec {
