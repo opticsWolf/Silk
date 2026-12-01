@@ -2,7 +2,9 @@
 #
 # Runs next to checks.yml (the Python package) until the Phase 6 cutover.
 # Weave's lock file and contract folder are fetched so the pin and contract
-# checks compare against the Weave branch this one tracks.
+# checks compare against the Weave branch this one tracks. OKFgraph's manifest
+# is fetched at the release tag Silk pins, so `cargo xtask pins --okfgraph`
+# compares the pins the two sides share (OKF-11).
 
 name: rust
 
@@ -20,6 +22,8 @@ env:
   CARGO_TERM_COLOR: always
   # The Weave branch the Rust port tracks.
   WEAVE_REF: dev_rustify
+  # The OKFgraph release Silk pins (OKFGRAPH_INTEGRATION_PLAN.md, OKF-11).
+  OKFGRAPH_REF: v0.18.0
 
 jobs:
   rust:
@@ -38,6 +42,16 @@ jobs:
           sparse-checkout: |
             rust/Cargo.lock
             rust/crates/weave-contracts/contracts
+          sparse-checkout-cone-mode: false
+
+      - name: Fetch OKFgraph's manifest
+        uses: actions/checkout@v4
+        with:
+          repository: opticsWolf/OKFgraph
+          ref: ${{ env.OKFGRAPH_REF }}
+          path: okf-src
+          sparse-checkout: |
+            Cargo.toml
           sparse-checkout-cone-mode: false
 
       # wasm32-wasip2 is what crates/silk-tools/tests/wasm.rs builds its
@@ -75,6 +89,23 @@ jobs:
             echo "::warning::Weave's lock file could not be fetched; checking bans only"
             cargo xtask pins
           fi
+
+      # The pins Silk and OKFgraph share (OKF-11): embroider, ort, bobine,
+      # mordant, rmcp and image, compared with what Silk resolves.
+      #
+      # Advisory until OKFgraph reaches embroider 0.16.1: OKFgraph pins
+      # `embroider =0.16.0` at v0.18.0 while Silk pins `=0.16.1` (the release
+      # that carries ort's exact pin), so this step reports one mismatch every
+      # run. When OKFgraph bumps it — announced under the CHANGELOG's "Pins"
+      # heading — drop `continue-on-error` and the step gates.
+      - name: pins (okfgraph)
+        continue-on-error: true
+        run: |
+          if cargo xtask pins --okfgraph okf-src/Cargo.toml; then
+            exit 0
+          fi
+          echo "::error::Silk and OKFgraph disagree on a shared pin (above); align one to the other and announce it under \"Pins\" in OKFgraph's CHANGELOG"
+          exit 1
 
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:

@@ -1,10 +1,10 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! `cargo xtask pins [--weave <Weave/rust/Cargo.lock>]`
+//! `cargo xtask pins [--weave <Weave/rust/Cargo.lock>] [--okfgraph <OKFgraph Cargo.toml|Cargo.lock>]`
 //!
-//! The pin invariants of SILK_RUST_PLAN §3.3, checked from the two lock
-//! files with no network and no dependencies:
+//! The pin invariants of SILK_RUST_PLAN §3.3 and OKF-11, checked from the
+//! manifests with no network and no dependencies:
 //!
 //! 1. The crates Silk and Weave both link into `weave-gpui.exe` resolve to
 //!    the same versions in `Cargo.lock` and Weave's `rust/Cargo.lock`, or
@@ -16,9 +16,18 @@
 //!    `ort`: the rule is "no workspace member except the allow-list depends
 //!    on it, directly or transitively", which is the `cargo tree -e normal`
 //!    answer for every library crate, read out of the lock instead of built.
+//! 3. The exact pins Silk and OKFgraph share agree (OKF-11 of Weave's
+//!    `OKFGRAPH_INTEGRATION_PLAN.md`): what OKFgraph declares with `=` in its
+//!    manifest is what Silk resolves, so `silk-onnx-serve` and OKFgraph's
+//!    embed lane load the same models and write the same vectors — embroider,
+//!    and the ONNX Runtime it pins, above all. A version Silk is ahead or
+//!    behind on is reported with both versions; OKFgraph announces such a
+//!    bump under a "Pins" heading in its `CHANGELOG.md`.
 //!
 //! Without `--weave`, the Weave lock file is looked for where Weave's
 //! `weave/plugins/silk` submodule puts this checkout, then in `$WEAVE_LOCK`.
+//! Without `--okfgraph`, OKFgraph's manifest is taken from `$OKFGRAPH_MANIFEST`
+//! or `$OKFGRAPH_LOCK`; with neither, the shared pins are not checked.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -37,6 +46,17 @@ const BANNED: [(&str, &[&str], &str); 6] = [
     ("rusqlite", &[], "macrame (libsql) is the only SQLite (R5)"),
     ("libsqlite3-sys", &[], "macrame (libsql) is the only SQLite (R5)"),
     ("qt_core", &[], "no Qt in Rust Silk"),
+];
+
+/// Crates Silk and OKFgraph must resolve to the same version (OKF-11), and
+/// what drifts when they do not: `(crate, reason)`.
+const OKFGRAPH_SHARED: [(&str, &str); 6] = [
+    ("embroider", "lane B parity: silk-onnx-serve and okfgraph's embed lane must load the same models and write the same vectors"),
+    ("ort", "the ONNX Runtime ABI embroider links (2.0.0-rc.15 does not compile against embroider 0.16)"),
+    ("bobine", "PDF and Office import must produce the same documents on both sides"),
+    ("mordant", "the converter engine bobine drives"),
+    ("rmcp", "silk-mcp and okf-mcp must speak the same protocol"),
+    ("image", "the vision lane must decode the same pixels"),
 ];
 
 /// One `[[package]]` block of a Cargo.lock.
@@ -119,6 +139,122 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
+/// The exact pins (`=1.2.3`) a manifest declares in `[dependencies]` and
+/// `[dev-dependencies]`, as `name -> version`. A version range, a path or a
+/// git dependency is not a pin and is left out. An inline table has to sit on
+/// one line, as OKFgraph's manifest writes them.
+fn parse_manifest_pins(text: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut section = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            section = rest.trim_end_matches(']').trim().to_string();
+            continue;
+        }
+        if section != "dependencies" && section != "dev-dependencies" {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        let Some(version) = declared_version(value) else {
+            continue;
+        };
+        if let Some(exact) = version.strip_prefix('=') {
+            out.insert(name.trim().to_string(), exact.trim().to_string());
+        }
+    }
+    out
+}
+
+/// The `version` of a dependency value: bare (`"0.16"`) or inside an inline
+/// table (`{ version = "=0.16.0", optional = true }`).
+fn declared_version(value: &str) -> Option<String> {
+    let value = value.trim();
+    let quoted = match value.strip_prefix('"') {
+        Some(bare) => bare,
+        None => value.split_once("version")?.1.split_once('"')?.1,
+    };
+    quoted.split('"').next().map(str::to_string)
+}
+
+/// The one version a lock resolved, when it resolved exactly one.
+fn lone(mut versions: BTreeSet<String>) -> Option<String> {
+    if versions.len() == 1 {
+        versions.pop_first()
+    } else {
+        None
+    }
+}
+
+/// What OKFgraph pins: the `=` requirements of its `Cargo.toml`, or, given its
+/// `Cargo.lock`, what it resolved. A directory means the `Cargo.toml` in it.
+fn okfgraph_pins(path: &Path) -> Result<BTreeMap<String, String>, String> {
+    let path = if path.is_dir() { path.join("Cargo.toml") } else { path.to_path_buf() };
+    if path.extension().is_some_and(|extension| extension == "lock") {
+        let resolved = read_lock(&path)?;
+        return Ok(resolved
+            .into_iter()
+            .filter_map(|(name, versions)| lone(versions).map(|version| (name, version)))
+            .collect());
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let pins = parse_manifest_pins(&text);
+    if pins.is_empty() {
+        return Err(format!(
+            "{} pins no dependency exactly (`=1.2.3`); pass OKFgraph's Cargo.lock instead",
+            path.display()
+        ));
+    }
+    Ok(pins)
+}
+
+/// The OKFgraph manifest or lock: `--okfgraph`, then `$OKFGRAPH_MANIFEST`,
+/// then `$OKFGRAPH_LOCK`. No next-door guess: OKFgraph is a checkout
+/// somewhere else, not Weave's submodule.
+fn okfgraph_path(arg: Option<String>) -> Option<PathBuf> {
+    if let Some(p) = arg {
+        return Some(PathBuf::from(p));
+    }
+    if let Some(p) = std::env::var_os("OKFGRAPH_MANIFEST") {
+        return Some(PathBuf::from(p));
+    }
+    std::env::var_os("OKFGRAPH_LOCK").map(PathBuf::from)
+}
+
+/// Compare the pins OKFgraph declares with the versions Silk resolves, as
+/// `(problems, notes)`. A shared crate Silk does not link yet is a note, not a
+/// problem: the check arms itself the moment Silk adds it.
+fn compare_okfgraph(
+    pins: &BTreeMap<String, String>,
+    silk: &BTreeMap<String, BTreeSet<String>>,
+) -> (Vec<String>, Vec<String>) {
+    let mut problems = Vec::new();
+    let mut notes = Vec::new();
+    for (name, why) in OKFGRAPH_SHARED {
+        let Some(pinned) = pins.get(name) else {
+            notes.push(format!("{name}: not pinned exactly in OKFgraph; not compared"));
+            continue;
+        };
+        match silk.get(name) {
+            None => notes.push(format!("{name}: Silk does not link it yet (OKFgraph pins {pinned})")),
+            Some(versions) if versions.len() == 1 && versions.contains(pinned) => {
+                notes.push(format!("{name} {pinned} matches OKFgraph"));
+            }
+            Some(versions) => problems.push(format!(
+                "{name}: Silk resolves {}, OKFgraph pins {pinned} — {why}; align one to the other \
+                 and announce it under \"Pins\" in OKFgraph's CHANGELOG",
+                versions.iter().cloned().collect::<Vec<_>>().join(", ")
+            )),
+        }
+    }
+    (problems, notes)
+}
+
 fn weave_lock(arg: Option<String>) -> Option<PathBuf> {
     if let Some(p) = arg {
         return Some(PathBuf::from(p));
@@ -162,7 +298,7 @@ fn members_reaching(packages: &[Package], banned: &str) -> BTreeSet<String> {
     found
 }
 
-fn pins(weave: Option<String>) -> Result<Vec<String>, String> {
+fn pins(weave: Option<String>, okfgraph: Option<String>) -> Result<Vec<String>, String> {
     let silk_path = repo_root().join("Cargo.lock");
     let silk = read_lock(&silk_path)?;
     let packages = read_packages(&silk_path)?;
@@ -208,20 +344,36 @@ fn pins(weave: Option<String>) -> Result<Vec<String>, String> {
             }
         }
     }
+    match okfgraph_path(okfgraph) {
+        None => println!(
+            "pins: no OKFgraph manifest found (pass --okfgraph or set OKFGRAPH_MANIFEST); OKFgraph pins not checked"
+        ),
+        Some(path) => {
+            let pins = okfgraph_pins(&path)?;
+            println!("pins: OKFgraph pins from {}", path.display());
+            let (mut okf_problems, notes) = compare_okfgraph(&pins, &silk);
+            for note in notes {
+                println!("pins: {note}");
+            }
+            problems.append(&mut okf_problems);
+        }
+    }
     Ok(problems)
 }
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let task = args.next();
-    let mut weave = None;
+    let (mut weave, mut okfgraph) = (None, None);
     while let Some(a) = args.next() {
-        if a == "--weave" {
-            weave = args.next();
+        match a.as_str() {
+            "--weave" => weave = args.next(),
+            "--okfgraph" => okfgraph = args.next(),
+            _ => {}
         }
     }
     match task.as_deref() {
-        Some("pins") => match pins(weave) {
+        Some("pins") => match pins(weave, okfgraph) {
             Ok(problems) if problems.is_empty() => {
                 println!("pins: ok");
                 ExitCode::SUCCESS
@@ -238,7 +390,10 @@ fn main() -> ExitCode {
             }
         },
         _ => {
-            eprintln!("usage: cargo xtask pins [--weave <path to Weave's rust/Cargo.lock>]");
+            eprintln!(
+                "usage: cargo xtask pins [--weave <path to Weave's rust/Cargo.lock>] \
+                 [--okfgraph <path to OKFgraph's Cargo.toml or Cargo.lock>]"
+            );
             ExitCode::FAILURE
         }
     }
@@ -330,5 +485,88 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         );
         let found = packages.iter().find(|package| package.name == "libsqlite3-sys").expect("package");
         assert_eq!(found.dependencies, vec!["vcpkg".to_string()]);
+    }
+
+    /// OKFgraph's manifest shape: exact pins in `[dependencies]`, ranges and
+    /// path overrides elsewhere.
+    const OKF_MANIFEST: &str = r#"
+[package]
+name = "okfgraph"
+version = "0.18.0"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+ort = { version = "=2.0.0-rc.13", optional = true, default-features = false }
+embroider = { version = "=0.16.0", optional = true, default-features = false, features = ["registry"] }
+# 0.11 enables every engine by default; keep the 0.16 engine set explicitly.
+mordant = { version = "=0.11.0", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt"] }
+
+[patch.crates-io]
+esaxx-rs = { path = "vendor/esaxx-rs" }
+"#;
+
+    /// Only the `=` requirements are pins, with the `=` taken off.
+    #[test]
+    fn a_manifest_yields_only_its_exact_pins() {
+        let pins = parse_manifest_pins(OKF_MANIFEST);
+        assert_eq!(
+            pins,
+            BTreeMap::from([
+                ("embroider".to_string(), "0.16.0".to_string()),
+                ("mordant".to_string(), "0.11.0".to_string()),
+                ("ort".to_string(), "2.0.0-rc.13".to_string()),
+            ])
+        );
+    }
+
+    /// A bare string value is a pin too (`embroider = "=0.16.1"`).
+    #[test]
+    fn a_bare_requirement_is_a_pin_as_well() {
+        let pins = parse_manifest_pins("[dependencies]\nembroider = \"=0.16.1\"\nbobine = \"0.10\"\n");
+        assert_eq!(pins, BTreeMap::from([("embroider".to_string(), "0.16.1".to_string())]));
+    }
+
+    /// A version Silk resolves differently from OKFgraph's pin names both.
+    #[test]
+    fn a_version_okfgraph_pins_elsewhere_is_reported() {
+        let pins = parse_manifest_pins(OKF_MANIFEST);
+        let silk = BTreeMap::from([
+            ("embroider".to_string(), BTreeSet::from(["0.16.1".to_string()])),
+            ("ort".to_string(), BTreeSet::from(["2.0.0-rc.13".to_string()])),
+            ("mordant".to_string(), BTreeSet::from(["0.11.0".to_string()])),
+        ]);
+        let (problems, notes) = compare_okfgraph(&pins, &silk);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("embroider"), "{problems:?}");
+        assert!(problems[0].contains("0.16.1") && problems[0].contains("0.16.0"), "{problems:?}");
+        assert!(notes.iter().any(|note| note.contains("ort 2.0.0-rc.13 matches")), "{notes:?}");
+    }
+
+    /// The same versions are no problem at all.
+    #[test]
+    fn the_same_pins_match() {
+        let pins = parse_manifest_pins(OKF_MANIFEST);
+        let silk = BTreeMap::from([
+            ("embroider".to_string(), BTreeSet::from(["0.16.0".to_string()])),
+            ("ort".to_string(), BTreeSet::from(["2.0.0-rc.13".to_string()])),
+            ("mordant".to_string(), BTreeSet::from(["0.11.0".to_string()])),
+            ("bobine".to_string(), BTreeSet::from(["0.10.1".to_string()])),
+        ]);
+        let (problems, _) = compare_okfgraph(&pins, &silk);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    /// A crate Silk does not link yet is a note: rmcp arrives with `silk-mcp`
+    /// and the check arms itself then.
+    #[test]
+    fn a_crate_silk_does_not_link_yet_is_not_a_problem() {
+        let pins = parse_manifest_pins("[dependencies]\nrmcp = { version = \"=3.11.0\", optional = true }\n");
+        assert_eq!(pins.get("rmcp").map(String::as_str), Some("3.11.0"));
+        let (problems, notes) = compare_okfgraph(&pins, &BTreeMap::new());
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(notes.iter().any(|note| note.contains("rmcp: Silk does not link it yet")), "{notes:?}");
     }
 }
