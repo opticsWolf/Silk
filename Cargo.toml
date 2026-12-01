@@ -12,6 +12,7 @@ members = [
     "crates/silk-tools",
     "crates/silk-acp",
     "crates/silk-models",
+    "crates/silk-okf",
     "crates/silk-mcp",
     "bins/silk-cli",
     "bins/silk-onnx-serve",
@@ -50,6 +51,12 @@ silk-sandbox = { path = "crates/silk-sandbox" }
 silk-tools = { path = "crates/silk-tools" }
 silk-acp = { path = "crates/silk-acp" }
 silk-mcp = { path = "crates/silk-mcp" }
+# The OKFgraph client (R4, §12.1): settings, model metadata, the typed op
+# contract `okf-ops/1`, discovery and the async `OkfClient` -- and no
+# LadybugDB, SQLite, embroider runtime or ORT, because `client` is the whole
+# feature set. `cargo tree -p silk-okf -e normal` and `cargo xtask pins` both
+# hold that line.
+okfgraph = { version = "0.18.1", default-features = false, features = ["client"] }
 # Model clients (SILK_RUST_PLAN §10.1) and silk-mcp's Streamable HTTP.
 # rustls, never native-tls: the workspace has no OpenSSL to link. `query` and
 # `form` are opt-in in 0.13 and nothing here builds a query string or a form

@@ -24,6 +24,16 @@
 //!    behind on is reported with both versions; OKFgraph announces such a
 //!    bump under a "Pins" heading in its `CHANGELOG.md`.
 //!
+//! A lock file cannot see *features*, and one edge in Silk needs that: `silk-okf`
+//! links `okfgraph` with `features = ["client"]`, and that build takes
+//! embroider's `registry` feature — no ONNX Runtime, no tokenizers, no `ort`
+//! (OKF-1, OKF-2, R4). The lock still records `embroider → ort`, because
+//! `silk-onnx-serve` elsewhere enables embroider's `runtime`, so the walk cuts
+//! that one edge and says so. Everything else stays name-exact: a future
+//! `okfgraph` with `embed` would put `ort` directly under `okfgraph` in the
+//! lock, which is not cut and is caught. The feature-aware confirmation is
+//! `cargo tree -p silk-okf -e normal` (no `ort`, no `lbug`, no `rusqlite`).
+//!
 //! Without `--weave`, the Weave lock file is looked for where Weave's
 //! `weave/plugins/silk` submodule puts this checkout, then in `$WEAVE_LOCK`.
 //! Without `--okfgraph`, OKFgraph's manifest is taken from `$OKFGRAPH_MANIFEST`
@@ -47,6 +57,14 @@ const BANNED: [(&str, &[&str], &str); 6] = [
     ("libsqlite3-sys", &[], "macrame (libsql) is the only SQLite (R5)"),
     ("qt_core", &[], "no Qt in Rust Silk"),
 ];
+
+/// Edges the banned-crate walk does not follow, because a *feature* decides
+/// them and the lock file cannot say so: `(parent, child, why)`.
+const EDGE_CUTS: [(&str, &str, &str); 1] = [(
+    "okfgraph",
+    "embroider",
+    "silk-okf links okfgraph's client build, which takes embroider's registry feature only (OKF-2)",
+)];
 
 /// Crates Silk and OKFgraph must resolve to the same version (OKF-11), and
 /// what drifts when they do not: `(crate, reason)`.
@@ -155,17 +173,30 @@ fn parse_manifest_pins(text: &str) -> BTreeMap<String, String> {
             section = rest.trim_end_matches(']').trim().to_string();
             continue;
         }
-        if section != "dependencies" && section != "dev-dependencies" {
-            continue;
-        }
-        let Some((name, value)) = line.split_once('=') else {
+        let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let Some(version) = declared_version(value) else {
+        // Two shapes, both from OKFgraph: `[dependencies]` with an inline table
+        // (`embroider = { version = "=0.16.1" }`), which is the checked-out
+        // manifest, and `[dependencies.embroider]` with a `version` key, which
+        // is what `cargo publish` writes and so what `~/.cargo/registry` holds.
+        let (name, requirement) = match section.as_str() {
+            "dependencies" | "dev-dependencies" => (key.trim(), value),
+            _ => {
+                let published = section
+                    .strip_prefix("dependencies.")
+                    .or_else(|| section.strip_prefix("dev-dependencies."));
+                match published {
+                    Some(name) if key.trim() == "version" => (name, value),
+                    _ => continue,
+                }
+            }
+        };
+        let Some(version) = declared_version(requirement) else {
             continue;
         };
         if let Some(exact) = version.strip_prefix('=') {
-            out.insert(name.trim().to_string(), exact.trim().to_string());
+            out.insert(name.to_string(), exact.trim().to_string());
         }
     }
     out
@@ -278,6 +309,13 @@ fn members_reaching(packages: &[Package], banned: &str) -> BTreeSet<String> {
     let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for package in packages {
         for dependency in &package.dependencies {
+            // A cut edge is one a *feature* decides, which a lock cannot say.
+            let cut = EDGE_CUTS
+                .iter()
+                .any(|(parent, child, _)| *parent == package.name && *child == dependency.as_str());
+            if cut {
+                continue;
+            }
             dependents.entry(dependency.as_str()).or_default().push(package.name.as_str());
         }
     }
@@ -302,6 +340,9 @@ fn pins(weave: Option<String>, okfgraph: Option<String>) -> Result<Vec<String>, 
     let silk_path = repo_root().join("Cargo.lock");
     let silk = read_lock(&silk_path)?;
     let packages = read_packages(&silk_path)?;
+    for (parent, child, why) in EDGE_CUTS {
+        println!("pins: not following {parent} -> {child}: {why}");
+    }
     let mut problems = Vec::new();
     for (name, allowed, why) in BANNED {
         if !silk.contains_key(name) {
@@ -517,6 +558,36 @@ esaxx-rs = { path = "vendor/esaxx-rs" }
             BTreeMap::from([
                 ("embroider".to_string(), "0.16.0".to_string()),
                 ("mordant".to_string(), "0.11.0".to_string()),
+                ("ort".to_string(), "2.0.0-rc.13".to_string()),
+            ])
+        );
+    }
+
+    /// The published shape (`[dependencies.embroider]`) yields the same pins.
+    /// `cargo publish` rewrites the inline tables that way, so this is what
+    /// `--okfgraph ~/.cargo/registry/src/<reg>/okfgraph-<version>/Cargo.toml`
+    /// reads: the release that is actually installed, not a checkout.
+    #[test]
+    fn a_published_manifest_yields_the_same_pins() {
+        const PUBLISHED: &str = r#"
+[dependencies.embroider]
+version = "=0.16.1"
+optional = true
+default-features = false
+features = ["registry"]
+
+[dependencies.ort]
+version = "=2.0.0-rc.13"
+optional = true
+default-features = false
+
+[dev-dependencies.tokio]
+version = "1"
+"#;
+        assert_eq!(
+            parse_manifest_pins(PUBLISHED),
+            BTreeMap::from([
+                ("embroider".to_string(), "0.16.1".to_string()),
                 ("ort".to_string(), "2.0.0-rc.13".to_string()),
             ])
         );
