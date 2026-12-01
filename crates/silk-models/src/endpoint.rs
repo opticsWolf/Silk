@@ -182,7 +182,7 @@ pub const PROVIDERS: [Provider; 11] = [
         "Google Gemini",
         "https://generativelanguage.googleapis.com/v1beta",
         "GEMINI_API_KEY",
-        "streamGenerateContent, keyed by a query parameter.",
+        "streamGenerateContent, keyed by the x-goog-api-key header.",
         "",
         Api::Gemini,
     ),
@@ -283,7 +283,8 @@ impl EndpointSpec {
                     headers.insert("anthropic-version".into(), "2023-06-01".into());
                 }
                 Api::Gemini => {
-                    // Gemini takes its key as `?key=`; the client adds it.
+                    // Gemini takes its key as the `x-goog-api-key` header,
+                    // which the client adds; never in the URL.
                 }
                 _ => {
                     headers.insert("Authorization".into(), format!("Bearer {value}"));

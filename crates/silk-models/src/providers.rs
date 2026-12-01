@@ -15,13 +15,21 @@
 //!   `cache_read_input_tokens` rather than guessed.
 //! * **Gemini** (`streamGenerateContent?alt=sse`): `parts` carry text and
 //!   `functionCall` as whole objects, so there are no argument fragments to
-//!   join; the key travels as a query parameter, not a header.
+//!   join; the key travels as the `x-goog-api-key` header, never in the
+//!   URL — a URL lands in status lines and logs, a header does not.
 //! * **Ollama** (`POST /api/chat`, NDJSON): one JSON object per line, with
 //!   whole tool calls and the counts on the `done` line.
 //!
 //! All three keep the request in their own shape and hand the caller only
 //! deltas. Tool names and arguments are ordinary JSON on the way in; the
 //! fence/native decision was made above, in the engine.
+//!
+//! Every stream here is read through a loop that races three things: the
+//! next event, `CancelToken::cancelled` and an idle watchdog. A server that
+//! sends headers and then goes quiet — a long prefill, a stalled proxy —
+//! would otherwise hold a cancelled request open until the response
+//! timeout, because "drop the stream" only happens once the caller touches
+//! it again.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -34,7 +42,9 @@ use silk_core::engine::{CancelToken, ModelError};
 
 use crate::client::{Capabilities, ChatClient, ChatRequest, ModelDelta, Tokenizer, ToolSupport, WireMessage};
 use crate::endpoint::EndpointSpec;
-use crate::errors::{http_failure, stream_failure, transport_failure};
+use crate::errors::{
+    http_failure, idle_failure, stream_failure, transport_failure, Idle, STREAM_IDLE_TIMEOUT,
+};
 use crate::secrets::SecretResolver;
 
 /// Shared request plumbing: headers, JSON body, and a failure that names
@@ -209,7 +219,16 @@ impl ChatClient for Anthropic {
             for (name, value) in &headers {
                 request = request.header(name, value);
             }
-            let response = match request.send().await {
+            // A hung server can hold the send open with no headers at all,
+            // so the connect is raced too, not only the body.
+            let waiting = cancel.clone();
+            let sent = tokio::select! {
+                biased;
+                _ = waiting.cancelled() => None,
+                sent = request.send() => Some(sent),
+            };
+            let Some(sent) = sent else { return stopped_once() };
+            let response = match sent {
                 Ok(response) => response,
                 Err(e) => return error_once(transport_failure(&url, &e.to_string()).message()),
             };
@@ -469,24 +488,30 @@ impl ChatClient for Gemini {
     ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
         let model = if req.model.is_empty() { self.model.clone() } else { req.model.clone() };
         let model = model.rsplit('/').next().unwrap_or(&model).to_string();
-        let url = match &self.api_key {
-            Some(key) => format!(
-                "{}/models/{}:streamGenerateContent?alt=sse&key={}",
-                self.http.spec.url(),
-                model,
-                urlencode(key)
-            ),
-            None => format!("{}/models/{}:streamGenerateContent?alt=sse", self.http.spec.url(), model),
-        };
+        let url = self.stream_url(&model);
         let body = self.body(&req);
         let http = self.http.http.clone();
         let headers = self.http.headers.clone();
+        let key = self.api_key.clone();
         stream::once(async move {
             let mut request = http.post(&url).timeout(Duration::from_secs(600)).json(&body);
             for (name, value) in &headers {
                 request = request.header(name, value);
             }
-            let response = match request.send().await {
+            // Gemini's own header for the key: the URL is what a status
+            // line, a proxy log and reqwest's error text all repeat, so the
+            // credential must not be in it.
+            if let Some(key) = &key {
+                request = request.header(GOOGLE_API_KEY_HEADER, key);
+            }
+            let waiting = cancel.clone();
+            let sent = tokio::select! {
+                biased;
+                _ = waiting.cancelled() => None,
+                sent = request.send() => Some(sent),
+            };
+            let Some(sent) = sent else { return stopped_once() };
+            let response = match sent {
                 Ok(response) => response,
                 Err(e) => return error_once(transport_failure(&url, &e.to_string()).message()),
             };
@@ -502,17 +527,18 @@ impl ChatClient for Gemini {
     }
 }
 
-/// A minimal query-string encoder: the key is base64-ish already, but a
-/// credential may hold a character that has to be escaped.
-fn urlencode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
+/// The header Gemini accepts a key in. Header first, query string never:
+/// the URL is the string every layer repeats back (status lines, proxy
+/// logs, `reqwest`'s own error text), and a credential must not be in it.
+pub const GOOGLE_API_KEY_HEADER: &str = "x-goog-api-key";
+
+impl Gemini {
+    /// The URL a `streamGenerateContent` request goes to: the base, the
+    /// model and `alt=sse`, and nothing else. Public because it is the
+    /// contract the key must stay out of, and a test can say so.
+    pub fn stream_url(&self, model: &str) -> String {
+        format!("{}/models/{}:streamGenerateContent?alt=sse", self.http.spec.url(), model)
     }
-    out
 }
 
 /// One `streamGenerateContent` chunk as deltas.
@@ -691,7 +717,14 @@ impl ChatClient for Ollama {
             for (name, value) in &headers {
                 request = request.header(name, value);
             }
-            let response = match request.send().await {
+            let waiting = cancel.clone();
+            let sent = tokio::select! {
+                biased;
+                _ = waiting.cancelled() => None,
+                sent = request.send() => Some(sent),
+            };
+            let Some(sent) = sent else { return stopped_once() };
+            let response = match sent {
                 Ok(response) => response,
                 Err(e) => return error_once(transport_failure(&url, &e.to_string()).message()),
             };
@@ -763,20 +796,44 @@ fn error_once(message: String) -> BoxStream<'static, Result<ModelDelta, ModelErr
     stream::once(async move { Err(ModelError(message)) }).boxed()
 }
 
+/// A stream that ends immediately: what a cancel that arrives before the
+/// first byte looks like to the caller.
+fn stopped_once() -> BoxStream<'static, Result<ModelDelta, ModelError>> {
+    stream::once(async move { Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) }) }).boxed()
+}
+
 /// An SSE stream read through a mapper: one event may carry several deltas,
 /// which are queued and handed out one at a time.
+///
+/// Every wait is raced: the next event, `cancel.cancelled()` and the idle
+/// watchdog. A cancel that arrives while the server is silent must end the
+/// stream now, not at the next token, and dropping the response with it is
+/// what closes the connection.
 fn sse_stream(
     response: reqwest::Response,
     cancel: CancelToken,
     endpoint: String,
     map: fn(&str, &J, &mut Option<String>) -> Vec<ModelDelta>,
 ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
-    let events = response.bytes_stream().eventsource();
-    let state = (events, std::collections::VecDeque::new(), cancel, false, endpoint, map);
-    stream::unfold(state, |(mut events, mut queue, cancel, mut done, endpoint, map)| async move {
+    sse_stream_with_idle(response, cancel, endpoint, map, STREAM_IDLE_TIMEOUT)
+}
+
+fn sse_stream_with_idle(
+    response: reqwest::Response,
+    cancel: CancelToken,
+    endpoint: String,
+    map: fn(&str, &J, &mut Option<String>) -> Vec<ModelDelta>,
+    idle: Duration,
+) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
+    let watch = Idle::new(idle);
+    let touched = watch.clone();
+    let body = response.bytes_stream().inspect(move |_| touched.touch());
+    let events = body.eventsource();
+    let state = (events, std::collections::VecDeque::new(), cancel, watch, false, endpoint, map);
+    stream::unfold(state, |(mut events, mut queue, cancel, watch, mut done, endpoint, map)| async move {
         loop {
             if let Some(delta) = queue.pop_front() {
-                return Some((Ok(delta), (events, queue, cancel, done, endpoint, map)));
+                return Some((Ok(delta), (events, queue, cancel, watch, done, endpoint, map)));
             }
             if done {
                 return None;
@@ -784,14 +841,30 @@ fn sse_stream(
             if cancel.is_cancelled() {
                 return Some((
                     Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) }),
-                    (events, queue, cancel, true, endpoint, map),
+                    (events, queue, cancel, watch, true, endpoint, map),
                 ));
             }
-            match events.next().await {
+            let next = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                _ = watch.wait() => None,
+                event = events.next() => Some(event),
+            };
+            let Some(event) = next else {
+                // Either a cancel or a silence: a cancel wins the tie, and
+                // both end the stream (the response is dropped with it).
+                let delta = if cancel.is_cancelled() {
+                    Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) })
+                } else {
+                    Err(ModelError(idle_failure(&endpoint, &watch).message()))
+                };
+                return Some((delta, (events, queue, cancel, watch, true, endpoint, map)));
+            };
+            match event {
                 None => {
                     return Some((
                         Ok(ModelDelta::Done { finish_reason: None }),
-                        (events, queue, cancel, true, endpoint, map),
+                        (events, queue, cancel, watch, true, endpoint, map),
                     ));
                 }
                 Some(Err(error)) => {
@@ -799,7 +872,7 @@ fn sse_stream(
                         stream_failure(&endpoint, &format!("the stream stopped mid-answer: {error}"));
                     return Some((
                         Err(ModelError(failure.message())),
-                        (events, queue, cancel, true, endpoint, map),
+                        (events, queue, cancel, watch, true, endpoint, map),
                     ));
                 }
                 Some(Ok(event)) => {
@@ -820,7 +893,7 @@ fn sse_stream(
                             if let Some(message) = reported {
                                 return Some((
                                     Err(ModelError(message)),
-                                    (events, queue, cancel, true, endpoint, map),
+                                    (events, queue, cancel, watch, true, endpoint, map),
                                 ));
                             }
                         }
@@ -833,18 +906,30 @@ fn sse_stream(
     .boxed()
 }
 
-/// An NDJSON stream (Ollama): one object per line.
+/// An NDJSON stream (Ollama): one object per line. Raced the same way as
+/// [`sse_stream`], because `/api/chat` can be just as quiet.
 fn ndjson_stream(
     response: reqwest::Response,
     cancel: CancelToken,
     endpoint: String,
 ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
-    let body = response.bytes_stream();
-    let state = (body, std::collections::VecDeque::new(), Vec::<u8>::new(), cancel, false, endpoint);
-    stream::unfold(state, |(mut body, mut queue, mut buffer, cancel, done, endpoint)| async move {
+    ndjson_stream_with_idle(response, cancel, endpoint, STREAM_IDLE_TIMEOUT)
+}
+
+fn ndjson_stream_with_idle(
+    response: reqwest::Response,
+    cancel: CancelToken,
+    endpoint: String,
+    idle: Duration,
+) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
+    let watch = Idle::new(idle);
+    let touched = watch.clone();
+    let body = response.bytes_stream().inspect(move |_| touched.touch());
+    let state = (body, std::collections::VecDeque::new(), Vec::<u8>::new(), cancel, watch, false, endpoint);
+    stream::unfold(state, |(mut body, mut queue, mut buffer, cancel, watch, done, endpoint)| async move {
         loop {
             if let Some(delta) = queue.pop_front() {
-                return Some((Ok(delta), (body, queue, buffer, cancel, done, endpoint)));
+                return Some((Ok(delta), (body, queue, buffer, cancel, watch, done, endpoint)));
             }
             if done {
                 return None;
@@ -852,14 +937,28 @@ fn ndjson_stream(
             if cancel.is_cancelled() {
                 return Some((
                     Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) }),
-                    (body, queue, buffer, cancel, true, endpoint),
+                    (body, queue, buffer, cancel, watch, true, endpoint),
                 ));
             }
-            match body.next().await {
+            let next = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                _ = watch.wait() => None,
+                chunk = body.next() => Some(chunk),
+            };
+            let Some(chunk) = next else {
+                let delta = if cancel.is_cancelled() {
+                    Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) })
+                } else {
+                    Err(ModelError(idle_failure(&endpoint, &watch).message()))
+                };
+                return Some((delta, (body, queue, buffer, cancel, watch, true, endpoint)));
+            };
+            match chunk {
                 None => {
                     return Some((
                         Ok(ModelDelta::Done { finish_reason: None }),
-                        (body, queue, buffer, cancel, true, endpoint),
+                        (body, queue, buffer, cancel, watch, true, endpoint),
                     ));
                 }
                 Some(Err(error)) => {
@@ -867,7 +966,7 @@ fn ndjson_stream(
                         stream_failure(&endpoint, &format!("the stream stopped mid-answer: {error}"));
                     return Some((
                         Err(ModelError(failure.message())),
-                        (body, queue, buffer, cancel, true, endpoint),
+                        (body, queue, buffer, cancel, watch, true, endpoint),
                     ));
                 }
                 Some(Ok(chunk)) => {
@@ -1118,9 +1217,45 @@ mod tests {
     }
 
     #[test]
-    fn a_gemini_key_is_escaped_into_the_query_string() {
-        assert_eq!(urlencode("abc-123_."), "abc-123_.");
-        assert_eq!(urlencode("a/b+c="), "a%2Fb%2Bc%3D");
+    fn the_gemini_url_carries_no_credential() {
+        // The base, the model and `alt=sse`: a key in here is a key in every
+        // status line, proxy log and reqwest error that repeats the URL.
+        let client = Gemini::new(
+            reqwest::Client::new(),
+            spec("https://generativelanguage.googleapis.com/v1beta", "gemini"),
+            "gemini-2.0-flash",
+            &Secrets::environment_only(),
+        )
+        .unwrap();
+        let url = client.stream_url("gemini-2.0-flash");
+        assert_eq!(
+            url,
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse"
+        );
+        assert!(!url.contains("key"), "{url}");
+        assert_eq!(GOOGLE_API_KEY_HEADER, "x-goog-api-key");
+    }
+
+    #[test]
+    fn an_endpoint_url_with_a_token_is_redacted_in_a_failure() {
+        // A custom endpoint pasted with its key in the query is the one way
+        // a credential still reaches a URL; the message must not repeat it.
+        let url = "https://proxy.example/v1?token=SILK-SECRET-123&alt=sse";
+        let failure = transport_failure(url, "error sending request for url (https://proxy.example)");
+        assert_eq!(failure.endpoint, "https://proxy.example/v1?token=REDACTED&alt=sse");
+        assert!(!failure.message().contains("SILK-SECRET-123"));
+        // A body that echoes the request URL is the other way it leaks.
+        let http = http_failure(
+            "https://x/v1",
+            400,
+            "bad request for https://x/v1/models/m:stream?alt=sse&key=abc123",
+            None,
+        );
+        assert!(!http.detail.contains("abc123"), "{}", http.detail);
+        assert_eq!(http.detail, "bad request for https://x/v1/models/m:stream?alt=sse&key=REDACTED");
+        // Plain prose is left alone: no credential parameter, no change.
+        assert_eq!(crate::errors::redact_credentials("the api key was refused"), "the api key was refused");
+        assert_eq!(crate::errors::redact_credentials("https://x/v1?alt=sse"), "https://x/v1?alt=sse");
     }
 
     #[test]

@@ -24,7 +24,7 @@ use silk_core::engine::{CancelToken, ModelError};
 
 use crate::client::{Capabilities, ChatClient, ChatRequest, ModelDelta, Tokenizer, ToolSupport};
 use crate::endpoint::{root_url, EndpointSpec};
-use crate::errors::{transport_failure, ModelFailure};
+use crate::errors::{idle_failure, transport_failure, Idle, ModelFailure, STREAM_IDLE_TIMEOUT};
 use crate::secrets::SecretResolver;
 
 /// One relevant document, as a reranker scored it.
@@ -524,7 +524,16 @@ impl ChatClient for OpenAiCompat {
             }
         }
         stream::once(async move {
-            let response = match request.send().await {
+            // The send itself is raced: a server that accepts the connection
+            // and then says nothing has no body to cancel, only a future.
+            let waiting = cancel.clone();
+            let sent = tokio::select! {
+                biased;
+                _ = waiting.cancelled() => None,
+                sent = request.send() => Some(sent),
+            };
+            let Some(sent) = sent else { return stopped_once() };
+            let response = match sent {
                 Ok(response) => response,
                 Err(e) => {
                     let failure = transport_failure(&url, &e.to_string());
@@ -560,22 +569,44 @@ fn once_error(message: String) -> BoxStream<'static, Result<ModelDelta, ModelErr
     stream::once(async move { Err(ModelError(message)) }).boxed()
 }
 
+/// A stream that ends immediately: a cancel that arrives before the first
+/// byte, as the caller sees it.
+fn stopped_once() -> BoxStream<'static, Result<ModelDelta, ModelError>> {
+    stream::once(async move { Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) }) }).boxed()
+}
+
 /// Parse an SSE chat-completion stream into normalised deltas.
 ///
 /// The state machine is a queue because one SSE event can carry text, two
 /// tool-call fragments and the finish reason at once, and the caller wants
 /// them one at a time.
+///
+/// Every wait is raced against `cancel` and an idle watchdog, because
+/// `events.next()` is the whole wait and a silent server never completes
+/// it: cancellation would otherwise only be seen at the next token.
 fn openai_sse_at(
     response: reqwest::Response,
     cancel: CancelToken,
     endpoint: String,
 ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
-    let events = response.bytes_stream().eventsource();
-    let state = (events, VecDeque::new(), cancel, false, endpoint);
-    stream::unfold(state, |(mut events, mut queue, cancel, mut done, endpoint)| async move {
+    openai_sse_with_idle(response, cancel, endpoint, STREAM_IDLE_TIMEOUT)
+}
+
+fn openai_sse_with_idle(
+    response: reqwest::Response,
+    cancel: CancelToken,
+    endpoint: String,
+    idle: Duration,
+) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
+    let watch = Idle::new(idle);
+    let touched = watch.clone();
+    let body = response.bytes_stream().inspect(move |_| touched.touch());
+    let events = body.eventsource();
+    let state = (events, VecDeque::new(), cancel, watch, false, endpoint);
+    stream::unfold(state, |(mut events, mut queue, cancel, watch, mut done, endpoint)| async move {
         loop {
             if let Some(delta) = queue.pop_front() {
-                return Some((Ok(delta), (events, queue, cancel, done, endpoint)));
+                return Some((Ok(delta), (events, queue, cancel, watch, done, endpoint)));
             }
             if done {
                 return None;
@@ -583,16 +614,34 @@ fn openai_sse_at(
             if cancel.is_cancelled() {
                 return Some((
                     Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) }),
-                    (events, queue, cancel, true, endpoint),
+                    (events, queue, cancel, watch, true, endpoint),
                 ));
             }
-            match events.next().await {
+            let next = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                _ = watch.wait() => None,
+                event = events.next() => Some(event),
+            };
+            let Some(event) = next else {
+                // A cancel or a silence, and a cancel wins the tie. Either
+                // way the stream ends and the response is dropped with it,
+                // which closes the connection.
+                let delta = if cancel.is_cancelled() {
+                    Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) })
+                } else {
+                    let failure = idle_failure(&endpoint, &watch);
+                    Err(ModelError(failure.message()))
+                };
+                return Some((delta, (events, queue, cancel, watch, true, endpoint)));
+            };
+            match event {
                 None => {
                     // A stream that ended without a finish reason is a
                     // truncation (D43); the engine reads the None.
                     return Some((
                         Ok(ModelDelta::Done { finish_reason: None }),
-                        (events, queue, cancel, true, endpoint),
+                        (events, queue, cancel, watch, true, endpoint),
                     ));
                 }
                 Some(Err(error)) => {
@@ -602,7 +651,7 @@ fn openai_sse_at(
                     );
                     return Some((
                         Err(ModelError(failure.message())),
-                        (events, queue, cancel, true, endpoint),
+                        (events, queue, cancel, watch, true, endpoint),
                     ));
                 }
                 Some(Ok(event)) => {
@@ -621,7 +670,7 @@ fn openai_sse_at(
                                 let text = crate::errors::detail_of(&error.to_string());
                                 return Some((
                                     Err(ModelError(format!("the model server reported: {text}"))),
-                                    (events, queue, cancel, true, endpoint),
+                                    (events, queue, cancel, watch, true, endpoint),
                                 ));
                             }
                             queue.extend(chunk_deltas(&chunk));
@@ -706,6 +755,51 @@ pub fn llama_capabilities(context_length: Option<u64>) -> Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_stream_that_goes_silent_ends_as_a_transient_no_data_failure() {
+        // A server that sends its headers and then nothing: the idle
+        // watchdog is the only thing that can end this, because there is no
+        // next event to check the cancel token against. The limit is 150 ms
+        // here so the test does not wait the real five minutes.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let mut head = [0u8; 2048];
+            let _ = socket.read(&mut head).await;
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").await;
+            let _ = socket.flush().await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let response = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        let mut stream = openai_sse_with_idle(
+            response,
+            CancelToken::new(),
+            format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            Duration::from_millis(150),
+        );
+        let started = std::time::Instant::now();
+        let item = stream.next().await.expect("the idle watchdog must end the stream");
+        let message = match item {
+            Err(ModelError(message)) => message,
+            Ok(delta) => panic!("silence must be a failure, not {delta:?}"),
+        };
+        assert!(message.contains("no data for 0.15 s"), "{message}");
+        assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+        // Transient, so the loop retries rather than ending the round.
+        assert!(silk_core::model_errors::classify_model_error(&message, false).is_retryable(), "{message}");
+        // And the stream is over: the failure is the last item.
+        assert!(stream.next().await.is_none());
+        server.abort();
+    }
 
     #[test]
     fn a_text_delta_comes_out_of_the_chunk() {

@@ -37,6 +37,23 @@ pub const GGUF_MAGIC: &[u8; 4] = b"GGUF";
 /// a memory spike.
 pub const TEMPLATE_CAP: u64 = 256 * 1024;
 
+/// The largest KV count a real file carries.
+///
+/// llama.cpp writes a few dozen metadata keys; a large multimodal file is
+/// in the low hundreds. A million is far past anything a model file
+/// honestly reaches, and below it every count still costs nothing but a
+/// read, so this refuses a crafted header without touching a real one.
+pub const MAX_KV_COUNT: u64 = 1 << 20;
+
+/// The largest array a real file carries.
+///
+/// The big legitimate arrays are a tokenizer's vocabulary and its
+/// per-token scores and types; llama.cpp caps the vocabulary well under
+/// 2^18 today, and a million leaves four times that headroom. A count
+/// above it can only be a DoS: it is walked (or skipped) one element at a
+/// time, and a crafted count is how a probe becomes a long loop.
+pub const MAX_ARRAY_COUNT: u64 = 1 << 20;
+
 /// `(struct size, float?)` for the fixed-size scalar value types.
 const SCALAR_SIZES: [(u32, u8, bool); 11] = [
     (0, 1, false),  // uint8
@@ -63,6 +80,12 @@ pub enum GgufError {
     UnsupportedVersion(u32),
     /// The file ends inside a value.
     Truncated,
+    /// A count in the header is larger than any real file of this kind
+    /// holds. Refused before it can turn a probe into a long loop.
+    TooLarge {
+        what: &'static str,
+        limit: u64,
+    },
     /// A value type whose width this reader does not know. Whatever was
     /// read before it is kept by [`read_gguf_meta`].
     UnsupportedValueType(u32),
@@ -75,6 +98,9 @@ impl std::fmt::Display for GgufError {
             GgufError::NotGguf => f.write_str("not a GGUF file"),
             GgufError::UnsupportedVersion(v) => write!(f, "unsupported GGUF version {v}"),
             GgufError::Truncated => f.write_str("truncated GGUF file"),
+            GgufError::TooLarge { what, limit } => {
+                write!(f, "the GGUF header claims more than {limit} {what}")
+            }
             GgufError::UnsupportedValueType(t) => write!(f, "unsupported GGUF value type {t}"),
             GgufError::Io(m) => f.write_str(m),
         }
@@ -190,6 +216,10 @@ struct Cur<R> {
     r: R,
     /// Bytes consumed so far, for the KV-section size hint.
     pos: u64,
+    /// The file's length. A seek past it succeeds on every platform and
+    /// leaves the next read to notice, which is a walk that has already
+    /// spent the distance the header asked for.
+    len: u64,
 }
 
 impl<R: Read + Seek> Cur<R> {
@@ -199,7 +229,7 @@ impl<R: Read + Seek> Cur<R> {
         }
         let mut buf = vec![0u8; n as usize];
         self.r.read_exact(&mut buf).map_err(|_| GgufError::Truncated)?;
-        self.pos += n;
+        self.pos = self.pos.saturating_add(n);
         Ok(buf)
     }
 
@@ -223,10 +253,21 @@ impl<R: Read + Seek> Cur<R> {
     }
 
     fn skip(&mut self, n: u64) -> Result<(), GgufError> {
-        if n > 0 {
-            self.r.seek(SeekFrom::Current(n as i64)).map_err(|_| GgufError::Truncated)?;
-            self.pos += n;
+        if n == 0 {
+            return Ok(());
         }
+        // A length at or above 2^63 is not a place in the file: as an i64
+        // it is a *backwards* seek, which re-reads bytes already walked and
+        // can keep the walk going for as long as the counts allow.
+        if n > i64::MAX as u64 {
+            return Err(GgufError::Truncated);
+        }
+        let end = self.pos.checked_add(n).ok_or(GgufError::Truncated)?;
+        if end > self.len {
+            return Err(GgufError::Truncated);
+        }
+        self.r.seek(SeekFrom::Current(n as i64)).map_err(|_| GgufError::Truncated)?;
+        self.pos = end;
         Ok(())
     }
 
@@ -274,6 +315,9 @@ fn read_value<R: Read + Seek>(c: &mut Cur<R>, vtype: u32, version: u32) -> Resul
         T_ARRAY => {
             let elem = c.u32()?;
             let count = c.len(version)?;
+            if count > MAX_ARRAY_COUNT {
+                return Err(GgufError::TooLarge { what: "array elements", limit: MAX_ARRAY_COUNT });
+            }
             if let Some((size, _)) = scalar_size(elem) {
                 c.skip((size as u64).saturating_mul(count))?;
             } else if elem == T_STRING {
@@ -296,7 +340,8 @@ fn read_value<R: Read + Seek>(c: &mut Cur<R>, vtype: u32, version: u32) -> Resul
 /// limits are worth more than a later exotic key.
 pub fn read_gguf_meta(path: &Path) -> Result<GgufMeta, GgufError> {
     let file = File::open(path)?;
-    let mut c = Cur { r: BufReader::with_capacity(64 * 1024, file), pos: 0 };
+    let len = file.metadata()?.len();
+    let mut c = Cur { r: BufReader::with_capacity(64 * 1024, file), pos: 0, len };
     let magic = c.take(4)?;
     if magic != GGUF_MAGIC {
         return Err(GgufError::NotGguf);
@@ -307,6 +352,9 @@ pub fn read_gguf_meta(path: &Path) -> Result<GgufMeta, GgufError> {
     }
     let _tensor_count = c.len(version)?;
     let kv_count = c.len(version)?;
+    if kv_count > MAX_KV_COUNT {
+        return Err(GgufError::TooLarge { what: "key/value pairs", limit: MAX_KV_COUNT });
+    }
 
     let mut meta = GgufMeta { version, ..Default::default() };
     for _ in 0..kv_count {

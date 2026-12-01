@@ -18,8 +18,15 @@
 //!
 //! The default for text nobody recognises stays terminal: a new backend's
 //! wording costs one request at most, never a retry loop.
+//!
+//! One piece of stream plumbing lives here too: [`Idle`], the watchdog that
+//! ends a silent stream with a [`Transient`](ErrorKind::Transient) failure.
+//! It belongs beside `stream_failure` because producing that failure is the
+//! only thing it does, and both the SSE and NDJSON readers need it.
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use silk_core::model_errors::{classify_model_error, ModelErrorClass, ModelErrorKind};
 
@@ -213,14 +220,86 @@ fn looks_like_transport(message: &str) -> bool {
 /// A stream that died mid-body. Always transient: the response had begun,
 /// so the server was there, and the failure is the transport's.
 pub fn stream_failure(endpoint: &str, detail: &str) -> ModelFailure {
-    let detail = detail.trim().replace('\n', " ");
+    let detail = redact_credentials(&detail.trim().replace('\n', " "));
     ModelFailure {
         kind: ErrorKind::Transient,
-        endpoint: endpoint.to_string(),
+        endpoint: redact_credentials(endpoint),
         status: None,
         detail,
         retry_after: None,
     }
+}
+
+/// How long a stream may go without a single byte before it is treated as
+/// dead.
+///
+/// Generous on purpose: llama.cpp can be silent through a long prefill (a
+/// cold cache on a big prompt is minutes of prompt processing with nothing
+/// to say), and a false "no data" costs an answer, while a hung server is
+/// already bounded by the request timeout. This is the second bound, not
+/// the first.
+pub const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Watches one stream for silence.
+///
+/// The byte stream touches it as chunks arrive ([`touch`](Self::touch)), and
+/// a reader awaits [`wait`](Self::wait) beside `stream.next()` and beside
+/// `cancel.cancelled()`. That is what makes a cancel (or a dead server)
+/// arrive while the socket is quiet: without it both waits are on the next
+/// byte, which a server that has stopped talking never sends.
+///
+/// Cheap to clone: the clock is one `Arc<AtomicU64>` holding milliseconds
+/// since creation.
+#[derive(Clone, Debug)]
+pub struct Idle {
+    origin: Instant,
+    last_ms: Arc<AtomicU64>,
+    limit: Duration,
+}
+
+impl Idle {
+    /// A watchdog with `limit` of silence allowed.
+    pub fn new(limit: Duration) -> Self {
+        Idle { origin: Instant::now(), last_ms: Arc::new(AtomicU64::new(0)), limit }
+    }
+
+    /// The silence this watchdog allows, for the message it produces.
+    pub fn limit(&self) -> Duration {
+        self.limit
+    }
+
+    /// A chunk (or an event) arrived: the clock starts again.
+    pub fn touch(&self) {
+        self.last_ms.store(self.mark(), Ordering::Relaxed);
+    }
+
+    /// How long the stream has been silent.
+    pub fn silence(&self) -> Duration {
+        Duration::from_millis(self.mark().saturating_sub(self.last_ms.load(Ordering::Relaxed)))
+    }
+
+    /// Resolves once the stream has been silent for [`limit`](Self::limit).
+    ///
+    /// The sleep is re-armed rather than fixed: a chunk that lands while it
+    /// is pending moves the deadline out again.
+    pub async fn wait(&self) {
+        loop {
+            let silent = self.silence();
+            if silent >= self.limit {
+                return;
+            }
+            tokio::time::sleep(self.limit - silent).await;
+        }
+    }
+
+    fn mark(&self) -> u64 {
+        self.origin.elapsed().as_millis().min(u64::MAX as u128) as u64
+    }
+}
+
+/// The message an idle stream ends with.
+pub fn idle_failure(endpoint: &str, idle: &Idle) -> ModelFailure {
+    stream_failure(endpoint, &format!("no data for {} s", idle.limit().as_secs_f64()))
 }
 
 fn kind_from_model_class(message: &str, class: &ModelErrorClass) -> ErrorKind {
@@ -259,21 +338,84 @@ pub fn is_overflow(message: &str) -> bool {
 /// A failed request from an HTTP response: status, body, and the headers
 /// worth reading.
 pub fn http_failure(endpoint: &str, status: u16, body: &str, retry_after: Option<&str>) -> ModelFailure {
-    let detail = detail_of(body);
+    let detail = redact_credentials(&detail_of(body));
     let mut kind = classify_status(status, &detail);
     let wait = retry_after.and_then(parse_retry_after);
     if let (ErrorKind::RateLimit { .. }, Some(wait)) = (&kind, wait) {
         kind = ErrorKind::RateLimit { retry_after: Some(wait) };
     }
-    ModelFailure { kind, endpoint: endpoint.to_string(), status: Some(status), detail, retry_after: wait }
+    ModelFailure {
+        kind,
+        endpoint: redact_credentials(endpoint),
+        status: Some(status),
+        detail,
+        retry_after: wait,
+    }
 }
 
 /// A transport failure (DNS, refused connection, a timeout): the message
 /// is the only evidence, so it is classified by text.
 pub fn transport_failure(endpoint: &str, message: &str) -> ModelFailure {
-    let detail = message.trim().replace('\n', " ");
+    let detail = redact_credentials(&message.trim().replace('\n', " "));
     let kind = classify_transport(&detail);
-    ModelFailure { kind, endpoint: endpoint.to_string(), status: None, detail, retry_after: None }
+    ModelFailure { kind, endpoint: redact_credentials(endpoint), status: None, detail, retry_after: None }
+}
+
+/// The query parameters that hold a credential, by the names providers
+/// use in a URL.
+const CREDENTIAL_PARAMS: [&str; 6] = ["key", "api_key", "api-key", "token", "access_token", "secret"];
+
+/// Blank the value of every credential-shaped query parameter in `text`.
+///
+/// The clients carry a credential in a header, never in a URL (D22), so
+/// this is the second lock on the same door and not the first: a custom
+/// endpoint pasted with `?token=...`, or a server that echoes the request
+/// URL back in an error body, must not put the value into a status line
+/// either. The parameter name is kept, because "the key was sent" is the
+/// useful half of the sentence.
+pub fn redact_credentials(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if matches!(bytes[index], b'?' | b'&') {
+            if let Some(name) = credential_param(&text[index + 1..]) {
+                let value_start = index + 1 + name;
+                out.push_str(&text[copied..value_start]);
+                out.push_str(REDACTED);
+                let mut value_end = value_start;
+                while value_end < bytes.len()
+                    && !matches!(
+                        bytes[value_end],
+                        b'&' | b' ' | b')' | b',' | b'"' | b'\'' | b'\n' | b'\t' | b';'
+                    )
+                {
+                    value_end += 1;
+                }
+                copied = value_end;
+                index = value_end;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+const REDACTED: &str = "REDACTED";
+
+/// The length of `name=` when `text` starts with a credential parameter.
+fn credential_param(text: &str) -> Option<usize> {
+    let head = text.as_bytes();
+    CREDENTIAL_PARAMS.iter().find_map(|name| {
+        let used = name.len() + 1;
+        if head.len() < used || !head[..used - 1].eq_ignore_ascii_case(name.as_bytes()) {
+            return None;
+        }
+        (head[used - 1] == b'=').then_some(used)
+    })
 }
 
 /// The server's own words, without the JSON wrapper when it used one.
