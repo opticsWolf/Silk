@@ -23,8 +23,11 @@
 //!
 //! The port is chosen before the spawn (bind a socket to `:0`, read the
 //! port, drop it) rather than asking llama.cpp for port 0, because not every
-//! build honours that. The port is then fixed for the pool's life, which is
-//! what lets a restart keep the same client.
+//! build honours that. The chosen port is written back into the pool's spec,
+//! so the port is fixed for the pool's life: a restart (or a retry) comes up
+//! on the same address and *revives* the `Arc<LlamaPool>` the clients were
+//! handed, which is what keeps them working. A restart that cannot bind that
+//! port is reported `Failed` rather than moved somewhere nobody is listening.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -161,7 +164,9 @@ pub struct LlamaSpec {
     pub mmproj: Option<PathBuf>,
     /// Extra arguments passed through verbatim, in order.
     pub extra_args: Vec<String>,
-    /// The port to use, or 0 to pick a free one.
+    /// The port to use, or 0 to pick a free one. The manager records the
+    /// port a pool came up on here, so every restart and retry reuses it:
+    /// the clients already handed out are pinned to it.
     pub port: u16,
     /// The binary, or `None` to search (D3 order: env, then our bin dir,
     /// then `PATH`).
@@ -514,14 +519,21 @@ pub async fn find_free_port() -> std::io::Result<u16> {
 }
 
 /// One running pool: the client, the slot bindings and the in-flight count.
+///
+/// One `Arc<LlamaPool>` outlives the process it was built for: a restart
+/// revives it in place (see [`LlamaPool::revived`]) rather than replacing
+/// it, because every `SlotClient` handed out holds this Arc. The port, the
+/// base URL, the slot bindings and the in-flight count therefore describe
+/// the pool and not one particular server; only the health flag and the
+/// version the binary printed are rewritten, which is why they sit behind
+/// a lock or an atomic.
 pub struct LlamaPool {
     pub id: String,
     pub model_path: PathBuf,
     pub base_url: String,
     pub port: u16,
     pub slots: u32,
-    pub build: Option<u32>,
-    pub backend: String,
+    version: Mutex<LlamaVersion>,
     client: OpenAiCompat,
     affinity: Mutex<SessionAffinity>,
     in_flight: AtomicUsize,
@@ -543,14 +555,36 @@ impl LlamaPool {
             base_url,
             port,
             slots: spec.parallel,
-            build: version.build,
-            backend: version.backend,
+            version: Mutex::new(version),
             client,
             affinity: Mutex::new(SessionAffinity::new(spec.parallel, spec.hold)),
             in_flight: AtomicUsize::new(0),
             peak_in_flight: AtomicUsize::new(0),
             healthy: AtomicBool::new(true),
         }
+    }
+
+    /// The build the server serving this pool printed, when it printed one.
+    pub fn build(&self) -> Option<u32> {
+        self.version.lock().unwrap_or_else(|e| e.into_inner()).build
+    }
+
+    /// The backend that server was built for (`CUDA`, `Vulkan`, `CPU`).
+    pub fn backend(&self) -> String {
+        self.version.lock().unwrap_or_else(|e| e.into_inner()).backend.clone()
+    }
+
+    fn version(&self) -> LlamaVersion {
+        self.version.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Take over the process a restart just brought up: the port, the base
+    /// URL, the client, the slot bindings and the in-flight count stay, so a
+    /// `SlotClient` handed out before the restart keeps working; only the
+    /// health flag and the version the new binary printed change.
+    fn revived(&self, version: LlamaVersion) {
+        *self.version.lock().unwrap_or_else(|e| e.into_inner()) = version;
+        self.set_healthy(true);
     }
 
     /// The client to send requests through. It injects `id_slot` and
@@ -716,10 +750,22 @@ struct Managed {
     pool: Arc<LlamaPool>,
     spec: LlamaSpec,
     log_path: PathBuf,
+    /// Whether `log_path` is a temp file this code chose (rather than one
+    /// the caller named), and so may be deleted when the pool goes.
+    log_temp: bool,
     child: Option<ChildHandle>,
     restarts: Vec<Instant>,
     state: PoolState,
     error: Option<String>,
+    /// The error of the attempt this one retried. Kept so a second failure
+    /// still says what the first one said (and with it its log tail).
+    previous_error: Option<String>,
+    /// The port the installed `pool` listens on, once a server has come up
+    /// on it, and the spec that `Arc` was built from. A restart that lands on
+    /// the same port with the same arguments revives that very Arc; anything
+    /// else (a caller pinned a new port, or changed the arguments) installs a
+    /// fresh one.
+    installed: Option<Installed>,
     /// Set false when the pool is ejected, so its watcher stops.
     watched: Arc<AtomicBool>,
     /// Which start this entry describes. A start that finishes after the
@@ -727,6 +773,16 @@ struct Managed {
     /// allowed to install itself over the newer attempt.
     generation: u64,
 }
+
+/// What one `LlamaPool` was built for, kept so a restart can tell whether the
+/// pool it would revive still matches the server it is starting.
+struct Installed {
+    port: u16,
+    spec: LlamaSpec,
+}
+
+/// Joins a retry's failure to the failure of the attempt it retried.
+const RETRY_SEPARATOR: &str = "\n(the attempt before it)\n";
 
 /// The answer to one `ensure`.
 type EnsureReply = oneshot::Sender<Result<Arc<LlamaPool>, String>>;
@@ -914,7 +970,7 @@ async fn actor_with(
         match command {
             Command::Ensure { spec, reply } => {
                 let spec = *spec;
-                if let Some(managed) = pools.get(&spec.id) {
+                if let Some(managed) = pools.get_mut(&spec.id) {
                     match managed.state {
                         PoolState::Ready => {
                             let _ = reply.send(Ok(managed.pool.clone()));
@@ -934,9 +990,29 @@ async fn actor_with(
                                 .or_default()
                                 .push(WaitingEnsure { restart: Some(spec.clone()), reply });
                         }
-                        _ => {
-                            let error = managed.error.clone().unwrap_or_else(|| "the pool stopped".into());
-                            let _ = reply.send(Err(error));
+                        PoolState::Failed | PoolState::Stopped => {
+                            // A failed pool is not a dead end: a request for
+                            // it starts a fresh attempt, with a new
+                            // generation and a fresh restart budget. The old
+                            // error (and the log tail in it) is kept so a
+                            // second failure still says what the first one
+                            // said.
+                            let mut retry = spec;
+                            if retry.port == 0 {
+                                retry.port = managed.spec.port;
+                            }
+                            managed.spec = retry.clone();
+                            managed.previous_error = managed.error.take();
+                            managed.restarts.clear();
+                            managed.state = PoolState::Starting;
+                            managed.watched = Arc::new(AtomicBool::new(true));
+                            managed.generation = next_generation;
+                            next_generation += 1;
+                            pending
+                                .entry(retry.id.clone())
+                                .or_default()
+                                .push(WaitingEnsure { restart: None, reply });
+                            spawn_pool(retry, tx.clone(), managed.generation);
                         }
                     }
                     continue;
@@ -948,12 +1024,15 @@ async fn actor_with(
                     spec.id.clone(),
                     Managed {
                         pool: placeholder_pool(&spec),
-                        spec: spec.clone(),
                         log_path: spec.log_path.clone().unwrap_or_default(),
+                        log_temp: spec.log_path.is_none(),
+                        spec: spec.clone(),
                         child: None,
                         restarts: Vec::new(),
                         state: PoolState::Starting,
                         error: None,
+                        previous_error: None,
+                        installed: None,
                         watched: Arc::new(AtomicBool::new(true)),
                         generation,
                     },
@@ -972,15 +1051,36 @@ async fn actor_with(
                     child.kill();
                     continue;
                 }
-                managed.pool = pool.clone();
-                managed.child = Some(*child);
+                // The port is fixed for the pool's life: record the one this
+                // server came up on, so every restart reuses it instead of
+                // moving (and stranding every client already handed out).
+                let port = pool.port;
+                managed.spec.port = port;
                 managed.log_path = log_path.clone();
+                managed.log_temp = managed.spec.log_path.is_none();
+                managed.child = Some(*child);
                 managed.state = PoolState::Ready;
                 managed.error = None;
+                managed.previous_error = None;
                 managed.watched.store(true, Ordering::SeqCst);
-                watch(id.clone(), generation, pool.clone(), managed.watched.clone(), tx.clone());
+                let installed = if matches!(
+                    &managed.installed,
+                    Some(live) if live.port == port && live.spec == managed.spec
+                ) {
+                    // The same address and the same arguments the pool's
+                    // clients already hold: keep the Arc (its base URL, slot
+                    // bindings and in-flight count) and only refresh what the
+                    // new process says.
+                    managed.pool.revived(pool.version());
+                    managed.pool.clone()
+                } else {
+                    managed.pool = pool.clone();
+                    managed.installed = Some(Installed { port, spec: managed.spec.clone() });
+                    pool
+                };
+                watch(id.clone(), generation, installed.clone(), managed.watched.clone(), tx.clone());
                 for waiter in pending.remove(&id).unwrap_or_default() {
-                    let _ = waiter.reply.send(Ok(pool.clone()));
+                    let _ = waiter.reply.send(Ok(installed.clone()));
                 }
             }
             Command::StartFailed { id, generation, error, log_path } => {
@@ -994,12 +1094,24 @@ async fn actor_with(
                     // a failure of the new pool.
                     continue;
                 }
+                // A retry that fails too still says what the attempt it
+                // retried said, log tail included.
+                let error = match managed.previous_error.take() {
+                    // Only the attempt just before: a pool retried many times
+                    // must not grow its error with every retry.
+                    Some(previous) => {
+                        let previous = previous.split(RETRY_SEPARATOR).next().unwrap_or_default();
+                        format!("{error}{RETRY_SEPARATOR}{previous}")
+                    }
+                    None => error,
+                };
                 managed.state = PoolState::Failed;
                 managed.error = Some(error.clone());
                 managed.child = None;
                 if let Some(log_path) = log_path {
                     managed.log_path = log_path;
                 }
+                managed.log_temp = managed.spec.log_path.is_none();
                 for waiter in pending.remove(&id).unwrap_or_default() {
                     let _ = waiter.reply.send(Err(error.clone()));
                 }
@@ -1114,17 +1226,25 @@ async fn actor_with(
                         id.clone(),
                         Managed {
                             pool: placeholder_pool(&spec),
-                            spec: spec.clone(),
                             log_path: spec.log_path.clone().unwrap_or_default(),
+                            log_temp: spec.log_path.is_none(),
+                            spec: spec.clone(),
                             child: None,
                             restarts: Vec::new(),
                             state: PoolState::Starting,
                             error: None,
+                            previous_error: None,
+                            installed: None,
                             watched: Arc::new(AtomicBool::new(true)),
                             generation,
                         },
                     );
                     spawn_pool(spec, tx.clone(), generation);
+                } else if managed.log_temp {
+                    // The pool is gone and nothing replaces it here: the
+                    // temp log has done its job (a Failed pool keeps it, so
+                    // its tail can still be read).
+                    remove_temp_log(managed.log_path.clone());
                 }
             }
             Command::Status { reply } => {
@@ -1139,8 +1259,8 @@ async fn actor_with(
                         state: managed.state,
                         slots: managed.spec.parallel,
                         restarts: managed.restarts.len(),
-                        backend: managed.pool.backend.clone(),
-                        build: managed.pool.build,
+                        backend: managed.pool.backend(),
+                        build: managed.pool.build(),
                         affinity: managed.pool.affinity(),
                         in_flight: managed.pool.in_flight(),
                         log_tail: if managed.state == PoolState::Failed {
@@ -1160,6 +1280,9 @@ async fn actor_with(
                     managed.state = PoolState::Stopped;
                     if let Some(child) = managed.child.take() {
                         child.kill();
+                    }
+                    if managed.log_temp {
+                        remove_temp_log(managed.log_path.clone());
                     }
                 }
                 if let Some(reply) = reply {
@@ -1222,11 +1345,7 @@ async fn start_pool(
             ))
         }
     };
-    let log_path = spec.log_path.clone().unwrap_or_else(|| {
-        let mut path = std::env::temp_dir();
-        path.push(format!("silk-llama-{}.log", sanitize(&spec.id)));
-        path
-    });
+    let log_path = spec.log_path.clone().unwrap_or_else(|| temp_log_path(spec));
     let version = probe_version(&binary).await;
     let port = if spec.port == 0 {
         find_free_port()
@@ -1268,10 +1387,19 @@ async fn start_pool(
     loop {
         if let Ok(Some(status)) = child.try_wait() {
             let tail = read_log_tail(&log_path);
-            return Err((
-                format!("llama-server exited during startup ({}).\n{}", status, tail),
-                Some(log_path.clone()),
-            ));
+            let mut message = format!("llama-server exited during startup ({}).\n{}", status, tail);
+            // A server that cannot bind its port exits at once. Say why:
+            // the pool cannot quietly move, because every client already
+            // handed out is pinned to this one.
+            if !port_is_free(port).await {
+                message = format!(
+                    "port {port} is in use, so llama-server could not listen on it (another process \
+holds it, or the connections of the server that just died have not closed yet). The pool keeps \
+the port it started on -- its clients are pinned to it -- so a restart cannot move to a new \
+one.\n{message}"
+                );
+            }
+            return Err((message, Some(log_path.clone())));
         }
         if client.health().await {
             break;
@@ -1293,6 +1421,46 @@ async fn start_pool(
 
     let pool = Arc::new(LlamaPool::new(spec, port, version));
     Ok((pool, ChildHandle { child, group }, log_path))
+}
+
+/// Where a pool's server log goes when the caller named no file. The name
+/// is the pool's, so the log of an earlier attempt is appended to rather
+/// than lost on a restart.
+fn temp_log_path(spec: &LlamaSpec) -> PathBuf {
+    std::env::temp_dir().join(format!("silk-llama-{}.log", sanitize(&spec.id)))
+}
+
+/// Delete a temp log this code created. A just-killed child can still hold
+/// its stderr for a moment (Windows refuses to delete an open file), so the
+/// first attempt is made here and the rest in the background: the actor must
+/// not stall, and a file the OS will sweep up anyway is never worth an error.
+fn remove_temp_log(path: PathBuf) {
+    match std::fs::remove_file(&path) {
+        Ok(()) => return,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        // A shutdown cannot outlive the runtime by much, so the common case
+        // must not depend on a task that is about to be dropped.
+        Err(_) => {}
+    }
+    tokio::spawn(async move {
+        for _ in 0..20 {
+            match std::fs::remove_file(&path) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    });
+}
+
+/// Whether this loopback port can be bound right now, which says whether a
+/// server that refused to start was beaten to it by another process.
+///
+/// A hint for the failure message, never a gate on starting: a port with
+/// lingering connections can look taken to a plain bind while a server that
+/// sets `SO_REUSEADDR` (as llama.cpp does) still binds it.
+async fn port_is_free(port: u16) -> bool {
+    tokio::net::TcpListener::bind(("127.0.0.1", port)).await.is_ok()
 }
 
 /// Poll `/health` and report a death to the manager (G6).
@@ -1539,10 +1707,17 @@ mod tests {
             pool: placeholder_pool(spec),
             spec: spec.clone(),
             log_path: PathBuf::new(),
+            log_temp: false,
             child,
             restarts: Vec::new(),
             state,
             error: None,
+            previous_error: None,
+            installed: if spec.port == 0 {
+                None
+            } else {
+                Some(Installed { port: spec.port, spec: spec.clone() })
+            },
             watched: Arc::new(AtomicBool::new(true)),
             generation,
         }
@@ -1629,6 +1804,383 @@ mod tests {
         let note = eject_answer.await.expect("an eject reply");
         assert!(note.is_ok(), "{note:?}");
 
+        // Waited for, so the actor is really gone (and has swept the temp
+        // log the failed relaunch wrote) before the test ends.
+        let (shutdown_reply, shutdown_answer) = oneshot::channel();
+        let _ = tx.send(Command::Shutdown { reply: Some(shutdown_reply) }).await;
+        let _ = shutdown_answer.await;
+    }
+
+    // -- the port, the retry, the temp log: a fake server and its /health --
+
+    /// A stand-in for `llama-server`: it answers `--version` and then stays
+    /// alive, appending the arguments it was given to `args_file`. Appending
+    /// is the point: on a restart the second `--port` sits below the first,
+    /// so a test can see whether the pool moved. `/health` is served by the
+    /// test ([`FakeHealth`]), only on the port the fake announced.
+    fn fake_llama_server(dir: &Path, args_file: &Path) -> PathBuf {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join("fake-llama-server");
+            let body = format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = \"--version\" ]; then echo 'version: 12870'; exit 0; fi\n\
+                 printf '%s\\n' \"$@\" >> '{args}'\n\
+                 exec sleep 30\n",
+                args = args_file.display()
+            );
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+        #[cfg(windows)]
+        {
+            let path = dir.join("fake-llama-server.bat");
+            let body = format!(
+                "@echo off\r\n\
+                 if \"%~1\"==\"--version\" (\r\n\
+                 echo version: 12870\r\n\
+                 exit /b 0\r\n\
+                 )\r\n\
+                 echo %* >> \"{args}\"\r\n\
+                 ping -n 30 127.0.0.1 > NUL\r\n",
+                args = args_file.display()
+            );
+            std::fs::write(&path, body).unwrap();
+            path
+        }
+    }
+
+    /// A binary that only exits, the way a server that cannot bind its port
+    /// does.
+    fn failing_llama_server(dir: &Path) -> PathBuf {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join("failing-llama-server");
+            std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+        #[cfg(windows)]
+        {
+            let path = dir.join("failing-llama-server.bat");
+            std::fs::write(&path, "@exit /b 1\r\n").unwrap();
+            path
+        }
+    }
+
+    /// Every `--port N` a fake server recorded, in the order it started.
+    fn announced_ports(args_file: &Path) -> Vec<u16> {
+        let Ok(text) = std::fs::read_to_string(args_file) else { return Vec::new() };
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .filter(|pair| pair[0] == "--port")
+            .filter_map(|pair| pair[1].parse().ok())
+            .collect()
+    }
+
+    async fn wait_for_ports(args_file: &Path, count: usize, within: Duration) -> Vec<u16> {
+        let deadline = Instant::now() + within;
+        loop {
+            let ports = announced_ports(args_file);
+            if ports.len() >= count || Instant::now() >= deadline {
+                return ports;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// A `/health` endpoint for whatever port the fake server announced.
+    /// Owned by the test and aborted on drop.
+    struct FakeHealth {
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for FakeHealth {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    impl FakeHealth {
+        fn start(args_file: PathBuf) -> FakeHealth {
+            let task = tokio::spawn(async move {
+                let mut bound: Option<u16> = None;
+                loop {
+                    if let Some(port) = announced_ports(&args_file).last().copied() {
+                        if bound != Some(port) {
+                            if let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                                bound = Some(port);
+                                tokio::spawn(async move {
+                                    let body = "{\"status\":\"ok\"}";
+                                    loop {
+                                        let Ok((mut stream, _)) = listener.accept().await else { return };
+                                        let response = format!(
+                                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                                             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                            body.len()
+                                        );
+                                        use tokio::io::AsyncWriteExt;
+                                        let _ = stream.write_all(response.as_bytes()).await;
+                                        let _ = stream.shutdown().await;
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            });
+            FakeHealth { task }
+        }
+    }
+
+    /// The temp log `start_pool` picks when the caller named none.
+    fn temp_log_of(spec: &LlamaSpec) -> PathBuf {
+        std::env::temp_dir().join(format!("silk-llama-{}.log", sanitize(&spec.id)))
+    }
+
+    async fn ensure(tx: &mpsc::Sender<Command>, spec: &LlamaSpec) -> Result<Arc<LlamaPool>, String> {
+        let (reply, answer) = oneshot::channel();
+        tx.send(Command::Ensure { spec: Box::new(spec.clone()), reply }).await.expect("a live actor");
+        answer.await.expect("an ensure reply")
+    }
+
+    async fn statuses(tx: &mpsc::Sender<Command>) -> Vec<PoolStatus> {
+        let (reply, answer) = oneshot::channel();
+        tx.send(Command::Status { reply }).await.expect("a live actor");
+        answer.await.expect("a status reply")
+    }
+
+    async fn wait_for_state(
+        tx: &mpsc::Sender<Command>,
+        id: &str,
+        state: PoolState,
+        within: Duration,
+    ) -> Option<PoolStatus> {
+        let deadline = Instant::now() + within;
+        loop {
+            let found = statuses(tx).await.into_iter().find(|row| row.id == id && row.state == state);
+            if found.is_some() || Instant::now() >= deadline {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn lookup(tx: &mpsc::Sender<Command>, id: &str) -> Option<Arc<LlamaPool>> {
+        let (reply, answer) = oneshot::channel();
+        tx.send(Command::Lookup { id: id.to_string(), reply }).await.expect("a live actor");
+        answer.await.expect("a lookup reply")
+    }
+
+    #[tokio::test]
+    async fn a_restart_reuses_the_port_the_pool_started_on() {
+        // Bug: the pool's spec kept `port: 0`, so a restart picked a fresh
+        // free port and every client already handed out pointed at a dead
+        // one forever.
+        let dir = tempfile::tempdir().unwrap();
+        let args_file = dir.path().join("args.txt");
+        let binary = fake_llama_server(dir.path(), &args_file);
+        let _health = FakeHealth::start(args_file.clone());
+        let mut spec = LlamaSpec::new(dir.path().join("port-kept.gguf")).with_binary(&binary);
+        spec.ready_timeout = Duration::from_secs(20);
+        spec.log_path = Some(dir.path().join("llama.log"));
+
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(actor_with(rx, tx.clone(), HashMap::new()));
+        let pool = ensure(&tx, &spec).await.expect("the fake server must come up");
+        let port = pool.port;
+        assert_ne!(port, 0, "a pool records the port it was given");
+        assert_eq!(pool.base_url, format!("http://127.0.0.1:{port}/v1"));
+
+        // The first start of a fresh actor is generation 1. Its death starts
+        // generation 2 from the spec the pool kept.
+        tx.send(Command::Unhealthy { id: spec.id.clone(), generation: 1 }).await.unwrap();
+        let ports = wait_for_ports(&args_file, 2, Duration::from_secs(10)).await;
+        assert_eq!(ports, vec![port, port], "a restart must reuse the pool's port, not move");
+        let ready = wait_for_state(&tx, &spec.id, PoolState::Ready, Duration::from_secs(10)).await;
+        assert!(ready.is_some(), "the restarted pool must be ready again on the same port");
         let _ = tx.send(Command::Shutdown { reply: None }).await;
+    }
+
+    #[tokio::test]
+    async fn a_restart_keeps_the_client_the_pool_already_handed_out() {
+        // Bug: the restart installed a new `Arc<LlamaPool>`, so a `SlotClient`
+        // taken before it held the old base URL (and the old health flag) and
+        // failed for good.
+        let dir = tempfile::tempdir().unwrap();
+        let args_file = dir.path().join("args.txt");
+        let binary = fake_llama_server(dir.path(), &args_file);
+        let _health = FakeHealth::start(args_file.clone());
+        let mut spec = LlamaSpec::new(dir.path().join("client-kept.gguf")).with_binary(&binary);
+        spec.ready_timeout = Duration::from_secs(20);
+        spec.log_path = Some(dir.path().join("llama.log"));
+
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(actor_with(rx, tx.clone(), HashMap::new()));
+        let pool = ensure(&tx, &spec).await.expect("the fake server must come up");
+        let handed_out = pool.client();
+        let url = handed_out.base_url().to_string();
+
+        tx.send(Command::Unhealthy { id: spec.id.clone(), generation: 1 }).await.unwrap();
+        let ready = wait_for_state(&tx, &spec.id, PoolState::Ready, Duration::from_secs(10)).await;
+        assert!(ready.is_some(), "the restarted pool must be ready again");
+        let again = lookup(&tx, &spec.id).await.expect("the pool is still registered");
+        assert!(
+            Arc::ptr_eq(&pool, &again),
+            "a restart must revive the pool its clients hold, not replace it"
+        );
+        assert!(pool.is_healthy(), "the revived pool is healthy again");
+        assert_eq!(handed_out.base_url(), url, "the client still points where the server listens");
+        let _ = tx.send(Command::Shutdown { reply: None }).await;
+    }
+
+    #[tokio::test]
+    async fn a_port_grabbed_during_a_restart_is_reported_not_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = failing_llama_server(dir.path());
+        let port = find_free_port().await.expect("a free port");
+        // Another process (this test) is on the pool's port.
+        let occupier = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = occupier.accept().await {
+                drop(stream);
+            }
+        });
+        let mut spec = LlamaSpec::new(dir.path().join("port-taken.gguf")).with_binary(&binary);
+        spec.port = port;
+        spec.ready_timeout = Duration::from_secs(10);
+        spec.log_path = Some(dir.path().join("llama.log"));
+        let mut pools = HashMap::new();
+        pools.insert(spec.id.clone(), seeded(&spec, PoolState::Ready, 1, None));
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(actor_with(rx, tx.clone(), pools));
+
+        tx.send(Command::Unhealthy { id: spec.id.clone(), generation: 1 }).await.unwrap();
+        let failed = wait_for_state(&tx, &spec.id, PoolState::Failed, Duration::from_secs(10)).await;
+        let failed = failed.expect("the pool must report Failed, not move to a new port");
+        let error = failed.error.unwrap_or_default();
+        assert!(error.contains(&port.to_string()), "the failure names the port: {error}");
+        assert!(error.contains("in use"), "the failure says the port was taken: {error}");
+        assert_eq!(failed.url, format!("http://127.0.0.1:{port}/v1"), "the address did not move");
+        let _ = tx.send(Command::Shutdown { reply: None }).await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_pool_is_retried_by_ensure() {
+        // Bug: `ensure` returned the stored error of a Failed pool forever;
+        // the only way out was an eject.
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("llama.log");
+        std::fs::write(&log_path, "the first failure: it could not load the weights\n").unwrap();
+        let missing = dir.path().join("no-such-llama-server");
+        let mut spec = LlamaSpec::new(dir.path().join("retried.gguf")).with_binary(&missing);
+        spec.log_path = Some(log_path.clone());
+        let mut failed = seeded(&spec, PoolState::Failed, 1, None);
+        failed.log_path = log_path.clone();
+        failed.restarts = vec![Instant::now(); MAX_RESTARTS];
+        failed.error = Some(
+            "llama-server exited 3 times in 5 minutes; it was not restarted again\n\
+             the first failure: it could not load the weights"
+                .into(),
+        );
+        let mut pools = HashMap::new();
+        pools.insert(spec.id.clone(), failed);
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(actor_with(rx, tx.clone(), pools));
+
+        let error = match ensure(&tx, &spec).await {
+            Ok(_) => panic!("the retry has no binary to start"),
+            Err(error) => error,
+        };
+        assert!(error.contains("could not start"), "ensure must try again, got: {error}");
+        assert!(
+            error.contains("the first failure: it could not load the weights"),
+            "the attempt it retried is still reported: {error}"
+        );
+        let rows = statuses(&tx).await;
+        assert_eq!(rows[0].state, PoolState::Failed);
+        assert_eq!(rows[0].restarts, 0, "a retry starts with a fresh restart budget");
+        let _ = tx.send(Command::Shutdown { reply: None }).await;
+    }
+
+    #[tokio::test]
+    async fn the_temp_log_of_an_ejected_pool_is_removed() {
+        // Bug: `silk-llama-<id>.log` in the temp directory was never removed,
+        // though the LlamaSpec doc promises it goes when the pool stops.
+        let dir = tempfile::tempdir().unwrap();
+        let args_file = dir.path().join("args.txt");
+        let binary = fake_llama_server(dir.path(), &args_file);
+        let _health = FakeHealth::start(args_file.clone());
+        let mut spec = LlamaSpec::new(dir.path().join("temp-log.gguf")).with_binary(&binary);
+        spec.ready_timeout = Duration::from_secs(20);
+        let temp_log = temp_log_of(&spec);
+        let _ = std::fs::remove_file(&temp_log);
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(actor_with(rx, tx.clone(), HashMap::new()));
+        ensure(&tx, &spec).await.expect("the fake server must come up");
+        assert!(temp_log.is_file(), "the pool wrote its log to {}", temp_log.display());
+
+        let (reply, answer) = oneshot::channel();
+        tx.send(Command::Eject { id: spec.id.clone(), reply }).await.unwrap();
+        answer.await.expect("an eject reply").expect("the eject is reported");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while temp_log.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!temp_log.exists(), "the temp log must go with its pool: {}", temp_log.display());
+        let _ = tx.send(Command::Shutdown { reply: None }).await;
+    }
+
+    #[tokio::test]
+    async fn a_log_the_caller_named_is_never_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let args_file = dir.path().join("args.txt");
+        let binary = fake_llama_server(dir.path(), &args_file);
+        let _health = FakeHealth::start(args_file.clone());
+        let mut spec = LlamaSpec::new(dir.path().join("given-log.gguf")).with_binary(&binary);
+        spec.ready_timeout = Duration::from_secs(20);
+        let mine = dir.path().join("my-server.log");
+        spec.log_path = Some(mine.clone());
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(actor_with(rx, tx.clone(), HashMap::new()));
+        ensure(&tx, &spec).await.expect("the fake server must come up");
+        assert!(mine.is_file());
+
+        let (reply, answer) = oneshot::channel();
+        tx.send(Command::Eject { id: spec.id.clone(), reply }).await.unwrap();
+        answer.await.expect("an eject reply").expect("the eject is reported");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(mine.is_file(), "a log the caller named is not ours to delete");
+        let _ = tx.send(Command::Shutdown { reply: None }).await;
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_removes_the_temp_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let args_file = dir.path().join("args.txt");
+        let binary = fake_llama_server(dir.path(), &args_file);
+        let _health = FakeHealth::start(args_file.clone());
+        let mut spec = LlamaSpec::new(dir.path().join("shutdown-log.gguf")).with_binary(&binary);
+        spec.ready_timeout = Duration::from_secs(20);
+        let temp_log = temp_log_of(&spec);
+        let _ = std::fs::remove_file(&temp_log);
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(actor_with(rx, tx.clone(), HashMap::new()));
+        ensure(&tx, &spec).await.expect("the fake server must come up");
+        assert!(temp_log.is_file(), "the pool wrote its log to {}", temp_log.display());
+
+        let (reply, answer) = oneshot::channel();
+        tx.send(Command::Shutdown { reply: Some(reply) }).await.unwrap();
+        answer.await.expect("a shutdown reply");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while temp_log.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!temp_log.exists(), "a shutdown sweeps the temp logs: {}", temp_log.display());
     }
 }

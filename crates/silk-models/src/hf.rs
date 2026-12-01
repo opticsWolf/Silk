@@ -400,6 +400,18 @@ async fn hash_off_thread(path: std::path::PathBuf) -> Result<String, DownloadErr
 /// `expected_sha256` is the digest from the LFS pointer; when it is `None`
 /// the file is kept as it arrives and the report says the digest is unknown
 /// (some files are small enough that the Hub serves them directly).
+///
+/// A partial is only resumed **against a digest**. Without one an offset
+/// taken from a `.part` left by another file (or another revision) would be
+/// spliced into these bytes and nothing could tell: so the partial is
+/// discarded and the download starts from 0.
+///
+/// A `.part` that is already the whole file is not a range the server can
+/// answer: it replies `416 Range Not Satisfiable`. That is not an error —
+/// the crash that left it there happened between the last flush and the
+/// rename. The partial is hashed; when it matches the digest it is renamed
+/// into place, and when it does not it is deleted and the file is fetched
+/// from the start, once.
 pub async fn download(
     http: &reqwest::Client,
     url: &str,
@@ -429,61 +441,95 @@ pub async fn download(
     let mut partial_name = destination.as_os_str().to_os_string();
     partial_name.push(".part");
     let partial = std::path::PathBuf::from(partial_name);
-    let already = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+    let mut already = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+    if already > 0 && expected_sha256.is_none() {
+        // Nothing could verify a resume, so do not attempt one.
+        let _ = std::fs::remove_file(&partial);
+        already = 0;
+    }
 
-    let mut request = http.get(url);
-    if let Some(token) = token {
-        request = request.header("Authorization", format!("Bearer {token}"));
-    }
-    if already > 0 {
-        request = request.header("Range", format!("bytes={already}-"));
-    }
-    let response =
-        request.send().await.map_err(|e| DownloadError::Http(format!("could not reach {url}: {e}")))?;
-    let status = response.status();
-    if !status.is_success() && status.as_u16() != 206 {
-        if matches!(status.as_u16(), 401 | 403) {
-            return Err(DownloadError::Http(format!(
-                "{url} refused the request ({}). If this repository is gated, set the token that \
-holds it and try again.",
-                status.as_u16()
-            )));
+    // One `continue` at most: a 416 is answered by starting over once, and
+    // the second request carries no range, so it cannot produce another.
+    loop {
+        let mut request = http.get(url);
+        if let Some(token) = token {
+            request = request.header("Authorization", format!("Bearer {token}"));
         }
-        return Err(DownloadError::Http(format!("{url} answered {}", status.as_u16())));
-    }
-    let resumed_from = if status.as_u16() == 206 { already } else { 0 };
-    let total = response.content_length().map(|length| length + resumed_from);
-
-    use futures::StreamExt;
-    let mut file = if resumed_from > 0 {
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&partial)
-            .map_err(|e| DownloadError::Io(e.to_string()))?
-    } else {
-        std::fs::File::create(&partial).map_err(|e| DownloadError::Io(e.to_string()))?
-    };
-    use std::io::Write;
-    let mut written = resumed_from;
-    let mut body = response.bytes_stream();
-    while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|e| DownloadError::Http(format!("the download stopped mid-file: {e}")))?;
-        file.write_all(&chunk).map_err(|e| DownloadError::Io(e.to_string()))?;
-        written += chunk.len() as u64;
-        progress(written, total);
-    }
-    file.flush().map_err(|e| DownloadError::Io(e.to_string()))?;
-    drop(file);
-
-    let actual = hash_off_thread(partial.clone()).await?;
-    if let Some(expected) = expected_sha256 {
-        if !expected.eq_ignore_ascii_case(&actual) {
+        if already > 0 {
+            request = request.header("Range", format!("bytes={already}-"));
+        }
+        let response =
+            request.send().await.map_err(|e| DownloadError::Http(format!("could not reach {url}: {e}")))?;
+        let status = response.status();
+        if status.as_u16() == 416 && already > 0 {
+            // The partial is already the whole file (or longer than it):
+            // there is no range left to ask for.
+            if let Some(expected) = expected_sha256 {
+                let actual = hash_off_thread(partial.clone()).await?;
+                if expected.eq_ignore_ascii_case(&actual) {
+                    std::fs::rename(&partial, destination).map_err(|e| DownloadError::Io(e.to_string()))?;
+                    return Ok(DownloadReport {
+                        path: destination.to_path_buf(),
+                        bytes: already,
+                        sha256: Some(actual),
+                        resumed_from: already,
+                    });
+                }
+            }
             let _ = std::fs::remove_file(&partial);
-            return Err(DownloadError::Checksum { expected: expected.to_string(), actual });
+            already = 0;
+            continue;
         }
+        if !status.is_success() && status.as_u16() != 206 {
+            if matches!(status.as_u16(), 401 | 403) {
+                return Err(DownloadError::Http(format!(
+                    "{url} refused the request ({}). If this repository is gated, set the token that \
+holds it and try again.",
+                    status.as_u16()
+                )));
+            }
+            return Err(DownloadError::Http(format!("{url} answered {}", status.as_u16())));
+        }
+        let resumed_from = if status.as_u16() == 206 { already } else { 0 };
+        let total = response.content_length().map(|length| length + resumed_from);
+
+        use futures::StreamExt;
+        let mut file = if resumed_from > 0 {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&partial)
+                .map_err(|e| DownloadError::Io(e.to_string()))?
+        } else {
+            std::fs::File::create(&partial).map_err(|e| DownloadError::Io(e.to_string()))?
+        };
+        use std::io::Write;
+        let mut written = resumed_from;
+        let mut body = response.bytes_stream();
+        while let Some(chunk) = body.next().await {
+            let chunk =
+                chunk.map_err(|e| DownloadError::Http(format!("the download stopped mid-file: {e}")))?;
+            file.write_all(&chunk).map_err(|e| DownloadError::Io(e.to_string()))?;
+            written += chunk.len() as u64;
+            progress(written, total);
+        }
+        file.flush().map_err(|e| DownloadError::Io(e.to_string()))?;
+        drop(file);
+
+        let actual = hash_off_thread(partial.clone()).await?;
+        if let Some(expected) = expected_sha256 {
+            if !expected.eq_ignore_ascii_case(&actual) {
+                let _ = std::fs::remove_file(&partial);
+                return Err(DownloadError::Checksum { expected: expected.to_string(), actual });
+            }
+        }
+        std::fs::rename(&partial, destination).map_err(|e| DownloadError::Io(e.to_string()))?;
+        return Ok(DownloadReport {
+            path: destination.to_path_buf(),
+            bytes: written,
+            sha256: Some(actual),
+            resumed_from,
+        });
     }
-    std::fs::rename(&partial, destination).map_err(|e| DownloadError::Io(e.to_string()))?;
-    Ok(DownloadReport { path: destination.to_path_buf(), bytes: written, sha256: Some(actual), resumed_from })
 }
 
 #[cfg(test)]
@@ -841,6 +887,85 @@ size 12345\n";
         assert_eq!(report.sha256.as_deref(), Some(expected.as_str()));
         assert_eq!(std::fs::read(&destination).unwrap(), body);
         assert!(!partial.exists(), "the resumed partial becomes the final file");
+    }
+
+    #[tokio::test]
+    async fn a_complete_partial_that_hashes_is_adopted_without_a_download() {
+        // A crash between the last flush and the rename leaves the whole
+        // file in `.part`; asking for `bytes=<length>-` gets a 416 forever.
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("model.gguf");
+        let partial = dir.path().join("model.gguf.part");
+        let body = b"the whole file, already on disk".to_vec();
+        std::fs::write(&partial, &body).unwrap();
+        let expected = digest_of(&body);
+        let server = FileServer::start(body.clone()).await;
+        let client = reqwest::Client::new();
+
+        let report =
+            download(&client, &server.url("model.gguf"), &destination, None, Some(&expected), |_, _| {})
+                .await
+                .expect("a 416 on a complete, matching partial is not a failure");
+
+        assert_eq!(server.requests(), 1, "the 416 request is the only one");
+        assert_eq!(server.ranges(), vec![Some(format!("bytes={}-", body.len()))]);
+        assert_eq!(report.bytes, body.len() as u64);
+        assert_eq!(report.resumed_from, body.len() as u64, "everything was already here");
+        assert_eq!(report.sha256.as_deref(), Some(expected.as_str()));
+        assert_eq!(std::fs::read(&destination).unwrap(), body, "the partial is renamed into place");
+        assert!(!partial.exists());
+    }
+
+    #[tokio::test]
+    async fn a_complete_partial_that_does_not_hash_is_fetched_again_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("model.gguf");
+        let partial = dir.path().join("model.gguf.part");
+        let body = b"the bytes the server really serves".to_vec();
+        // Same length, different bytes: the resume asks for one byte too
+        // many and the server answers 416, as the real Hub does.
+        std::fs::write(&partial, vec![b'X'; body.len()]).unwrap();
+        let expected = digest_of(&body);
+        let server = FileServer::start(body.clone()).await;
+        let client = reqwest::Client::new();
+
+        let report =
+            download(&client, &server.url("model.gguf"), &destination, None, Some(&expected), |_, _| {})
+                .await
+                .expect("the download starts over instead of failing on 416");
+
+        assert_eq!(server.requests(), 2, "one 416, then one fresh request");
+        assert_eq!(
+            server.ranges(),
+            vec![Some(format!("bytes={}-", body.len())), None],
+            "the retry asks for the file from 0"
+        );
+        assert_eq!(report.resumed_from, 0);
+        assert_eq!(std::fs::read(&destination).unwrap(), body);
+        assert!(!partial.exists());
+    }
+
+    #[tokio::test]
+    async fn a_partial_is_not_resumed_without_a_digest_to_check_it() {
+        // No digest means no way to tell a stale prefix from a good one, so
+        // `download` discards it and starts from 0.
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("model.gguf");
+        let partial = dir.path().join("model.gguf.part");
+        let body = b"the file this url serves".to_vec();
+        std::fs::write(&partial, b"a different file's prefix").unwrap();
+        let server = FileServer::start(body.clone()).await;
+        let client = reqwest::Client::new();
+
+        let report =
+            download(&client, &server.url("model.gguf"), &destination, None, None, |_, _| {}).await.unwrap();
+
+        assert_eq!(server.requests(), 1);
+        assert_eq!(server.ranges(), vec![None], "without a digest nothing is resumed");
+        assert_eq!(report.resumed_from, 0);
+        assert_eq!(report.sha256.as_deref(), Some(digest_of(&body).as_str()));
+        assert_eq!(std::fs::read(&destination).unwrap(), body);
+        assert!(!partial.exists());
     }
 
     #[tokio::test]
