@@ -79,6 +79,13 @@ fn write(stdout: &mut std::io::Stdout, id: &Value, outcome: Result<Value, (i64, 
 
 fn answer(method: &str, params: &Value) -> Answer {
     match method {
+        "initialize" if no_tools() => Answer::Result(json!({
+            // A resources-and-prompts server: it never claims tools, and
+            // asking for them is a method-not-found.
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"resources": {}, "prompts": {}},
+            "serverInfo": {"name": "silk-fake-no-tools", "version": "1.0.0"}
+        })),
         "initialize" => Answer::Result(json!({
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
@@ -86,6 +93,7 @@ fn answer(method: &str, params: &Value) -> Answer {
             "instructions": "A fake MCP server for Silk's tests. Call `echo` to see this text come back.",
         })),
         "ping" => Answer::Result(json!({})),
+        "tools/list" if no_tools() => Answer::Error(-32601, "Method not found: tools/list".to_string()),
         "tools/list" => Answer::Result(json!({"tools": tools()})),
         "tools/call" => call(params),
         "resources/list" => Answer::Result(json!({
@@ -121,6 +129,12 @@ fn answer(method: &str, params: &Value) -> Answer {
         }
         other => Answer::Error(-32601, format!("Method not found: {other}")),
     }
+}
+
+/// `SILK_FAKE_NO_TOOLS=1` makes this a server without the tools capability,
+/// so a client that asks anyway can be caught asking.
+fn no_tools() -> bool {
+    matches!(std::env::var("SILK_FAKE_NO_TOOLS").as_deref(), Ok("1"))
 }
 
 fn tools() -> Value {

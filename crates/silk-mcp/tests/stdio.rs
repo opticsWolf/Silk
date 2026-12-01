@@ -142,6 +142,19 @@ async fn a_child_that_dies_mid_session_is_a_transport_failure() {
 }
 
 #[tokio::test]
+async fn a_server_without_tools_connects_and_still_lists_its_resources() {
+    let session = McpSession::connect(spec(&[("SILK_FAKE_NO_TOOLS", "1")]), &Secrets::environment_only())
+        .await
+        .unwrap();
+    assert_eq!(session.tools().len(), 0, "it never claimed tools");
+    assert!(!session.server().has_tools);
+    assert_eq!(session.resources().len(), 1, "and its resources are still listed");
+    assert_eq!(session.prompts().len(), 1);
+    assert_eq!(session.status(), "fake: connected, 0 tool(s)");
+    session.close().await;
+}
+
+#[tokio::test]
 async fn a_program_that_cannot_start_names_itself() {
     let spec = McpServerSpec::stdio("ghost", "silk-mcp-no-such-program", &[]);
     let error = McpSession::connect(spec, &Secrets::environment_only()).await.unwrap_err();

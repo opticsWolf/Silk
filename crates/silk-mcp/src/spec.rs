@@ -605,6 +605,24 @@ mod tests {
     }
 
     #[test]
+    fn a_bundle_is_the_wire_type_the_port_declares() {
+        // §5.1: `{ servers: [{node_uid, server_id}], disabled_tools: [...] }`,
+        // so a saved graph reads the way the plan writes it.
+        let json = serde_json::json!({
+            "servers": [{"node_uid": "n1", "server_id": "github"}],
+            "disabled_tools": ["github__search"],
+            "disabled_servers": []
+        });
+        let bundle: McpBundle = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(bundle.servers, vec![McpSessionRef::new("n1", "github")]);
+        assert!(!bundle.permits("github", "github__search"));
+        assert_eq!(serde_json::to_value(&bundle).unwrap(), json);
+        // Absence passes: an empty wire is an empty bundle.
+        let empty: McpBundle = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(empty.servers.is_empty());
+    }
+
+    #[test]
     fn the_child_environment_is_scrubbed_then_named() {
         std::env::set_var("SILK_MCP_TEST_SECRET", "s3cret");
         let spec = McpServerSpec {

@@ -239,18 +239,24 @@ impl McpSession {
     /// its tools under us is not an error: the next round sees the new
     /// roster.
     pub async fn refresh(&mut self) -> Result<(), McpError> {
-        let budget = self.spec.call_timeout();
-        let tools = tokio::time::timeout(budget, self.list_tools()).await;
-        let tools = match tools {
-            Ok(result) => result?,
-            Err(_) => {
-                return Err(McpError::Timeout {
-                    what: format!("Listing the tools of '{}'", self.spec.id),
-                    seconds: budget.as_secs_f64(),
-                })
-            }
-        };
-        self.tools = tools;
+        // A tools-less server (resources or prompts only) is a normal
+        // server: asking a capability it never claimed is what turns a
+        // working session into a method-not-found.
+        if !self.server.has_tools {
+            self.tools = Vec::new();
+        } else {
+            let budget = self.spec.call_timeout();
+            let tools = tokio::time::timeout(budget, self.list_tools()).await;
+            self.tools = match tools {
+                Ok(result) => result?,
+                Err(_) => {
+                    return Err(McpError::Timeout {
+                        what: format!("Listing the tools of '{}'", self.spec.id),
+                        seconds: budget.as_secs_f64(),
+                    })
+                }
+            };
+        }
         // Resources and prompts are listed read-only, for the node's
         // display (M-S10 exposes them to the model). A server that does not
         // offer them is a normal server, not a failure.
