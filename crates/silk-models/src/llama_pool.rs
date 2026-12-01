@@ -2043,9 +2043,12 @@ mod tests {
     async fn a_port_grabbed_during_a_restart_is_reported_not_moved() {
         let dir = tempfile::tempdir().unwrap();
         let binary = failing_llama_server(dir.path());
-        let port = find_free_port().await.expect("a free port");
-        // Another process (this test) is on the pool's port.
-        let occupier = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        // Another process (this test) is on the pool's port. The port is read
+        // off the socket that occupies it: finding a free port and binding it
+        // again leaves a window for a parallel test to take it, and then this
+        // bind is the one that fails with AddrInUse (Linux CI, 2026-12-01).
+        let occupier = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("a free port");
+        let port = occupier.local_addr().expect("the address the occupier holds").port();
         tokio::spawn(async move {
             while let Ok((stream, _)) = occupier.accept().await {
                 drop(stream);
