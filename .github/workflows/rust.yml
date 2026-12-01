@@ -106,3 +106,87 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check bans licenses sources
+
+  # OKF-10's acceptance (Weave's docs/OKFGRAPH_INTEGRATION_PLAN.md): the
+  # release asset, not a binary built by hand. The archive is downloaded from
+  # OKFgraph's GitHub release at OKFGRAPH_REF, checked against the release's
+  # own SHA256SUMS, asked `--version --json`, and then run against silk-okf's
+  # live gate (crates/silk-okf/tests/okf_gate.rs). A job of its own keeps
+  # `rust` as fast as it was: this one needs neither clippy nor the wasm
+  # target, downloads a 57 MB archive, and caches its own tree.
+  # ubuntu-latest is Ubuntu 24.04, which is what the archive is built for
+  # (glibc 2.39, system OpenSSL 3).
+  okf-live:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # One source of truth: OKFGRAPH_REF names the release, and every asset
+      # name carries the same number without the `v`.
+      - name: The release, by version
+        run: |
+          version="${OKFGRAPH_REF#v}"
+          echo "OKF_VERSION=$version" >> "$GITHUB_ENV"
+          echo "OKF_ASSET=okfgraph-$version-x86_64-unknown-linux-gnu.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Download the archive and SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "$OKFGRAPH_REF" --repo opticsWolf/OKFgraph \
+            --pattern "$OKF_ASSET" --pattern SHA256SUMS --dir "$RUNNER_TEMP/release"
+
+      # `--ignore-missing` because SHA256SUMS also names the Windows and macOS
+      # archives, which are not downloaded here. A mismatch fails the step.
+      - name: Verify the archive against SHA256SUMS
+        working-directory: ${{ runner.temp }}/release
+        run: sha256sum -c --ignore-missing SHA256SUMS
+
+      # The archive holds one folder named after the asset, `okf` and `okf-mcp`
+      # (0755), the PDF plugin next to them and the licences. SILK_OKF is the
+      # name silk-okf reads (binary::ENV), so the rest of the job, and the
+      # tests, find this binary and no other.
+      - name: Unpack
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          tar -xzf "$OKF_ASSET"
+          binary="$PWD/okfgraph-$OKF_VERSION-x86_64-unknown-linux-gnu/okf"
+          test -x "$binary" || { echo "::error::$OKF_ASSET holds no executable okf at $binary"; exit 1; }
+          echo "SILK_OKF=$binary" >> "$GITHUB_ENV"
+
+      # OKF-10: what Silk checks before it runs a binary it found. The version
+      # is the tag's, the contract is the op contract this crate speaks, and a
+      # release owner carries the embed engine.
+      - name: okf --version --json
+        run: |
+          "$SILK_OKF" --version --json | tee "$RUNNER_TEMP/version.json"
+          jq -e --arg version "$OKF_VERSION" '
+            .version == $version
+            and .contract == "okf-ops/1"
+            and (.features | index("embed") != null)
+          ' "$RUNNER_TEMP/version.json"
+
+      # `binary::LINKED` is `okfgraph::VERSION`, and the gate's first test
+      # refuses a binary of another release: the downloaded version and the
+      # version this workspace links must be one number. So bumping
+      # OKFGRAPH_REF and the `okfgraph` version in Cargo.toml go together;
+      # this step says so rather than trusting the two to be edited alike.
+      - name: The binary is the okfgraph this build links
+        run: |
+          linked=$(cargo metadata --format-version 1 \
+            | jq -r '.packages[] | select(.name == "okfgraph") | .version')
+          echo "okfgraph linked: $linked, binary: $OKF_VERSION"
+          test "$linked" = "$OKF_VERSION"
+
+      # The lane tests: every test in okf_gate.rs is `#[ignore]`d, hence
+      # `--ignored`, and one thread because each starts its own daemon, graph
+      # and port. None of them runs an embed op (a version probe, `serve`,
+      # leases, a job, lanes), and okfgraph opens ONNX Runtime in
+      # `NativeEmbedder::open` only, so this needs no ORT_DYLIB_PATH.
+      - name: The live gate against the release binary
+        run: cargo test -p silk-okf -- --ignored --test-threads=1
