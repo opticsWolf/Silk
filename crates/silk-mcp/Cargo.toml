@@ -1,0 +1,37 @@
+[package]
+name = "silk-mcp"
+description = "Silk's Tier 3 tools: rmcp sessions over a scrubbed stdio child or Streamable HTTP, owned by their nodes, namespaced, with a reach report (SILK_RUST_PLAN §13, M-S8)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+silk-wire.workspace = true
+silk-core.workspace = true
+# The credential resolver of D22 lives there (silk-models::secrets): one
+# resolver for model endpoints and MCP servers, never a second copy.
+silk-models.workspace = true
+silk-sandbox.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+http = "1"
+# The streamable-HTTP client's SSE type (already in the tree through rmcp).
+sse-stream = "0.2"
+# Job Object / process group around a stdio server (§8.3). The same
+# crate rmcp's child transport uses, so there is one answer, not two.
+process-wrap = { version = "10", features = ["tokio1"] }
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros", "process", "io-util", "net"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros", "process", "io-util", "net", "fs"] }
+tempfile.workspace = true
+silk-wire.workspace = true
+axum.workspace = true
+# The test servers speak the protocol from the other side (§19.6).
+rmcp = { workspace = true, features = ["server"] }

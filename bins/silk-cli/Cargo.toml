@@ -16,6 +16,7 @@ silk-acp.workspace = true
 silk-core.workspace = true
 silk-sandbox.workspace = true
 silk-wire.workspace = true
+silk-mcp.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true
 agent-client-protocol = { workspace = true, features = ["stdio"] }
