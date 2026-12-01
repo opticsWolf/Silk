@@ -159,25 +159,27 @@ impl std::fmt::Display for ProcessGroup {
     }
 }
 
+/// A child that lives longer than a test. Shared with the pool's actor
+/// tests, which need a real process to eject.
+#[cfg(test)]
+pub(crate) fn sleeper() -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        let mut command = tokio::process::Command::new("cmd");
+        command.args(["/c", "ping -n 30 127.0.0.1 > NUL"]);
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("30");
+        command
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A child that lives longer than the test.
-    fn sleeper() -> tokio::process::Command {
-        #[cfg(windows)]
-        {
-            let mut command = tokio::process::Command::new("cmd");
-            command.args(["/c", "ping -n 30 127.0.0.1 > NUL"]);
-            command
-        }
-        #[cfg(not(windows))]
-        {
-            let mut command = tokio::process::Command::new("sleep");
-            command.arg("30");
-            command
-        }
-    }
 
     #[tokio::test]
     async fn a_child_joins_the_group_and_can_be_killed() {

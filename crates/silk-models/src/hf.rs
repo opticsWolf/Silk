@@ -489,6 +489,8 @@ holds it and try again.",
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn a_ref_reads_repo_file_and_revision() {
@@ -617,5 +619,252 @@ size 12345\n";
         assert!(scan_cache(Path::new("C:\\surely\\not\\a\\cache")).is_empty());
         let dir = tempfile::tempdir().unwrap();
         assert!(scan_cache(dir.path()).is_empty());
+    }
+
+    // -- download, against a local server ---------------------------------
+
+    /// What the file server was asked.
+    #[derive(Default)]
+    struct Seen {
+        requests: AtomicUsize,
+        ranges: Mutex<Vec<Option<String>>>,
+    }
+
+    /// A one-file HTTP server on `127.0.0.1:0`, with range support.
+    struct FileServer {
+        base: String,
+        seen: Arc<Seen>,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for FileServer {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
+
+    impl FileServer {
+        async fn start(body: Vec<u8>) -> FileServer {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let seen = Arc::new(Seen::default());
+            let body = Arc::new(body);
+            let task_seen = seen.clone();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else { return };
+                    let body = body.clone();
+                    let seen = task_seen.clone();
+                    tokio::spawn(async move {
+                        let _ = answer(stream, body, seen).await;
+                    });
+                }
+            });
+            FileServer { base: format!("http://127.0.0.1:{port}"), seen, handle }
+        }
+
+        fn url(&self, file: &str) -> String {
+            format!("{}/{}", self.base, file)
+        }
+
+        fn requests(&self) -> usize {
+            self.seen.requests.load(Ordering::SeqCst)
+        }
+
+        fn ranges(&self) -> Vec<Option<String>> {
+            self.seen.ranges.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        }
+    }
+
+    async fn answer(
+        mut stream: tokio::net::TcpStream,
+        body: Arc<Vec<u8>>,
+        seen: Arc<Seen>,
+    ) -> std::io::Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let head_end = loop {
+            let read = stream.read(&mut chunk).await?;
+            if read == 0 {
+                return Ok(());
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+            if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                break position;
+            }
+        };
+        let head = String::from_utf8_lossy(&buffer[..head_end]);
+        let mut range = None;
+        for line in head.lines().skip(1) {
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("range") {
+                    range = Some(value.trim().to_string());
+                }
+            }
+        }
+        seen.requests.fetch_add(1, Ordering::SeqCst);
+        seen.ranges.lock().unwrap_or_else(|e| e.into_inner()).push(range.clone());
+        let start = range
+            .as_deref()
+            .and_then(|value| value.strip_prefix("bytes="))
+            .and_then(|value| value.strip_suffix('-'))
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        if start == 0 {
+            let head =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            stream.write_all(head.as_bytes()).await?;
+            stream.write_all(&body).await?;
+        } else if start < body.len() {
+            let payload = &body[start..];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                payload.len(),
+                start,
+                body.len() - 1,
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).await?;
+            stream.write_all(payload).await?;
+        } else {
+            stream
+                .write_all(
+                    b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await?;
+        }
+        stream.shutdown().await?;
+        Ok(())
+    }
+
+    fn digest_of(bytes: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        hex(&hasher.finalize())
+    }
+
+    #[tokio::test]
+    async fn a_complete_matching_file_is_skipped_without_a_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("model.gguf");
+        std::fs::write(&destination, b"already-complete").unwrap();
+        let expected = sha256_file(&destination).unwrap();
+        let server = FileServer::start(b"different bytes".to_vec()).await;
+        let client = reqwest::Client::new();
+
+        let report =
+            download(&client, &server.url("model.gguf"), &destination, None, Some(&expected), |_, _| {})
+                .await
+                .unwrap();
+
+        assert_eq!(server.requests(), 0, "a verified file is not fetched again");
+        assert_eq!(report.path, destination);
+        assert_eq!(report.bytes, 16);
+        assert_eq!(report.sha256.as_deref(), Some(expected.as_str()));
+        assert_eq!(report.resumed_from, 16, "the report says everything was already here");
+        assert_eq!(std::fs::read(&destination).unwrap(), b"already-complete");
+        assert!(!dir.path().join("model.gguf.part").exists());
+    }
+
+    #[tokio::test]
+    async fn a_fresh_download_lands_under_the_final_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("Q4_K_M.gguf");
+        let partial = dir.path().join("Q4_K_M.gguf.part");
+        let body = b"GGUF model bytes, not really".to_vec();
+        let expected = digest_of(&body);
+        let server = FileServer::start(body.clone()).await;
+        let client = reqwest::Client::new();
+
+        let report =
+            download(&client, &server.url("Q4_K_M.gguf"), &destination, None, Some(&expected), |_, _| {})
+                .await
+                .unwrap();
+
+        assert_eq!(server.requests(), 1);
+        assert_eq!(server.ranges(), vec![None], "a fresh download asks for no range");
+        assert_eq!(report.path, destination);
+        assert_eq!(report.bytes, body.len() as u64);
+        assert_eq!(report.sha256.as_deref(), Some(expected.as_str()));
+        assert_eq!(report.resumed_from, 0);
+        assert_eq!(std::fs::read(&destination).unwrap(), body);
+        assert!(!partial.exists(), "the partial is renamed, not left behind");
+    }
+
+    #[tokio::test]
+    async fn a_digest_mismatch_fails_and_discards_the_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("model.gguf");
+        let partial = dir.path().join("model.gguf.part");
+        let body = b"the bytes the server really sent".to_vec();
+        let expected = "0".repeat(64);
+        let server = FileServer::start(body.clone()).await;
+        let client = reqwest::Client::new();
+
+        let error =
+            download(&client, &server.url("model.gguf"), &destination, None, Some(&expected), |_, _| {})
+                .await
+                .unwrap_err();
+
+        match error {
+            DownloadError::Checksum { expected: named, actual } => {
+                assert_eq!(named, expected);
+                assert_eq!(actual, digest_of(&body));
+            }
+            other => panic!("expected a checksum error, got {other:?}"),
+        }
+        assert!(!destination.exists(), "corrupt bytes are never renamed into place");
+        assert!(!partial.exists(), "the failed partial is removed");
+    }
+
+    #[tokio::test]
+    async fn a_partial_from_an_earlier_run_resumes_at_its_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("model.gguf");
+        let partial = dir.path().join("model.gguf.part");
+        let body = b"0123456789abcdef".to_vec();
+        let split = 7;
+        std::fs::write(&partial, &body[..split]).unwrap();
+        let expected = digest_of(&body);
+        let server = FileServer::start(body.clone()).await;
+        let client = reqwest::Client::new();
+
+        let report =
+            download(&client, &server.url("model.gguf"), &destination, None, Some(&expected), |_, _| {})
+                .await
+                .unwrap();
+
+        assert_eq!(server.ranges(), vec![Some(format!("bytes={split}-"))]);
+        assert_eq!(report.resumed_from, split as u64);
+        assert_eq!(report.bytes, body.len() as u64);
+        assert_eq!(report.sha256.as_deref(), Some(expected.as_str()));
+        assert_eq!(std::fs::read(&destination).unwrap(), body);
+        assert!(!partial.exists(), "the resumed partial becomes the final file");
+    }
+
+    #[tokio::test]
+    async fn a_stale_partial_that_does_not_hash_never_becomes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("model.gguf");
+        let partial = dir.path().join("model.gguf.part");
+        let body = b"the real weights".to_vec();
+        let split = 8;
+        // Same length as the prefix the server will skip, but not its bytes:
+        // the resumed file is only accepted if the whole digest verifies.
+        std::fs::write(&partial, vec![b'X'; split]).unwrap();
+        let expected = digest_of(&body);
+        let server = FileServer::start(body).await;
+        let client = reqwest::Client::new();
+
+        let error =
+            download(&client, &server.url("model.gguf"), &destination, None, Some(&expected), |_, _| {})
+                .await
+                .unwrap_err();
+
+        assert!(matches!(error, DownloadError::Checksum { .. }), "got {error:?}");
+        assert_eq!(server.ranges(), vec![Some(format!("bytes={split}-"))]);
+        assert!(!destination.exists(), "the stale prefix must not be adopted");
+        assert!(!partial.exists(), "the stale partial is removed on mismatch");
     }
 }

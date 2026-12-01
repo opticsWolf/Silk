@@ -72,6 +72,9 @@ pub enum PoolState {
     Ready,
     Restarting,
     Failed,
+    /// An eject is in progress: the slot is closed to new requests while
+    /// its in-flight streams drain and its child exits.
+    Stopping,
     Stopped,
 }
 
@@ -82,6 +85,7 @@ impl PoolState {
             PoolState::Ready => "ready",
             PoolState::Restarting => "restarting",
             PoolState::Failed => "failed",
+            PoolState::Stopping => "stopping",
             PoolState::Stopped => "stopped",
         }
     }
@@ -718,17 +722,59 @@ struct Managed {
     error: Option<String>,
     /// Set false when the pool is ejected, so its watcher stops.
     watched: Arc<AtomicBool>,
+    /// Which start this entry describes. A start that finishes after the
+    /// slot was ejected or relaunched carries an older number and is not
+    /// allowed to install itself over the newer attempt.
+    generation: u64,
 }
 
+/// The answer to one `ensure`.
+type EnsureReply = oneshot::Sender<Result<Arc<LlamaPool>, String>>;
+
 enum Command {
-    Ensure { spec: Box<LlamaSpec>, reply: oneshot::Sender<Result<Arc<LlamaPool>, String>> },
-    Started { id: String, pool: Arc<LlamaPool>, child: Box<ChildHandle>, log_path: PathBuf },
-    StartFailed { id: String, error: String, log_path: Option<PathBuf> },
-    Unhealthy { id: String },
-    Lookup { id: String, reply: oneshot::Sender<Option<Arc<LlamaPool>>> },
-    Eject { id: String, reply: oneshot::Sender<Result<String, String>> },
-    Status { reply: oneshot::Sender<Vec<PoolStatus>> },
-    Shutdown { reply: Option<oneshot::Sender<()>> },
+    Ensure {
+        spec: Box<LlamaSpec>,
+        reply: EnsureReply,
+    },
+    Started {
+        id: String,
+        generation: u64,
+        pool: Arc<LlamaPool>,
+        child: Box<ChildHandle>,
+        log_path: PathBuf,
+    },
+    StartFailed {
+        id: String,
+        generation: u64,
+        error: String,
+        log_path: Option<PathBuf>,
+    },
+    Unhealthy {
+        id: String,
+        generation: u64,
+    },
+    Lookup {
+        id: String,
+        reply: oneshot::Sender<Option<Arc<LlamaPool>>>,
+    },
+    Eject {
+        id: String,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    /// The off-loop eject wait is over and the slot may be freed.
+    Ejected {
+        id: String,
+        generation: u64,
+        /// Streams still in flight when the grace ended.
+        cut: usize,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    Status {
+        reply: oneshot::Sender<Vec<PoolStatus>>,
+    },
+    Shutdown {
+        reply: Option<oneshot::Sender<()>>,
+    },
 }
 
 /// The command handle. Cheap to clone; dropping it leaves the actor running
@@ -840,12 +886,30 @@ impl LlamaPoolManager {
     }
 }
 
-/// The ensures waiting on a pool that is still starting.
-type Waiting = HashMap<String, Vec<oneshot::Sender<Result<Arc<LlamaPool>, String>>>>;
+/// One `ensure` waiting for a pool to become available.
+struct WaitingEnsure {
+    /// The spec to start after an eject finishes. `None` when the pool is
+    /// already starting and this only waits for readiness.
+    restart: Option<LlamaSpec>,
+    reply: EnsureReply,
+}
 
-async fn actor(mut rx: mpsc::Receiver<Command>, tx: mpsc::Sender<Command>) {
-    let mut pools: HashMap<String, Managed> = HashMap::new();
+/// The ensures waiting on a pool that is still starting (or stopping).
+type Waiting = HashMap<String, Vec<WaitingEnsure>>;
+
+async fn actor(rx: mpsc::Receiver<Command>, tx: mpsc::Sender<Command>) {
+    actor_with(rx, tx, HashMap::new()).await;
+}
+
+/// The actor loop over an initial set of pools. Production starts empty;
+/// tests seed pools so an eject can be exercised without a server binary.
+async fn actor_with(
+    mut rx: mpsc::Receiver<Command>,
+    tx: mpsc::Sender<Command>,
+    mut pools: HashMap<String, Managed>,
+) {
     let mut pending: Waiting = HashMap::new();
+    let mut next_generation = pools.values().map(|managed| managed.generation).max().unwrap_or(0) + 1;
     while let Some(command) = rx.recv().await {
         match command {
             Command::Ensure { spec, reply } => {
@@ -856,7 +920,19 @@ async fn actor(mut rx: mpsc::Receiver<Command>, tx: mpsc::Sender<Command>) {
                             let _ = reply.send(Ok(managed.pool.clone()));
                         }
                         PoolState::Starting | PoolState::Restarting => {
-                            pending.entry(spec.id.clone()).or_default().push(reply);
+                            pending
+                                .entry(spec.id.clone())
+                                .or_default()
+                                .push(WaitingEnsure { restart: None, reply });
+                        }
+                        PoolState::Stopping => {
+                            // The old process is on its way out; start this
+                            // one after it has gone, so two servers never
+                            // share an id (or a fixed port).
+                            pending
+                                .entry(spec.id.clone())
+                                .or_default()
+                                .push(WaitingEnsure { restart: Some(spec.clone()), reply });
                         }
                         _ => {
                             let error = managed.error.clone().unwrap_or_else(|| "the pool stopped".into());
@@ -865,7 +941,9 @@ async fn actor(mut rx: mpsc::Receiver<Command>, tx: mpsc::Sender<Command>) {
                     }
                     continue;
                 }
-                pending.entry(spec.id.clone()).or_default().push(reply);
+                pending.entry(spec.id.clone()).or_default().push(WaitingEnsure { restart: None, reply });
+                let generation = next_generation;
+                next_generation += 1;
                 pools.insert(
                     spec.id.clone(),
                     Managed {
@@ -877,40 +955,61 @@ async fn actor(mut rx: mpsc::Receiver<Command>, tx: mpsc::Sender<Command>) {
                         state: PoolState::Starting,
                         error: None,
                         watched: Arc::new(AtomicBool::new(true)),
+                        generation,
                     },
                 );
-                spawn_pool(spec, tx.clone());
+                spawn_pool(spec, tx.clone(), generation);
             }
-            Command::Started { id, pool, child, log_path } => {
-                if let Some(managed) = pools.get_mut(&id) {
-                    managed.pool = pool.clone();
-                    managed.child = Some(*child);
-                    managed.log_path = log_path.clone();
-                    managed.state = PoolState::Ready;
-                    managed.error = None;
-                    managed.watched.store(true, Ordering::SeqCst);
-                    watch(id.clone(), pool.clone(), managed.watched.clone(), tx.clone());
+            Command::Started { id, generation, pool, child, log_path } => {
+                let Some(managed) = pools.get_mut(&id) else {
+                    child.kill();
+                    continue;
+                };
+                if managed.generation != generation || managed.state == PoolState::Stopping {
+                    // A start that finished after its slot was ejected (or
+                    // replaced) must not install itself over the newer
+                    // attempt. Dropping the handle kills the child.
+                    child.kill();
+                    continue;
                 }
-                for reply in pending.remove(&id).unwrap_or_default() {
-                    let _ = reply.send(Ok(pool.clone()));
-                }
-            }
-            Command::StartFailed { id, error, log_path } => {
-                if let Some(managed) = pools.get_mut(&id) {
-                    managed.state = PoolState::Failed;
-                    managed.error = Some(error.clone());
-                    managed.child = None;
-                    if let Some(log_path) = log_path {
-                        managed.log_path = log_path;
-                    }
-                }
-                for reply in pending.remove(&id).unwrap_or_default() {
-                    let _ = reply.send(Err(error.clone()));
+                managed.pool = pool.clone();
+                managed.child = Some(*child);
+                managed.log_path = log_path.clone();
+                managed.state = PoolState::Ready;
+                managed.error = None;
+                managed.watched.store(true, Ordering::SeqCst);
+                watch(id.clone(), generation, pool.clone(), managed.watched.clone(), tx.clone());
+                for waiter in pending.remove(&id).unwrap_or_default() {
+                    let _ = waiter.reply.send(Ok(pool.clone()));
                 }
             }
-            Command::Unhealthy { id } => {
+            Command::StartFailed { id, generation, error, log_path } => {
                 let Some(managed) = pools.get_mut(&id) else { continue };
-                if matches!(managed.state, PoolState::Stopped | PoolState::Failed) {
+                if managed.generation != generation {
+                    continue;
+                }
+                if managed.state == PoolState::Stopping {
+                    // The eject removes the slot and answers anything
+                    // queued behind it; a start that lost the race is not
+                    // a failure of the new pool.
+                    continue;
+                }
+                managed.state = PoolState::Failed;
+                managed.error = Some(error.clone());
+                managed.child = None;
+                if let Some(log_path) = log_path {
+                    managed.log_path = log_path;
+                }
+                for waiter in pending.remove(&id).unwrap_or_default() {
+                    let _ = waiter.reply.send(Err(error.clone()));
+                }
+            }
+            Command::Unhealthy { id, generation } => {
+                let Some(managed) = pools.get_mut(&id) else { continue };
+                if managed.generation != generation {
+                    continue;
+                }
+                if matches!(managed.state, PoolState::Stopped | PoolState::Stopping | PoolState::Failed) {
                     continue;
                 }
                 managed.watched.store(false, Ordering::SeqCst);
@@ -940,25 +1039,47 @@ async fn actor(mut rx: mpsc::Receiver<Command>, tx: mpsc::Sender<Command>) {
                 managed.state = PoolState::Restarting;
                 let spec = managed.spec.clone();
                 managed.watched = Arc::new(AtomicBool::new(true));
-                spawn_pool(spec, tx.clone());
+                managed.generation = next_generation;
+                next_generation += 1;
+                spawn_pool(spec, tx.clone(), managed.generation);
             }
             Command::Lookup { id, reply } => {
-                let found = pools.get(&id).map(|managed| managed.pool.clone());
+                let found = pools
+                    .get(&id)
+                    .filter(|managed| managed.state != PoolState::Stopping)
+                    .map(|managed| managed.pool.clone());
                 let _ = reply.send(found);
             }
             Command::Eject { id, reply } => {
-                let Some(mut managed) = pools.remove(&id) else {
+                let Some(managed) = pools.get_mut(&id) else {
                     let _ = reply.send(Err(format!("no pool '{id}'")));
                     continue;
                 };
+                if managed.state == PoolState::Stopping {
+                    let _ = reply.send(Err(format!("no pool '{id}'")));
+                    continue;
+                }
+                managed.watched.store(false, Ordering::SeqCst);
+                managed.state = PoolState::Stopping;
+                // G16: give the streams a chance to finish, then cut them.
+                // The wait runs in its own task so every other pool command
+                // is still answered while this one drains.
+                let pool = managed.pool.clone();
+                let generation = managed.generation;
+                tokio::spawn(stop_pool(id, generation, pool, reply, tx.clone()));
+            }
+            Command::Ejected { id, generation, cut, reply } => {
+                let stopping = pools
+                    .get(&id)
+                    .map(|managed| managed.generation == generation && managed.state == PoolState::Stopping)
+                    .unwrap_or(false);
+                if !stopping {
+                    let _ = reply.send(Err(format!("the pool '{id}' changed while it was stopping")));
+                    continue;
+                }
+                let mut managed = pools.remove(&id).expect("the pool was just found");
                 managed.watched.store(false, Ordering::SeqCst);
                 managed.state = PoolState::Stopped;
-                // G16: give the streams a chance to finish, then cut them.
-                let deadline = Instant::now() + EJECT_GRACE;
-                while managed.pool.in_flight() > 0 && Instant::now() < deadline {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-                let cut = managed.pool.in_flight();
                 if let Some(child) = managed.child.take() {
                     child.kill();
                 }
@@ -967,10 +1088,49 @@ async fn actor(mut rx: mpsc::Receiver<Command>, tx: mpsc::Sender<Command>) {
                 } else {
                     Ok(String::new())
                 });
+                // A re-launch asked for while this pool was stopping waits
+                // here: start it only now that the old child is gone.
+                let mut relaunch: Option<(LlamaSpec, Vec<EnsureReply>)> = None;
+                for waiter in pending.remove(&id).unwrap_or_default() {
+                    match waiter.restart {
+                        Some(spec) => match &mut relaunch {
+                            Some((_, replies)) => replies.push(waiter.reply),
+                            None => relaunch = Some((spec, vec![waiter.reply])),
+                        },
+                        None => {
+                            let _ =
+                                waiter.reply.send(Err("the pool was stopped before it became ready".into()));
+                        }
+                    }
+                }
+                if let Some((spec, replies)) = relaunch {
+                    pending
+                        .entry(id.clone())
+                        .or_default()
+                        .extend(replies.into_iter().map(|reply| WaitingEnsure { restart: None, reply }));
+                    let generation = next_generation;
+                    next_generation += 1;
+                    pools.insert(
+                        id.clone(),
+                        Managed {
+                            pool: placeholder_pool(&spec),
+                            spec: spec.clone(),
+                            log_path: spec.log_path.clone().unwrap_or_default(),
+                            child: None,
+                            restarts: Vec::new(),
+                            state: PoolState::Starting,
+                            error: None,
+                            watched: Arc::new(AtomicBool::new(true)),
+                            generation,
+                        },
+                    );
+                    spawn_pool(spec, tx.clone(), generation);
+                }
             }
             Command::Status { reply } => {
                 let mut rows: Vec<PoolStatus> = pools
                     .values()
+                    .filter(|managed| managed.state != PoolState::Stopping)
                     .map(|managed| PoolStatus {
                         id: managed.spec.id.clone(),
                         model: model_stem(&managed.spec.model_path),
@@ -1016,18 +1176,36 @@ fn placeholder_pool(spec: &LlamaSpec) -> Arc<LlamaPool> {
 }
 
 /// Start one pool off the actor's thread and report back.
-fn spawn_pool(spec: LlamaSpec, tx: mpsc::Sender<Command>) {
+fn spawn_pool(spec: LlamaSpec, tx: mpsc::Sender<Command>, generation: u64) {
     tokio::spawn(async move {
         let id = spec.id.clone();
         match start_pool(&spec).await {
             Ok((pool, child, log_path)) => {
-                let _ = tx.send(Command::Started { id, pool, child: Box::new(child), log_path }).await;
+                let _ = tx
+                    .send(Command::Started { id, generation, pool, child: Box::new(child), log_path })
+                    .await;
             }
             Err((error, log_path)) => {
-                let _ = tx.send(Command::StartFailed { id, error, log_path }).await;
+                let _ = tx.send(Command::StartFailed { id, generation, error, log_path }).await;
             }
         }
     });
+}
+
+/// Wait out G16 off the actor loop, then report the slot free.
+async fn stop_pool(
+    id: String,
+    generation: u64,
+    pool: Arc<LlamaPool>,
+    reply: oneshot::Sender<Result<String, String>>,
+    tx: mpsc::Sender<Command>,
+) {
+    let deadline = Instant::now() + EJECT_GRACE;
+    while pool.in_flight() > 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let cut = pool.in_flight();
+    let _ = tx.send(Command::Ejected { id, generation, cut, reply }).await;
 }
 
 async fn start_pool(
@@ -1118,7 +1296,13 @@ async fn start_pool(
 }
 
 /// Poll `/health` and report a death to the manager (G6).
-fn watch(id: String, pool: Arc<LlamaPool>, watched: Arc<AtomicBool>, tx: mpsc::Sender<Command>) {
+fn watch(
+    id: String,
+    generation: u64,
+    pool: Arc<LlamaPool>,
+    watched: Arc<AtomicBool>,
+    tx: mpsc::Sender<Command>,
+) {
     tokio::spawn(async move {
         let mut failures = 0;
         loop {
@@ -1135,7 +1319,7 @@ fn watch(id: String, pool: Arc<LlamaPool>, watched: Arc<AtomicBool>, tx: mpsc::S
             // One missed poll is a busy server, not a corpse.
             if failures >= 2 {
                 pool.set_healthy(false);
-                let _ = tx.send(Command::Unhealthy { id }).await;
+                let _ = tx.send(Command::Unhealthy { id, generation }).await;
                 return;
             }
         }
@@ -1335,5 +1519,116 @@ mod tests {
         assert!(error.contains("not running"), "{error}");
         assert!(manager.eject("gguf:m").await.is_err());
         manager.shutdown().await;
+    }
+
+    // -- the actor's eject, without a server --------------------------------
+
+    /// A real child for a seeded pool, so the eject's kill path runs against
+    /// a process rather than a stub.
+    fn sleeper_child() -> ChildHandle {
+        let mut command = crate::job::sleeper();
+        command.kill_on_drop(true);
+        configure_command(&mut command);
+        let child = command.spawn().expect("a sleeper child");
+        let group = ProcessGroup::attach(&child).expect("join the group");
+        ChildHandle { child, group }
+    }
+
+    fn seeded(spec: &LlamaSpec, state: PoolState, generation: u64, child: Option<ChildHandle>) -> Managed {
+        Managed {
+            pool: placeholder_pool(spec),
+            spec: spec.clone(),
+            log_path: PathBuf::new(),
+            child,
+            restarts: Vec::new(),
+            state,
+            error: None,
+            watched: Arc::new(AtomicBool::new(true)),
+            generation,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_eject_wait_does_not_stall_other_pool_requests() {
+        let spec_a = LlamaSpec::new("C:\\models\\a.gguf");
+        let spec_b = LlamaSpec::new("C:\\models\\b.gguf");
+        let mut pools = HashMap::new();
+        pools.insert(spec_a.id.clone(), seeded(&spec_a, PoolState::Ready, 1, Some(sleeper_child())));
+        pools.insert(spec_b.id.clone(), seeded(&spec_b, PoolState::Ready, 2, None));
+        let pool_a = pools.get(&spec_a.id).unwrap().pool.clone();
+        let stream = pool_a.begin_request_shared();
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(actor_with(rx, tx.clone(), pools));
+
+        let (eject_reply, eject_answer) = oneshot::channel();
+        tx.send(Command::Eject { id: spec_a.id.clone(), reply: eject_reply }).await.unwrap();
+
+        // The eject is now in its G16 grace (a stream is held). The actor
+        // must still answer the *other* pool while that wait runs.
+        let (status_reply, status_answer) = oneshot::channel();
+        tx.send(Command::Status { reply: status_reply }).await.unwrap();
+        let statuses = tokio::time::timeout(Duration::from_millis(500), status_answer)
+            .await
+            .expect("the actor must answer while an eject waits")
+            .expect("a status reply");
+        assert_eq!(statuses.len(), 1, "the stopping pool is not reported");
+        assert_eq!(statuses[0].id, spec_b.id);
+        assert_eq!(statuses[0].state, PoolState::Ready);
+
+        // The closed slot is not handed out either.
+        let (lookup_reply, lookup_answer) = oneshot::channel();
+        tx.send(Command::Lookup { id: spec_a.id.clone(), reply: lookup_reply }).await.unwrap();
+        let found = tokio::time::timeout(Duration::from_millis(500), lookup_answer)
+            .await
+            .expect("the actor must answer a lookup while an eject waits")
+            .expect("a lookup reply");
+        assert!(found.is_none(), "a stopping pool is no longer routable");
+
+        drop(stream);
+        let note = tokio::time::timeout(Duration::from_secs(2), eject_answer)
+            .await
+            .expect("the eject finishes once the stream ends")
+            .expect("an eject reply");
+        assert!(note.is_ok(), "{note:?}");
+
+        let _ = tx.send(Command::Shutdown { reply: None }).await;
+    }
+
+    #[tokio::test]
+    async fn a_relaunch_waits_for_the_pool_it_replaces() {
+        let missing = std::env::temp_dir().join("silk-no-such-llama-server");
+        let spec = LlamaSpec::new("slow.gguf").with_binary(missing);
+        let mut pools = HashMap::new();
+        pools.insert(spec.id.clone(), seeded(&spec, PoolState::Ready, 1, Some(sleeper_child())));
+        let pool = pools.get(&spec.id).unwrap().pool.clone();
+        let stream = pool.begin_request_shared();
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(actor_with(rx, tx.clone(), pools));
+
+        let (eject_reply, eject_answer) = oneshot::channel();
+        tx.send(Command::Eject { id: spec.id.clone(), reply: eject_reply }).await.unwrap();
+        let (ensure_reply, mut ensure_answer) = oneshot::channel();
+        tx.send(Command::Ensure { spec: Box::new(spec.clone()), reply: ensure_reply }).await.unwrap();
+
+        // While the old process is still stopping, the relaunch is queued
+        // rather than started alongside it.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut ensure_answer).await.is_err(),
+            "the relaunch must wait for the eject to finish"
+        );
+
+        drop(stream);
+        let result = tokio::time::timeout(Duration::from_secs(5), ensure_answer)
+            .await
+            .expect("the relaunch is answered after the eject")
+            .expect("an ensure reply");
+        match result {
+            Ok(_) => panic!("the missing llama-server cannot start"),
+            Err(error) => assert!(error.contains("could not start"), "{error}"),
+        }
+        let note = eject_answer.await.expect("an eject reply");
+        assert!(note.is_ok(), "{note:?}");
+
+        let _ = tx.send(Command::Shutdown { reply: None }).await;
     }
 }
