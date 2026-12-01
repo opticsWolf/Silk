@@ -40,9 +40,12 @@ jobs:
             rust/crates/weave-contracts/contracts
           sparse-checkout-cone-mode: false
 
+      # wasm32-wasip2 is what crates/silk-tools/tests/wasm.rs builds its
+      # fixture for; without it those tests skip instead of running.
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-wasip2
 
       - uses: Swatinem/rust-cache@v2
 
@@ -51,6 +54,13 @@ jobs:
 
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # The wasm tests stage crates/silk-tools/tests/fixtures/fn-guest and
+      # build it with `--offline` from its own Cargo.lock. The workspace's
+      # lock does not carry those crates (wit-bindgen and its macro), so the
+      # cargo cache alone leaves the offline build unresolvable: fetch them.
+      - name: Fetch the fn-guest fixture's dependencies
+        run: cargo fetch --manifest-path crates/silk-tools/tests/fixtures/fn-guest/Cargo.toml
 
       - name: tests
         env:
