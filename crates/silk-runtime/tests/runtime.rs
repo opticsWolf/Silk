@@ -262,6 +262,38 @@ async fn a_caller_that_lets_go_leaves_no_run_behind() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_id_names_one_live_run_and_a_late_drop_leaves_its_successor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+
+    let first = rt.runs.start(RunSpec::new("run-a").agent("silk")).expect("not closing");
+    // A second run under a live id would push the first out of the map, and
+    // the first would escape every stop and the teardown.
+    assert_eq!(
+        rt.runs.start(RunSpec::new("run-a").agent("silk")).unwrap_err(),
+        silk_runtime::RunError::AlreadyRunning
+    );
+
+    // The first run ends, but its caller still holds the task.
+    let (task, mut events) = first.spawn(a_hanging_loop(), silk_core::RunInput::text("go"));
+    first_delta(&mut events).await;
+    task.control().request_stop(true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !rt.runs.is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(rt.runs.is_empty(), "the ended run left the registry");
+
+    // The id is free again; a late drop of the old task must not take the
+    // new run out of the map.
+    let second = rt.runs.start(RunSpec::new("run-a").agent("silk")).expect("the id is free");
+    drop(task);
+    assert_eq!(rt.runs.len(), 1, "the successor under the same id is still registered");
+    drop(second);
+    assert!(rt.runs.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn no_run_starts_once_the_teardown_has_begun() {
     let tmp = tempfile::tempdir().unwrap();
     let limits = Limits { runs: Duration::from_millis(300), ..Limits::default() };

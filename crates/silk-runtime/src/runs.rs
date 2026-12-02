@@ -71,6 +71,9 @@ pub enum RunError {
     /// The teardown has begun. A run registered after it would escape step 1,
     /// so it is refused instead, and the caller reports it.
     ShuttingDown,
+    /// A run under this id is still live. Ids name one run at a time, or a
+    /// stop meant for one would reach the other.
+    AlreadyRunning,
 }
 
 impl std::fmt::Display for RunError {
@@ -79,6 +82,7 @@ impl std::fmt::Display for RunError {
             RunError::ShuttingDown => {
                 write!(f, "Silk is shutting down and takes no new runs")
             }
+            RunError::AlreadyRunning => write!(f, "a run with this id is still running"),
         }
     }
 }
@@ -246,16 +250,16 @@ impl RunRegistration {
     /// that is what a teardown waits on instead of timing out.
     pub fn spawn(self, lp: AgentLoop, input: RunInput) -> (RunTask, mpsc::UnboundedReceiver<RunEvent>) {
         let registry = self.registry.clone();
-        let run_id = self.handle.run_id().clone();
         let mut lp = lp;
         // §4.4: one control per run, and it is the registry's. A caller that
         // wanted its own has nothing to set: this line is the only writer.
         lp.control = self.handle.control().clone();
         let (tx, events) = mpsc::unbounded_channel();
+        let entry = self.handle.entry.clone();
         let task = tokio::spawn(async move {
             let mut tx = tx;
             let outcome = lp.run(input, &mut tx).await;
-            registry.unregister(&run_id);
+            registry.unregister(&entry);
             (lp, outcome)
         });
         if let Ok(mut abort) = self.handle.entry.abort.lock() {
@@ -267,7 +271,7 @@ impl RunRegistration {
 
 impl Drop for RunRegistration {
     fn drop(&mut self) {
-        self.registry.unregister(self.handle.run_id());
+        self.registry.unregister(&self.handle.entry);
     }
 }
 
@@ -372,6 +376,11 @@ impl RunRegistry {
         if *self.inner.closing.borrow() {
             return Err(RunError::ShuttingDown);
         }
+        // A second run under a live id would replace the first in the map, and
+        // the first would then escape every stop and the teardown.
+        if runs.contains_key(&entry.run_id) {
+            return Err(RunError::AlreadyRunning);
+        }
         runs.insert(entry.run_id.clone(), entry.clone());
         self.changed(runs.len());
         drop(runs);
@@ -419,10 +428,17 @@ impl RunRegistry {
     /// Forget a run that ended. Called by the task `spawn` started, and by the
     /// drop of the [`RunRegistration`] that started it; a handle the caller
     /// still holds keeps working (it is a control).
-    fn unregister(&self, run_id: &RunId) -> bool {
+    ///
+    /// Removes `entry` itself, not whatever is under its id: once this run has
+    /// left, a later run may reuse the id, and a late drop of this run's
+    /// registration must not take that one out of the map.
+    fn unregister(&self, entry: &Arc<Entry>) -> bool {
         let removed = {
             let mut runs = self.map();
-            let removed = runs.remove(run_id).is_some();
+            let removed = match runs.get(&entry.run_id) {
+                Some(live) if Arc::ptr_eq(live, entry) => runs.remove(&entry.run_id).is_some(),
+                _ => false,
+            };
             if removed {
                 self.changed(runs.len());
             }
