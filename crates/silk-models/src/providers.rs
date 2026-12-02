@@ -826,9 +826,7 @@ fn sse_stream_with_idle(
     idle: Duration,
 ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
     let watch = Idle::new(idle);
-    let touched = watch.clone();
-    let body = response.bytes_stream().inspect(move |_| touched.touch());
-    let events = body.eventsource();
+    let events = response.bytes_stream().eventsource();
     let state = (events, std::collections::VecDeque::new(), cancel, watch, false, endpoint, map);
     stream::unfold(state, |(mut events, mut queue, cancel, watch, mut done, endpoint, map)| async move {
         loop {
@@ -844,11 +842,11 @@ fn sse_stream_with_idle(
                     (events, queue, cancel, watch, true, endpoint, map),
                 ));
             }
-            let next = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => None,
-                _ = watch.wait() => None,
-                event = events.next() => Some(event),
+            // The stream is polled before the watchdog: see [`crate::streams`]
+            // for why a reader that paused is not a silent server (G20).
+            let next = match crate::streams::next_or_idle(&mut events, &cancel, &watch).await {
+                crate::streams::Polled::Item(item) => Some(item),
+                crate::streams::Polled::Cancelled | crate::streams::Polled::Idle => None,
             };
             let Some(event) = next else {
                 // Either a cancel or a silence: a cancel wins the tie, and
@@ -923,8 +921,7 @@ fn ndjson_stream_with_idle(
     idle: Duration,
 ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
     let watch = Idle::new(idle);
-    let touched = watch.clone();
-    let body = response.bytes_stream().inspect(move |_| touched.touch());
+    let body = response.bytes_stream();
     let state = (body, std::collections::VecDeque::new(), Vec::<u8>::new(), cancel, watch, false, endpoint);
     stream::unfold(state, |(mut body, mut queue, mut buffer, cancel, watch, done, endpoint)| async move {
         loop {
@@ -940,11 +937,11 @@ fn ndjson_stream_with_idle(
                     (body, queue, buffer, cancel, watch, true, endpoint),
                 ));
             }
-            let next = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => None,
-                _ = watch.wait() => None,
-                chunk = body.next() => Some(chunk),
+            // Raced the same way as SSE: the stream first, then the
+            // watchdog (G20, [`crate::streams`]).
+            let next = match crate::streams::next_or_idle(&mut body, &cancel, &watch).await {
+                crate::streams::Polled::Item(chunk) => Some(chunk),
+                crate::streams::Polled::Cancelled | crate::streams::Polled::Idle => None,
             };
             let Some(chunk) = next else {
                 let delta = if cancel.is_cancelled() {
@@ -1269,5 +1266,49 @@ mod tests {
                 Err(error) => error,
             };
         assert!(error.contains("secrets.json"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_slow_reader_of_an_ndjson_stream_gets_the_lines_that_were_waiting() {
+        // The same rule as openai's SSE (G20), on the byte-chunk path: the
+        // lines were already in the connection while the reader was busy, so
+        // the reader is slow, not the server silent.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let mut head = [0u8; 2048];
+            let _ = socket.read(&mut head).await;
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n").await;
+            let _ = socket
+                .write_all(
+                    b"{\"message\":{\"content\":\"one\"},\"done\":false}\n\
+                      {\"message\":{\"content\":\"two\"},\"done\":false}\n\
+                      {\"message\":{\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}\n",
+                )
+                .await;
+            let _ = socket.flush().await;
+            // The body ends here: the stream is over, and the pause below is
+            // the reader's, not the server's.
+        });
+        let url = format!("http://127.0.0.1:{port}/api/chat");
+        let response =
+            reqwest::Client::new().post(&url).body("{}").send().await.expect("the fake server answers");
+        let mut stream =
+            ndjson_stream_with_idle(response, CancelToken::new(), url, Duration::from_millis(150));
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let mut deltas = Vec::new();
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(delta) => deltas.push(delta),
+                Err(error) => panic!("a slow reader is not a silent server: {}", error.0),
+            }
+        }
+        assert_eq!(deltas.first(), Some(&ModelDelta::Text("one".into())));
+        assert_eq!(deltas.get(1), Some(&ModelDelta::Text("two".into())));
+        assert!(deltas.contains(&ModelDelta::Done { finish_reason: Some("stop".into()) }), "{deltas:?}");
+        server.abort();
     }
 }

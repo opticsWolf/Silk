@@ -240,13 +240,15 @@ pub fn stream_failure(endpoint: &str, detail: &str) -> ModelFailure {
 /// the first.
 pub const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Watches one stream for silence.
+/// Watches one stream for a reader that is waiting and getting nothing.
 ///
-/// The byte stream touches it as chunks arrive ([`touch`](Self::touch)), and
-/// a reader awaits [`wait`](Self::wait) beside `stream.next()` and beside
-/// `cancel.cancelled()`. That is what makes a cancel (or a dead server)
-/// arrive while the socket is quiet: without it both waits are on the next
-/// byte, which a server that has stopped talking never sends.
+/// A wait re-arms the clock ([`touch`](Self::touch)) and races
+/// [`wait`](Self::wait) beside the stream and the cancel token, in
+/// [`crate::streams::next_or_idle`] -- the one place every stream waits. So
+/// silence is **the time this reader waited**, not the time since the server
+/// last spoke: a reader that was not polling (a busy caller, a consumer
+/// slower than the model) was not waiting, and must not be told its server
+/// has gone quiet (G20).
 ///
 /// Cheap to clone: the clock is one `Arc<AtomicU64>` holding milliseconds
 /// since creation.
@@ -268,7 +270,7 @@ impl Idle {
         self.limit
     }
 
-    /// A chunk (or an event) arrived: the clock starts again.
+    /// The reader starts waiting: the clock starts again.
     pub fn touch(&self) {
         self.last_ms.store(self.mark(), Ordering::Relaxed);
     }

@@ -599,9 +599,7 @@ fn openai_sse_with_idle(
     idle: Duration,
 ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
     let watch = Idle::new(idle);
-    let touched = watch.clone();
-    let body = response.bytes_stream().inspect(move |_| touched.touch());
-    let events = body.eventsource();
+    let events = response.bytes_stream().eventsource();
     let state = (events, VecDeque::new(), cancel, watch, false, endpoint);
     stream::unfold(state, |(mut events, mut queue, cancel, watch, mut done, endpoint)| async move {
         loop {
@@ -617,11 +615,11 @@ fn openai_sse_with_idle(
                     (events, queue, cancel, watch, true, endpoint),
                 ));
             }
-            let next = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => None,
-                _ = watch.wait() => None,
-                event = events.next() => Some(event),
+            // The stream is polled before the watchdog: see [`crate::streams`]
+            // for why a reader that paused is not a silent server (G20).
+            let next = match crate::streams::next_or_idle(&mut events, &cancel, &watch).await {
+                crate::streams::Polled::Item(item) => Some(item),
+                crate::streams::Polled::Cancelled | crate::streams::Polled::Idle => None,
             };
             let Some(event) = next else {
                 // A cancel or a silence, and a cancel wins the tie. Either
@@ -798,6 +796,112 @@ mod tests {
         assert!(silk_core::model_errors::classify_model_error(&message, false).is_retryable(), "{message}");
         // And the stream is over: the failure is the last item.
         assert!(stream.next().await.is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_slow_reader_gets_the_chunks_that_were_waiting_for_it() {
+        // G20: the idle clock was touched only when a chunk was pulled, and
+        // the watchdog was polled before `events.next()`, so a consumer busy
+        // for longer than the limit -- with the answer already in the
+        // connection -- was told "no data for 0.15 s" and the answer thrown
+        // away as retryable.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let mut head = [0u8; 2048];
+            let _ = socket.read(&mut head).await;
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").await;
+            for text in ["one", "two", "three"] {
+                let frame = format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}}}}]}}\n\n");
+                let _ = socket.write_all(frame.as_bytes()).await;
+                let _ = socket.flush().await;
+            }
+            let _ = socket
+                .write_all(
+                    b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                )
+                .await;
+            let _ = socket.flush().await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let response = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        let mut stream = openai_sse_with_idle(
+            response,
+            CancelToken::new(),
+            format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            Duration::from_millis(150),
+        );
+        // The reader is busy for longer than the limit while the answer sits in
+        // the connection, unread.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let mut deltas = Vec::new();
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(delta) => deltas.push(delta),
+                Err(error) => panic!("a slow reader is not a silent server: {}", error.0),
+            }
+        }
+        assert_eq!(
+            deltas,
+            vec![
+                ModelDelta::Text("one".into()),
+                ModelDelta::Text("two".into()),
+                ModelDelta::Text("three".into()),
+                ModelDelta::Done { finish_reason: Some("stop".into()) },
+            ]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_goes_silent_while_polled_still_ends_as_no_data() {
+        // The other half of G20: a server that stops talking mid-answer is
+        // still a failure. The reader was polling and got nothing, so the
+        // watchdog -- not a slow reader -- is what ended this.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let mut head = [0u8; 2048];
+            let _ = socket.read(&mut head).await;
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").await;
+            let _ = socket.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"one\"}}]}\n\n").await;
+            let _ = socket.flush().await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let response = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        let mut stream = openai_sse_with_idle(
+            response,
+            CancelToken::new(),
+            format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            Duration::from_millis(150),
+        );
+        assert_eq!(stream.next().await, Some(Ok(ModelDelta::Text("one".into()))));
+        let started = std::time::Instant::now();
+        let item = stream.next().await.expect("the idle watchdog must end the stream");
+        let message = match item {
+            Err(ModelError(message)) => message,
+            Ok(delta) => panic!("silence must be a failure, not {delta:?}"),
+        };
+        assert!(message.contains("no data for 0.15 s"), "{message}");
+        assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+        assert!(stream.next().await.is_none(), "the failure is the last item");
         server.abort();
     }
 

@@ -51,6 +51,8 @@ pub mod openai;
 pub mod pricing;
 pub mod providers;
 pub mod registry;
+/// The one wait every response stream makes: next item, cancel, silence.
+mod streams;
 pub mod testing;
 
 pub use classifier::{
