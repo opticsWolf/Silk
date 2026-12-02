@@ -826,7 +826,10 @@ fn sse_stream_with_idle(
     idle: Duration,
 ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
     let watch = Idle::new(idle);
-    let events = response.bytes_stream().eventsource();
+    // A comment line the SSE parser swallows is still the server speaking:
+    // the byte stream touches the clock too (see `openai_sse_with_idle`).
+    let touched = watch.clone();
+    let events = response.bytes_stream().inspect(move |_| touched.touch()).eventsource();
     let state = (events, std::collections::VecDeque::new(), cancel, watch, false, endpoint, map);
     stream::unfold(state, |(mut events, mut queue, cancel, watch, mut done, endpoint, map)| async move {
         loop {

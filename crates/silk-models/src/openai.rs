@@ -599,7 +599,11 @@ fn openai_sse_with_idle(
     idle: Duration,
 ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
     let watch = Idle::new(idle);
-    let events = response.bytes_stream().eventsource();
+    // Bytes are pulled only while the reader waits, so a chunk the SSE parser
+    // swallows (a `: keep-alive` comment some gateways send through a long
+    // prefill) still says the server is alive (G20 keeps both halves).
+    let touched = watch.clone();
+    let events = response.bytes_stream().inspect(move |_| touched.touch()).eventsource();
     let state = (events, VecDeque::new(), cancel, watch, false, endpoint);
     stream::unfold(state, |(mut events, mut queue, cancel, watch, mut done, endpoint)| async move {
         loop {
@@ -902,6 +906,47 @@ mod tests {
         assert!(message.contains("no data for 0.15 s"), "{message}");
         assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
         assert!(stream.next().await.is_none(), "the failure is the last item");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn keep_alive_comments_keep_a_quiet_stream_alive() {
+        // A gateway that sends `: keep-alive` comments through a long prefill
+        // is not silent, though the SSE parser yields no event for them. The
+        // byte stream's touch is what says so; without it this stream would
+        // end as "no data" after 150 ms.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let mut head = [0u8; 2048];
+            let _ = socket.read(&mut head).await;
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").await;
+            for _ in 0..8 {
+                let _ = socket.write_all(b": keep-alive\n\n").await;
+                let _ = socket.flush().await;
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+            let _ = socket.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n").await;
+            let _ = socket.write_all(b"data: [DONE]\n\n").await;
+            let _ = socket.flush().await;
+        });
+        let response = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        let mut stream = openai_sse_with_idle(
+            response,
+            CancelToken::new(),
+            format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            Duration::from_millis(150),
+        );
+        // 8 x 60 ms of comments is well past the 150 ms limit.
+        assert_eq!(stream.next().await, Some(Ok(ModelDelta::Text("late".into()))));
         server.abort();
     }
 

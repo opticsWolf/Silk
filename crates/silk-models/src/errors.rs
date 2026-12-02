@@ -248,7 +248,9 @@ pub const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// silence is **the time this reader waited**, not the time since the server
 /// last spoke: a reader that was not polling (a busy caller, a consumer
 /// slower than the model) was not waiting, and must not be told its server
-/// has gone quiet (G20).
+/// has gone quiet (G20). The SSE readers also touch it per byte chunk, which
+/// only happens while the reader waits, so a keep-alive comment the event
+/// parser swallows still counts as the server speaking.
 ///
 /// Cheap to clone: the clock is one `Arc<AtomicU64>` holding milliseconds
 /// since creation.
