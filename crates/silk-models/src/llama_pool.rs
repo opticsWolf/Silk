@@ -738,6 +738,19 @@ impl ChildHandle {
         let _ = self.child.start_kill();
         self.group.kill();
     }
+
+    /// Kill it and wait for it to be gone.
+    ///
+    /// The kill is a request; the wait is what makes the port safe to reuse.
+    /// A relaunch that started on the kill alone could find the old server
+    /// still bound to the pool's fixed port (G19).
+    async fn kill_and_wait(mut self) {
+        let _ = self.child.start_kill();
+        self.group.kill();
+        // A process that will not die must not hold the actor for ever; the
+        // `kill_on_drop` on the command is the last word either way.
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
+    }
 }
 
 impl Drop for ChildHandle {
@@ -772,6 +785,23 @@ struct Managed {
     /// slot was ejected or relaunched carries an older number and is not
     /// allowed to install itself over the newer attempt.
     generation: u64,
+    /// Whether a `spawn_pool` for this generation has not reported yet. A
+    /// slot whose start is in flight cannot be freed: that start owns a
+    /// child no other handle names, and a relaunch on a fixed port would
+    /// meet it (G19).
+    start_in_flight: bool,
+    /// Whether a child of this slot is being killed and reaped right now,
+    /// for the same reason.
+    reaping: bool,
+    /// The eject waiting for both of those before the slot may go.
+    pending_eject: Option<PendingEject>,
+}
+
+/// An eject whose answer waits until the server it stopped is really gone.
+struct PendingEject {
+    /// Streams still in flight when the G16 grace ended.
+    cut: usize,
+    reply: oneshot::Sender<Result<String, String>>,
 }
 
 /// What one `LlamaPool` was built for, kept so a restart can tell whether the
@@ -817,13 +847,20 @@ enum Command {
         id: String,
         reply: oneshot::Sender<Result<String, String>>,
     },
-    /// The off-loop eject wait is over and the slot may be freed.
+    /// The off-loop eject wait is over and the slot may be freed -- once
+    /// nothing it started is still running.
     Ejected {
         id: String,
         generation: u64,
         /// Streams still in flight when the grace ended.
         cut: usize,
         reply: oneshot::Sender<Result<String, String>>,
+    },
+    /// The child of a slot that was ejected while starting is gone: the slot
+    /// is free now.
+    ChildGone {
+        id: String,
+        generation: u64,
     },
     Status {
         reply: oneshot::Sender<Vec<PoolStatus>>,
@@ -1008,6 +1045,8 @@ async fn actor_with(
                             managed.watched = Arc::new(AtomicBool::new(true));
                             managed.generation = next_generation;
                             next_generation += 1;
+                            managed.start_in_flight = true;
+                            managed.reaping = false;
                             pending
                                 .entry(retry.id.clone())
                                 .or_default()
@@ -1035,6 +1074,9 @@ async fn actor_with(
                         installed: None,
                         watched: Arc::new(AtomicBool::new(true)),
                         generation,
+                        start_in_flight: true,
+                        reaping: false,
+                        pending_eject: None,
                     },
                 );
                 spawn_pool(spec, tx.clone(), generation);
@@ -1044,11 +1086,22 @@ async fn actor_with(
                     child.kill();
                     continue;
                 };
-                if managed.generation != generation || managed.state == PoolState::Stopping {
-                    // A start that finished after its slot was ejected (or
-                    // replaced) must not install itself over the newer
-                    // attempt. Dropping the handle kills the child.
+                if managed.generation != generation {
+                    // A start that finished after its slot was replaced must
+                    // not install itself over the newer attempt. Dropping the
+                    // handle kills the child.
                     child.kill();
+                    continue;
+                }
+                managed.start_in_flight = false;
+                if managed.state == PoolState::Stopping {
+                    // The slot was ejected while this start was in flight. Its
+                    // child is the one a relaunch would meet on a fixed port,
+                    // so it is killed and **reaped** before the slot is freed
+                    // (G19): the eject's answer and the relaunch both wait for
+                    // `ChildGone`.
+                    managed.reaping = true;
+                    reap(id.clone(), generation, *child, tx.clone());
                     continue;
                 }
                 // The port is fixed for the pool's life: record the one this
@@ -1088,10 +1141,13 @@ async fn actor_with(
                 if managed.generation != generation {
                     continue;
                 }
+                managed.start_in_flight = false;
                 if managed.state == PoolState::Stopping {
-                    // The eject removes the slot and answers anything
-                    // queued behind it; a start that lost the race is not
-                    // a failure of the new pool.
+                    // A start that lost the race with an eject owns no child:
+                    // the slot is free as soon as the eject has been
+                    // registered, and the eject (not this failure) answers
+                    // anything queued behind it.
+                    finish_eject_if_ready(&id, &mut pools, &mut pending, &tx, &mut next_generation);
                     continue;
                 }
                 // A retry that fails too still says what the attempt it
@@ -1153,6 +1209,7 @@ async fn actor_with(
                 managed.watched = Arc::new(AtomicBool::new(true));
                 managed.generation = next_generation;
                 next_generation += 1;
+                managed.start_in_flight = true;
                 spawn_pool(spec, tx.clone(), managed.generation);
             }
             Command::Lookup { id, reply } => {
@@ -1175,7 +1232,9 @@ async fn actor_with(
                 managed.state = PoolState::Stopping;
                 // G16: give the streams a chance to finish, then cut them.
                 // The wait runs in its own task so every other pool command
-                // is still answered while this one drains.
+                // is still answered while this one drains. The answer, the
+                // slot and any relaunch wait for the *server*: a start still
+                // in flight is reaped first (G19).
                 let pool = managed.pool.clone();
                 let generation = managed.generation;
                 tokio::spawn(stop_pool(id, generation, pool, reply, tx.clone()));
@@ -1189,63 +1248,25 @@ async fn actor_with(
                     let _ = reply.send(Err(format!("the pool '{id}' changed while it was stopping")));
                     continue;
                 }
-                let mut managed = pools.remove(&id).expect("the pool was just found");
-                managed.watched.store(false, Ordering::SeqCst);
-                managed.state = PoolState::Stopped;
+                let Some(managed) = pools.get_mut(&id) else { continue };
+                managed.pending_eject = Some(PendingEject { cut, reply });
                 if let Some(child) = managed.child.take() {
-                    child.kill();
+                    // The G16 grace is over: the old server is killed, and
+                    // the slot is freed only once it is really gone -- a
+                    // relaunch on the pool's fixed port would otherwise meet
+                    // it (G19).
+                    managed.reaping = true;
+                    reap(id.clone(), generation, child, tx.clone());
                 }
-                let _ = reply.send(if cut > 0 {
-                    Ok(format!("ejected with {cut} stream(s) cut"))
-                } else {
-                    Ok(String::new())
-                });
-                // A re-launch asked for while this pool was stopping waits
-                // here: start it only now that the old child is gone.
-                let mut relaunch: Option<(LlamaSpec, Vec<EnsureReply>)> = None;
-                for waiter in pending.remove(&id).unwrap_or_default() {
-                    match waiter.restart {
-                        Some(spec) => match &mut relaunch {
-                            Some((_, replies)) => replies.push(waiter.reply),
-                            None => relaunch = Some((spec, vec![waiter.reply])),
-                        },
-                        None => {
-                            let _ =
-                                waiter.reply.send(Err("the pool was stopped before it became ready".into()));
-                        }
-                    }
+                finish_eject_if_ready(&id, &mut pools, &mut pending, &tx, &mut next_generation);
+            }
+            Command::ChildGone { id, generation } => {
+                let Some(managed) = pools.get_mut(&id) else { continue };
+                if managed.generation != generation || !managed.reaping {
+                    continue;
                 }
-                if let Some((spec, replies)) = relaunch {
-                    pending
-                        .entry(id.clone())
-                        .or_default()
-                        .extend(replies.into_iter().map(|reply| WaitingEnsure { restart: None, reply }));
-                    let generation = next_generation;
-                    next_generation += 1;
-                    pools.insert(
-                        id.clone(),
-                        Managed {
-                            pool: placeholder_pool(&spec),
-                            log_path: spec.log_path.clone().unwrap_or_default(),
-                            log_temp: spec.log_path.is_none(),
-                            spec: spec.clone(),
-                            child: None,
-                            restarts: Vec::new(),
-                            state: PoolState::Starting,
-                            error: None,
-                            previous_error: None,
-                            installed: None,
-                            watched: Arc::new(AtomicBool::new(true)),
-                            generation,
-                        },
-                    );
-                    spawn_pool(spec, tx.clone(), generation);
-                } else if managed.log_temp {
-                    // The pool is gone and nothing replaces it here: the
-                    // temp log has done its job (a Failed pool keeps it, so
-                    // its tail can still be read).
-                    remove_temp_log(managed.log_path.clone());
-                }
+                managed.reaping = false;
+                finish_eject_if_ready(&id, &mut pools, &mut pending, &tx, &mut next_generation);
             }
             Command::Status { reply } => {
                 let mut rows: Vec<PoolStatus> = pools
@@ -1280,6 +1301,9 @@ async fn actor_with(
                     managed.state = PoolState::Stopped;
                     if let Some(child) = managed.child.take() {
                         child.kill();
+                    }
+                    if let Some(PendingEject { reply, .. }) = managed.pending_eject.take() {
+                        let _ = reply.send(Err("the pool manager is shutting down".into()));
                     }
                     if managed.log_temp {
                         remove_temp_log(managed.log_path.clone());
@@ -1329,6 +1353,99 @@ async fn stop_pool(
     }
     let cut = pool.in_flight();
     let _ = tx.send(Command::Ejected { id, generation, cut, reply }).await;
+}
+
+/// Kill a child off the actor loop and report that it is really gone.
+///
+/// The report is what frees its slot (G19): until then the process may still
+/// hold the port a relaunch would start on.
+fn reap(id: String, generation: u64, child: ChildHandle, tx: mpsc::Sender<Command>) {
+    tokio::spawn(async move {
+        child.kill_and_wait().await;
+        let _ = tx.send(Command::ChildGone { id, generation }).await;
+    });
+}
+
+/// Free a slot whose eject is answered and whose server is gone, and start
+/// the re-launch queued behind it.
+///
+/// Nothing is removed while a start of it is in flight or a child of it is
+/// still being reaped: a relaunch would meet that server on the pool's fixed
+/// port, which is the one thing the actor promises never happens (G19).
+fn finish_eject_if_ready(
+    id: &str,
+    pools: &mut HashMap<String, Managed>,
+    pending: &mut Waiting,
+    tx: &mpsc::Sender<Command>,
+    next_generation: &mut u64,
+) {
+    let ready = pools.get(id).is_some_and(|managed| {
+        managed.pending_eject.is_some() && !managed.start_in_flight && !managed.reaping
+    });
+    if !ready {
+        return;
+    }
+    let Some(mut managed) = pools.remove(id) else { return };
+    managed.watched.store(false, Ordering::SeqCst);
+    managed.state = PoolState::Stopped;
+    if let Some(child) = managed.child.take() {
+        child.kill();
+    }
+    if let Some(PendingEject { cut, reply }) = managed.pending_eject.take() {
+        let _ = reply.send(if cut > 0 {
+            Ok(format!("ejected with {cut} stream(s) cut"))
+        } else {
+            Ok(String::new())
+        });
+    }
+    // A re-launch asked for while this pool was stopping waits here: start it
+    // only now that the server it replaces is gone.
+    let mut relaunch: Option<(LlamaSpec, Vec<EnsureReply>)> = None;
+    for waiter in pending.remove(id).unwrap_or_default() {
+        match waiter.restart {
+            Some(spec) => match &mut relaunch {
+                Some((_, replies)) => replies.push(waiter.reply),
+                None => relaunch = Some((spec, vec![waiter.reply])),
+            },
+            None => {
+                let _ = waiter.reply.send(Err("the pool was stopped before it became ready".into()));
+            }
+        }
+    }
+    if let Some((spec, replies)) = relaunch {
+        pending
+            .entry(id.to_string())
+            .or_default()
+            .extend(replies.into_iter().map(|reply| WaitingEnsure { restart: None, reply }));
+        let generation = *next_generation;
+        *next_generation += 1;
+        pools.insert(
+            id.to_string(),
+            Managed {
+                pool: placeholder_pool(&spec),
+                log_path: spec.log_path.clone().unwrap_or_default(),
+                log_temp: spec.log_path.is_none(),
+                spec: spec.clone(),
+                child: None,
+                restarts: Vec::new(),
+                state: PoolState::Starting,
+                error: None,
+                previous_error: None,
+                installed: None,
+                watched: Arc::new(AtomicBool::new(true)),
+                generation,
+                start_in_flight: true,
+                reaping: false,
+                pending_eject: None,
+            },
+        );
+        spawn_pool(spec, tx.clone(), generation);
+    } else if managed.log_temp {
+        // The pool is gone and nothing replaces it here: the temp log has
+        // done its job (a Failed pool keeps it, so its tail can still be
+        // read).
+        remove_temp_log(managed.log_path.clone());
+    }
 }
 
 async fn start_pool(
@@ -1720,6 +1837,11 @@ mod tests {
             },
             watched: Arc::new(AtomicBool::new(true)),
             generation,
+            // A seeded `Starting` pool is what the actor holds between
+            // `spawn_pool` and `Started`: its start has not reported yet.
+            start_in_flight: matches!(state, PoolState::Starting | PoolState::Restarting),
+            reaping: false,
+            pending_eject: None,
         }
     }
 
@@ -1766,6 +1888,88 @@ mod tests {
             .expect("an eject reply");
         assert!(note.is_ok(), "{note:?}");
 
+        let _ = tx.send(Command::Shutdown { reply: None }).await;
+    }
+
+    #[tokio::test]
+    async fn an_eject_of_a_starting_pool_holds_the_slot_until_its_start_reports() {
+        // G19: an eject of a pool that was still `Starting` removed the slot
+        // and relaunched the ensure queued behind it at once, while the first
+        // `spawn_pool` still owned its child -- which is only killed when its
+        // stale `Started` arrives. With a fixed port the relaunch met the old
+        // server on it, contradicting "two servers never share an id (or a
+        // fixed port)".
+        let dir = tempfile::tempdir().unwrap();
+        let args_file = dir.path().join("args.txt");
+        let binary = fake_llama_server(dir.path(), &args_file);
+        let _health = FakeHealth::start(args_file.clone());
+        // A fixed port, as a pool that has already handed clients an address
+        // has: the port is read off a socket this test then closes, because
+        // searching for a free one and binding it again leaves a window for a
+        // parallel test to take it.
+        let port = {
+            let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
+            probe.local_addr().expect("the address").port()
+        };
+        let mut spec = LlamaSpec::new(dir.path().join("ejecting.gguf")).with_binary(&binary);
+        spec.port = port;
+        spec.ready_timeout = Duration::from_secs(20);
+        spec.log_path = Some(dir.path().join("llama.log"));
+
+        // What the actor holds between `spawn_pool` and `Started`: a slot that
+        // is starting, with no child yet.
+        let mut pools = HashMap::new();
+        pools.insert(spec.id.clone(), seeded(&spec, PoolState::Starting, 1, None));
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(actor_with(rx, tx.clone(), pools));
+
+        let (eject_reply, eject_answer) = oneshot::channel();
+        tx.send(Command::Eject { id: spec.id.clone(), reply: eject_reply }).await.unwrap();
+        let (ensure_reply, mut ensure_answer) = oneshot::channel();
+        tx.send(Command::Ensure { spec: Box::new(spec.clone()), reply: ensure_reply }).await.unwrap();
+
+        // Nothing may be relaunched while the old start still owns its child.
+        let mut eject_answer = eject_answer;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut ensure_answer).await.is_err(),
+            "the re-request must wait for the in-flight start"
+        );
+        assert!(
+            announced_ports(&args_file).is_empty(),
+            "a second server was spawned while the first was still starting: {:?}",
+            announced_ports(&args_file)
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), &mut eject_answer).await.is_err(),
+            "the eject cannot be over while the server it started is still running"
+        );
+
+        // The in-flight start reports late. Its child is killed and reaped,
+        // and only then is the slot freed for the relaunch -- so the relaunch
+        // is the only server that ever holds the fixed port.
+        let started = Arc::new(LlamaPool::new(&spec, port, LlamaVersion::default()));
+        tx.send(Command::Started {
+            id: spec.id.clone(),
+            generation: 1,
+            pool: started,
+            child: Box::new(sleeper_child()),
+            log_path: spec.log_path.clone().unwrap(),
+        })
+        .await
+        .unwrap();
+
+        let replied = tokio::time::timeout(Duration::from_secs(10), &mut ensure_answer)
+            .await
+            .expect("the relaunch starts once the old start is gone")
+            .expect("an ensure reply");
+        let pool = replied.expect("the relaunch must come up on the fixed port");
+        assert_eq!(pool.port, port, "the relaunch keeps the pool's port");
+        let note = tokio::time::timeout(Duration::from_secs(5), &mut eject_answer)
+            .await
+            .expect("the eject is answered once its server is gone")
+            .expect("an eject reply");
+        assert!(note.is_ok(), "{note:?}");
+        assert_eq!(announced_ports(&args_file), vec![port], "one child, on the pool's port");
         let _ = tx.send(Command::Shutdown { reply: None }).await;
     }
 
