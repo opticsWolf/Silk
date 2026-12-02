@@ -12,14 +12,23 @@
 //! which native factories, and which components a person has loaded, so that
 //! one process has one answer to "what can these agents call".
 //!
-//! Loaded components are cached by name: compiling a `weave:fn` component costs
-//! a wasmtime `Component::new`, and §4.2's rule that a manager's state be
-//! reportable is what `status` needs. Nothing else about the loader changes —
-//! a load still demands a pin covering these exact bytes, and the person still
-//! pins it (§8.5, D77: the `Load` floor is nobody's to lower).
+//! **What is cached here is only what a sandbox cannot change.** The catalog
+//! remembers the components a person loaded, by name and where they came from;
+//! the compiled form (the wasmtime `InstancePre`, which is the expensive part)
+//! lives in the loader, keyed by name *and* digest; and the directories a run
+//! may see are bound from that run's own [`Sandbox`] when its tools are built
+//! (§9.3: a fresh `Store` per call, built from the calling agent's grants).
+//!
+//! That split is not tidiness. Caching a *loaded* component by name — which is
+//! what this did — kept the first sandbox's preopens and handed them to every
+//! later run: a read-only session on project B got a component preopened
+//! read-write on project A, and a cache hit skipped the pin and quarantine
+//! checks D3 and D77 require. Every load now re-reads the bytes and re-checks
+//! them against the pin, and a component whose bytes, approval or quarantine
+//! changed stops being served to the next run.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use silk_core::toolbox::{ApprovalPolicy, GrantStore, Tool, ToolBox};
@@ -42,17 +51,22 @@ pub fn default_native() -> ToolFactory {
 }
 
 /// What this process can call: the native factories, the pin-checked loader,
-/// and the components already compiled.
+/// and which components a person loaded.
 pub struct ToolCatalog {
     native: ToolFactory,
     loader: ToolLoader,
-    loaded: Mutex<BTreeMap<String, Arc<LoadedComponent>>>,
+    /// name -> the file it was loaded from. Nothing about a sandbox.
+    loaded: Mutex<BTreeMap<String, PathBuf>>,
+    /// Loaded once, refused now: the reason, so a disappearing tool is
+    /// explained rather than silent (D3, D77).
+    refused: Mutex<BTreeMap<String, String>>,
 }
 
 impl std::fmt::Debug for ToolCatalog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ToolCatalog")
-            .field("loaded", &self.loaded().len())
+            .field("loaded", &self.loaded())
+            .field("refused", &self.refused())
             .field("pins", &self.loader.pins.path)
             .finish_non_exhaustive()
     }
@@ -66,7 +80,12 @@ impl ToolCatalog {
 
     /// A catalog with its own native factories (a graph's recipe, a test).
     pub fn with_native(pins: PinStore, native: ToolFactory) -> Self {
-        ToolCatalog { native, loader: ToolLoader::new(pins), loaded: Mutex::new(BTreeMap::new()) }
+        ToolCatalog {
+            native,
+            loader: ToolLoader::new(pins),
+            loaded: Mutex::new(BTreeMap::new()),
+            refused: Mutex::new(BTreeMap::new()),
+        }
     }
 
     pub fn loader(&self) -> &ToolLoader {
@@ -78,29 +97,62 @@ impl ToolCatalog {
         (self.native)(sandbox)
     }
 
-    /// Load (or hand back) the pin-checked component `name` at `path` (§9.3).
-    /// A component compiled once is not compiled again while the process lives.
+    /// Load (or re-load) the pin-checked component `name` at `path` (§9.3),
+    /// bound to `sandbox`. The catalog remembers that a person loaded it; the
+    /// compiled bytes it does not keep, and every call re-checks them.
     pub fn load(&self, name: &str, path: &Path, sandbox: &Sandbox) -> Result<Arc<LoadedComponent>, String> {
-        if let Some(loaded) = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
-            return Ok(loaded.clone());
-        }
         let component = self.loader.load(name, path, sandbox)?;
-        self.loaded.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), component.clone());
+        self.loaded.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), path.into());
+        self.refused.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
         Ok(component)
     }
 
-    /// The names of the components compiled so far, sorted.
+    /// The names of the components a person loaded, sorted. Loaded once means
+    /// listed here; a quarantine or a re-pin still refuses it per
+    /// [`components`](Self::components).
     pub fn loaded(&self) -> Vec<String> {
         self.loaded.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect()
     }
 
+    /// The components that are in the catalog but could not be bound to the
+    /// last sandbox asked for: `name: reason`, sorted.
+    pub fn refused(&self) -> Vec<String> {
+        self.refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(name, reason)| format!("{name}: {reason}"))
+            .collect()
+    }
+
+    /// Every component the catalog holds, bound to *this* sandbox.
+    ///
+    /// A component that cannot be bound — its bytes changed under the pin, a
+    /// person quarantined it — is left out and its reason recorded, so a run
+    /// never receives tools built for somebody else's directories.
+    pub fn components(&self, sandbox: &Sandbox) -> Vec<Arc<LoadedComponent>> {
+        let specs: Vec<(String, PathBuf)> =
+            self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(n, p)| (n.clone(), p.clone())).collect();
+        let mut bound = Vec::with_capacity(specs.len());
+        let mut refused = BTreeMap::new();
+        for (name, path) in specs {
+            match self.loader.load(&name, &path, sandbox) {
+                Ok(component) => bound.push(component),
+                Err(reason) => {
+                    refused.insert(name, reason);
+                }
+            }
+        }
+        *self.refused.lock().unwrap_or_else(|e| e.into_inner()) = refused;
+        bound
+    }
+
     /// Everything a run of `sandbox` may call: the native factories' tools and
-    /// every loaded component's functions.
+    /// each component's functions, bound to that sandbox.
     pub fn tools(&self, sandbox: Arc<Sandbox>) -> Vec<Arc<dyn Tool>> {
+        let components = self.components(&sandbox);
         let mut tools = self.native_tools(sandbox);
-        let loaded: Vec<Arc<LoadedComponent>> =
-            self.loaded.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
-        for component in loaded {
+        for component in components {
             tools.extend(component.tools());
         }
         tools

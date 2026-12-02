@@ -8,9 +8,8 @@
 //! without that target the tests say so and pass.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Arc, OnceLock};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value as J};
@@ -19,41 +18,12 @@ use silk_sandbox::{FileGrant, FileGrants, Mode, PinStore, Sandbox};
 use silk_tools::wasm::FnLimits;
 use silk_tools::ToolLoader;
 
-fn silk() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
-}
+#[path = "common/fixture.rs"]
+mod fixture;
 
-/// The fixture, staged under target/fn-guests with its lock and the
-/// contract's WIT, and built; `None` without the wasm32-wasip2 target.
+/// The fixture, staged and built for wasm32-wasip2; `None` without the target.
 fn component() -> Option<PathBuf> {
-    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
-    P.get_or_init(|| {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fn-guest");
-        let target = silk().join("target/fn-guests");
-        let dst = target.join("fn-crate");
-        fs::create_dir_all(dst.join("src")).unwrap();
-        fs::create_dir_all(dst.join("wit")).unwrap();
-        for f in ["Cargo.toml", "Cargo.lock", "src/lib.rs"] {
-            fs::copy(src.join(f), dst.join(f)).unwrap();
-        }
-        fs::copy(silk().join("contracts/weave-fn/1.0/fn.wit"), dst.join("wit/fn.wit")).unwrap();
-        let out = Command::new(env!("CARGO"))
-            .args(["build", "--offline", "--release", "--target", "wasm32-wasip2", "--manifest-path"])
-            .arg(dst.join("Cargo.toml"))
-            .env("CARGO_TARGET_DIR", &target)
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            if err.contains("may not be installed") {
-                eprintln!("skipped: the wasm32-wasip2 target is not installed");
-                return None;
-            }
-            panic!("cargo build fn-guest:\n{err}");
-        }
-        Some(target.join("wasm32-wasip2/release/fn_guest.wasm"))
-    })
-    .clone()
+    fixture::component()
 }
 
 struct Rig {
@@ -107,9 +77,95 @@ fn an_unpinned_or_changed_component_is_refused() {
     fs::write(&r.wasm, &bytes).unwrap();
     let e = r.loader.load("fn-guest", &r.wasm, &sb).err().unwrap();
     assert!(e.contains("not to these bytes"), "{e}");
-    let mut q = ToolLoader::new(r.loader.pins.clone());
-    q.quarantine = vec!["fn-guest".into()];
+    let q = ToolLoader::new(r.loader.pins.clone());
+    q.quarantine(["fn-guest"]);
     assert!(q.load("fn-guest", &r.wasm, &sb).err().unwrap().contains("quarantined"));
+}
+
+#[test]
+fn a_compiled_component_is_bound_to_each_sandbox_it_is_loaded_for() {
+    let Some(r) = rig(FnLimits::default()) else { return };
+    // Two projects: the same component, different directories and modes.
+    let other = r._tmp.path().join("other");
+    fs::create_dir_all(other.join("notes")).unwrap();
+    fs::write(other.join("notes/n.txt"), "another note").unwrap();
+    let mine = grants(&r, &[("", Mode::ReadWrite)]);
+    let theirs = Sandbox::with_grants(
+        &other,
+        &FileGrants {
+            root: String::new(),
+            roots: vec![],
+            entries: vec![FileGrant::new(other.to_string_lossy(), Mode::Read)],
+        },
+    )
+    .unwrap();
+
+    let a = r.loader.load("fn-guest", &r.wasm, &mine).unwrap();
+    let b = r.loader.load("fn-guest", &r.wasm, &theirs).unwrap();
+    assert_eq!(a.preopens().len(), 1);
+    assert_eq!(b.preopens().len(), 1);
+    assert_eq!(a.preopens()[0].guest, "/project");
+    assert_eq!(b.preopens()[0].guest, "/project");
+    assert_ne!(a.preopens()[0].host, b.preopens()[0].host, "each binding has its own root");
+    assert_eq!(a.preopens()[0].mode, Mode::ReadWrite);
+    assert_eq!(b.preopens()[0].mode, Mode::Read, "B's grant, not A's");
+    assert_eq!(
+        a.call("read", r#"{"path":"/project/notes/n.txt"}"#, None).unwrap(),
+        "a note",
+        "A's binding reads A"
+    );
+    assert_eq!(
+        b.call("read", r#"{"path":"/project/notes/n.txt"}"#, None).unwrap(),
+        "another note",
+        "a call reads the sandbox it was bound to"
+    );
+    // One compile served both bindings, keyed by the bytes rather than by the
+    // caller: the entry is (name, digest).
+    let compiled = r.loader.compiled();
+    assert_eq!(compiled.len(), 1, "{compiled:?}");
+    assert_eq!(compiled[0].0, "fn-guest");
+    assert_eq!(compiled[0].1, a.digest());
+}
+
+#[test]
+fn a_quarantined_component_stops_loading_though_it_was_compiled() {
+    let Some(r) = rig(FnLimits::default()) else { return };
+    let sb = grants(&r, &[("", Mode::Read)]);
+    assert!(r.loader.load("fn-guest", &r.wasm, &sb).is_ok());
+    assert_eq!(r.loader.compiled().len(), 1, "it is compiled and cached");
+    r.loader.quarantine(["fn-guest"]);
+    let e = r.loader.load("fn-guest", &r.wasm, &sb).err().unwrap();
+    assert!(e.contains("quarantined"), "a cache hit is not an approval: {e}");
+    assert_eq!(r.loader.quarantined(), vec!["fn-guest".to_string()]);
+    r.loader.quarantine(Vec::<String>::new());
+    assert!(r.loader.load("fn-guest", &r.wasm, &sb).is_ok(), "and it comes back");
+}
+
+#[test]
+fn re_pinned_bytes_are_compiled_again() {
+    let Some(r) = rig(FnLimits::default()) else { return };
+    let sb = grants(&r, &[("", Mode::Read)]);
+    let original = fs::read(&r.wasm).unwrap();
+    let first = r.loader.load("fn-guest", &r.wasm, &sb).unwrap();
+    // A person re-pins the file after it changed. What it changed to is not a
+    // component at all — which is the point: the loader has to try *these*
+    // bytes, not hand back what it compiled earlier under the same name.
+    let mut bytes = original.clone();
+    bytes.extend_from_slice(b"\0\0");
+    fs::write(&r.wasm, &bytes).unwrap();
+    assert!(r.loader.load("fn-guest", &r.wasm, &sb).is_err(), "the old pin no longer covers it");
+    r.loader.approve("fn-guest", &r.wasm, "a person", "re-pinned").unwrap();
+    let e = r.loader.load("fn-guest", &r.wasm, &sb).unwrap_err();
+    assert!(e.contains("not a weave-fn") || e.contains("failed to parse"), "{e}");
+    assert_eq!(r.loader.compiled().len(), 1, "a failed compile is not cached either");
+
+    // The person puts the approved bytes back: the one compile is reused,
+    // because the key is (name, digest) and this digest was compiled already.
+    fs::write(&r.wasm, &original).unwrap();
+    r.loader.approve("fn-guest", &r.wasm, "a person", "restored").unwrap();
+    let second = r.loader.load("fn-guest", &r.wasm, &sb).unwrap();
+    assert_eq!(first.digest(), second.digest());
+    assert_eq!(r.loader.compiled(), vec![("fn-guest".to_string(), first.digest().to_string())]);
 }
 
 #[tokio::test]

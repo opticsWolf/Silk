@@ -25,9 +25,10 @@
 //! A function's floor is `ReadOnly` when it declares no side effects and
 //! every preopen is read-only, else `Mutating`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -142,26 +143,152 @@ fn trap_text(e: &wasmtime::Error) -> String {
 }
 
 /// A loaded, pinned component in a sandbox.
+///
+/// Two things, deliberately separate, because only one of them is about the
+/// sandbox: [`CompiledComponent`] — the bytes, the pin's digest, the functions,
+/// the `InstancePre` — is the same for every project, and is what costs a
+/// wasmtime `Component::new`; the preopens here are what one run of it may see.
+/// A compiled component is cached per `(name, digest)`; a binding is made for
+/// the sandbox a run is using, and thrown away with it (§9.3, D3).
 pub struct LoadedComponent {
+    compiled: Arc<CompiledComponent>,
+    dirs: Vec<Preopen>,
+}
+
+impl std::fmt::Debug for LoadedComponent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoadedComponent")
+            .field("name", &self.compiled.name)
+            .field("digest", &self.compiled.digest)
+            .field("preopens", &self.dirs)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LoadedComponent {
+    pub fn name(&self) -> &str {
+        &self.compiled.name
+    }
+
+    pub fn source(&self) -> &Path {
+        &self.compiled.source
+    }
+
+    /// The SHA-256 the pin was checked against (D3).
+    pub fn digest(&self) -> &str {
+        &self.compiled.digest
+    }
+
+    pub fn functions(&self) -> &[Function] {
+        &self.compiled.functions
+    }
+
+    /// The directories its calls see.
+    pub fn preopens(&self) -> &[Preopen] {
+        &self.dirs
+    }
+
+    /// Call *name* with *args_json* in a fresh instance.
+    pub fn call(
+        &self,
+        name: &str,
+        args_json: &str,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<String, String> {
+        if !self.compiled.functions.iter().any(|f| f.name == name) {
+            let names: Vec<&str> = self.compiled.functions.iter().map(|f| f.name.as_str()).collect();
+            let has = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+            return Err(format!("the component has no function {name:?}; it has {has}"));
+        }
+        self.with_instance(cancel, |inst, store| inst.call_call(store, name, args_json))?
+    }
+
+    fn with_instance<T>(
+        &self,
+        cancel: Option<Arc<AtomicBool>>,
+        f: impl FnOnce(&bindings::ToolComponent, &mut Store<GuestState>) -> wasmtime::Result<T>,
+    ) -> Result<T, String> {
+        in_instance(&self.compiled.pre, &self.dirs, self.compiled.limits, cancel, f)
+    }
+
+    /// One tool per function.
+    pub fn tools(self: &Arc<Self>) -> Vec<Arc<dyn Tool>> {
+        let writable = self.dirs.iter().any(|d| d.mode == Mode::ReadWrite);
+        self.compiled
+            .functions
+            .iter()
+            .map(|f| {
+                let params = serde_json::from_str::<J>(&f.params_schema)
+                    .ok()
+                    .filter(J::is_object)
+                    .unwrap_or_else(|| serde_json::json!({"type": "object", "properties": {}}));
+                Arc::new(WasmTool {
+                    component: self.clone(),
+                    function: f.name.clone(),
+                    description: f.description.clone(),
+                    params,
+                    floor: if f.side_effects || writable { Floor::Mutating } else { Floor::ReadOnly },
+                    timeout: self.compiled.limits.time + Duration::from_secs(5),
+                }) as Arc<dyn Tool>
+            })
+            .collect()
+    }
+}
+
+/// One call into an instantiated component, under the limits (§9.3): a fresh
+/// `Store` per call, the preopens of the sandbox it is bound to, the memory cap
+/// and the epoch deadline that enforces the time budget and answers a force
+/// stop.
+fn in_instance<T>(
+    pre: &bindings::ToolComponentPre<GuestState>,
+    dirs: &[Preopen],
+    limits: FnLimits,
+    cancel: Option<Arc<AtomicBool>>,
+    f: impl FnOnce(&bindings::ToolComponent, &mut Store<GuestState>) -> wasmtime::Result<T>,
+) -> Result<T, String> {
+    let mut store = Store::new(engine(), guest(dirs, limits.memory)?);
+    store.limiter(|s| &mut s.limits);
+    let deadline = Instant::now() + limits.time;
+    store.epoch_deadline_callback(move |_| {
+        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(wasmtime::Error::msg("cancelled"));
+        }
+        if Instant::now() >= deadline {
+            return Err(wasmtime::Error::msg("time budget exceeded"));
+        }
+        Ok(UpdateDeadline::Continue(1))
+    });
+    store.set_epoch_deadline(1);
+    let inst = pre.instantiate(&mut store).map_err(|e| trap_text(&e))?;
+    f(&inst, &mut store).map_err(|e| trap_text(&e))
+}
+
+/// A component that has been compiled, with the pin's digest it was compiled
+/// from. Nothing here knows which project will call it, which is exactly why it
+/// can be shared by all of them.
+pub struct CompiledComponent {
     pub name: String,
     pub source: PathBuf,
     pub digest: String,
     pre: bindings::ToolComponentPre<GuestState>,
-    dirs: Vec<Preopen>,
     limits: FnLimits,
     functions: Vec<Function>,
 }
 
-impl LoadedComponent {
+impl std::fmt::Debug for CompiledComponent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledComponent")
+            .field("name", &self.name)
+            .field("digest", &self.digest)
+            .field("functions", &self.functions.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl CompiledComponent {
     /// Compile *bytes* (already checked against the pin) and list the
     /// component's functions.
-    fn compile(
-        name: &str,
-        source: &Path,
-        bytes: &[u8],
-        sb: &Sandbox,
-        limits: FnLimits,
-    ) -> Result<Self, String> {
+    fn compile(name: &str, source: &Path, bytes: &[u8], limits: FnLimits) -> Result<Self, String> {
         let engine = engine();
         let component = Component::new(engine, bytes).map_err(|e| format!("{}: {e:#}", source.display()))?;
         let mut linker: Linker<GuestState> = Linker::new(engine);
@@ -169,16 +296,19 @@ impl LoadedComponent {
         let ip = linker.instantiate_pre(&component).map_err(|e| format!("{}: {e:#}", source.display()))?;
         let pre = bindings::ToolComponentPre::new(ip)
             .map_err(|e| format!("{}: not a {CONTRACT} component: {e:#}", source.display()))?;
-        let mut c = LoadedComponent {
+        let mut c = CompiledComponent {
             name: name.into(),
             source: source.into(),
             digest: digest_bytes(bytes),
             pre,
-            dirs: preopens(sb),
             limits,
             functions: vec![],
         };
-        c.functions = c.with_instance(None, |inst, store| {
+        // Listing the functions is a call, so it gets a store: with no
+        // preopens, because `list-functions` may not see a directory (the
+        // contract says so). A component that reached for one would fail here,
+        // once, rather than in the first run that called it.
+        c.functions = in_instance(&c.pre, &[], limits, None, |inst, store| {
             Ok(inst
                 .call_list_functions(store)?
                 .into_iter()
@@ -198,68 +328,13 @@ impl LoadedComponent {
         &self.functions
     }
 
-    /// The directories its calls see.
-    pub fn preopens(&self) -> &[Preopen] {
-        &self.dirs
-    }
-
-    /// Call *name* with *args_json* in a fresh instance.
-    pub fn call(
-        &self,
-        name: &str,
-        args_json: &str,
-        cancel: Option<Arc<AtomicBool>>,
-    ) -> Result<String, String> {
-        if !self.functions.iter().any(|f| f.name == name) {
-            let names: Vec<&str> = self.functions.iter().map(|f| f.name.as_str()).collect();
-            let has = if names.is_empty() { "none".to_string() } else { names.join(", ") };
-            return Err(format!("the component has no function {name:?}; it has {has}"));
-        }
-        self.with_instance(cancel, |inst, store| inst.call_call(store, name, args_json))?
-    }
-
-    fn with_instance<T>(
-        &self,
-        cancel: Option<Arc<AtomicBool>>,
-        f: impl FnOnce(&bindings::ToolComponent, &mut Store<GuestState>) -> wasmtime::Result<T>,
-    ) -> Result<T, String> {
-        let mut store = Store::new(engine(), guest(&self.dirs, self.limits.memory)?);
-        store.limiter(|s| &mut s.limits);
-        let deadline = Instant::now() + self.limits.time;
-        store.epoch_deadline_callback(move |_| {
-            if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
-                return Err(wasmtime::Error::msg("cancelled"));
-            }
-            if Instant::now() >= deadline {
-                return Err(wasmtime::Error::msg("time budget exceeded"));
-            }
-            Ok(UpdateDeadline::Continue(1))
-        });
-        store.set_epoch_deadline(1);
-        let inst = self.pre.instantiate(&mut store).map_err(|e| trap_text(&e))?;
-        f(&inst, &mut store).map_err(|e| trap_text(&e))
-    }
-
-    /// One tool per function.
-    pub fn tools(self: &Arc<Self>) -> Vec<Arc<dyn Tool>> {
-        let writable = self.dirs.iter().any(|d| d.mode == Mode::ReadWrite);
-        self.functions
-            .iter()
-            .map(|f| {
-                let params = serde_json::from_str::<J>(&f.params_schema)
-                    .ok()
-                    .filter(J::is_object)
-                    .unwrap_or_else(|| serde_json::json!({"type": "object", "properties": {}}));
-                Arc::new(WasmTool {
-                    component: self.clone(),
-                    function: f.name.clone(),
-                    description: f.description.clone(),
-                    params,
-                    floor: if f.side_effects || writable { Floor::Mutating } else { Floor::ReadOnly },
-                    timeout: self.limits.time + Duration::from_secs(5),
-                }) as Arc<dyn Tool>
-            })
-            .collect()
+    /// Bind to the directories one run may see (§9.3: a fresh `Store` per call,
+    /// built from the calling agent's `FileGrants`).
+    pub fn bind(self: &Arc<Self>, dirs: Option<&Sandbox>) -> Arc<LoadedComponent> {
+        Arc::new(LoadedComponent {
+            compiled: self.clone(),
+            dirs: dirs.map(preopens).unwrap_or_default(),
+        })
     }
 }
 
@@ -316,15 +391,31 @@ impl Tool for WasmTool {
 }
 
 /// Loads pinned components.
+///
+/// It holds two kinds of state, and keeping them apart is the point:
+///
+/// * **what was compiled** — one [`CompiledComponent`] per `(name, digest)` for
+///   the life of the process, because compiling is what costs, and it does not
+///   depend on who calls;
+/// * **who loaded it** — the pins and the quarantine list, both consulted on
+///   *every* load (D3, §8.5). A compiled component is never a shortcut past an
+///   approval: a re-pinned file has a new digest and a new compile, and a
+///   component approved once and quarantined later stops loading at once.
 pub struct ToolLoader {
     pub pins: PinStore,
-    pub quarantine: Vec<String>,
+    quarantine: Mutex<BTreeSet<String>>,
     pub limits: FnLimits,
+    compiled: Mutex<BTreeMap<(String, String), Arc<CompiledComponent>>>,
 }
 
 impl ToolLoader {
     pub fn new(pins: PinStore) -> Self {
-        ToolLoader { pins, quarantine: vec![], limits: FnLimits::default() }
+        ToolLoader {
+            pins,
+            quarantine: Mutex::new(BTreeSet::new()),
+            limits: FnLimits::default(),
+            compiled: Mutex::new(BTreeMap::new()),
+        }
     }
 
     /// A person's approval of the component now at *path* (the approval
@@ -336,11 +427,34 @@ impl ToolLoader {
         }
     }
 
-    /// Load *name* from *path* into *sb*: refused unless a pin names these
-    /// exact bytes.
-    pub fn load(&self, name: &str, path: &Path, sb: &Sandbox) -> Result<Arc<LoadedComponent>, String> {
-        let q: Vec<&str> = self.quarantine.iter().map(String::as_str).collect();
-        if q.contains(&name) {
+    /// D77: take these components out of service until a person approves them
+    /// again. Replaces the set; the next `load` of one refuses, compiled or
+    /// not.
+    pub fn quarantine<I, S>(&self, names: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut q = self.quarantine.lock().unwrap_or_else(|e| e.into_inner());
+        *q = names.into_iter().map(Into::into).collect();
+    }
+
+    /// The components a person has taken out of service, sorted.
+    pub fn quarantined(&self) -> Vec<String> {
+        self.quarantine.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+    }
+
+    /// What has been compiled, as `name@digest` — the cache, reported rather
+    /// than guessed at.
+    pub fn compiled(&self) -> Vec<(String, String)> {
+        self.compiled.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect()
+    }
+
+    /// The bytes at *path*, if and only if a person pinned exactly them: the
+    /// check every load makes, so that a cache can never stand in for an
+    /// approval.
+    fn verified(&self, name: &str, path: &Path) -> Result<(Vec<u8>, String), String> {
+        if self.quarantine.lock().unwrap_or_else(|e| e.into_inner()).contains(name) {
             return Err(format!("'{name}' is quarantined; a person has to approve it again"));
         }
         let Some(pin) = self.pins.get(name) else {
@@ -357,6 +471,30 @@ impl ToolLoader {
                 status.as_str()
             ));
         }
-        Ok(Arc::new(LoadedComponent::compile(name, path, &bytes, sb, self.limits)?))
+        Ok((bytes, digest))
+    }
+
+    /// Compile `name` from these bytes once per `(name, digest)`, and bind the
+    /// result to *sb*.
+    pub fn load(&self, name: &str, path: &Path, sb: &Sandbox) -> Result<Arc<LoadedComponent>, String> {
+        let (bytes, digest) = self.verified(name, path)?;
+        let key = (name.to_string(), digest);
+        let compiled = {
+            let known = self.compiled.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+            match known {
+                Some(compiled) => compiled,
+                None => {
+                    let compiled =
+                        Arc::new(CompiledComponent::compile(name, path, &bytes, self.limits)?);
+                    self.compiled
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key, compiled.clone());
+                    compiled
+                }
+            }
+        };
+        Ok(compiled.bind(Some(sb)))
     }
 }
+

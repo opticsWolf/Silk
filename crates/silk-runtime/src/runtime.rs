@@ -371,6 +371,7 @@ impl SilkRuntime {
             tools: ToolsRow {
                 pins_file: self.pins().path.display().to_string(),
                 loaded: self.tools.loaded(),
+                refused: self.tools.refused(),
             },
             runs: self.runs.snapshots(),
             runs_finished: self.runs.finished(),

@@ -77,6 +77,10 @@ pub struct ToolsRow {
     pub pins_file: String,
     /// Components compiled so far, by name.
     pub loaded: Vec<String>,
+    /// Components a person loaded that could not be bound for a run — a pin
+    /// that no longer covers the bytes, a quarantine (D3, D77) — with the
+    /// reason, so a tool that vanished from a run is explained.
+    pub refused: Vec<String>,
 }
 
 /// Which runtime the managers are on (§4.3).
@@ -177,7 +181,12 @@ impl RuntimeStatus {
             out.push(format!("  {} {}: {}", server.node, server.server, server.state));
         }
         out.push(format!("ledgers: {}", self.ledgers.len()));
-        out.push(format!("tools: {} component(s) loaded, {} pin(s)", self.tools.loaded.len(), self.pins));
+        out.push(format!(
+            "tools: {} component(s) loaded, {} refused, {} pin(s)",
+            self.tools.loaded.len(),
+            self.tools.refused.len(),
+            self.pins
+        ));
         out.push(format!("runs: {} live, {} finished", self.runs.len(), self.runs_finished));
         for run in &self.runs {
             out.push(format!("  {}", run.describe()));
