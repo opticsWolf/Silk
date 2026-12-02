@@ -12,6 +12,7 @@
 //!
 //! ```text
 //! SilkRuntime::builder() ─► Arc<SilkRuntime> ─┬─► runs.start(spec)      §4.2 RunRegistry
+//!                                             │      .spawn(lp, input) §4.4 one control
 //!      (config, tokio)                       ├─► decisions.open(req)   §4.2 DecisionRegistry
 //!                                            ├─► toolbox(sandbox, …)   §9
 //!                                            ├─► status()              §17.3
@@ -62,7 +63,7 @@ pub mod tools;
 
 pub use config::{Limits, RuntimeConfig, BLOCKING_THREADS, MAX_WORKERS};
 pub use decisions::{DecisionRegistry, DecisionTicket};
-pub use runs::{RunHandle, RunRegistry, RunSnapshot, RunSpec};
+pub use runs::{RunHandle, RunRegistration, RunRegistry, RunSnapshot, RunSpec, RunTask};
 pub use runtime::{
     RuntimeBuilder, RuntimeError, ShutdownReport, ShutdownStep, SilkRuntime, StepOutcome, StepReport,
     CRATE_VERSION,

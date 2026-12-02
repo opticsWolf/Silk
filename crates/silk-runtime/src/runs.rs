@@ -5,40 +5,56 @@
 //! §6.4.1).
 //!
 //! A run is an [`AgentLoop`](silk_core::AgentLoop) task with a
-//! [`RunControl`]. Silk keeps the control here, keyed by `RunId`, so that
+//! [`RunControl`]. Silk keeps that control here, keyed by `RunId`, so that
 //! anything holding the runtime can find a run by id or by the node that
 //! started it and ask it to stop — the node's **Stop** button, `silk.run_action`,
 //! `silk.stop_all`, and [`SilkRuntime::shutdown`](crate::SilkRuntime::shutdown)
 //! all go through this one map. Nothing else keeps a list of live runs.
 //!
 //! ```text
-//! runs.start(spec) ─► RunHandle { control, abort }
-//!         │                 │
-//!         │                 └─► loop.spawn(input): the caller sets lp.control = handle.control()
-//!         └─► drop of RunHandle's registry entry on loop.finish(run_id)
+//! runs.start(spec) ─► RunRegistration ──► .spawn(loop, input) ─► RunTask
+//!                       │   the control               │            │
+//!                       │   the registry made         │            └─ the loop runs
+//!                       │                             └─ lp.control = this run's control
+//!                       └─ drop: the entry goes
 //! ```
 //!
-//! Two rules, both learned from Python's `run_control.py`:
+//! Three rules, each learned from a way the first shape went wrong:
 //!
 //! * **A run is a control, not a future.** `start` registers the control
 //!   before the task exists, so a stop issued while the task is still starting
 //!   is not lost (`RunControl::request_stop` before the run can hear it is
 //!   remembered, §6.4).
-//! * **The supervisor owns the abort.** A run that ignores a force stop past
-//!   its bound is cut with the abort handle the caller attached; a cancel that
-//!   only marked a flag would be exactly the Python behaviour G8 complains
-//!   about.
+//! * **There is exactly one control per run, and the registry makes it.**
+//!   [`RunRegistration::spawn`] is the only way to start a run in this
+//!   process, and it writes `lp.control` itself. A caller used to make its own
+//!   `RunControl`, give it to the loop and have the registry make a second
+//!   one, so `runs.get(id).request_stop()` and a teardown reached nothing and
+//!   the run had to be aborted mid-tool (§4.4). Now a mismatch cannot be
+//!   written: there is no second control to hand over.
+//! * **The run leaves the registry when it ends.** The task `spawn` returns
+//!   unregisters the run on its way out, and so does dropping the
+//!   [`RunRegistration`] (RAII): a caller that forgets about a run, or a
+//!   prompt future that is dropped when a client disconnects, cannot leave a
+//!   phantom entry behind for every later teardown to time out on.
+//!
+//! **The supervisor owns the abort.** A run that ignores a force stop past its
+//! bound is cut with the abort handle its task registered; a cancel that only
+//! marked a flag would be exactly the Python behaviour G8 complains about.
 
 use std::collections::BTreeMap;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use silk_core::agent_loop::{AgentLoop, RunEvent, RunInput};
 use silk_core::control::{RunControl, StopLevel};
+use silk_core::outcome::RunOutcome;
 use silk_wire::{NodeUid, RunId};
-use tokio::sync::watch;
-use tokio::task::AbortHandle;
+use tokio::sync::{mpsc, watch};
+use tokio::task::{AbortHandle, JoinError, JoinHandle};
 
 /// What a caller says about a run before it starts (the command `start` takes).
 #[derive(Clone, Debug)]
@@ -112,8 +128,13 @@ impl Entry {
     }
 }
 
-/// The caller's handle on one run. Cheap to clone; the registry keeps its own
-/// record, so a handle that outlives the run only shows a finished control.
+/// A look at one live run: the control, the row, the abort. Cheap to clone;
+/// the registry keeps its own record, so a handle that outlives the run only
+/// shows a finished control.
+///
+/// A handle obtained from [`RunRegistry::get`], [`list`](RunRegistry::list) or
+/// [`by_node`](RunRegistry::by_node) *never* unregisters anything: only the
+/// [`RunRegistration`] that `start` returned does.
 #[derive(Clone)]
 pub struct RunHandle {
     entry: Arc<Entry>,
@@ -130,24 +151,17 @@ impl RunHandle {
         &self.entry.run_id
     }
 
-    /// The control the loop must be given (`lp.control = handle.control().clone()`).
+    /// The control this run's loop runs under — the one the registry stops
+    /// (§6.4.1).
     pub fn control(&self) -> &RunControl {
         &self.entry.control
-    }
-
-    /// The task that runs it, so a force stop that is ignored can be cut
-    /// (§4.4).
-    pub fn attach<T>(&self, task: &tokio::task::JoinHandle<T>) {
-        if let Ok(mut abort) = self.entry.abort.lock() {
-            *abort = Some(task.abort_handle());
-        }
     }
 
     pub fn snapshot(&self) -> RunSnapshot {
         self.entry.snapshot()
     }
 
-    /// Cut the task outright, if one was attached. Returns whether it did.
+    /// Cut the task outright, if one was spawned. Returns whether it did.
     pub fn abort(&self) -> bool {
         match self.entry.abort.lock() {
             Ok(abort) => match abort.as_ref() {
@@ -164,6 +178,108 @@ impl RunHandle {
     /// Ask the run to end (§6.4.1: soft finishes the step, force cuts it).
     pub fn request_stop(&self, force: bool) {
         self.entry.control.request_stop(force);
+    }
+}
+
+/// The caller's ownership of one run: `start` returns this, and nothing else
+/// creates one. It is a [`RunHandle`], plus the two things that make a run
+/// un-forgettable:
+///
+/// * [`spawn`](Self::spawn) starts the loop under *this* run's control, so a
+///   caller cannot give the loop a control the registry does not have;
+/// * dropping it unregisters the run, so no caller can leave an entry behind.
+pub struct RunRegistration {
+    handle: RunHandle,
+    registry: RunRegistry,
+}
+
+impl std::fmt::Debug for RunRegistration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.handle, f)
+    }
+}
+
+impl Deref for RunRegistration {
+    type Target = RunHandle;
+
+    fn deref(&self) -> &RunHandle {
+        &self.handle
+    }
+}
+
+impl RunRegistration {
+    /// Run *lp* as this run: its control is set here, its events come back on
+    /// the receiver, and the registry's entry goes when the task ends or when
+    /// the returned [`RunTask`] is dropped.
+    ///
+    /// The loop is not started with [`AgentLoop::spawn`](silk_core::AgentLoop)
+    /// but around it, for one reason: the registry has to see the run end, and
+    /// that is what a teardown waits on instead of timing out.
+    pub fn spawn(self, lp: AgentLoop, input: RunInput) -> (RunTask, mpsc::UnboundedReceiver<RunEvent>) {
+        let registry = self.registry.clone();
+        let run_id = self.handle.run_id().clone();
+        let mut lp = lp;
+        // §4.4: one control per run, and it is the registry's. A caller that
+        // wanted its own has nothing to set: this line is the only writer.
+        lp.control = self.handle.control().clone();
+        let (tx, events) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            let mut tx = tx;
+            let outcome = lp.run(input, &mut tx).await;
+            registry.unregister(&run_id);
+            (lp, outcome)
+        });
+        if let Ok(mut abort) = self.handle.entry.abort.lock() {
+            *abort = Some(task.abort_handle());
+        }
+        (RunTask { task: Some(task), registration: self }, events)
+    }
+}
+
+impl Drop for RunRegistration {
+    fn drop(&mut self) {
+        self.registry.unregister(self.handle.run_id());
+    }
+}
+
+/// One running loop, with the registration that keeps its entry alive.
+///
+/// Await it with [`wait`](Self::wait) for the loop back and how it ended;
+/// dropping it instead cuts the run (a caller that has gone away has nobody
+/// left to stop it).
+pub struct RunTask {
+    task: Option<JoinHandle<(AgentLoop, RunOutcome)>>,
+    registration: RunRegistration,
+}
+
+impl std::fmt::Debug for RunTask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.registration.handle, f)
+    }
+}
+
+impl RunTask {
+    pub fn run_id(&self) -> &RunId {
+        self.registration.handle.run_id()
+    }
+
+    /// The control the loop is running under.
+    pub fn control(&self) -> &RunControl {
+        self.registration.handle.control()
+    }
+
+    /// Wait for the run to end, then hand the loop back with its outcome.
+    pub async fn wait(mut self) -> Result<(AgentLoop, RunOutcome), JoinError> {
+        let task = self.task.take().expect("a run task is waited on once");
+        task.await
+    }
+}
+
+impl Drop for RunTask {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
     }
 }
 
@@ -199,10 +315,10 @@ impl RunRegistry {
         self.inner.runs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Register a run and hand back its handle (§4.2: `start(spec) ->
-    /// RunHandle`). The run's own task is spawned by the caller, which then
-    /// [`attach`](RunHandle::attach)es it.
-    pub fn start(&self, spec: RunSpec) -> RunHandle {
+    /// Register a run and hand back its registration (§4.2: `start(spec) ->
+    /// RunHandle`). The command is the caller's; the control, and the task
+    /// that will run under it, are this registry's.
+    pub fn start(&self, spec: RunSpec) -> RunRegistration {
         let entry = Arc::new(Entry {
             control: RunControl::new(spec.run_id.to_string()),
             run_id: spec.run_id.clone(),
@@ -214,7 +330,8 @@ impl RunRegistry {
         let mut runs = self.map();
         runs.insert(entry.run_id.clone(), entry.clone());
         self.changed(runs.len());
-        RunHandle { entry }
+        drop(runs);
+        RunRegistration { handle: RunHandle { entry }, registry: self.clone() }
     }
 
     /// The run under `run_id`, while it is live.
@@ -236,9 +353,10 @@ impl RunRegistry {
         self.map().values().map(|entry| RunHandle { entry: entry.clone() }).collect()
     }
 
-    /// Forget a run that ended. The caller does this when the loop's task
-    /// returns; the handle it still holds keeps working (it is a control).
-    pub fn finish(&self, run_id: &RunId) -> bool {
+    /// Forget a run that ended. Called by the task `spawn` started, and by the
+    /// drop of the [`RunRegistration`] that started it; a handle the caller
+    /// still holds keeps working (it is a control).
+    fn unregister(&self, run_id: &RunId) -> bool {
         let removed = {
             let mut runs = self.map();
             let removed = runs.remove(run_id).is_some();

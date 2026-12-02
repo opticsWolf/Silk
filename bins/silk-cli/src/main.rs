@@ -34,8 +34,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use silk_acp::{AcpConfig, EngineFactory};
 use silk_core::{
-    AgentLoop, Answerer, ApprovalPolicy, Decision, DecisionRequest, DecisionScope, RunControl, RunIds,
-    RunInput, RunOutcome,
+    AgentLoop, Answerer, ApprovalPolicy, Decision, DecisionRequest, DecisionScope, RunIds, RunInput,
+    RunOutcome,
 };
 use silk_runtime::runs::RunSpec;
 use silk_runtime::SilkRuntime;
@@ -155,10 +155,12 @@ async fn run(o: Opts, runtime: Arc<SilkRuntime>) -> Result<ExitCode, String> {
     // standing grants (D35).
     let tools = runtime.toolbox(sandbox, approval(&o)?);
     let run_id = RunId::new(format!("cli-{}", DecisionScope::next_id()));
-    let control = RunControl::new(run_id.as_str());
+    // §4.2: one entry, so a status line sees the run and a teardown can cut it.
+    // The control is the registry's: `spawn` gives it to the loop, and Ctrl+C
+    // and `shutdown()` therefore stop the same run.
+    let run = runtime.runs.start(RunSpec::new(run_id.clone()).agent("silk-cli"));
     let mut lp = AgentLoop::new(engines(&o)?.engine(Vec::new())?)
         .tools(Arc::new(tools))
-        .control(control.clone())
         .decisions(DecisionScope::new(Arc::new(TerminalAnswerer { yes: o.yes })))
         .ids(RunIds {
             run_id: run_id.clone(),
@@ -170,7 +172,7 @@ async fn run(o: Opts, runtime: Arc<SilkRuntime>) -> Result<ExitCode, String> {
         lp = lp.max_rounds(n);
     }
 
-    let stopper = control.clone();
+    let stopper = run.control().clone();
     tokio::spawn(async move {
         let mut presses = 0;
         while tokio::signal::ctrl_c().await.is_ok() {
@@ -183,10 +185,7 @@ async fn run(o: Opts, runtime: Arc<SilkRuntime>) -> Result<ExitCode, String> {
         }
     });
 
-    let (handle, mut events) = lp.spawn(RunInput::text(prompt));
-    // §4.2: one entry, so a status line sees the run and a teardown can cut it.
-    let registered = runtime.runs.start(RunSpec::new(run_id.clone()).agent("silk-cli"));
-    registered.attach(&handle);
+    let (task, mut events) = run.spawn(lp, RunInput::text(prompt));
     let mut out = std::io::stdout();
     while let Some(ev) = events.recv().await {
         match ev.event {
@@ -212,8 +211,7 @@ async fn run(o: Opts, runtime: Arc<SilkRuntime>) -> Result<ExitCode, String> {
             _ => {}
         }
     }
-    let joined = handle.await;
-    runtime.runs.finish(&run_id);
+    let joined = task.wait().await;
     let (_, outcome) = joined.map_err(|e| format!("the run failed: {e}"))?;
     println!();
     Ok(match outcome {

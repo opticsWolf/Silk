@@ -148,22 +148,17 @@ async fn shutdown_stops_runs_denies_decisions_and_closes_ledgers() {
 
     // A real run: it hears the stop and leaves the registry when it ends, which
     // is what makes the drain succeed rather than time out.
-    let control = run.control().clone();
-    let registry = rt.runs.clone();
-    let id = run.run_id().clone();
-    let task = tokio::spawn(async move {
-        control.stopped().await;
-        registry.finish(&id);
-    });
-    run.attach(&task);
+    let (task, mut events) = run.spawn(a_hanging_loop(), silk_core::RunInput::text("go"));
+    first_delta(&mut events).await;
 
     let report = rt.shutdown().await;
-    task.await.expect("the run's task ended");
+    let (_, outcome) = task.wait().await.expect("the run ended on its own");
+    assert!(matches!(outcome, silk_core::RunOutcome::Stopped { .. }), "{outcome:?}");
     assert_eq!(report.outcome(ShutdownStep::Runs), Some(StepOutcome::Done), "{}", report.describe());
     assert_eq!(
-        run.control().stop_level(),
-        silk_core::control::StopLevel::Force,
-        "§4.4: a teardown is a force stop"
+        rt.runs.finished(),
+        1,
+        "§4.4: a teardown is a force stop, and the run left the registry once"
     );
     match ticket.wait().await {
         Decision::Deny { reason } => {
@@ -180,14 +175,70 @@ async fn shutdown_stops_runs_denies_decisions_and_closes_ledgers() {
     assert_eq!(report.outcome(ShutdownStep::Ledgers), Some(StepOutcome::Done), "{}", report.describe());
 }
 
+/// A loop that asks the model and then hangs: in flight until something stops
+/// it, which is the state a teardown has to reach. It carries a control of the
+/// caller's own, which the registry must replace.
+fn a_hanging_loop() -> silk_core::AgentLoop {
+    use silk_core::fake::{FakeEngine, Reply};
+    silk_core::AgentLoop::new(FakeEngine::new([Reply::Hang("thinking".into())]).boxed())
+        .control(silk_core::RunControl::new("a control of the caller's own"))
+}
+
+/// The loop is in its model request: the run is live and hears a stop.
+async fn first_delta(events: &mut tokio::sync::mpsc::UnboundedReceiver<silk_core::RunEvent>) {
+    let seen = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = events.recv().await {
+            if matches!(event.event, silk_wire::StreamEvent::Delta { .. }) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .expect("the loop starts and asks the model");
+    assert!(seen, "a delta means the request is in flight");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_registrys_control_is_the_loops_control() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+    let run_id = silk_wire::RunId::new("run-a");
+
+    // The loop is started through the run: there is no control to hand it.
+    let run = rt.runs.start(RunSpec::new(run_id.clone()).agent("silk"));
+    let (task, mut events) = run.spawn(a_hanging_loop(), silk_core::RunInput::text("go"));
+    first_delta(&mut events).await;
+    assert_eq!(rt.runs.len(), 1, "the registry has the run");
+    assert_eq!(
+        task.control().label(),
+        run_id.as_str(),
+        "the loop runs under the registry's control, not the caller's"
+    );
+
+    // §4.4: the teardown's force stop must reach the loop, and the drain must
+    // see the run leave the registry on its own.
+    let report = tokio::time::timeout(Duration::from_secs(15), rt.shutdown())
+        .await
+        .expect("shutdown is bounded by its own steps");
+    assert_eq!(report.outcome(ShutdownStep::Runs), Some(StepOutcome::Done), "{}", report.describe());
+    let joined = task.wait().await;
+    let (_, outcome) = joined.expect("the run ended on its own, not by the abort the timeout would use");
+    assert!(
+        matches!(outcome, silk_core::RunOutcome::Stopped { .. }),
+        "the run was stopped, not cut: {outcome:?}"
+    );
+    assert_eq!(rt.runs.finished(), 1, "it left the registry once");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_will_not_end_is_cut_at_the_bound() {
     let tmp = tempfile::tempdir().unwrap();
     let limits = Limits { runs: Duration::from_millis(120), ..Limits::default() };
     let rt = built(&tmp.path().join("silk"), limits);
-    // A run that never finishes, and attached no abort handle: exactly the
-    // shape of a wedged tool call.
-    rt.runs.start(RunSpec::new("run-a").agent("silk"));
+    // A run that never finishes, and never spawned a task: exactly the shape of
+    // a wedged tool call, with no abort handle for the timeout to use.
+    let _wedged = rt.runs.start(RunSpec::new("run-a").agent("silk"));
 
     let started = Instant::now();
     let report = rt.shutdown().await;

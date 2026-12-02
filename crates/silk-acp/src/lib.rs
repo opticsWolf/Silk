@@ -281,40 +281,37 @@ impl Server {
     async fn prompt(&self, req: PromptRequest, cx: ConnectionTo<Client>) -> Result<PromptResponse, Error> {
         let s = self.session(&req.session_id.0)?;
         let text = prompt_text(&req.prompt);
-        let control = RunControl::new(&s.id);
-        let (mut lp, persisted) = {
+        let run_id = RunId::new(format!("acp-{}", DecisionScope::next_id()));
+        // §4.2: the run is in the process's registry before anything runs, so a
+        // teardown force-stops it (§4.4) and a status line can see it. The
+        // control is the registry's and reaches the loop through `spawn`: this
+        // crate never makes one, which is why a cancel cannot miss.
+        let run = self.cfg.runtime.runs.start(RunSpec::new(run_id.clone()).agent(self.cfg.name.clone()));
+        lock(&s.slot).control = Some(run.control().clone());
+        let (lp, persisted) = {
             let mut slot = lock(&s.slot);
             let lp = slot.lp.take().ok_or_else(|| invalid("a prompt is already running in this session"))?;
-            slot.control = Some(control.clone());
             (lp, slot.persisted)
         };
-        let run_id = RunId::new(format!("acp-{}", DecisionScope::next_id()));
-        lp.control = control.clone();
-        lp.decisions = DecisionScope::new(Arc::new(ClientAnswerer { cx: cx.clone(), session: s.id.clone() }));
-        lp.ids = RunIds {
-            run_id: run_id.clone(),
-            agent: self.cfg.name.clone(),
-            agent_id: s.id.clone(),
-            worker: None,
-        };
+        let lp = lp
+            .decisions(DecisionScope::new(Arc::new(ClientAnswerer { cx: cx.clone(), session: s.id.clone() })))
+            .ids(RunIds {
+                run_id: run_id.clone(),
+                agent: self.cfg.name.clone(),
+                agent_id: s.id.clone(),
+                worker: None,
+            });
 
-        let (handle, mut events) = lp.spawn(RunInput::text(text));
-        // §4.2: the run is in the process's registry, so a teardown force-stops
-        // it (§4.4) and a status line can see it. Not registered before the
-        // spawn: the control is already the loop's, so nothing can be lost.
-        let registered =
-            self.cfg.runtime.runs.start(RunSpec::new(run_id.clone()).agent(self.cfg.name.clone()));
-        registered.attach(&handle);
+        let (task, mut events) = run.spawn(lp, RunInput::text(text));
         let mut updates = Updates::new(s.sandbox.clone());
         while let Some(ev) = events.recv().await {
             for u in updates.update(&ev.event) {
                 if cx.send_notification(SessionNotification::new(s.id.clone(), u)).is_err() {
-                    control.request_stop(true);
+                    task.control().request_stop(true);
                 }
             }
         }
-        let joined = handle.await;
-        self.cfg.runtime.runs.finish(&run_id);
+        let joined = task.wait().await;
         lock(&s.slot).control = None;
         let (lp, outcome) =
             joined.map_err(|e| internal(format!("the run failed: {e}; start a new session")))?;
