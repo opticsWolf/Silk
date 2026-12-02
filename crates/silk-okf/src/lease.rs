@@ -47,6 +47,11 @@ pub struct LeaseKeeper {
     inner: Arc<Keeper>,
 }
 
+/// One lease and the task that renews it.
+///
+/// Nothing but the [`LeaseKeeper`]s sharing it keeps this alive: the renewer
+/// upgrades a `Weak` for the length of one renewal, so the last keeper to go
+/// takes the lease — and the reason the daemon stays up — with it.
 struct Keeper {
     client: OkfClient,
     lease: Mutex<Option<Lease>>,
@@ -81,7 +86,11 @@ impl LeaseKeeper {
 
     fn start_renewer(&self) {
         let interval = renew_interval(self.inner.ttl().unwrap_or(60.0));
-        let inner = self.inner.clone();
+        // A `Weak`, not a clone: a renewer holding the keeper alive would keep
+        // the lease (and so the daemon's `--idle-exit`) alive for as long as
+        // this process runs, and `Drop for Keeper` -- the last chance to give
+        // the lease back -- could never run.
+        let inner = Arc::downgrade(&self.inner);
         // `tokio::spawn` needs a runtime; a caller without one keeps the lease
         // until it expires, which is the honest degradation (it says so in the
         // daemon's logs, not in a panic here).
@@ -91,10 +100,15 @@ impl LeaseKeeper {
         let handle = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(interval).await;
-                if inner.stop.load(Ordering::SeqCst) {
+                // Upgraded for this renewal only, and dropped before the next
+                // sleep, so a keeper dropped while the renewer sleeps is
+                // really gone.
+                let Some(keeper) = inner.upgrade() else { return };
+                if keeper.stop.load(Ordering::SeqCst) {
                     return;
                 }
-                inner.renew().await;
+                keeper.renew().await;
+                drop(keeper);
             }
         });
         if let Ok(mut slot) = self.inner.renewer.lock() {
@@ -141,22 +155,19 @@ impl Keeper {
     }
 
     async fn renew(&self) {
+        if self.stop.load(Ordering::SeqCst) {
+            return;
+        }
         let Some(current) = self.lease.lock().ok().and_then(|slot| slot.clone()) else { return };
         match self.client.renew_lease(&current).await {
-            Ok(fresh) => {
-                if let Ok(mut slot) = self.lease.lock() {
-                    *slot = Some(fresh);
-                }
-            }
+            Ok(fresh) => self.store(fresh),
             // The owner forgot the lease (it restarted, or the ttl ran out while
             // the process was stopped): take a new one rather than sit on a
             // daemon that no longer counts us.
             Err(err) if err.category() == ErrorCategory::InvalidParams => {
                 let name = retake_name(&current);
                 if let Ok(fresh) = self.client.take_lease(&name).await {
-                    if let Ok(mut slot) = self.lease.lock() {
-                        *slot = Some(fresh);
-                    }
+                    self.store(fresh);
                 }
             }
             // Any other failure is a daemon on its way out, or a transient
@@ -172,6 +183,18 @@ impl Keeper {
             if let Some(handle) = slot.take() {
                 handle.abort();
             }
+        }
+    }
+
+    /// Keep a renewal's answer, unless the lease was released while the
+    /// renewal was in flight: `release` took the lease out of the slot, and a
+    /// late answer must not put it back on a daemon nobody is attached to.
+    fn store(&self, lease: Lease) {
+        if self.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(mut slot) = self.lease.lock() {
+            *slot = Some(lease);
         }
     }
 }
@@ -267,6 +290,37 @@ mod tests {
         keeper.release().await;
         assert_eq!(owner.releases(), 1);
         assert!(keeper.lease_id().is_none());
+    }
+
+    #[tokio::test]
+    async fn dropping_the_last_keeper_gives_the_lease_back() {
+        // G17: the renewer held a strong `Arc<Keeper>`, so `Drop` could never
+        // run and a daemon dropped without `release()` -- an attach whose
+        // `check_pins` refused it, the old daemon `ensure_with` replaces --
+        // renewed its lease for ever and never reached `--idle-exit`.
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("okfgraph.db");
+        let mut state = State::for_db(&db);
+        state.ttl = 0.3;
+        let owner = FakeOwner::start(state);
+
+        let keeper = LeaseKeeper::take(client(owner.url()), "weave-gpui").await.unwrap();
+        assert_eq!(owner.leases(), 1);
+        drop(keeper);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while owner.leases() > 0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(owner.leases(), 0, "dropping the last keeper gives the lease back");
+        assert_eq!(owner.releases(), 1, "the release is the daemon's to see, not a ttl's to expire");
+
+        // And the renewer is gone with it: a keeper still alive would renew
+        // every 100 ms here (and, its lease released, retake one).
+        let settled = owner.renewals();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(owner.renewals(), settled, "a dropped keeper must not keep renewing");
+        assert_eq!(owner.leases(), 0, "and must not take the lease back");
     }
 
     #[tokio::test]

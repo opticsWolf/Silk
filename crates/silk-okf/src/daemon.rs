@@ -888,6 +888,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_attach_gives_the_lease_back() {
+        // G17's real path: `ensure_with` attaches to a live owner (taking a
+        // lease), `check_pins` refuses the lane, and the `Daemon` -- the lease
+        // with it -- is dropped without `release()`. The owner must see the
+        // lease go, or it renews a lease nobody holds and never idles out.
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = db_in(dir.path());
+        let mut state = State::for_db(&db);
+        state.pins_mismatch = true;
+        let owner = FakeOwner::start(state);
+        std::fs::write(
+            paths::record_path(&db),
+            serde_json::json!({
+                "format": 1, "url": owner.url(), "pid": 1, "db_path": db.display().to_string(),
+                "started_at": 1, "contract": "okf-ops/1",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let manager = OkfDaemonManager::with_options(options());
+        let lane = LaneConfig::gguf("http://127.0.0.1:1/v1", "/m/jina.gguf");
+        assert!(manager.ensure_with(&db, Some(&lane)).await.is_err());
+        assert_eq!(owner.renewals(), 0, "the refusal is before the first renewal");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while owner.leases() > 0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(owner.leases(), 0, "a dropped Daemon gives its lease back");
+    }
+
+    #[tokio::test]
     async fn two_asks_for_one_graph_reach_one_daemon() {
         let dir = tempfile::TempDir::new().unwrap();
         let db = db_in(dir.path());
