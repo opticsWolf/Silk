@@ -12,11 +12,12 @@
 //! all go through this one map. Nothing else keeps a list of live runs.
 //!
 //! ```text
-//! runs.start(spec) ─► RunRegistration ──► .spawn(loop, input) ─► RunTask
-//!                       │   the control               │            │
-//!                       │   the registry made         │            └─ the loop runs
-//!                       │                             └─ lp.control = this run's control
-//!                       └─ drop: the entry goes
+//! runs.start(spec) ─► RunRegistration ──► .spawn(lp, input) ─► RunTask
+//!        │              │   the control          │               │
+//!        │              │   the registry made    │               └─ the loop runs
+//!        │              │                        └─ lp.control = this run's control
+//!        │              └─ drop: the entry goes
+//!        └─ Err(ShuttingDown) once the teardown has begun
 //! ```
 //!
 //! Four rules, each learned from a way the first shape went wrong:
