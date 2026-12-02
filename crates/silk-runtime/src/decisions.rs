@@ -28,7 +28,8 @@
 //! taken, the cell written, the guard dropped, and only then is anyone woken.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use silk_core::decision::{Answerer, Decision, DecisionRequest};
@@ -37,8 +38,14 @@ use tokio::sync::watch;
 /// Who answers when the inbox does (§6.10: `decision.response`'s `actor`).
 const INBOX_ACTOR: &str = "decision-inbox";
 
+/// What a question that nobody is waiting on any more says it was.
+const WITHDRAWN: &str = "the question was withdrawn before it was answered";
+
 struct Slot {
     request: DecisionRequest,
+    /// When it was asked, in this registry's own order. Ids are strings, so
+    /// ordering by them puts `d10` before `d9` (D59's inbox is oldest first).
+    opened: u64,
     answer: watch::Sender<Option<Decision>>,
 }
 
@@ -54,6 +61,9 @@ struct Inner {
     /// Ticks whenever the open set changes, so a dock repaints on the change
     /// rather than on a timer.
     changes: watch::Sender<u64>,
+    /// Questions asked since this process began: the sequence the inbox is
+    /// ordered by.
+    asked: AtomicU64,
 }
 
 impl std::fmt::Debug for DecisionRegistry {
@@ -67,14 +77,32 @@ impl std::fmt::Debug for DecisionRegistry {
 /// It holds the *request* and the receiver, never the sender: the sender lives
 /// in the registry, so when the registry goes away the ticket reads that as an
 /// unanswered question — a deny (D36), not a hang.
+///
+/// Dropping it withdraws the question. That is not bookkeeping: §6.10's
+/// `DecisionScope::ask` races the answer against the run's stop and drops this
+/// future when the run stops, so a ticket that outlived its asker would leave a
+/// row in the inbox that no answer can ever reach.
 pub struct DecisionTicket {
     request: DecisionRequest,
     rx: watch::Receiver<Option<Decision>>,
+    /// Weak, so a ticket that outlives the registry does not keep it alive and
+    /// still reads a deny (§4.2).
+    registry: Weak<Inner>,
+    opened: u64,
 }
 
 impl std::fmt::Debug for DecisionTicket {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DecisionTicket").field("id", &self.id()).finish_non_exhaustive()
+    }
+}
+
+impl Drop for DecisionTicket {
+    fn drop(&mut self) {
+        let Some(inner) = self.registry.upgrade() else {
+            return;
+        };
+        DecisionRegistry { inner }.withdraw(&self.request.id, self.opened);
     }
 }
 
@@ -117,10 +145,11 @@ impl DecisionRegistry {
 
     /// Register a question and hand back the ticket (§4.2: `open(req) ->
     /// DecisionTicket`). The caller — normally [`Answerer::answer`] — waits on
-    /// it; the UI lists it.
+    /// it; the UI lists it; dropping it takes it back out.
     pub fn open(&self, request: DecisionRequest) -> DecisionTicket {
         let (answer, rx) = watch::channel(None);
-        let slot = Arc::new(Slot { request: request.clone(), answer });
+        let opened = self.inner.asked.fetch_add(1, Ordering::Relaxed);
+        let slot = Arc::new(Slot { request: request.clone(), opened, answer });
         {
             let mut open = self.map();
             // Ids come from `DecisionScope::next_id`, so a repeated one means a
@@ -129,7 +158,7 @@ impl DecisionRegistry {
             open.insert(slot.request.id.clone(), slot);
         }
         self.changed();
-        DecisionTicket { request, rx }
+        DecisionTicket { request, rx, registry: Arc::downgrade(&self.inner), opened }
     }
 
     /// Answer one, by id (D48: the strip, the inbox, or a test). Returns
@@ -146,16 +175,39 @@ impl DecisionRegistry {
         true
     }
 
-    /// Every open question, oldest first, as the dock shows them.
+    /// Every open question, oldest first, as the dock shows them: by the
+    /// sequence they were asked in, not by their ids (`d10` follows `d9`).
     pub fn list(&self) -> Vec<DecisionRequest> {
-        let mut rows: Vec<(String, DecisionRequest)> = self
+        let mut rows: Vec<(u64, DecisionRequest)> = self
             .map()
             .values()
             .filter(|slot| slot.answer.borrow().is_none())
-            .map(|slot| (slot.request.id.clone(), slot.request.clone()))
+            .map(|slot| (slot.opened, slot.request.clone()))
             .collect();
-        rows.sort_by(|left, right| left.0.cmp(&right.0));
+        rows.sort_by_key(|(opened, _)| *opened);
         rows.into_iter().map(|(_, request)| request).collect()
+    }
+
+    /// Take back a question the asker walked away from: committed as a deny
+    /// first — the same answer every other way of not being answered gives
+    /// (D36) — and then out of the inbox, so nothing unanswerable is listed.
+    /// Returns whether this ticket was still the one open under that id.
+    fn withdraw(&self, id: &str, opened: u64) -> bool {
+        let slot = {
+            let mut open = self.map();
+            match open.get(id) {
+                Some(slot) if slot.opened == opened => open.remove(id),
+                // Answered, withdrawn, or replaced by a newer question under
+                // the same id: not this ticket's to take back.
+                _ => None,
+            }
+        };
+        let Some(slot) = slot else {
+            return false;
+        };
+        slot.answer.send_replace(Some(Decision::deny(WITHDRAWN)));
+        self.changed();
+        true
     }
 
     /// D59: change notification for the inbox.
@@ -295,11 +347,59 @@ mod tests {
         let registry = DecisionRegistry::new();
         let mut changes = registry.subscribe();
         let before = *changes.borrow_and_update();
-        registry.open(ask("d2", "run-1", "write_file"));
+        // The tickets are held: they are the askers, and dropping one withdraws
+        // its question.
+        let _two = registry.open(ask("d2", "run-1", "write_file"));
         changes.changed().await.expect("a change was sent");
         assert!(*changes.borrow() > before);
-        registry.open(ask("d1", "run-1", "read_file"));
+        let _one = registry.open(ask("d1", "run-1", "read_file"));
         let ids: Vec<String> = registry.list().into_iter().map(|request| request.id).collect();
-        assert_eq!(ids, vec!["d1".to_string(), "d2".to_string()], "oldest first, by id");
+        assert_eq!(ids, vec!["d2".to_string(), "d1".to_string()], "in the order they were asked");
+    }
+
+    #[tokio::test]
+    async fn the_inbox_is_ordered_by_when_the_questions_were_asked() {
+        let registry = DecisionRegistry::new();
+        // Ids are `d<N>` from one process-wide counter, so ten questions in
+        // produce `d10` beside `d9`: sorting them as strings puts the tenth
+        // first, and a dock would show the newest question above the oldest.
+        let _nine = registry.open(ask("d9", "run-1", "write_file"));
+        let _ten = registry.open(ask("d10", "run-1", "read_file"));
+        let ids: Vec<String> = registry.list().into_iter().map(|request| request.id).collect();
+        assert_eq!(ids, vec!["d9".to_string(), "d10".to_string()], "asked order, not string order");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_runs_decision_leaves_the_inbox() {
+        use silk_core::{DecisionScope, RunControl};
+
+        let registry = DecisionRegistry::new();
+        let run = RunControl::new("run-1");
+        // Exactly what a run does: one scope wiring this registry as answerer,
+        // and the scope racing the answer against that run's stop (§6.10).
+        let scope = DecisionScope::new(Arc::new(registry.clone()));
+        let asking = {
+            let control = run.clone();
+            tokio::spawn(async move { scope.ask(&ask("d1", "run-1", "write_file"), &control).await })
+        };
+        // Wait for the question to be open, then stop the run under it.
+        let opened = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while registry.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        })
+        .await;
+        assert!(opened.is_ok(), "the question reaches the inbox");
+        run.request_stop(true);
+
+        let decision = asking.await.expect("the asker did not panic");
+        assert!(matches!(decision, Decision::Deny { .. }), "D36: a stop denies: {decision:?}");
+        // The asker dropped its ticket, so nothing unanswerable is left behind.
+        assert!(registry.is_empty(), "the inbox has no question nobody can answer");
+        assert!(registry.list().is_empty());
+        assert!(
+            !registry.answer("d1", Decision::AllowOnce),
+            "answering a withdrawn question is a no-op, not an AllowOnce"
+        );
     }
 }
