@@ -232,6 +232,37 @@ async fn the_registrys_control_is_the_loops_control() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_lets_go_leaves_no_run_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+
+    // The shape of a prompt future that is dropped before it ever runs: the
+    // registration goes without a task, and with it the entry.
+    {
+        let unused = rt.runs.start(RunSpec::new("run-a").agent("silk")).expect("not closing");
+        assert_eq!(rt.runs.len(), 1);
+        drop(unused);
+    }
+    assert_eq!(rt.runs.len(), 0, "a registration nobody kept is not a run");
+    assert_eq!(rt.runs.finished(), 1);
+
+    // The shape of a client that disconnects mid-prompt: the handle the loop
+    // runs under is dropped, so the run is cut and the entry goes with it.
+    let run = rt.runs.start(RunSpec::new("run-b").agent("silk")).expect("not closing");
+    let (task, mut events) = run.spawn(a_hanging_loop(), silk_core::RunInput::text("go"));
+    first_delta(&mut events).await;
+    assert_eq!(rt.runs.len(), 1, "it is live while it runs");
+    drop(task);
+    assert_eq!(rt.runs.len(), 0, "a dropped prompt leaves no phantom run");
+    assert_eq!(rt.runs.finished(), 2);
+
+    // Which is what makes a teardown clean instead of a timeout.
+    let report = rt.shutdown().await;
+    assert_eq!(report.outcome(ShutdownStep::Runs), Some(StepOutcome::Done), "{}", report.describe());
+    assert!(report.complete, "{}", report.describe());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn no_run_starts_once_the_teardown_has_begun() {
     let tmp = tempfile::tempdir().unwrap();
     let limits = Limits { runs: Duration::from_millis(300), ..Limits::default() };
