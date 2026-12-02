@@ -52,7 +52,7 @@ use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use crate::config::RuntimeConfig;
 use crate::decisions::DecisionRegistry;
-use crate::runs::RunRegistry;
+use crate::runs::{RunError, RunRegistry};
 use crate::status::{
     BoundsRow, GrantsRow, McpRow, OkfRow, PoolRow, RuntimeStatus, ThreadsRow, ToolsRow, WeaveRow,
 };
@@ -237,9 +237,6 @@ pub struct SilkRuntime {
     pub grants: Arc<GrantStore>,
     /// §9.6: set by `weave-silk`; `None` under `silk-cli`.
     pub weave: Option<WeaveControlClient>,
-    /// Flipped once at the start of `shutdown`, so a manager that is asked for
-    /// work on the way out can say no.
-    closing: watch::Sender<bool>,
     /// The first report, so a second `shutdown` is a no-op that says what the
     /// first one did.
     report: AsyncMutex<Option<ShutdownReport>>,
@@ -270,13 +267,15 @@ impl SilkRuntime {
     /// Whether a shutdown has begun. A node that is mid-`compute` asks this
     /// before it starts something new.
     pub fn is_shutting_down(&self) -> bool {
-        *self.closing.borrow()
+        // The registry owns the flag: it is the thing that has to refuse a run,
+        // and a second copy here is how the two disagree.
+        self.runs.is_closing()
     }
 
     /// The flag as a receiver, so a task can wait for the teardown instead of
     /// polling it.
     pub fn shutdown_token(&self) -> watch::Receiver<bool> {
-        self.closing.subscribe()
+        self.runs.closing()
     }
 
     /// T7/D85: a fresh redacted event log for one run.
@@ -290,8 +289,14 @@ impl SilkRuntime {
 
     /// The `ToolBox` a run gets: the catalog's tools, the approval policy the
     /// run was started with, and the standing grants (§6.5 step 4, D35).
-    pub fn toolbox(&self, sandbox: Arc<Sandbox>, approval: ApprovalPolicy) -> ToolBox {
-        self.tools.toolbox(sandbox, approval, self.grants.clone())
+    ///
+    /// Refused once the teardown has begun, like the run it is for: a toolbox
+    /// exists to serve a run, and no run may start then.
+    pub fn toolbox(&self, sandbox: Arc<Sandbox>, approval: ApprovalPolicy) -> Result<ToolBox, RunError> {
+        if self.is_shutting_down() {
+            return Err(RunError::ShuttingDown);
+        }
+        Ok(self.tools.toolbox(sandbox, approval, self.grants.clone()))
     }
 
     /// §17.3 `silk.runtime.status`: a snapshot of every manager, taken without
@@ -408,7 +413,9 @@ impl SilkRuntime {
             return again;
         }
         let started = Instant::now();
-        self.closing.send_replace(true);
+        // §4.1: from here on, nothing new starts. Set before step 1 looks, so
+        // any run registered before this point is in the map step 1 stops.
+        self.runs.begin_shutdown();
         let steps = vec![
             self.shutdown_runs().await,
             self.shutdown_decisions().await,
@@ -707,7 +714,6 @@ impl RuntimeBuilder {
             decisions: DecisionRegistry::new(),
             grants: Arc::new(GrantStore::default()),
             weave: self.weave,
-            closing: watch::channel(false).0,
             report: AsyncMutex::new(None),
         }))
     }

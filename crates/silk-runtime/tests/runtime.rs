@@ -63,7 +63,7 @@ async fn status_serialises_every_manager() {
     let tmp = tempfile::tempdir().unwrap();
     let rt = built(&tmp.path().join("silk"), Limits::default());
     // Something in every collection the snapshot reports.
-    let run = rt.runs.start(RunSpec::new("run-a").node("node-1").agent("silk"));
+    let run = rt.runs.start(RunSpec::new("run-a").node("node-1").agent("silk")).expect("the runtime is not closing");
     run.request_stop(true);
     let _ticket = rt.decisions.open(request("d1", "run-a", "write_file"));
     let ledger = rt.ledgers.acquire(tmp.path().join("transcript.macrame"), LedgerKind::Transcript).await;
@@ -109,7 +109,7 @@ async fn the_toolbox_a_run_gets_is_the_catalog_plus_the_grants() {
     let tmp = tempfile::tempdir().unwrap();
     let rt = built(&tmp.path().join("silk"), Limits::default());
     let sandbox = std::sync::Arc::new(Sandbox::open(tmp.path()).expect("a sandbox over the temp dir"));
-    let tools = rt.toolbox(sandbox, ApprovalPolicy::standard());
+    let tools = rt.toolbox(sandbox, ApprovalPolicy::standard()).expect("the runtime is not closing");
     let names = tools.names();
     assert!(names.iter().any(|name| name.as_str() == "read_file"), "{names:?}");
     assert!(names.iter().any(|name| name.as_str() == "ripgrep_search"), "{names:?}");
@@ -140,7 +140,7 @@ async fn shutdown_runs_the_five_steps_in_order() {
 async fn shutdown_stops_runs_denies_decisions_and_closes_ledgers() {
     let tmp = tempfile::tempdir().unwrap();
     let rt = built(&tmp.path().join("silk"), Limits::default());
-    let run = rt.runs.start(RunSpec::new("run-a").agent("silk"));
+    let run = rt.runs.start(RunSpec::new("run-a").agent("silk")).expect("the runtime is not closing");
     let ticket = rt.decisions.open(request("d1", "run-a", "write_file"));
     let ledger = rt.ledgers.acquire(tmp.path().join("transcript.macrame"), LedgerKind::Transcript).await;
     assert!(ledger.is_ok());
@@ -206,7 +206,7 @@ async fn the_registrys_control_is_the_loops_control() {
     let run_id = silk_wire::RunId::new("run-a");
 
     // The loop is started through the run: there is no control to hand it.
-    let run = rt.runs.start(RunSpec::new(run_id.clone()).agent("silk"));
+    let run = rt.runs.start(RunSpec::new(run_id.clone()).agent("silk")).expect("the runtime is not closing");
     let (task, mut events) = run.spawn(a_hanging_loop(), silk_core::RunInput::text("go"));
     first_delta(&mut events).await;
     assert_eq!(rt.runs.len(), 1, "the registry has the run");
@@ -232,13 +232,51 @@ async fn the_registrys_control_is_the_loops_control() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn no_run_starts_once_the_teardown_has_begun() {
+    let tmp = tempfile::tempdir().unwrap();
+    let limits = Limits { runs: Duration::from_millis(300), ..Limits::default() };
+    let rt = built(&tmp.path().join("silk"), limits);
+    // A wedged run holds §4.1 step 1 for its bound: exactly the window a
+    // prompt arriving at close time would land in.
+    let _wedged = rt.runs.start(RunSpec::new("run-a").agent("silk")).expect("the runtime is not closing");
+    let closing = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.shutdown().await }
+    });
+    while !rt.is_shutting_down() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    let late = rt.runs.start(RunSpec::new("run-b").agent("a prompt that arrived at close time"));
+    let escaped = rt.runs.get(&silk_wire::RunId::new("run-b")).is_some();
+    let toolbox = rt.toolbox(
+        std::sync::Arc::new(Sandbox::open(tmp.path()).expect("a sandbox")),
+        ApprovalPolicy::standard(),
+    );
+    let report = closing.await.expect("the teardown task did not panic");
+    assert_eq!(
+        late.expect_err("a start during the teardown is refused"),
+        silk_runtime::RunError::ShuttingDown
+    );
+    assert!(!escaped, "a run cannot be registered once the teardown has begun: {}", report.describe());
+    assert_eq!(toolbox.expect_err("nor can a toolbox be built for one"), silk_runtime::RunError::ShuttingDown);
+
+    // And the flag stays up, so a prompt after the teardown finished cannot
+    // bring the process back to life either.
+    let after = rt.runs.start(RunSpec::new("run-c").agent("silk"));
+    assert_eq!(after.expect_err("a start after the teardown is refused"), silk_runtime::RunError::ShuttingDown);
+    assert!(rt.runs.get(&silk_wire::RunId::new("run-b")).is_none());
+    assert!(rt.runs.get(&silk_wire::RunId::new("run-c")).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_will_not_end_is_cut_at_the_bound() {
     let tmp = tempfile::tempdir().unwrap();
     let limits = Limits { runs: Duration::from_millis(120), ..Limits::default() };
     let rt = built(&tmp.path().join("silk"), limits);
     // A run that never finishes, and never spawned a task: exactly the shape of
     // a wedged tool call, with no abort handle for the timeout to use.
-    let _wedged = rt.runs.start(RunSpec::new("run-a").agent("silk"));
+    let _wedged = rt.runs.start(RunSpec::new("run-a").agent("silk")).expect("the runtime is not closing");
 
     let started = Instant::now();
     let report = rt.shutdown().await;

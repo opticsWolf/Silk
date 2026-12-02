@@ -153,12 +153,12 @@ async fn run(o: Opts, runtime: Arc<SilkRuntime>) -> Result<ExitCode, String> {
     let sandbox = Arc::new(Sandbox::with_grants(&cwd, &grants)?);
     // §9: the runtime's catalog, over this run's sandbox, with the process's
     // standing grants (D35).
-    let tools = runtime.toolbox(sandbox, approval(&o)?);
+    let tools = runtime.toolbox(sandbox, approval(&o)?).map_err(|e| e.to_string())?;
     let run_id = RunId::new(format!("cli-{}", DecisionScope::next_id()));
     // §4.2: one entry, so a status line sees the run and a teardown can cut it.
     // The control is the registry's: `spawn` gives it to the loop, and Ctrl+C
     // and `shutdown()` therefore stop the same run.
-    let run = runtime.runs.start(RunSpec::new(run_id.clone()).agent("silk-cli"));
+    let run = runtime.runs.start(RunSpec::new(run_id.clone()).agent("silk-cli")).map_err(|e| e.to_string())?;
     let mut lp = AgentLoop::new(engines(&o)?.engine(Vec::new())?)
         .tools(Arc::new(tools))
         .decisions(DecisionScope::new(Arc::new(TerminalAnswerer { yes: o.yes })))

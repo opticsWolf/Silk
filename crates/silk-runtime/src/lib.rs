@@ -63,7 +63,7 @@ pub mod tools;
 
 pub use config::{Limits, RuntimeConfig, BLOCKING_THREADS, MAX_WORKERS};
 pub use decisions::{DecisionRegistry, DecisionTicket};
-pub use runs::{RunHandle, RunRegistration, RunRegistry, RunSnapshot, RunSpec, RunTask};
+pub use runs::{RunError, RunHandle, RunRegistration, RunRegistry, RunSnapshot, RunSpec, RunTask};
 pub use runtime::{
     RuntimeBuilder, RuntimeError, ShutdownReport, ShutdownStep, SilkRuntime, StepOutcome, StepReport,
     CRATE_VERSION,

@@ -262,8 +262,10 @@ impl Server {
         };
         let sandbox = Arc::new(Sandbox::with_grants(cwd, &grants).map_err(invalid)?);
         // §9: the catalog's tools and the process's standing grants (D35), from
-        // the runtime rather than from a factory of this crate's own.
-        let tools = self.cfg.runtime.toolbox(sandbox.clone(), self.cfg.approval.clone());
+        // the runtime rather than from a factory of this crate's own. A runtime
+        // on its way out refuses to build one, and that is an error response,
+        // not a panic.
+        let tools = self.cfg.runtime.toolbox(sandbox.clone(), self.cfg.approval.clone()).map_err(internal)?;
         let engine = self.cfg.engines.engine(history.clone()).map_err(internal)?;
         let lp = AgentLoop::new(engine).tools(Arc::new(tools)).max_rounds(self.cfg.max_rounds);
         let persisted = lp.engine.history().len();
@@ -282,17 +284,26 @@ impl Server {
         let s = self.session(&req.session_id.0)?;
         let text = prompt_text(&req.prompt);
         let run_id = RunId::new(format!("acp-{}", DecisionScope::next_id()));
-        // §4.2: the run is in the process's registry before anything runs, so a
-        // teardown force-stops it (§4.4) and a status line can see it. The
-        // control is the registry's and reaches the loop through `spawn`: this
-        // crate never makes one, which is why a cancel cannot miss.
-        let run = self.cfg.runtime.runs.start(RunSpec::new(run_id.clone()).agent(self.cfg.name.clone()));
-        lock(&s.slot).control = Some(run.control().clone());
         let (lp, persisted) = {
             let mut slot = lock(&s.slot);
             let lp = slot.lp.take().ok_or_else(|| invalid("a prompt is already running in this session"))?;
             (lp, slot.persisted)
         };
+        // §4.2: the run is in the process's registry before anything runs, so a
+        // teardown force-stops it (§4.4) and a status line can see it. The
+        // control is the registry's and reaches the loop through `spawn`: this
+        // crate never makes one, which is why a cancel cannot miss. A runtime
+        // that is already shutting down refuses (finding the run too late to
+        // stop it is exactly what step 1 cannot recover from), so the slot goes
+        // back and the client gets an error.
+        let run = match self.cfg.runtime.runs.start(RunSpec::new(run_id.clone()).agent(self.cfg.name.clone())) {
+            Ok(run) => run,
+            Err(e) => {
+                lock(&s.slot).lp = Some(lp);
+                return Err(internal(e));
+            }
+        };
+        lock(&s.slot).control = Some(run.control().clone());
         let lp = lp
             .decisions(DecisionScope::new(Arc::new(ClientAnswerer { cx: cx.clone(), session: s.id.clone() })))
             .ids(RunIds {

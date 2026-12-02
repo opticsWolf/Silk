@@ -19,7 +19,7 @@
 //!                       └─ drop: the entry goes
 //! ```
 //!
-//! Three rules, each learned from a way the first shape went wrong:
+//! Four rules, each learned from a way the first shape went wrong:
 //!
 //! * **A run is a control, not a future.** `start` registers the control
 //!   before the task exists, so a stop issued while the task is still starting
@@ -37,6 +37,12 @@
 //!   [`RunRegistration`] (RAII): a caller that forgets about a run, or a
 //!   prompt future that is dropped when a client disconnects, cannot leave a
 //!   phantom entry behind for every later teardown to time out on.
+//! * **Nothing starts once the teardown has begun.** [`RunRegistry::start`]
+//!   refuses ([`RunError::ShuttingDown`]) from the moment
+//!   [`begin_shutdown`](RunRegistry::begin_shutdown) runs, and the flag and the
+//!   map are behind one lock, so a start either lands before step 1 looks or is
+//!   refused. A run registered during the teardown used to be invisible to it
+//!   and ran on after the process had said goodbye.
 //!
 //! **The supervisor owns the abort.** A run that ignores a force stop past its
 //! bound is cut with the abort handle its task registered; a cancel that only
@@ -55,6 +61,28 @@ use silk_core::outcome::RunOutcome;
 use silk_wire::{NodeUid, RunId};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinError, JoinHandle};
+
+/// Why a run could not start (§4.1): the one thing a runtime refuses while it
+/// is on its way out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunError {
+    /// The teardown has begun. A run registered after it would escape step 1,
+    /// so it is refused instead, and the caller reports it.
+    ShuttingDown,
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunError::ShuttingDown => {
+                write!(f, "Silk is shutting down and takes no new runs")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
 
 /// What a caller says about a run before it starts (the command `start` takes).
 #[derive(Clone, Debug)]
@@ -298,6 +326,11 @@ struct Inner {
     /// Runs started and finished since this process began, for a status line
     /// that outlives them.
     finished: AtomicUsize,
+    /// Set once, at the start of §4.1's teardown. Registration checks it under
+    /// the same lock it inserts under, and the teardown sets it under that lock
+    /// too, so a start either lands before the teardown sees the map or is
+    /// refused — there is no window in between.
+    closing: watch::Sender<bool>,
 }
 
 impl std::fmt::Debug for RunRegistry {
@@ -318,7 +351,11 @@ impl RunRegistry {
     /// Register a run and hand back its registration (§4.2: `start(spec) ->
     /// RunHandle`). The command is the caller's; the control, and the task
     /// that will run under it, are this registry's.
-    pub fn start(&self, spec: RunSpec) -> RunRegistration {
+    ///
+    /// Refused once the teardown has begun ([`RunError::ShuttingDown`]): a run
+    /// registered now would be invisible to §4.1 step 1, which has already
+    /// looked, and nothing would stop it.
+    pub fn start(&self, spec: RunSpec) -> Result<RunRegistration, RunError> {
         let entry = Arc::new(Entry {
             control: RunControl::new(spec.run_id.to_string()),
             run_id: spec.run_id.clone(),
@@ -328,10 +365,35 @@ impl RunRegistry {
             abort: Mutex::new(None),
         });
         let mut runs = self.map();
+        // Under the same lock `begin_shutdown` takes: either this insert is in
+        // the map before the teardown looks, or the flag is up and it is
+        // refused.
+        if *self.inner.closing.borrow() {
+            return Err(RunError::ShuttingDown);
+        }
         runs.insert(entry.run_id.clone(), entry.clone());
         self.changed(runs.len());
         drop(runs);
-        RunRegistration { handle: RunHandle { entry }, registry: self.clone() }
+        Ok(RunRegistration { handle: RunHandle { entry }, registry: self.clone() })
+    }
+
+    /// §4.1: the teardown has begun. Set once; every later `start` is refused,
+    /// and anything already in the map is seen by step 1.
+    pub fn begin_shutdown(&self) {
+        let _ordered = self.map();
+        self.inner.closing.send_replace(true);
+    }
+
+    /// Whether the teardown has begun, as the one fact a caller has to ask
+    /// before starting work.
+    pub fn is_closing(&self) -> bool {
+        *self.inner.closing.borrow()
+    }
+
+    /// The flag as a receiver, so a task can wait for the teardown instead of
+    /// polling it.
+    pub fn closing(&self) -> watch::Receiver<bool> {
+        self.inner.closing.subscribe()
     }
 
     /// The run under `run_id`, while it is live.
