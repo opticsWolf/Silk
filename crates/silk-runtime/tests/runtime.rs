@@ -63,7 +63,10 @@ async fn status_serialises_every_manager() {
     let tmp = tempfile::tempdir().unwrap();
     let rt = built(&tmp.path().join("silk"), Limits::default());
     // Something in every collection the snapshot reports.
-    let run = rt.runs.start(RunSpec::new("run-a").node("node-1").agent("silk")).expect("the runtime is not closing");
+    let run = rt
+        .runs
+        .start(RunSpec::new("run-a").node("node-1").agent("silk"))
+        .expect("the runtime is not closing");
     run.request_stop(true);
     let _ticket = rt.decisions.open(request("d1", "run-a", "write_file"));
     let ledger = rt.ledgers.acquire(tmp.path().join("transcript.macrame"), LedgerKind::Transcript).await;
@@ -155,11 +158,7 @@ async fn shutdown_stops_runs_denies_decisions_and_closes_ledgers() {
     let (_, outcome) = task.wait().await.expect("the run ended on its own");
     assert!(matches!(outcome, silk_core::RunOutcome::Stopped { .. }), "{outcome:?}");
     assert_eq!(report.outcome(ShutdownStep::Runs), Some(StepOutcome::Done), "{}", report.describe());
-    assert_eq!(
-        rt.runs.finished(),
-        1,
-        "§4.4: a teardown is a force stop, and the run left the registry once"
-    );
+    assert_eq!(rt.runs.finished(), 1, "§4.4: a teardown is a force stop, and the run left the registry once");
     match ticket.wait().await {
         Decision::Deny { reason } => {
             let reason = reason.unwrap_or_default();
@@ -290,12 +289,18 @@ async fn no_run_starts_once_the_teardown_has_begun() {
         silk_runtime::RunError::ShuttingDown
     );
     assert!(!escaped, "a run cannot be registered once the teardown has begun: {}", report.describe());
-    assert_eq!(toolbox.expect_err("nor can a toolbox be built for one"), silk_runtime::RunError::ShuttingDown);
+    assert_eq!(
+        toolbox.expect_err("nor can a toolbox be built for one"),
+        silk_runtime::RunError::ShuttingDown
+    );
 
     // And the flag stays up, so a prompt after the teardown finished cannot
     // bring the process back to life either.
     let after = rt.runs.start(RunSpec::new("run-c").agent("silk"));
-    assert_eq!(after.expect_err("a start after the teardown is refused"), silk_runtime::RunError::ShuttingDown);
+    assert_eq!(
+        after.expect_err("a start after the teardown is refused"),
+        silk_runtime::RunError::ShuttingDown
+    );
     assert!(rt.runs.get(&silk_wire::RunId::new("run-b")).is_none());
     assert!(rt.runs.get(&silk_wire::RunId::new("run-c")).is_none());
 }

@@ -296,7 +296,8 @@ impl Server {
         // that is already shutting down refuses (finding the run too late to
         // stop it is exactly what step 1 cannot recover from), so the slot goes
         // back and the client gets an error.
-        let run = match self.cfg.runtime.runs.start(RunSpec::new(run_id.clone()).agent(self.cfg.name.clone())) {
+        let run = match self.cfg.runtime.runs.start(RunSpec::new(run_id.clone()).agent(self.cfg.name.clone()))
+        {
             Ok(run) => run,
             Err(e) => {
                 lock(&s.slot).lp = Some(lp);

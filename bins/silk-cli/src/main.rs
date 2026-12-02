@@ -158,7 +158,8 @@ async fn run(o: Opts, runtime: Arc<SilkRuntime>) -> Result<ExitCode, String> {
     // §4.2: one entry, so a status line sees the run and a teardown can cut it.
     // The control is the registry's: `spawn` gives it to the loop, and Ctrl+C
     // and `shutdown()` therefore stop the same run.
-    let run = runtime.runs.start(RunSpec::new(run_id.clone()).agent("silk-cli")).map_err(|e| e.to_string())?;
+    let run =
+        runtime.runs.start(RunSpec::new(run_id.clone()).agent("silk-cli")).map_err(|e| e.to_string())?;
     let mut lp = AgentLoop::new(engines(&o)?.engine(Vec::new())?)
         .tools(Arc::new(tools))
         .decisions(DecisionScope::new(Arc::new(TerminalAnswerer { yes: o.yes })))

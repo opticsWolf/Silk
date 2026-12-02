@@ -331,10 +331,7 @@ impl CompiledComponent {
     /// Bind to the directories one run may see (§9.3: a fresh `Store` per call,
     /// built from the calling agent's `FileGrants`).
     pub fn bind(self: &Arc<Self>, dirs: Option<&Sandbox>) -> Arc<LoadedComponent> {
-        Arc::new(LoadedComponent {
-            compiled: self.clone(),
-            dirs: dirs.map(preopens).unwrap_or_default(),
-        })
+        Arc::new(LoadedComponent { compiled: self.clone(), dirs: dirs.map(preopens).unwrap_or_default() })
     }
 }
 
@@ -484,12 +481,8 @@ impl ToolLoader {
             match known {
                 Some(compiled) => compiled,
                 None => {
-                    let compiled =
-                        Arc::new(CompiledComponent::compile(name, path, &bytes, self.limits)?);
-                    self.compiled
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(key, compiled.clone());
+                    let compiled = Arc::new(CompiledComponent::compile(name, path, &bytes, self.limits)?);
+                    self.compiled.lock().unwrap_or_else(|e| e.into_inner()).insert(key, compiled.clone());
                     compiled
                 }
             }
@@ -497,4 +490,3 @@ impl ToolLoader {
         Ok(compiled.bind(Some(sb)))
     }
 }
-

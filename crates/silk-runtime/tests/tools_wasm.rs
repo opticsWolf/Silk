@@ -92,10 +92,7 @@ async fn a_component_is_bound_to_the_sandbox_of_the_run_that_calls_it() {
     assert!(
         write
             .call(
-                serde_json::json!({"path": "/project/out/w.txt", "text": "x"})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
+                serde_json::json!({"path": "/project/out/w.txt", "text": "x"}).as_object().unwrap().clone(),
                 &ctx()
             )
             .await
@@ -131,7 +128,8 @@ async fn a_component_whose_bytes_changed_is_not_served_from_the_cache() {
     let mut bytes = fs::read(&wasm).unwrap();
     bytes.extend_from_slice(b"\0\0");
     fs::write(&wasm, &bytes).unwrap();
-    let names: Vec<String> = catalog.tools(sandbox(&a, Mode::Read)).iter().map(|t| t.name().to_string()).collect();
+    let names: Vec<String> =
+        catalog.tools(sandbox(&a, Mode::Read)).iter().map(|t| t.name().to_string()).collect();
     assert!(
         !names.iter().any(|n| n == "read"),
         "a changed component is not served from the cache: {names:?}"

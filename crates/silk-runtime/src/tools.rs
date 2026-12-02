@@ -131,8 +131,13 @@ impl ToolCatalog {
     /// person quarantined it — is left out and its reason recorded, so a run
     /// never receives tools built for somebody else's directories.
     pub fn components(&self, sandbox: &Sandbox) -> Vec<Arc<LoadedComponent>> {
-        let specs: Vec<(String, PathBuf)> =
-            self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(n, p)| (n.clone(), p.clone())).collect();
+        let specs: Vec<(String, PathBuf)> = self
+            .loaded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(n, p)| (n.clone(), p.clone()))
+            .collect();
         let mut bound = Vec::with_capacity(specs.len());
         let mut refused = BTreeMap::new();
         for (name, path) in specs {
