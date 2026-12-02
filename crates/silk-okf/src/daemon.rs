@@ -289,6 +289,10 @@ impl OkfDaemonManager {
             status: None,
             detail: format!("cannot run {}: {err}", exe.display()),
         })?;
+        // The pid this start must see in the record, taken before the child is
+        // handed to the reaper: the record of *this* child is the only one a
+        // start may attach to (G18).
+        let child_pid = child.id();
         let tail = match child.stderr.take() {
             Some(stderr) => tail_of(stderr),
             None => Tail::default(),
@@ -307,7 +311,7 @@ impl OkfDaemonManager {
             });
         }
 
-        let waiting = self.wait_for_owner(db, &tail, &exit, options.start_timeout).await;
+        let waiting = self.wait_for_owner(db, child_pid, &tail, &exit, options.start_timeout).await;
         match waiting {
             Waiting::Record(record) => {
                 let client = self.connect_url(db, &record.url).await?;
@@ -337,8 +341,21 @@ impl OkfDaemonManager {
         }
     }
 
-    /// Wait for the record a spawned owner writes, or for it to say it is locked.
-    async fn wait_for_owner(&self, db: &Path, tail: &Tail, exit: &Exit, timeout: Duration) -> Waiting {
+    /// Wait for the record this child writes, or for it to say it is locked.
+    ///
+    /// `child_pid` is the process this start spawned, and only a record that
+    /// names it is this start's: a crashed owner leaves `<db>.serve.json`
+    /// behind (discovery ignores it, nothing removes it), and taking that
+    /// corpse for the new child means connecting to a port nobody listens on
+    /// and failing the first start after every crash (G18).
+    async fn wait_for_owner(
+        &self,
+        db: &Path,
+        child_pid: Option<u32>,
+        tail: &Tail,
+        exit: &Exit,
+        timeout: Duration,
+    ) -> Waiting {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             // A locked refusal is printed and the owner exits: look for it
@@ -347,7 +364,7 @@ impl OkfDaemonManager {
                 return Waiting::Locked(refusal);
             }
             if let Ok(Some(record)) = DiscoveryRecord::read(db) {
-                if record.serves(db) {
+                if record.serves(db) && Some(record.pid) == child_pid {
                     return Waiting::Record(record);
                 }
             }
