@@ -20,10 +20,12 @@
 //!   engine hands a `bool` control's value as a JSON boolean, but a hand-built
 //!   wire may carry `1`, and Python accepted it.
 //!
-//! One home, because five kinds in this group read controls this way
+//! One home, because the kinds read controls this way across all three groups
 //! (`silk.inference_settings`, `silk.gguf_loader`, the three endpoint kinds,
-//! `silk.hf_download`); a copy per kind is how one of them ends up treating an
-//! unreadable port differently from the rest.
+//! `silk.hf_download`, the document converters' `recursive` row); a copy per
+//! kind is how one of them ends up treating an unreadable port differently from
+//! the rest. [Truthiness](crate::ports::truthy) is not here — every untyped
+//! wire needs it, so the validators' home owns it — but [`flag`] asks it.
 
 use serde_json::Value;
 

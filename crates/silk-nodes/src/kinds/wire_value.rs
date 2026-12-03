@@ -5,14 +5,17 @@
 //!
 //! Five of this group's six kinds take an untyped wire — `events` is a `dict`
 //! port, a plan arrives as a snapshot, a worker spec is a bare map — so they all
-//! kept re-deriving the same two questions, and each of the six would have had
-//! its own answer:
+//! kept re-deriving the same questions, and each of the six would have had its
+//! own answer:
 //!
 //! * **the string spelling.** Python wrote `str(value)` for an event's type, a
 //!   correlation id or a `from_model`, so `7` printed as `7` and a dict as its
 //!   repr. `serde_json`'s `Value::to_string` is that spelling for everything an
 //!   event carries (a string is unquoted here, quoted by the caller when it
 //!   needs a repr).
+//! * **truthiness** — Python's `if event.get("prompt")`, `or DEFAULT_ROLE`,
+//!   `if plan.get("error")`. That question is not this module's: it is
+//!   `ports::truthy`, the one home, and the validators needed it too.
 //!
 //! [`event_type`] is the one field every event has, and the one four of these
 //! kinds branch on, so it has a home here too. It asks `ports::truthy` — the one
