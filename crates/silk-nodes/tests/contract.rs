@@ -131,59 +131,123 @@ fn the_v6_references_are_shown_against_the_contract_as_they_are() {
     assert!(!breaking.is_empty(), "if V6 stopped breaking the contract, update this test");
 }
 
-/// The worked kind, held to its V6 class the way `weave-stdlib` holds a native
-/// node to its Python definition: same ports, same controls, same defaults.
-#[test]
-fn silk_task_mirrors_its_v6_class() {
-    let (_, v6) = references()
-        .into_iter()
-        .find(|(class, _)| class == "SilkTaskNode")
-        .expect("the V6 reference for SilkTaskNode");
-    let ours = silk_nodes::kind("silk.task").unwrap().declaration();
+/// A deliberate difference between a kind and its V6 class, with the reason.
+///
+/// `(kind id, what, why)`. `what` is the check that is waived for that kind:
+/// `"inputs"`, `"outputs"`, `"controls"`, `"control:<name>"` (one control's
+/// fields), or `"meta.<key>"`. Every row must still be needed: a row whose check
+/// would pass fails the test, so the table cannot rot.
+const PARITY_EXCEPTIONS: &[(&str, &str, &str)] = &[];
+
+fn waived(kind: &str, what: &str) -> bool {
+    PARITY_EXCEPTIONS.iter().any(|(k, w, _)| *k == kind && *w == what)
+}
+
+fn ports(declaration: &Value, key: &str) -> Vec<(String, String)> {
+    declaration[key]
+        .as_array()
+        .map(|ports| {
+            ports
+                .iter()
+                .map(|port| {
+                    (
+                        port["name"].as_str().unwrap_or_default().to_string(),
+                        port["datatype"].as_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Each problem `(what, message)` a kind has against its V6 class.
+fn parity_problems(ours: &Value, v6: &Value, class: &str) -> Vec<(String, String)> {
+    let mut problems = Vec::new();
 
     // Ports, both directions, and their types.
     for key in ["inputs", "outputs"] {
-        let theirs: Vec<(&str, &str)> = v6[key]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|port| (port["name"].as_str().unwrap(), port["datatype"].as_str().unwrap()))
-            .collect();
-        let mine: Vec<(&str, &str)> = ours[key]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|port| (port["name"].as_str().unwrap(), port["datatype"].as_str().unwrap()))
-            .collect();
-        assert_eq!(mine, theirs, "{key} no longer match SilkTaskNode");
+        let (mine, theirs) = (ports(ours, key), ports(v6, key));
+        if mine != theirs {
+            problems.push((key.to_string(), format!("{key}: {mine:?} vs {class}'s {theirs:?}")));
+        }
     }
 
-    // Controls: kind, name and default, in form order.
-    let theirs = v6["controls"].as_array().unwrap();
-    let mine = ours["controls"].as_array().unwrap();
-    assert_eq!(mine.len(), theirs.len(), "{mine:#?} vs {theirs:#?}");
-    for (ours, v6) in mine.iter().zip(theirs) {
-        assert_eq!(ours["kind"], v6["kind"]);
-        assert_eq!(ours["name"], v6["name"]);
-        assert_eq!(ours["datatype"], v6["datatype"]);
-        assert_eq!(ours["persisted"], v6["persisted"]);
-        assert_eq!(ours["default"], v6["default"]);
-        assert_eq!(ours.get("placeholder"), v6.get("placeholder"));
-        if let Some(options) = v6.get("options") {
-            assert_eq!(ours["options"], *options, "a choice's options are V6's");
+    // Controls: kind, name, datatype, persistence, default, placeholder and
+    // options, in form order.
+    let empty = Vec::new();
+    let theirs = v6["controls"].as_array().unwrap_or(&empty);
+    let mine = ours["controls"].as_array().unwrap_or(&empty);
+    let names =
+        |controls: &Vec<Value>| -> Vec<Value> { controls.iter().map(|c| c["name"].clone()).collect() };
+    if names(mine) != names(theirs) {
+        problems.push((
+            "controls".to_string(),
+            format!("control names {:?} vs {class}'s {:?}", names(mine), names(theirs)),
+        ));
+    } else {
+        for (ours, v6) in mine.iter().zip(theirs) {
+            let name = ours["name"].as_str().unwrap_or("<unnamed>");
+            let mut fields = Vec::new();
+            for key in ["kind", "datatype", "persisted", "default", "placeholder"] {
+                if ours.get(key) != v6.get(key) {
+                    fields.push(key);
+                }
+            }
+            if v6.get("options").is_some() && ours.get("options") != v6.get("options") {
+                fields.push("options");
+            }
+            if !fields.is_empty() {
+                problems.push((format!("control:{name}"), format!("control {name}: {fields:?} differ")));
+            }
         }
     }
 
     // Identity: V6's words, except the kind id and what replaced it.
     for key in ["name", "class", "subclass", "description", "icon", "title", "version", "tags"] {
-        assert_eq!(ours["meta"][key], v6["meta"][key], "meta.{key} drifted from SilkTaskNode");
+        if ours["meta"][key] != v6["meta"][key] {
+            problems.push((format!("meta.{key}"), format!("meta.{key} drifted from {class}")));
+        }
     }
-    assert_eq!(ours["meta"]["supersedes"], serde_json::json!(["SilkTaskNode"]));
-    // The state version, but not V6's `signature`: that is the hash of Weave's
-    // own canonical state shape (`Declaration::signature()`, checked by
-    // weave-lint's WL170), and re-implementing the hash here would drift from
-    // it silently. The field is optional; Weave records it with
-    // `update_state_manifest` when it registers the kind.
-    assert_eq!(ours["state"]["api"], v6["state"]["api"]);
-    assert!(ours["state"].get("signature").is_none(), "a signature must come from Weave");
+    problems
+}
+
+/// Every written kind, held to the V6 class it replaces the way `weave-stdlib`
+/// holds a native node to its Python definition: same ports, same controls,
+/// same defaults, same identity, except where [`PARITY_EXCEPTIONS`] says why.
+#[test]
+fn every_kind_mirrors_its_v6_class() {
+    let references = references();
+    let mut failures = Vec::new();
+    let mut used = Vec::new();
+    for entry in catalog() {
+        let ours = entry.declaration();
+        // The kind's own class is the first it supersedes; the ONNX aliases are
+        // roles of `silk.onnx_loader`, not classes it mirrors.
+        let class = entry.supersedes.first().unwrap_or_else(|| panic!("{}: supersedes nothing", entry.id));
+        let (_, v6) = references
+            .iter()
+            .find(|(name, _)| name == class)
+            .unwrap_or_else(|| panic!("no V6 reference for {class}"));
+        for (what, message) in parity_problems(&ours, v6, class) {
+            if waived(entry.id, &what) {
+                used.push((entry.id, what));
+            } else {
+                failures.push(format!("{}: {message}", entry.id));
+            }
+        }
+        assert_eq!(ours["meta"]["supersedes"], serde_json::json!(entry.supersedes));
+        // The state version, but not V6's `signature`: that is the hash of
+        // Weave's own canonical state shape (`Declaration::signature()`, checked
+        // by weave-lint's WL170), and re-implementing the hash here would drift
+        // from it silently. Weave records it with `update_state_manifest`.
+        assert_eq!(ours["state"]["api"], v6["state"]["api"], "{}: state.api", entry.id);
+        assert!(ours["state"].get("signature").is_none(), "{}: a signature must come from Weave", entry.id);
+    }
+    assert!(failures.is_empty(), "kinds drifted from their V6 class:\n{}", failures.join("\n"));
+    for (kind, what, why) in PARITY_EXCEPTIONS {
+        assert!(
+            used.iter().any(|(k, w)| k == kind && w == what),
+            "PARITY_EXCEPTIONS row ({kind}, {what}) is no longer needed ({why}); remove it"
+        );
+    }
 }

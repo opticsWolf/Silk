@@ -72,7 +72,11 @@ The worked example is `silk.task` (§15.1 row 10): read `src/kinds/task.rs`,
    goes in the `KindEntry`'s `dropped_ports` / `renamed_ports` instead (the
    Agent's `inference_settings`, `stop`/`clear` → `run`).
 5. **Register it**: add the `ENTRY` to `registry::KINDS`. A test holds its
-   `supersedes` to §15.1's `INVENTORY` and to its own `meta.supersedes`.
+   `supersedes` to §15.1's `INVENTORY` and to its own `meta.supersedes`, and
+   `tests/contract.rs`'s `every_kind_mirrors_its_v6_class` holds its ports,
+   controls and `meta` to the V6 reference. A deliberate difference goes in that
+   file's `PARITY_EXCEPTIONS` as `(kind, what, why)`; a row that is no longer
+   needed fails the test.
 6. **Take the class off `PENDING`** in `tests/v6_fixtures.rs`, then run
    `cargo test -p silk-nodes --test v6_fixtures`. The rows it checks are: the
    migration, that every name the migration produced is a control of the
@@ -132,7 +136,7 @@ what it wrote. Its guarantees:
 
 `declarations/<kind>.json` (the Rust declarations) is **hand-written**, not
 exported: it is Silk's, in Weave's format, and `tests/contract.rs` holds it to the
-V6 reference it supersedes (`silk_task_mirrors_its_v6_class`).
+V6 reference it supersedes (`every_kind_mirrors_its_v6_class`).
 
 ## The contract
 
