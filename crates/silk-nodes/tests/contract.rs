@@ -137,7 +137,23 @@ fn the_v6_references_are_shown_against_the_contract_as_they_are() {
 /// `"inputs"`, `"outputs"`, `"controls"`, `"control:<name>"` (one control's
 /// fields), or `"meta.<key>"`. Every row must still be needed: a row whose check
 /// would pass fails the test, so the table cannot rot.
-const PARITY_EXCEPTIONS: &[(&str, &str, &str)] = &[];
+const PARITY_EXCEPTIONS: &[(&str, &str, &str)] = &[
+    (
+        "silk.onnx_loader",
+        "control:model_id",
+        "Python repopulated the Model row from the chosen role (`_on_role_changed`); one declaration has one list, so it carries every role's models and compute still uses the role's own",
+    ),
+    (
+        "silk.onnx_loader",
+        "control:precision",
+        "Python repopulated the Precision row per role (an embedder offers int8, a reranker q8); the one row lists the union and `shipped()` still refuses what a role does not have",
+    ),
+    (
+        "silk.onnx_loader",
+        "control:dim",
+        "Python rebuilt the Width row from the chosen model's Matryoshka ladder (`_sync_choices`); the one row lists every ladder's steps and `opened_width()` still opens a model at a width it has",
+    ),
+];
 
 fn waived(kind: &str, what: &str) -> bool {
     PARITY_EXCEPTIONS.iter().any(|(k, w, _)| *k == kind && *w == what)

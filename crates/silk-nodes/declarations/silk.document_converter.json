@@ -1,0 +1,154 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.document_converter",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Document Converter",
+    "class": "Silk AI",
+    "subclass": "Documents",
+    "description": "Converts a PDF, Office, JATS or text file -- or a folder of them -- to Markdown with bobine, with page progress and Cancel.",
+    "tags": [
+      "silk",
+      "bobine",
+      "pdf",
+      "markdown",
+      "convert"
+    ],
+    "icon": "markdown",
+    "title": "Document Converter",
+    "version": 1,
+    "supersedes": [
+      "SilkDocumentConverterNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "settings",
+      "datatype": "bobine_settings",
+      "description": ""
+    },
+    {
+      "name": "source",
+      "datatype": "filepath",
+      "description": ""
+    },
+    {
+      "name": "folder",
+      "datatype": "dirpath",
+      "description": ""
+    },
+    {
+      "name": "out_dir",
+      "datatype": "dirpath",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "markdown",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "md_path",
+      "datatype": "filepath",
+      "description": ""
+    },
+    {
+      "name": "output_dir",
+      "datatype": "dirpath",
+      "description": ""
+    },
+    {
+      "name": "report",
+      "datatype": "dict",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "widget",
+      "name": "source",
+      "role": "BIDIRECTIONAL",
+      "datatype": "filepath",
+      "persisted": true,
+      "default": "",
+      "widget_class": "PathHistoryPicker"
+    },
+    {
+      "kind": "widget",
+      "name": "folder",
+      "role": "BIDIRECTIONAL",
+      "datatype": "dirpath",
+      "persisted": true,
+      "default": "",
+      "widget_class": "PathHistoryPicker"
+    },
+    {
+      "kind": "bool",
+      "name": "recursive",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Include subfolders"
+    },
+    {
+      "kind": "widget",
+      "name": "out_dir",
+      "role": "BIDIRECTIONAL",
+      "datatype": "dirpath",
+      "persisted": true,
+      "default": "",
+      "widget_class": "PathHistoryPicker"
+    },
+    {
+      "kind": "progress",
+      "name": "progress",
+      "role": "DISPLAY",
+      "datatype": "float",
+      "persisted": false,
+      "default": null
+    },
+    {
+      "kind": "widget",
+      "name": "btn_run",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": null,
+      "widget_class": "SyncButton"
+    },
+    {
+      "kind": "widget",
+      "name": "btn_cancel",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": null,
+      "widget_class": "SyncButton"
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Pick a file or folder."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.document_converter",
+  "state": {
+    "api": 1
+  }
+}

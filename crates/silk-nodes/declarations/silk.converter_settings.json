@@ -1,0 +1,270 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.converter_settings",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Converter Settings",
+    "class": "Silk AI",
+    "subclass": "Documents",
+    "description": "bobine's options for the document converters: PDF route, device, precision, tables, images. Check reports the model cache.",
+    "tags": [
+      "silk",
+      "bobine",
+      "pdf",
+      "markdown",
+      "settings"
+    ],
+    "icon": "tool",
+    "title": "Converter Settings",
+    "version": 2,
+    "supersedes": [
+      "SilkConverterSettingsNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "routing",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "device",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "precision",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "table_backend",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "image_mode",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "cache_dir",
+      "datatype": "dirpath",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "settings",
+      "datatype": "bobine_settings",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "choice",
+      "name": "routing",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "auto",
+      "options": [
+        {
+          "label": "never",
+          "value": "never"
+        },
+        {
+          "label": "surgical",
+          "value": "surgical"
+        },
+        {
+          "label": "auto",
+          "value": "auto"
+        },
+        {
+          "label": "always",
+          "value": "always"
+        }
+      ]
+    },
+    {
+      "kind": "choice",
+      "name": "device",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "auto",
+      "options": [
+        {
+          "label": "auto",
+          "value": "auto"
+        },
+        {
+          "label": "cpu",
+          "value": "cpu"
+        },
+        {
+          "label": "cuda",
+          "value": "cuda"
+        }
+      ]
+    },
+    {
+      "kind": "choice",
+      "name": "precision",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "auto",
+      "options": [
+        {
+          "label": "auto",
+          "value": "auto"
+        },
+        {
+          "label": "fp32",
+          "value": "fp32"
+        },
+        {
+          "label": "fp16",
+          "value": "fp16"
+        },
+        {
+          "label": "int8",
+          "value": "int8"
+        }
+      ]
+    },
+    {
+      "kind": "choice",
+      "name": "table_backend",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "slanet",
+      "options": [
+        {
+          "label": "slanet",
+          "value": "slanet"
+        },
+        {
+          "label": "potatr",
+          "value": "potatr"
+        },
+        {
+          "label": "auto",
+          "value": "auto"
+        }
+      ]
+    },
+    {
+      "kind": "choice",
+      "name": "image_mode",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "link",
+      "options": [
+        {
+          "label": "link",
+          "value": "link"
+        },
+        {
+          "label": "embed",
+          "value": "embed"
+        }
+      ]
+    },
+    {
+      "kind": "bool",
+      "name": "extract_images",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": true,
+      "text": "Extract images"
+    },
+    {
+      "kind": "bool",
+      "name": "detect_headings",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": true,
+      "text": "Detect headings"
+    },
+    {
+      "kind": "int",
+      "name": "formula_dpi",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 200,
+      "minimum": 72,
+      "maximum": 600,
+      "step": 50,
+      "suffix": ""
+    },
+    {
+      "kind": "int",
+      "name": "render_dpi",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 300,
+      "minimum": 72,
+      "maximum": 600,
+      "step": 50,
+      "suffix": ""
+    },
+    {
+      "kind": "text",
+      "name": "ocr_lang",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "en",
+      "placeholder": ""
+    },
+    {
+      "kind": "widget",
+      "name": "cache_dir",
+      "role": "BIDIRECTIONAL",
+      "datatype": "dirpath",
+      "persisted": true,
+      "default": "",
+      "widget_class": "PathHistoryPicker"
+    },
+    {
+      "kind": "widget",
+      "name": "btn_check",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": null,
+      "widget_class": "SyncButton"
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": ""
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.converter_settings",
+  "state": {
+    "api": 2
+  }
+}

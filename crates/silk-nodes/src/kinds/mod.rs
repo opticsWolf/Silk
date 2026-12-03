@@ -21,18 +21,31 @@
 
 use serde_json::Value;
 
+pub mod classifier_loader;
 pub mod controls;
+pub mod converter_settings;
+pub mod converters;
+pub mod document_nodes;
+pub mod embedder_loader;
 pub mod endpoint;
+pub mod ensemble;
+pub mod file_path;
 pub mod gguf_loader;
+pub mod gguf_pool;
 pub mod hf_cache;
 pub mod hf_download;
 pub mod inference_settings;
+pub mod jev_loader;
+pub mod knowledge_graph;
 pub mod model_endpoint;
 pub mod model_fallback;
 pub mod model_wire;
+pub mod onnx_loader;
+pub mod onnx_roles;
 pub mod opencode;
 pub mod pool_monitor;
 pub mod remote_model;
+pub mod reranker_loader;
 pub mod task;
 
 pub use endpoint::EndpointKernel;

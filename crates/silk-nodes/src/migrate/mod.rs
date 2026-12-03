@@ -26,15 +26,26 @@
 
 use serde_json::{Map, Value};
 
+pub mod classifier_loader;
+pub mod converter_settings;
+pub mod document_converter;
+pub mod embedder_loader;
 pub mod endpoint;
+pub mod ensemble;
+pub mod excel_converter;
 pub mod gguf_loader;
 pub mod hf_cache;
 pub mod hf_download;
 pub mod inference_settings;
+pub mod jats_converter;
+pub mod jev_loader;
+pub mod knowledge_graph;
 pub mod model_endpoint;
 pub mod model_fallback;
+pub mod onnx_loader;
 pub mod opencode;
 pub mod pool_monitor;
+pub mod reranker_loader;
 pub mod task;
 
 /// One kind's V6 `widget_data` table: `(saved name, control name)`.
