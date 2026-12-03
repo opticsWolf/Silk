@@ -450,6 +450,50 @@ impl Drop for ChildGuard {
     }
 }
 
+// --------------------------------------------------------------------- M1
+
+/// M1: the first `auto` is resolved **once**. Two requests racing for it share
+/// one host; when both started one, the loser was a second process that had to
+/// be stopped — and, if the two landed on different devices, one filed under
+/// the other's key, which is a `space` that lies.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_auto_resolves_once_however_many_ask() {
+    let tmp = tempfile::tempdir().unwrap();
+    let health = Health::serve(healthy("dml")).await;
+    let starts = tmp.path().join("starts.txt");
+    let body = format!("{}{}", record_start(&starts), announce_and_wait(&health.url));
+    let exe = honest_fake(tmp.path(), "counting-onnx-serve", &body);
+    let mut settings = config(tmp.path(), exe);
+    settings.shutdown_timeout = Duration::from_millis(500);
+    let manager = manager_for(settings);
+
+    let (one, two) = tokio::join!(
+        manager.ensure_converter(OnnxDevicePolicy::Auto),
+        manager.ensure_converter(OnnxDevicePolicy::Auto),
+    );
+    let one = one.expect("the first lease");
+    let two = two.expect("the second lease");
+    assert_eq!(one.base_url, two.base_url, "one host serves both requests");
+    let rows = manager.status().await;
+    assert_eq!(rows.len(), 1, "one sidecar per resolved device: {rows:?}");
+    assert_eq!(rows[0].leases, 2);
+
+    // The count is the point: a cold `auto` that is not serialized starts two
+    // processes, and the second one is the loser of the race.
+    let started = std::fs::read_to_string(&starts).unwrap_or_default();
+    assert_eq!(
+        started.lines().count(),
+        1,
+        "the cold `auto` started {} host(s), not one: {:?}",
+        started.lines().count(),
+        started
+    );
+
+    one.release().await;
+    two.release().await;
+    assert_eq!(manager.shutdown(Duration::from_secs(5)).await, 1);
+}
+
 // ------------------------------------------------------------------ fakes
 
 /// A manager over a fresh `config`.

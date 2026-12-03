@@ -26,9 +26,10 @@
 //!    `"device"` from `GET /health` (`cuda`, `dml` or `cpu`), remembers it in a
 //!    [`OnceLock`] and files the process under that device. Every later `auto`
 //!    request — and every explicit `cuda`/`dml`/`cpu` one — shares that process.
-//!    Two `auto` requests racing on the first start make two hosts; the loser
-//!    is stopped and shares the winner, so at most one sidecar per resolved
-//!    device stays up.
+//!    The cold `auto` is serialized, so the resolution happens once however
+//!    many requests race for it, and a host is always filed under the device
+//!    *it* landed on: at most one sidecar per resolved device, and never a
+//!    `cpu` host answering the `cuda` requests.
 //!
 //!    A slot is `Empty`, `Starting`, `Ready` or `Draining`, and a start holds
 //!    the slot in `Starting` — *not* its lock — so a status snapshot and the
@@ -531,6 +532,10 @@ struct Inner {
     client: reqwest::Client,
     /// The device the first `auto` host landed on. Set once, from `/health`.
     resolved_auto: OnceLock<OnnxDevice>,
+    /// Serializes the cold `auto` resolution: one start decides the device for
+    /// the life of the process, so two requests racing for it cannot both
+    /// spawn a host — or file one under the device the other landed on.
+    cold_auto: Mutex<()>,
     /// One slot per **resolved** device. Never `Auto`.
     slots: Mutex<BTreeMap<OnnxDevice, Arc<Slot>>>,
     /// The teardown's own flag, set once by [`OnnxSidecarManager::shutdown`].
@@ -690,6 +695,22 @@ enum Incoming {
     Fresh(Arc<Sidecar>),
 }
 
+impl Incoming {
+    /// The device this lease is for — and therefore the slot it goes in.
+    ///
+    /// A policy names one (`Auto` has been resolved by then); a host that just
+    /// started *is* one. It is deliberately not a parameter of
+    /// [`OnnxSidecarManager::lease_on`]: the device another request resolved
+    /// is not the device a host landed on, and filing the second under the
+    /// first is how a CPU host ended up in the CUDA slot.
+    fn device(&self) -> Option<OnnxDevice> {
+        match self {
+            Incoming::Policy(policy) => policy.fixed(),
+            Incoming::Fresh(sidecar) => Some(sidecar.device),
+        }
+    }
+}
+
 impl Default for OnnxSidecarManager {
     fn default() -> Self {
         OnnxSidecarManager::new(crate::config::ONNX_IDLE)
@@ -712,6 +733,7 @@ impl OnnxSidecarManager {
                     .build()
                     .unwrap_or_default(),
                 resolved_auto: OnceLock::new(),
+                cold_auto: Mutex::new(()),
                 slots: Mutex::new(BTreeMap::new()),
                 closing: watch::Sender::new(false),
                 exe: Mutex::new(None),
@@ -906,22 +928,32 @@ impl OnnxSidecarManager {
         self.inner.slots.lock().await.get(&device).cloned()
     }
 
-    /// The host for `device`, with one more lease on it: started when none is
-    /// up, waited for when a start or a stop is in flight.
+    /// The host `incoming` names, with one more lease on it: started when none
+    /// is up, waited for when a start or a stop is in flight.
     ///
-    /// `incoming` is what a caller already started (the first `auto`): it is
-    /// adopted when the slot is free and stopped when somebody else got there
-    /// first, so at most one sidecar per resolved device stays up.
+    /// `incoming` is a policy to start, or what a caller already started (the
+    /// first `auto`): the second is adopted when the slot is free and stopped
+    /// when somebody else got there first, so at most one sidecar per resolved
+    /// device stays up. The slot is [`Incoming::device`]'s, never a device the
+    /// caller names separately.
     ///
     /// The start is *claimed* under the slot lock and runs outside it: one
     /// process per device stays true (a second caller finds `Starting` and
     /// waits) without a caller's start blocking a status snapshot, a stop, or
     /// the teardown's own drain for as long as a host takes to come up.
-    async fn lease_on(&self, device: OnnxDevice, incoming: Incoming) -> Result<Arc<Sidecar>, OnnxError> {
+    async fn lease_on(&self, incoming: Incoming) -> Result<Arc<Sidecar>, OnnxError> {
         let mut incoming = Some(incoming);
         if self.is_closing() {
             return Err(self.closing(incoming.take()).await);
         }
+        let Some(device) = incoming.as_ref().and_then(Incoming::device) else {
+            // `auto` is resolved by a start, and a start resolves it before it
+            // leases: reaching here would mean a lease with no device at all.
+            return Err(OnnxError::Start {
+                exe: "<none>".to_string(),
+                detail: "`--device auto` is resolved by a start, not by a lease".to_string(),
+            });
+        };
         let slot = self.slot(device).await;
         loop {
             let mut changed = slot.changed.subscribe();
@@ -1091,14 +1123,23 @@ impl OnnxSidecarManager {
         }
         // A device already known needs no host to tell us again.
         if let Some(device) = policy.fixed().or_else(|| self.resolved_auto()) {
-            return self.lease_on(device, Incoming::Policy(device.into())).await;
+            return self.lease_on(Incoming::Policy(device.into())).await;
         }
         // The first `auto` of this process: the host decides, `/health` says
         // which device it landed on, and that device is the key from now on.
+        // The lock is what makes it the *first* `auto` and not two of them: a
+        // second request waits here and then shares the device the first one
+        // resolved, instead of starting a host of its own — and, if the two
+        // had resolved differently, filing one under the other's device.
+        let _cold = self.inner.cold_auto.lock().await;
+        if let Some(device) = self.resolved_auto() {
+            return self.lease_on(Incoming::Policy(device.into())).await;
+        }
         let fresh = self.start(OnnxDevicePolicy::Auto).await?;
         let _ = self.inner.resolved_auto.set(fresh.device);
-        let device = self.resolved_auto().unwrap_or(fresh.device);
-        self.lease_on(device, Incoming::Fresh(fresh)).await
+        // Filed under the device it landed on, which the lock just made the
+        // manager's own answer: the two cannot disagree any more.
+        self.lease_on(Incoming::Fresh(fresh)).await
     }
 
     /// Count one lease away; the last one arms the idle timer.
@@ -1738,5 +1779,53 @@ mod tests {
         assert_eq!(OnnxDevicePolicy::parse("auto").and_then(OnnxDevicePolicy::fixed), None);
         assert_eq!(OnnxDevicePolicy::Auto.fixed(), None);
         assert_eq!(OnnxDevicePolicy::from(OnnxDevice::Cuda).fixed(), Some(OnnxDevice::Cuda));
+    }
+
+    /// A host with no process behind it: the slot protocol is what these tests
+    /// are about, and `Process` is only ever touched by a stop.
+    fn host(device: OnnxDevice, base_url: &str) -> Arc<Sidecar> {
+        Arc::new(Sidecar {
+            base_url: base_url.to_string(),
+            pid: None,
+            token: "0123456789abcdef".to_string(),
+            device,
+            requested: "auto",
+            engine_version: EXPECTED_EMBROIDER_VERSION.to_string(),
+            leases: AtomicUsize::new(0),
+            views: AtomicUsize::new(0),
+            process: Mutex::new(None),
+        })
+    }
+
+    /// M1: a host that just started is filed under **its own** device, not
+    /// under the one another request resolved. The loser of a cold `auto` race
+    /// is a CPU host; putting it in the CUDA slot would answer every later
+    /// CUDA request with CPU vectors, and the graph's `space` with them.
+    #[tokio::test]
+    async fn a_host_is_filed_under_the_device_it_landed_on() {
+        let manager = OnnxSidecarManager::new(Duration::from_secs(600));
+        // The shape of the race: `resolved_auto` already says `cuda` — some
+        // other request got there first — and the host that just came up is a
+        // CPU host.
+        let _ = manager.inner.resolved_auto.set(OnnxDevice::Cuda);
+        let lease = manager
+            .lease_on(Incoming::Fresh(host(OnnxDevice::Cpu, "http://127.0.0.1:9")))
+            .await
+            .expect("the host is adopted");
+
+        assert_eq!(
+            lease.device,
+            OnnxDevice::Cpu,
+            "the lease is the host it got, not the slot it was asked for"
+        );
+        assert!(
+            manager.find_slot(OnnxDevice::Cuda).await.is_none(),
+            "a CPU host must not fill the CUDA slot"
+        );
+        let cpu = manager.find_slot(OnnxDevice::Cpu).await.expect("the sidecar is filed under `cpu`");
+        assert!(
+            matches!(&*cpu.state.lock().await, SlotState::Ready(current) if current.device == OnnxDevice::Cpu),
+            "the `cpu` slot holds the host that landed there"
+        );
     }
 }
