@@ -33,6 +33,10 @@ fn a_non_loopback_host_is_refused_with_421() {
         let answer = host.post_as(name, "/v1/convert", "{}");
         assert_ne!(answer.status, 421, "{name} is loopback: {}", answer.body);
     }
+    // A loopback literal with another host's name glued to the `]`: the same
+    // rebinding shape, one bracket away from passing.
+    let rebinding = host.post_as("[::1]evil.com", "/v1/convert", "{}");
+    assert_eq!(rebinding.status, 421, "{}", rebinding.body);
 }
 
 #[test]

@@ -109,15 +109,39 @@ impl IntoResponse for ApiError {
 
 /// Whether a `Host` header names this machine's loopback (`localhost`,
 /// `127.x.x.x`, `[::1]`, with or without a port).
+///
+/// A bracketed IPv6 literal is read as exactly that: the `]` closes the name,
+/// and only a port may follow it. `[::1]evil.com` is another host's name with
+/// an IPv6 address glued to the front — the shape a DNS-rebinding page wants —
+/// so it is not this machine.
 pub fn is_loopback_host(host: &str) -> bool {
     let host = host.trim();
     let name = if let Some(rest) = host.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
+        let Some((literal, after)) = rest.split_once(']') else {
+            return false;
+        };
+        let port_only = after
+            .strip_prefix(':')
+            .is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()));
+        if !after.is_empty() && !port_only {
+            return false;
+        }
+        literal
     } else {
         host.rsplit_once(':').map(|(name, _)| name).unwrap_or(host)
     };
     let name = name.trim_end_matches('.').to_ascii_lowercase();
     name == "localhost" || name.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false)
+}
+
+/// The token of an `Authorization` header value, or `None` for another scheme.
+///
+/// RFC 7235 makes the auth scheme case-insensitive (`Bearer`, `bearer`,
+/// `BEARER`), so the comparison is too; the token after it is not, and is
+/// compared byte for byte by the caller.
+fn bearer_token(header: &str) -> Option<&str> {
+    let (scheme, token) = header.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }
 
 /// Refuse a request whose `Host` is not loopback with 421, as okfgraph's
@@ -179,8 +203,7 @@ pub async fn admin_guard(
     }
     if let Some(token) = app.token.as_deref() {
         let header = request.headers().get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).unwrap_or("");
-        let presented =
-            header.strip_prefix("Bearer ").or_else(|| header.strip_prefix("bearer ")).unwrap_or("").trim();
+        let presented = bearer_token(header).unwrap_or("");
         if !constant_time_eq(presented.as_bytes(), token.as_bytes()) {
             return unauthorized();
         }
@@ -1239,6 +1262,18 @@ mod tests {
             self.request(None, "POST", path, Some(body), token).await
         }
 
+        /// A POST whose `Authorization` header is *header* verbatim, for the
+        /// scheme cases (`bearer`, `BEARER`, `Basic`).
+        async fn post_with_authorization(&self, path: &str, body: &str, header: &str) -> Answer {
+            let address = self.address();
+            let request = format!(
+                "POST {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nAuthorization: {header}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            tokio::task::spawn_blocking(move || send(&address, &request)).await.expect("client task")
+        }
+
         async fn post_as(&self, name: &str, path: &str, body: &str) -> Answer {
             self.request(Some(name), "POST", path, Some(body), None).await
         }
@@ -1809,6 +1844,53 @@ mod tests {
         assert_eq!(views[1]["dim"], 768, "an ad-hoc view is not pinned: {health}");
         assert_eq!(views[1]["refcount"], 0);
         assert_eq!(views[0]["handle_id"], pinned["handle_id"]);
+    }
+
+    /// A bracketed IPv6 literal is loopback only when the bracket closes the
+    /// name: `[::1]evil.com` is another host's name with an IPv6 address glued
+    /// to the front, which is exactly the shape a DNS-rebinding page wants.
+    #[test]
+    fn a_bracketed_ipv6_name_must_end_at_the_bracket() {
+        for name in ["[::1]", "[::1]:8080", "[::1]:1", "[0:0:0:0:0:0:0:1]", "[::1]:65535"] {
+            assert!(is_loopback_host(name), "{name} names this machine");
+        }
+        for name in [
+            "[::1]evil.com",
+            "[::1].evil.com:80",
+            "[::1]:8080evil",
+            "[::1]:evil",
+            "[::1]:",
+            "[::1]:8080/",
+            "[2606:4700::1]",
+            "[::2]",
+            "[::1",
+        ] {
+            assert!(!is_loopback_host(name), "{name} must not pass as loopback");
+        }
+        // The plain names keep working.
+        for name in ["localhost", "LOCALHOST.", "127.0.0.1", "127.0.0.1:8099", "127.9.9.9:1"] {
+            assert!(is_loopback_host(name), "{name} names this machine");
+        }
+        assert!(!is_loopback_host("attacker.example:8080"));
+        assert!(!is_loopback_host(""));
+    }
+
+    /// RFC 7235 makes the auth scheme case-insensitive, and clients spell it
+    /// every way.
+    #[tokio::test]
+    async fn the_bearer_scheme_is_matched_case_insensitively() {
+        let host = TestHost::start(Some("s3cret")).await;
+        let body = load(EMBED, None);
+        for scheme in ["Bearer", "bearer", "BEARER", "bEaReR"] {
+            let header = format!("{scheme} s3cret");
+            let answer = host.post_with_authorization("/admin/unload", &body, &header).await;
+            assert_eq!(answer.status, 200, "{header}: {}", answer.body);
+        }
+        for header in ["Basic s3cret", "Bearer s3cre", "Bearer ", "s3cret", "Token s3cret"] {
+            let answer = host.post_with_authorization("/admin/unload", &body, header).await;
+            assert_eq!(answer.status, 401, "{header} must not open the admin routes: {}", answer.body);
+            assert_eq!(answer.json()["error"]["type"], "auth_required", "{header}");
+        }
     }
 
     #[test]

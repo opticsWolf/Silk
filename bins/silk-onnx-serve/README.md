@@ -115,7 +115,9 @@ is configured (`--token-stdin` or `SILK_ONNX_TOKEN`); without one they are
 loopback-only and unauthenticated, and `/health` answers `"auth": "none"`.
 It binds `127.0.0.1` by default and,
 on a loopback bind, refuses requests whose `Host` header is not a loopback name
-(DNS rebinding). A bind outside loopback (`--host 0.0.0.0`, a LAN address) is
+(DNS rebinding): the name has to *be* loopback, so `[::1]evil.com` is refused
+like any other foreign name, and the `Bearer` scheme is matched
+case-insensitively as RFC 7235 requires (the token itself is not). A bind outside loopback (`--host 0.0.0.0`, a LAN address) is
 served as asked, but it prints a warning naming the risk at startup, and
 `/health` answers `"exposed": true` with that same warning as a string. Only
 expose it to something that could call `/v1/convert` anyway.
