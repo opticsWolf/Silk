@@ -1,0 +1,529 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Durable standing grants in `~/.weave/silk/grants.json` (D10, D34, D35,
+//! D77; Python `grants.py`).
+//!
+//! The file is Python Silk's, byte for byte: `{"version": 1, "grants":
+//! [{tool_name, project, granted_at, granted_by, note}]}`, pretty-printed
+//! with two spaces, rows sorted by `(project, tool_name)`. Two Silks, one
+//! file: a grant made in Python is a grant in Rust, and the other way
+//! round.
+//!
+//! Six rules keep that honest, each from a way this file gets hurt:
+//!
+//! 1. **One spelling per project.** [`project_key`] is `str(Path(p)
+//!    .resolve())`: canonical on disk, verbatim prefixes stripped (Windows
+//!    writes `\\?\C:\…`, Python does not), and a path that no longer exists
+//!    keeps the spelling it had. Consent given in a scratch project must not
+//!    leak into a sensitive one. Revocation still works for a deleted
+//!    directory: recall is matched by the stored string too.
+//! 2. **A cache that notices other writers.** Every read stats the file
+//!    (`mtime` + `len`) and reloads when either moved, so a grant revoked
+//!    in the UI -- or by another process -- stops covering a call at once.
+//! 3. **Multi-process writes.** Writes take an advisory exclusive lock on
+//!    `grants.json.lock` (`LockFileEx` / `flock`; not `File::lock`, which
+//!    needs Rust 1.89 and this workspace is 1.88), re-read inside it, then
+//!    write a same-directory temp file and rename it over the original.
+//!    Two Agents granting at once lose neither grant.
+//! 4. **A newer format is never downgraded.** `version > 1` reads as empty
+//!    and refuses to write, and a corrupt file is copied to
+//!    `grants.json.corrupt.<unix_secs>` before being replaced, so data a
+//!    person cannot see is never silently destroyed.
+//! 5. **Failures ask.** A missing, corrupt or unreadable store grants
+//!    nothing: allow-only means every failure path leads to more prompting,
+//!    never less.
+//! 6. **The agent cannot author its own gate.** [`crate::Sandbox`] refuses
+//!    this file, its lock, the pins and the secrets whatever the grants say.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use silk_core::toolbox::{newest_first, now_seconds, Grant, GrantStore, StandingGrantBackend};
+
+use crate::path;
+
+pub const FORMAT_VERSION: u32 = 1;
+pub const GRANT_FILE: &str = "grants.json";
+/// The file the advisory write lock is taken on, next to the store.
+pub const LOCK_FILE: &str = "grants.json.lock";
+/// Rename attempts when another process holds the target open for a moment.
+const RENAME_ATTEMPTS: usize = 4;
+const RENAME_BACKOFF: Duration = Duration::from_millis(15);
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// The lookup key for a project root: `str(Path(root).resolve())`, as
+/// Python spells it.
+///
+/// `None`, or an empty path, is the empty key -- a key of its own, because
+/// there is no such thing as a grant that applies everywhere. A root that
+/// no longer exists (a deleted scratch directory) keeps the spelling it was
+/// given, after the same verbatim-prefix strip, so its grant can still be
+/// listed and revoked.
+pub fn project_key(root: Option<&Path>) -> String {
+    let Some(root) = root else { return String::new() };
+    if root.as_os_str().is_empty() {
+        return String::new();
+    }
+    match std::fs::canonicalize(root) {
+        Ok(real) => path::strip_verbatim(real).to_string_lossy().into_owned(),
+        Err(_) => path::strip_verbatim(root.to_path_buf()).to_string_lossy().into_owned(),
+    }
+}
+
+/// `~/.weave/silk`, where `grants.json` lives.
+pub fn default_dir() -> Option<PathBuf> {
+    crate::pins::default_dir()
+}
+
+/// A [`GrantStore`] over the `grants.json` in *path* -- the directory it
+/// lives in (normally [`default_dir`]), or the file itself.
+pub fn open_grant_store(path: PathBuf) -> GrantStore {
+    if path.file_name().is_some_and(|name| name == GRANT_FILE) {
+        return open_grant_store_at(path);
+    }
+    GrantStore::with_backend(Arc::new(FileGrantStore::in_dir(&path)))
+}
+
+/// A [`GrantStore`] over one explicit `grants.json` path.
+pub fn open_grant_store_at(file: PathBuf) -> GrantStore {
+    GrantStore::with_backend(Arc::new(FileGrantStore::new(file)))
+}
+
+/// The document as Python writes it. A struct, not a map, so the keys come
+/// out in this order whatever `serde_json`'s map does.
+#[derive(Serialize, Deserialize)]
+struct Document {
+    version: u32,
+    grants: Vec<Grant>,
+}
+
+/// What `grants.json` turned out to hold.
+enum Loaded {
+    /// No file at all: nothing is granted.
+    Missing,
+    /// Unreadable or unparseable: nothing is granted, and the bytes are
+    /// kept as a backup before anything replaces them.
+    Corrupt(String),
+    /// A schema from a newer Silk: read as nothing, never written over.
+    Newer(u64),
+    Grants(BTreeMap<(String, String), Grant>, u32),
+}
+
+fn parse(text: &str, path: &Path) -> Loaded {
+    let value: serde_json::Value = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(e) => return Loaded::Corrupt(e.to_string()),
+    };
+    let Some(object) = value.as_object() else {
+        return Loaded::Corrupt("the top level is not a JSON object".into());
+    };
+    let version = object.get("version").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    if version > u64::from(FORMAT_VERSION) {
+        return Loaded::Newer(version);
+    }
+    let mut grants = BTreeMap::new();
+    match object.get("grants") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Array(rows)) => {
+            for row in rows {
+                match serde_json::from_value::<Grant>(row.clone()) {
+                    Ok(grant) => {
+                        grants.insert((grant.project.clone(), grant.tool_name.clone()), grant);
+                    }
+                    // `grants.py:138`: one bad row does not cost the rest.
+                    Err(e) => eprintln!("Silk: skipping an invalid grant in '{}': {e}", path.display()),
+                }
+            }
+        }
+        Some(other) => {
+            eprintln!("Silk: 'grants' in '{}' is not a list ({other}); no grants are read.", path.display())
+        }
+    }
+    Loaded::Grants(grants, version as u32)
+}
+
+fn load(path: &Path) -> Loaded {
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse(&text, path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Loaded::Missing,
+        Err(e) => Loaded::Corrupt(e.to_string()),
+    }
+}
+
+type Map = BTreeMap<(String, String), Grant>;
+
+#[derive(Debug, Default)]
+struct Cache {
+    /// `(mtime, len)` of the file the map came from; `None` for no file.
+    stamp: Option<(SystemTime, u64)>,
+    grants: Map,
+    /// The `version` field the file carried, for diagnostics.
+    version: Option<u32>,
+}
+
+/// Standing grants in `grants.json`, shared by every run of every process
+/// on this machine.
+///
+/// Reads are total and failure-safe (nothing granted); writes are
+/// read-modify-write under an advisory lock, so a grant lost to a race is
+/// only ever the *racing* grant -- and losing one costs one prompt.
+#[derive(Debug)]
+pub struct FileGrantStore {
+    path: PathBuf,
+    cache: Mutex<Cache>,
+}
+
+impl FileGrantStore {
+    /// The store at this exact file path.
+    pub fn new(path: PathBuf) -> Self {
+        FileGrantStore { path, cache: Mutex::default() }
+    }
+
+    /// The store in *dir*, i.e. `<dir>/grants.json`.
+    pub fn in_dir(dir: &Path) -> Self {
+        FileGrantStore::new(dir.join(GRANT_FILE))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The advisory lock file beside the store.
+    pub fn lock_path(&self) -> PathBuf {
+        self.path.with_file_name(LOCK_FILE)
+    }
+
+    /// The `version` the file last read carried, once it has been read.
+    pub fn format_version(&self) -> Option<u32> {
+        self.refresh().version
+    }
+
+    fn cache(&self) -> MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Bring the cache up to date with the file, by `mtime` + `len`, and
+    /// hand it back. A file that is gone, unreadable or corrupt is no
+    /// grants at all.
+    fn refresh(&self) -> MutexGuard<'_, Cache> {
+        let mut cache = self.cache();
+        match std::fs::metadata(&self.path) {
+            Ok(meta) => {
+                let stamp = (meta.modified().unwrap_or(UNIX_EPOCH), meta.len());
+                if cache.stamp != Some(stamp) {
+                    cache.stamp = Some(stamp);
+                    cache.grants.clear();
+                    cache.version = None;
+                    match load(&self.path) {
+                        Loaded::Missing => {}
+                        Loaded::Corrupt(why) => eprintln!(
+                            "Silk: grant store '{}' is unreadable ({why}); treating it as empty -- every gated call will ask.",
+                            self.path.display()
+                        ),
+                        Loaded::Newer(version) => eprintln!(
+                            "Silk: grant store '{}' holds format version {version}, newer than this Silk's {FORMAT_VERSION}; treating it as empty.",
+                            self.path.display()
+                        ),
+                        Loaded::Grants(grants, version) => {
+                            cache.grants = grants;
+                            cache.version = Some(version);
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                cache.stamp = None;
+                cache.version = None;
+                cache.grants.clear();
+            }
+        }
+        cache
+    }
+
+    /// Read, change, and write under the advisory lock -- or write nothing
+    /// when `change` says the file already says what it should.
+    fn mutate<F>(&self, change: F) -> Result<bool, String>
+    where
+        F: FnOnce(&mut Map) -> bool,
+    {
+        let dir = self
+            .path
+            .parent()
+            .ok_or_else(|| format!("grant store '{}' has no parent directory", self.path.display()))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot make the grant directory '{}': {e}", dir.display()))?;
+        let _locked = FileLock::acquire(&self.lock_path())?;
+        let mut grants = match load(&self.path) {
+            // A schema from a newer Silk is not ours to rewrite.
+            Loaded::Newer(version) => {
+                return Err(format!(
+                    "the grant store '{}' holds format version {version}, newer than this Silk's {FORMAT_VERSION}; leaving it untouched",
+                    self.path.display()
+                ))
+            }
+            // Unreadable bytes a person may still want: keep them first.
+            Loaded::Corrupt(why) => {
+                self.backup_corrupt(dir, &why)?;
+                Map::new()
+            }
+            Loaded::Missing => Map::new(),
+            Loaded::Grants(grants, _) => grants,
+        };
+        if !change(&mut grants) {
+            return Ok(false);
+        }
+        self.write(dir, &grants)?;
+        let mut cache = self.cache();
+        cache.grants = grants;
+        cache.version = Some(FORMAT_VERSION);
+        cache.stamp =
+            std::fs::metadata(&self.path).ok().map(|m| (m.modified().unwrap_or(UNIX_EPOCH), m.len()));
+        Ok(true)
+    }
+
+    /// Copy bytes we could not parse out of the way before replacing them.
+    fn backup_corrupt(&self, dir: &Path, why: &str) -> Result<(), String> {
+        let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let backup = dir.join(format!("{GRANT_FILE}.corrupt.{secs}"));
+        eprintln!(
+            "Silk: grant store '{}' is unreadable ({why}); copying it to '{}' before rewriting it.",
+            self.path.display(),
+            backup.display()
+        );
+        std::fs::copy(&self.path, &backup).map_err(|e| {
+            format!("cannot back up '{}' to '{}': {e}", self.path.display(), backup.display())
+        })?;
+        Ok(())
+    }
+
+    /// Serialize and land the file: temp beside it, `sync_all`, rename.
+    fn write(&self, dir: &Path, grants: &Map) -> Result<(), String> {
+        // `BTreeMap` iterates in `(project, tool_name)` order, which is the
+        // order Python flushes in.
+        let document = Document { version: FORMAT_VERSION, grants: grants.values().cloned().collect() };
+        let text = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!("{GRANT_FILE}.tmp.{}.{seq}", std::process::id()));
+        let landed = (|| -> Result<(), String> {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file =
+                options.open(&tmp).map_err(|e| format!("cannot write '{}': {e}", tmp.display()))?;
+            file.write_all(text.as_bytes()).map_err(|e| format!("cannot write '{}': {e}", tmp.display()))?;
+            file.sync_all().map_err(|e| format!("cannot write '{}': {e}", tmp.display()))?;
+            drop(file);
+            rename_with_retry(&tmp, &self.path)
+                .map_err(|e| format!("cannot write '{}': {e}", self.path.display()))
+        })();
+        if landed.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        landed
+    }
+
+    /// Remove every grant whose project is *project*; how many went.
+    fn drop_project(grants: &mut Map, project: &str) -> usize {
+        let doomed: Vec<(String, String)> = grants.keys().filter(|(p, _)| p == project).cloned().collect();
+        for key in &doomed {
+            grants.remove(key);
+        }
+        doomed.len()
+    }
+}
+
+fn retryable(e: &std::io::Error) -> bool {
+    // A reader or a virus scanner holding the target for a moment:
+    // `PermissionDenied`, "sharing violation" (32) and "access denied" (5).
+    e.kind() == std::io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(5) | Some(32))
+}
+
+/// Rename over the store, retrying a few times when Windows says another
+/// process has the target open right now.
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    for attempt in 0..RENAME_ATTEMPTS {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt + 1 < RENAME_ATTEMPTS && retryable(&e) => std::thread::sleep(RENAME_BACKOFF),
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("the loop returns on every path")
+}
+
+impl StandingGrantBackend for FileGrantStore {
+    fn allows(&self, project: &str, tool_name: &str) -> bool {
+        if tool_name.is_empty() {
+            return false;
+        }
+        self.refresh().grants.contains_key(&(project.to_string(), tool_name.to_string()))
+    }
+
+    fn grant(&self, mut grant: Grant) -> Result<Grant, String> {
+        if grant.tool_name.is_empty() {
+            return Err("a grant needs a tool name".into());
+        }
+        if grant.granted_at <= 0.0 {
+            grant.granted_at = now_seconds();
+        }
+        let stored = grant.clone();
+        let key = (grant.project.clone(), grant.tool_name.clone());
+        self.mutate(move |grants| {
+            grants.insert(key, grant);
+            true
+        })?;
+        Ok(stored)
+    }
+
+    fn revoke(&self, project: &str, tool_name: &str) -> Result<bool, String> {
+        self.mutate(|grants| {
+            if grants.remove(&(project.to_string(), tool_name.to_string())).is_some() {
+                return true;
+            }
+            // The grant may have been made under the canonical spelling of a
+            // directory that has since moved or been deleted.
+            if project.is_empty() {
+                return false;
+            }
+            let key = project_key(Some(Path::new(project)));
+            key != project && grants.remove(&(key, tool_name.to_string())).is_some()
+        })
+    }
+
+    fn revoke_project(&self, project: &str) -> Result<usize, String> {
+        let mut gone = 0;
+        self.mutate(|grants| {
+            gone = Self::drop_project(grants, project);
+            if gone == 0 && !project.is_empty() {
+                gone = Self::drop_project(grants, &project_key(Some(Path::new(project))));
+            }
+            gone > 0
+        })?;
+        Ok(gone)
+    }
+
+    fn for_project(&self, project: &str) -> Vec<Grant> {
+        self.refresh().grants.iter().filter(|((p, _), _)| p == project).map(|(_, g)| g.clone()).collect()
+    }
+
+    fn projects(&self) -> Vec<String> {
+        self.refresh()
+            .grants
+            .keys()
+            .map(|(p, _)| p.clone())
+            .collect::<BTreeSet<String>>()
+            .into_iter()
+            .collect()
+    }
+
+    fn all(&self) -> Vec<Grant> {
+        newest_first(self.refresh().grants.values().cloned().collect())
+    }
+}
+
+// --------------------------------------------------------------- the lock
+
+/// An advisory, exclusive lock on one file, released when dropped.
+///
+/// `std::fs::File::lock` would do this, but it arrived in Rust 1.89 and the
+/// workspace's MSRV is 1.88: `LockFileEx` on Windows, `flock` elsewhere.
+struct FileLock {
+    /// Owned only so the lock lives exactly as long as this guard.
+    #[cfg_attr(not(any(windows, unix)), allow(dead_code))]
+    file: std::fs::File,
+}
+
+impl FileLock {
+    #[cfg(windows)]
+    fn acquire(path: &Path) -> Result<FileLock, String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK};
+        use windows_sys::Win32::System::IO::OVERLAPPED;
+
+        let file = open_lock_file(path)?;
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        // SAFETY: `file` owns a live handle for the life of the lock, and
+        // `overlapped` is a valid, zeroed `OVERLAPPED` the call may write.
+        let locked = unsafe {
+            LockFileEx(
+                file.as_raw_handle() as HANDLE,
+                LOCKFILE_EXCLUSIVE_LOCK,
+                0,
+                u32::MAX,
+                u32::MAX,
+                &mut overlapped,
+            )
+        };
+        if locked == 0 {
+            return Err(format!("cannot lock '{}': {}", path.display(), std::io::Error::last_os_error()));
+        }
+        Ok(FileLock { file })
+    }
+
+    #[cfg(unix)]
+    fn acquire(path: &Path) -> Result<FileLock, String> {
+        use std::os::unix::io::AsRawFd;
+        let file = open_lock_file(path)?;
+        // SAFETY: `file` keeps the descriptor open for the life of the lock.
+        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if locked != 0 {
+            return Err(format!("cannot lock '{}': {}", path.display(), std::io::Error::last_os_error()));
+        }
+        Ok(FileLock { file })
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    fn acquire(path: &Path) -> Result<FileLock, String> {
+        Ok(FileLock { file: open_lock_file(path)? })
+    }
+}
+
+fn open_lock_file(path: &Path) -> Result<std::fs::File, String> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("cannot open the grant lock '{}': {e}", path.display()))
+}
+
+#[cfg(windows)]
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+        use windows_sys::Win32::System::IO::OVERLAPPED;
+
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        // SAFETY: as in `acquire`; closing the handle would release the
+        // lock anyway, this just does it before the handle goes.
+        unsafe {
+            UnlockFileEx(self.file.as_raw_handle() as HANDLE, 0, u32::MAX, u32::MAX, &mut overlapped);
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: `self.file` still owns the descriptor.
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}

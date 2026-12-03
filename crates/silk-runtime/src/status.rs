@@ -5,10 +5,11 @@
 //! `silk.runtime.status`).
 //!
 //! One serde-serialisable snapshot of every manager, taken without stopping
-//! any of them: the pools, the `okf serve` owners, the MCP sessions, the open
-//! ledgers, the live runs, the open decisions, the pins, and whether a
-//! shutdown is in progress. It is a *report*, not a second source of truth —
-//! every field is read from the manager that owns it at the moment of the call.
+//! any of them: the pools, the `silk-onnx-serve` sidecars, the `okf serve`
+//! owners, the MCP sessions, the open ledgers, the live runs, the open
+//! decisions, the standing grants, the pins, and whether a shutdown is in
+//! progress. It is a *report*, not a second source of truth — every field is
+//! read from the manager that owns it at the moment of the call.
 //!
 //! Two rules it keeps:
 //!
@@ -19,6 +20,7 @@
 
 use serde::Serialize;
 use silk_core::decision::DecisionRequest;
+use silk_core::toolbox::Grant;
 
 use crate::runs::RunSnapshot;
 
@@ -62,12 +64,34 @@ pub struct McpRow {
     pub notice: String,
 }
 
+/// One `silk-onnx-serve` (§11.2). `device` is the **resolved** device — `cpu`,
+/// `cuda` or `dml` — and never the `auto` the host may have been asked for.
+#[derive(Clone, Debug, Serialize)]
+pub struct OnnxRow {
+    pub device: String,
+    pub url: String,
+    pub pid: Option<u32>,
+    /// `ready` or `draining`.
+    pub state: String,
+    /// Leases this runtime holds: one per pinned model, one per converter.
+    pub leases: usize,
+    pub engine_version: String,
+    /// Views open in the host's own two-tier pool.
+    pub views: usize,
+}
+
 /// What has been allowed always (D35), so the dock that revokes them can list
 /// them without reading a file.
 #[derive(Clone, Debug, Serialize)]
 pub struct GrantsRow {
-    /// The tool names a standing grant covers.
+    /// The tool names a standing grant covers, unique and sorted: what
+    /// `GrantManagerDock` has always listed.
     pub always: Vec<String>,
+    /// The file those grants live in (`~/.weave/silk/grants.json`).
+    pub grants_file: String,
+    /// Every standing grant, newest first, with the project it was given for
+    /// (D10): a revocation is per project, so a bare tool name is not enough.
+    pub records: Vec<Grant>,
 }
 
 /// The tools this process can call (§9).
@@ -130,6 +154,8 @@ pub struct RuntimeStatus {
     pub threads: ThreadsRow,
     pub bounds: BoundsRow,
     pub models: Vec<PoolRow>,
+    /// The `silk-onnx-serve` processes, one per resolved device (§11.2).
+    pub onnx: Vec<OnnxRow>,
     pub okf: Vec<OkfRow>,
     pub mcp: Vec<McpRow>,
     /// The ledger files open right now, sorted (§4.2 `LedgerRegistry`).
@@ -166,6 +192,13 @@ impl RuntimeStatus {
         out.push(format!("models: {} pool(s)", self.models.len()));
         for pool in &self.models {
             out.push(format!("  {} {}", pool.id, pool.state));
+        }
+        out.push(format!("onnx: {} sidecar(s)", self.onnx.len()));
+        for sidecar in &self.onnx {
+            out.push(format!(
+                "  {} at {} ({}, {} lease(s), {} view(s))",
+                sidecar.device, sidecar.url, sidecar.state, sidecar.leases, sidecar.views
+            ));
         }
         out.push(format!("okf: {} graph(s)", self.okf.len()));
         for daemon in &self.okf {

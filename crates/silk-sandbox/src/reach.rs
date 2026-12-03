@@ -34,7 +34,13 @@ fn strictly_under(p: &Path, dir: &Path) -> bool {
 }
 
 fn visit(sb: &Sandbox, dir: &Path, guest: &str, out: &mut Vec<Preopen>) {
-    let nested = sb.rules().iter().any(|(p, _)| strictly_under(p, dir));
+    // Silk's own state is never handed to a guest, and a granted parent
+    // that contains it is split so that it is not included.
+    if sb.is_protected(dir) {
+        return;
+    }
+    let nested = sb.rules().iter().any(|(p, _)| strictly_under(p, dir))
+        || sb.protected().iter().any(|p| strictly_under(p, dir));
     if !nested {
         let mode = sb.mode_of(dir);
         if mode.readable() && dir.is_dir() {

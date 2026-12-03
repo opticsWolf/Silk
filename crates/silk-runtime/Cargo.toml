@@ -18,8 +18,29 @@ silk-models.workspace = true
 silk-mcp.workspace = true
 silk-okf.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 async-trait.workspace = true
-tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "net"] }
+# The admin routes of a `silk-onnx-serve` (`/admin/load`, `/health`) on
+# loopback: the same client the model crates use.
+reqwest.workspace = true
+# The per-sidecar bearer token is a SHA-256 digest of OS-seeded entropy.
+sha2.workspace = true
+tokio = { workspace = true, features = [
+    "sync",
+    "rt",
+    "rt-multi-thread",
+    "time",
+    "net",
+    # A sidecar is a `tokio::process::Child`: its stdin carries the token and
+    # its stdout the `{url, pid}` line.
+    "process",
+    "io-util",
+    "macros",
+] }
+
+# `PR_SET_PDEATHSIG`: a sidecar must not outlive a killed Silk (§4.1).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "net", "macros"] }

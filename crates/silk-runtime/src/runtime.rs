@@ -52,9 +52,10 @@ use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use crate::config::RuntimeConfig;
 use crate::decisions::DecisionRegistry;
+use crate::onnx::{OnnxConfig, OnnxSidecarManager};
 use crate::runs::{RunError, RunRegistry};
 use crate::status::{
-    BoundsRow, GrantsRow, McpRow, OkfRow, PoolRow, RuntimeStatus, ThreadsRow, ToolsRow, WeaveRow,
+    BoundsRow, GrantsRow, McpRow, OkfRow, OnnxRow, PoolRow, RuntimeStatus, ThreadsRow, ToolsRow, WeaveRow,
 };
 use crate::tools::{ToolCatalog, ToolFactory};
 
@@ -219,6 +220,9 @@ pub struct SilkRuntime {
     /// The `ClientPool` (one `reqwest::Client` per endpoint) and the
     /// `LlamaPoolManager` (§4.2).
     pub models: ModelRegistry,
+    /// §11.2: one `silk-onnx-serve` per **resolved** device, refcounted by
+    /// lease, with the idle timer owned here (`--idle 0` on the host).
+    pub onnx: OnnxSidecarManager,
     /// §12.2: one `okf serve` owner per canonical database path.
     pub okf: OkfDaemonManager,
     /// §13: one session per `(node_uid, server_id)`, kept across runs.
@@ -290,13 +294,31 @@ impl SilkRuntime {
     /// The `ToolBox` a run gets: the catalog's tools, the approval policy the
     /// run was started with, and the standing grants (§6.5 step 4, D35).
     ///
+    /// Two things are bound here rather than left to the caller. The sandbox
+    /// refuses `config.root` (`~/.weave/silk`) whatever its rules say — a
+    /// durable "always allow `write_file`" record is exactly the thing an
+    /// agent must not be able to author (D34/D35) — and the grants are keyed
+    /// by the *resolved* project root, so a grant made in a scratch project
+    /// never covers a sensitive one (D10).
+    ///
     /// Refused once the teardown has begun, like the run it is for: a toolbox
     /// exists to serve a run, and no run may start then.
     pub fn toolbox(&self, sandbox: Arc<Sandbox>, approval: ApprovalPolicy) -> Result<ToolBox, RunError> {
         if self.is_shutting_down() {
             return Err(RunError::ShuttingDown);
         }
-        Ok(self.tools.toolbox(sandbox, approval, self.grants.clone()))
+        let sandbox = self.protected(sandbox);
+        let project = silk_sandbox::project_key(Some(sandbox.root()));
+        Ok(self.tools.toolbox(sandbox, approval, self.grants.clone()).with_project(project))
+    }
+
+    /// `sandbox`, with this runtime's own state directory refused. A sandbox
+    /// that already protects it is handed back untouched.
+    fn protected(&self, sandbox: Arc<Sandbox>) -> Arc<Sandbox> {
+        if sandbox.is_protected(&self.config.root) {
+            return sandbox;
+        }
+        Arc::new(sandbox.as_ref().clone().with_protected_dir(self.config.root.clone()))
     }
 
     /// §17.3 `silk.runtime.status`: a snapshot of every manager, taken without
@@ -318,6 +340,21 @@ impl SilkRuntime {
                 });
             }
         }
+        let onnx: Vec<OnnxRow> = self
+            .onnx
+            .status()
+            .await
+            .into_iter()
+            .map(|sidecar| OnnxRow {
+                device: sidecar.device,
+                url: sidecar.url,
+                pid: sidecar.pid,
+                state: sidecar.state,
+                leases: sidecar.leases,
+                engine_version: sidecar.engine_version,
+                views: sidecar.views,
+            })
+            .collect();
         let mut okf: Vec<OkfRow> = self
             .okf
             .status()
@@ -370,6 +407,7 @@ impl SilkRuntime {
                 ledgers_ms: self.config.limits.ledgers.as_millis() as u64,
             },
             models,
+            onnx,
             okf,
             mcp,
             ledgers: self.ledgers.paths().await,
@@ -381,7 +419,11 @@ impl SilkRuntime {
             runs: self.runs.snapshots(),
             runs_finished: self.runs.finished(),
             decisions: self.decisions.list(),
-            grants: GrantsRow { always: self.grants.standing() },
+            grants: GrantsRow {
+                always: self.grants.standing(),
+                grants_file: self.config.grants_file.display().to_string(),
+                records: self.grants.all_grants(),
+            },
             pins,
             weave: self.weave.as_ref().map(|client| WeaveRow {
                 revision: client.info().revision.clone(),
@@ -522,21 +564,35 @@ impl SilkRuntime {
     }
 
     /// §4.1 step 4.
+    ///
+    /// The three families stop at the same time: a wedged `llama-server` must
+    /// not eat the `silk-onnx-serve` hosts' share of the bound. Each sidecar
+    /// is announced (`/admin/shutdown`) and then enforced on its own timer, so
+    /// "5 s" is a ceiling and not a per-process cost.
     async fn shutdown_sidecars(&self) -> StepReport {
         let started = Instant::now();
         let bound = self.config.limits.sidecars;
         let stopped = tokio::time::timeout(bound, async {
-            let mut detail: Vec<String> = Vec::new();
-            if let Some(pools) = self.models.pools() {
-                let live = pools.status().await.len();
-                pools.shutdown().await;
-                detail.push(format!("{live} llama pool(s) stopped"));
-            }
-            let okf = self.okf.shutdown().await;
+            let (pools, onnx, okf) = tokio::join!(
+                async {
+                    match self.models.pools() {
+                        Some(pools) => {
+                            let live = pools.status().await.len();
+                            pools.shutdown().await;
+                            live
+                        }
+                        None => 0,
+                    }
+                },
+                self.onnx.shutdown(bound),
+                self.okf.shutdown(),
+            );
             let released = okf.iter().filter(|(_, stop)| matches!(stop, Stop::Released)).count();
             let left = okf.len() - released;
-            detail.push(format!("{released} okf lease(s) released, {left} owner(s) left running"));
-            detail.join("; ")
+            format!(
+                "{pools} llama pool(s) stopped; {onnx} onnx sidecar(s) stopped; \
+                 {released} okf lease(s) released, {left} owner(s) left running"
+            )
         })
         .await;
         let (outcome, detail) = match stopped {
@@ -603,6 +659,7 @@ pub struct RuntimeBuilder {
     native: Option<ToolFactory>,
     weave: Option<WeaveControlClient>,
     mcp: Option<SupervisorConfig>,
+    onnx: Option<OnnxConfig>,
 }
 
 impl std::fmt::Debug for RuntimeBuilder {
@@ -661,6 +718,13 @@ impl RuntimeBuilder {
         self
     }
 
+    /// §11.2: how the `silk-onnx-serve` sidecars are found, started and
+    /// stopped. A test names the binary it just built and a 100 ms idle.
+    pub fn onnx_config(mut self, config: OnnxConfig) -> Self {
+        self.onnx = Some(config);
+        self
+    }
+
     /// Build it: `Arc<SilkRuntime>`, the one handle every other part of Silk
     /// holds.
     pub fn build(self) -> Result<Arc<SilkRuntime>, RuntimeError> {
@@ -687,6 +751,10 @@ impl RuntimeBuilder {
         };
         let secrets: Arc<dyn SecretResolver> =
             self.secrets.unwrap_or_else(|| Arc::new(config.secrets()) as Arc<dyn SecretResolver>);
+        // D35: one grant store, in `grants.json`, shared by every `ToolBox`
+        // and by the run registry (whose registrations clear a run's
+        // `AllowRun` grants when they drop).
+        let grants = config.grants();
         // Every actor below is a task: `enter` is what makes that legal here,
         // outside an async fn. No `.await` happens while it is held.
         let entered = rt.enter();
@@ -694,6 +762,13 @@ impl RuntimeBuilder {
         let models = ModelRegistry::new(secrets.clone()).with_pools(pools);
         let mcp_config = self.mcp.unwrap_or_else(|| SupervisorConfig::new(secrets.clone()));
         let mcp = McpSupervisor::start(mcp_config);
+        // §11.2: the sidecar manager releases on the runtime's own threads, so
+        // a lease dropped outside async code still counts away.
+        let onnx = OnnxSidecarManager::with_config(
+            config.limits.onnx_idle,
+            self.onnx.unwrap_or_default().with_root(config.root.clone()),
+        )
+        .with_handle(rt.clone());
         let native = self.native;
         let tools = match native {
             Some(native) => ToolCatalog::with_native(config.pins(), native),
@@ -706,13 +781,14 @@ impl RuntimeBuilder {
             config,
             secrets,
             models,
+            onnx,
             okf: OkfDaemonManager::new(),
             mcp,
             ledgers: LedgerRegistry::new(),
             tools,
-            runs: RunRegistry::new(),
+            runs: RunRegistry::with_grants(grants.clone()),
             decisions: DecisionRegistry::new(),
-            grants: Arc::new(GrantStore::default()),
+            grants,
             weave: self.weave,
             report: AsyncMutex::new(None),
         }))

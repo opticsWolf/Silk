@@ -12,7 +12,7 @@
 use std::time::{Duration, Instant};
 
 use silk_core::decision::{Decision, DecisionRequest};
-use silk_core::toolbox::ApprovalPolicy;
+use silk_core::toolbox::{ApprovalPolicy, Floor};
 use silk_ledger::registry::{LedgerKind, LedgerRegistry};
 use silk_runtime::runs::RunSpec;
 use silk_runtime::{Limits, RuntimeConfig, ShutdownStep, SilkRuntime, StepOutcome};
@@ -482,4 +482,92 @@ async fn shutdown_flushes_a_transcript_that_a_later_reader_finds() {
     assert_eq!(turns[0].get("content"), Some(&serde_json::json!("a turn that must survive the shutdown")));
     drop(reader);
     assert_eq!(reopened.close_all().await.expect("and closes again"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_standing_grant_lives_in_grants_json_and_covers_only_its_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project_a = tmp.path().join("project-a");
+    let project_b = tmp.path().join("project-b");
+    std::fs::create_dir_all(&project_a).unwrap();
+    std::fs::create_dir_all(&project_b).unwrap();
+    let root = tmp.path().join("silk");
+    let rt = built(&root, Limits::default());
+
+    // A person answers "always allow" through the toolbox a run was given.
+    let sandbox = std::sync::Arc::new(Sandbox::open(&project_a).expect("a sandbox over project A"));
+    let toolbox = rt.toolbox(sandbox, ApprovalPolicy::standard()).expect("the runtime is not closing");
+    let key_a = silk_sandbox::project_key(Some(&project_a));
+    let key_b = silk_sandbox::project_key(Some(&project_b));
+    assert_eq!(toolbox.project, key_a, "D10: the toolbox is keyed by the resolved project root");
+    let grant = toolbox
+        .grants
+        .grant_scoped(
+            &toolbox.project,
+            "run-a",
+            "write_file",
+            Floor::Mutating,
+            &Decision::AllowAlways,
+            "a person",
+            "in a test",
+        )
+        .expect("AllowAlways is stored");
+    assert!(grant.is_some(), "a standing grant is what is returned, not a run grant");
+    assert_eq!(grant.as_ref().map(|grant| grant.project.clone()), Some(key_a.clone()));
+    assert!(toolbox.grants.covers_scoped(&toolbox.project, "another-run", "write_file", Floor::Mutating));
+    assert!(
+        !toolbox.grants.covers_scoped(&key_b, "another-run", "write_file", Floor::Mutating),
+        "a grant made in project A never covers project B"
+    );
+
+    // D35: it is in `grants.json`, and a fresh runtime reads it back.
+    let file = root.join("grants.json");
+    assert!(file.is_file(), "the grant is written to {}", file.display());
+    let rebuilt = built(&root, Limits::default());
+    let status = rebuilt.status().await;
+    assert_eq!(status.grants.grants_file, file.display().to_string());
+    assert_eq!(status.grants.always, vec!["write_file".to_string()]);
+    assert_eq!(status.grants.records.len(), 1, "the dock gets the records, not only the names");
+    assert_eq!(status.grants.records[0].project, key_a);
+    assert_eq!(status.grants.records[0].tool_name, "write_file");
+    assert!(rebuilt.grants.covers_scoped(&key_a, "run-z", "write_file", Floor::Mutating));
+    assert!(!rebuilt.grants.covers_scoped(&key_b, "run-z", "write_file", Floor::Mutating));
+    assert!(serde_json::to_value(&status).expect("the snapshot serialises")["grants"]["records"].is_array());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_grant_is_forgotten_when_its_registration_drops() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+    let project = silk_sandbox::project_key(Some(tmp.path()));
+
+    let run = rt.runs.start(RunSpec::new("run-a").agent("silk")).expect("the runtime is not closing");
+    rt.grants
+        .grant_scoped(&project, "run-a", "write_file", Floor::Mutating, &Decision::AllowRun, "", "")
+        .expect("AllowRun is remembered for the run");
+    assert!(rt.grants.covers_scoped(&project, "run-a", "write_file", Floor::Mutating));
+    assert_eq!(rt.grants.active_run_count(), 1, "the registration holds the run's grant slot");
+    assert_eq!(rt.status().await.grants.records.len(), 0, "AllowRun writes nothing standing");
+
+    // Dropping the registration is what ends a run for a caller that gave up:
+    // its authority goes with it (D35).
+    drop(run);
+    assert_eq!(rt.grants.active_run_count(), 0, "no AllowRun survives its run");
+    assert!(!rt.grants.covers_scoped(&project, "run-a", "write_file", Floor::Mutating));
+
+    // And a run that ends on its own leaves nothing behind either.
+    let second = rt.runs.start(RunSpec::new("run-b").agent("silk")).expect("the id is free");
+    rt.grants
+        .grant_scoped(&project, "run-b", "edit_file", Floor::Mutating, &Decision::AllowRun, "", "")
+        .expect("AllowRun for run-b");
+    let (task, mut events) = second.spawn(a_hanging_loop(), silk_core::RunInput::text("go"));
+    first_delta(&mut events).await;
+    task.control().request_stop(true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !rt.runs.is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(rt.runs.is_empty(), "the run left the registry when it ended");
+    assert_eq!(rt.grants.active_run_count(), 0, "the ended run's grants went with it");
+    drop(task);
 }

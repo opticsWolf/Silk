@@ -39,14 +39,37 @@ impl Answer {
 impl Host {
     /// Start the binary with *args*, waiting for its announcement line.
     pub fn start(args: &[&str]) -> Host {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_silk-onnx-serve"))
-            .args(args)
-            .env("RUST_BACKTRACE", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("cannot start silk-onnx-serve");
+        Host::spawn(args, &[], None)
+    }
+
+    /// Start it with extra environment (`SILK_ONNX_TOKEN`, `HF_HUB_OFFLINE`, …).
+    pub fn start_with(args: &[&str], env: &[(&str, &str)]) -> Host {
+        Host::spawn(args, env, None)
+    }
+
+    /// Start it with one line on stdin, for `--token-stdin`.
+    pub fn start_with_stdin(args: &[&str], token: &str) -> Host {
+        Host::spawn(args, &[], Some(token))
+    }
+
+    fn spawn(args: &[&str], env: &[(&str, &str)], stdin_line: Option<&str>) -> Host {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_silk-onnx-serve"));
+        command.args(args).env("RUST_BACKTRACE", "1").stdout(Stdio::piped()).stderr(Stdio::piped());
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        if stdin_line.is_some() {
+            command.stdin(Stdio::piped());
+        } else {
+            command.stdin(Stdio::null());
+        }
+        let mut child = command.spawn().expect("cannot start silk-onnx-serve");
+        if let Some(line) = stdin_line {
+            let mut stdin = child.stdin.take().expect("no stdin pipe");
+            // The line first, then EOF: the host reads one line at startup.
+            stdin.write_all(format!("{line}\n").as_bytes()).expect("cannot write the token line");
+            stdin.flush().expect("cannot flush the token line");
+        }
         let stdout = child.stdout.take().expect("no stdout pipe");
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
@@ -113,25 +136,42 @@ impl Host {
         self.request("POST", path, Some(body))
     }
 
+    /// A POST carrying `Authorization: Bearer <token>` (the admin routes).
+    pub fn post_with_token(&self, path: &str, body: &str, token: &str) -> Answer {
+        self.request_as(&self.address(), "POST", path, Some(body), Some(token))
+    }
+
     /// A POST that names another `Host` (the DNS-rebinding shape).
     pub fn post_as(&self, host: &str, path: &str, body: &str) -> Answer {
-        self.request_as(host, "POST", path, Some(body))
+        self.request_as(host, "POST", path, Some(body), None)
     }
 
     fn request(&self, method: &str, path: &str, body: Option<&str>) -> Answer {
-        self.request_as(&self.address(), method, path, body)
+        self.request_as(&self.address(), method, path, body, None)
     }
 
-    fn request_as(&self, host: &str, method: &str, path: &str, body: Option<&str>) -> Answer {
+    fn request_as(
+        &self,
+        host: &str,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        token: Option<&str>,
+    ) -> Answer {
         let mut stream = TcpStream::connect(self.address())
             .unwrap_or_else(|err| panic!("cannot reach {}: {err}", self.url));
         stream.set_read_timeout(Some(Duration::from_secs(600))).unwrap();
         let body = body.unwrap_or("");
-        let request = format!(
+        let mut request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+             Content-Length: {}\r\nConnection: close\r\n",
             body.len()
         );
+        if let Some(token) = token {
+            request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        }
+        request.push_str("\r\n");
+        request.push_str(body);
         stream.write_all(request.as_bytes()).unwrap();
         read_answer(&mut stream).unwrap_or_else(|err| panic!("{method} {path} failed: {err}"))
     }

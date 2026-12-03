@@ -72,6 +72,10 @@ impl Default for Limits {
 pub struct Sandbox {
     root: PathBuf,
     rules: Vec<(PathBuf, Mode)>,
+    /// Silk's own state, refused whatever the rules say: a durable
+    /// "always allow `write_file`" record is exactly the thing an agent
+    /// must not be able to author (`grants.py`, D34/D35).
+    protected: Vec<PathBuf>,
     pub limits: Limits,
 }
 
@@ -79,6 +83,19 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn display(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
+}
+
+/// A path resolved as far as it exists, without refusing a path that does
+/// not: the state directory may not have been made yet.
+fn resolve_lenient(p: &Path) -> PathBuf {
+    let absolute = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    path::canonical(&absolute).unwrap_or_else(|_| path::strip_verbatim(absolute))
+}
+
+/// `~/.weave/silk`: `grants.json`, `grants.json.lock`, `suite_pins.json`
+/// and `secrets.json` all live here.
+fn state_paths() -> Vec<PathBuf> {
+    crate::pins::default_dir().map(|dir| resolve_lenient(&dir)).into_iter().collect()
 }
 
 impl Sandbox {
@@ -89,7 +106,12 @@ impl Sandbox {
             return Err(format!("sandbox root '{}' is not a directory", root.display()));
         }
         PathLocks::global().register_root(&root);
-        Ok(Sandbox { rules: vec![(root.clone(), Mode::ReadWrite)], root, limits: Limits::default() })
+        Ok(Sandbox {
+            rules: vec![(root.clone(), Mode::ReadWrite)],
+            root,
+            protected: state_paths(),
+            limits: Limits::default(),
+        })
     }
 
     /// A sandbox over *root* with exactly the rules of *grants*. Relative
@@ -123,6 +145,29 @@ impl Sandbox {
         &self.rules
     }
 
+    /// The directories no tool may touch. Always includes Silk's own state
+    /// directory; a test can stand a fake one up beside its root.
+    pub fn protected(&self) -> &[PathBuf] {
+        &self.protected
+    }
+
+    /// Also refuse *dir* and everything under it. Used by tests to put
+    /// `~/.weave/silk` somewhere they own; the real one is protected
+    /// already.
+    pub fn with_protected_dir(mut self, dir: PathBuf) -> Self {
+        let resolved = resolve_lenient(&dir);
+        if !self.protected.iter().any(|p| path::same(p, &resolved)) {
+            self.protected.push(resolved);
+        }
+        self
+    }
+
+    /// Whether *canonical* is Silk's own state. No rule, no grant and no
+    /// narrowing ever makes this writable (`grants.py`, D34).
+    pub fn is_protected(&self, canonical: &Path) -> bool {
+        self.protected.iter().any(|p| path::under(canonical, p))
+    }
+
     /// This sandbox narrowed by *grants* (I6): each asked path gets the
     /// lesser of its mode here and the mode asked, a path not covered here
     /// stays uncovered, and an asked block stays a block.
@@ -144,7 +189,11 @@ impl Sandbox {
 
     /// The mode the rules give a canonical path: the nearest rule's, the
     /// lesser between equally near ones, `Blocked` when none covers it.
+    /// Silk's own state is `Blocked` however near a rule is.
     pub fn mode_of(&self, canonical: &Path) -> Mode {
+        if self.is_protected(canonical) {
+            return Mode::Blocked;
+        }
         let mut best: Option<(usize, Mode)> = None;
         for (p, m) in &self.rules {
             if !path::under(canonical, p) {
@@ -176,6 +225,12 @@ impl Sandbox {
         let raw = if raw.is_empty() { "." } else { raw };
         path::spelling(raw)?;
         let p = self.absolute(raw)?;
+        if self.is_protected(&p) {
+            return Err(format!(
+                "Path '{}' is Silk's own state (grants, pins, secrets); no tool reads or writes it, whatever is granted.",
+                display(&p)
+            ));
+        }
         let mode = self.mode_of(&p);
         if !mode.readable() {
             return Err(format!(
@@ -386,9 +441,15 @@ impl Sandbox {
         rules.sort();
         let grants = if rules.is_empty() { "(nothing granted)".to_string() } else { rules.join("; ") };
         let onoff = |b: bool| if b { "enabled" } else { "disabled" };
+        let state = if self.protected.is_empty() {
+            "(no home directory known)".to_string()
+        } else {
+            self.protected.iter().map(|p| display(p)).collect::<Vec<_>>().join("; ")
+        };
         let mut lines = vec![
             format!("Sandbox root: {}", display(&self.root)),
             format!("Granted paths (subtrees inherit; new files included): {grants}"),
+            format!("Silk's own state (never readable or writable by tools): {state}"),
             format!("Read: {}", onoff(self.limits.read_enabled)),
             format!("Write: {}", onoff(self.limits.write_enabled)),
             format!("Delete: {}", onoff(self.limits.delete_enabled)),
@@ -453,5 +514,55 @@ mod tests {
         assert_eq!((bytes.as_slice(), more), (&b"wo"[..], true));
         let leftovers: Vec<_> = std::fs::read_dir(dir.path().join("deep/er")).unwrap().collect();
         assert_eq!(leftovers.len(), 1, "no temp file is left behind");
+    }
+
+    /// A fake `~/.weave/silk` inside a root granted read/write: the grants
+    /// file, its lock, the pins and the secrets stay refused, or the agent
+    /// could author the "always allow `write_file`" record that is supposed
+    /// to be a person's (`grants.py`, D34).
+    #[test]
+    fn silks_own_state_is_refused_inside_a_granted_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let silk = dir.path().join(".weave").join("silk");
+        std::fs::create_dir_all(&silk).unwrap();
+        std::fs::create_dir_all(dir.path().join("work")).unwrap();
+        let state = ["grants.json", "grants.json.lock", "suite_pins.json", "secrets.json"];
+        for name in state {
+            std::fs::write(silk.join(name), b"{}").unwrap();
+        }
+        let grants = FileGrants { entries: vec![FileGrant::new(".", Mode::ReadWrite)], ..Default::default() };
+        let sb = Sandbox::with_grants(dir.path(), &grants).unwrap().with_protected_dir(silk.clone());
+
+        for name in state {
+            let rel = format!(".weave/silk/{name}");
+            for access in [Access::Read, Access::Write, Access::Delete] {
+                let err = sb.resolve(&rel, access).unwrap_err();
+                assert!(err.contains("Silk's own state"), "{rel} {access:?}: {err}");
+            }
+        }
+        let canonical = path::canonical(&silk).unwrap();
+        assert_eq!(sb.mode_of(&canonical), Mode::Blocked, "not even a rule covers it");
+        assert!(!sb.visible(&silk.join("grants.json")), "nor is it listed");
+
+        // The rest of the root stays usable, and narrowing keeps the guard.
+        assert!(sb.resolve("work/a.txt", Access::Write).is_ok());
+        let narrow = sb.narrowed(&grants);
+        assert!(narrow.resolve(".weave/silk/grants.json", Access::Read).is_err());
+        assert!(sb.is_protected(&canonical));
+    }
+
+    /// A WASI guest gets whole directories, so a granted parent that holds
+    /// the state directory is split rather than handed over with it inside.
+    #[test]
+    fn silks_state_is_never_preopened_to_a_guest() {
+        let dir = tempfile::tempdir().unwrap();
+        let silk = dir.path().join(".weave").join("silk");
+        std::fs::create_dir_all(&silk).unwrap();
+        std::fs::create_dir_all(dir.path().join("work")).unwrap();
+        std::fs::write(silk.join("grants.json"), b"{}").unwrap();
+        let grants = FileGrants { entries: vec![FileGrant::new(".", Mode::ReadWrite)], ..Default::default() };
+        let sb = Sandbox::with_grants(dir.path(), &grants).unwrap().with_protected_dir(silk);
+        let guests: Vec<String> = crate::reach::preopens(&sb).into_iter().map(|p| p.guest).collect();
+        assert_eq!(guests, vec!["/project/work".to_string()]);
     }
 }

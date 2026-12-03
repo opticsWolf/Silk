@@ -95,6 +95,51 @@ fn embeds_tokenizes_and_pins_one_space() {
 }
 
 #[test]
+#[ignore = "opens ONNX sessions; needs the embeddinggemma-2 weights"]
+fn a_matryoshka_ladder_is_served_from_one_session() {
+    let host = Host::start(&["--device", "cpu", "--model", EMBED]);
+    let wide = host.post("/admin/load", &format!(r#"{{"model_id": "{EMBED}", "dim": 512}}"#)).json();
+    let narrow = host.post("/admin/load", &format!(r#"{{"model_id": "{EMBED}", "dim": 256}}"#)).json();
+    assert_eq!(wide["dim"], 512);
+    assert_eq!(wide["engine_refcount"], 1);
+    assert_eq!(narrow["engine_refcount"], 2, "one session serves both widths: {narrow}");
+    assert_ne!(wide["space"], narrow["space"], "a width is a space: {wide} / {narrow}");
+
+    // One warm session, two served handles.
+    let health = host.get("/health").json();
+    assert_eq!(health["loaded"], serde_json::json!([EMBED]));
+    assert_eq!(health["views"].as_array().map(Vec::len), Some(2), "{health}");
+    assert_eq!(health["views"][0]["space"], wide["space"]);
+
+    for (loaded, dim) in [(&wide, 512), (&narrow, 256)] {
+        let handle = loaded["handle_id"].as_str().expect("handle");
+        let rows = host.get(&format!("/views/{handle}/v1/models")).json();
+        assert_eq!(rows["data"][0]["dim"], dim, "the scoped row is the view's own: {rows}");
+        assert_eq!(rows["data"][0]["space"], loaded["space"]);
+
+        let answer =
+            host.post(&format!("/views/{handle}/v1/embeddings"), r#"{"input": "a quick brown fox"}"#);
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let vectors = vectors(&answer);
+        assert_eq!(vectors[0].len(), dim, "the scoped route answers its view's width");
+        let norm: f64 = vectors[0].iter().map(|x| x * x).sum::<f64>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-3, "{handle} is not unit-norm: {norm}");
+    }
+
+    // Staged release: the 256 view goes, the session stays for the 512 one.
+    let first = host
+        .post("/admin/unload", &format!(r#"{{"handle_id": "{}"}}"#, narrow["handle_id"].as_str().unwrap()))
+        .json();
+    assert_eq!(first["unloaded"], true);
+    assert_eq!(first["engine_dropped"], false, "{first}");
+    let last = host
+        .post("/admin/unload", &format!(r#"{{"handle_id": "{}"}}"#, wide["handle_id"].as_str().unwrap()))
+        .json();
+    assert_eq!(last["engine_dropped"], true, "{last}");
+    assert_eq!(host.get("/health").json()["loaded"].as_array().map(Vec::len), Some(0));
+}
+
+#[test]
 #[ignore = "opens an ONNX session; needs the ms-marco reranker weights"]
 fn reranks_with_top_n() {
     let host = Host::start(&["--device", "cpu", "--model", RERANK]);

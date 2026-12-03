@@ -11,15 +11,17 @@ silk-onnx-serve --listen 127.0.0.1:0 --model google/embeddinggemma-2 --dim 512
 ```
 
 The bound URL and the pid arrive as one JSON line on stdout; everything else
-goes to stderr. `OnnxSidecarManager` reads that line, refcounts the models and
-stops the process when nothing is loaded. Ctrl+C (and SIGTERM on Unix) shuts
-down gracefully.
+goes to stderr. `OnnxSidecarManager` (`silk-runtime::onnx`) reads that line,
+verifies `GET /health` reports embroider 0.16.1, and refcounts **leases** —
+one per `POST /admin/load` pin and one per converter — so the process lives
+exactly as long as Silk uses it. Ctrl+C (and SIGTERM on Unix) shuts down
+gracefully, and so does `POST /admin/shutdown`.
 
 ## Routes
 
 | Route | Serves | Shape |
 |---|---|---|
-| `GET /health` | — | `{ok, status, engine, engine_version, ort_dylib, providers, device, loaded[], pins{}, warm_converters[] (each with `busy`), exposed, warning, runtime{}}` |
+| `GET /health` | — | `{ok, status, engine, engine_version, ort_dylib, providers, device, requested_device, loaded[], views[], pins{}, warm_converters[] (each with `busy`), auth, exposed, warning, runtime{}}` |
 | `GET /v1/models` (and `/models`) | identity | `{"object":"list","data":[identity, ...]}` — okfgraph's `docs/external-api.md` |
 | `POST /v1/embeddings` | `embed` | OpenAI embeddings shape, `task`/`input_type`, `dimensions` must equal the served width |
 | `POST /v1/images/embeddings` | `vision` | base64 images, one embedding each |
@@ -27,11 +29,25 @@ down gracefully.
 | `POST /v1/systemone` (and `/systemone`) | `decide`, `decide-laya`, `decide-2b` | llama.cpp's typed decisions |
 | `POST /tokenize` | every text model | `{tokens:[...], count}` |
 | `POST /v1/convert` | bobine | NDJSON: `{"page","total"}` lines, then the result (or `{"error","path"}`) |
-| `POST /admin/load`, `/admin/unload` | — | `{model}` |
+| `GET /views/{handle_id}/v1/models` (and `/models`) | one view | `{"object":"list","data":[…]}` — that view's own identity row first |
+| `POST /views/{handle_id}/v1/embeddings`, `/v1/images/embeddings`, `/v1/rerank`, `/v1/systemone` | one view | the same wire as the unscoped routes, pinned to one loaded (model, revision, precision, width, max_length) |
+| `POST /views/{handle_id}/tokenize` | one view | `{tokens, count}` from that view's tokenizer |
+| `POST /admin/load` | — | `{model_id, revision?, precision?, dim?, max_length?}` → `{ok, handle_id, model_id, kind, dim, max_length, precision, revision, device, space, refcount, engine_refcount, endpoint}` |
+| `POST /admin/unload` | — | `{handle_id}` (or the `{model_id, …}` the load took) → `{ok, unloaded, view_refcount, engine_dropped}` |
+| `POST /admin/shutdown` | — | `{ok, shutting_down: true}`; the server stops after answering |
 
 A route asked for a model of another kind answers `501`; a malformed request
 `400`; an unknown route `404`; a failed open or run `500`. The body limit is
 32 MiB, as in `python -m embroider.serve`.
+
+`/admin/load` is the pin the manager holds: it opens (or reuses) the session
+for one `(model, revision, precision, max_length)` — the **engine** tier — and
+one **view** at `dim`, then answers the handle the scoped routes take. Its
+`endpoint` is `http://127.0.0.1:<port>/views/<handle_id>/v1`, which is exactly
+the `endpoint_url` okfgraph's lane B takes: a graph pins raw integers from a
+host without a second runtime in the process. `/admin/unload` drops one pin;
+the last pin on a view closes it, and the last view on an engine closes the
+session.
 
 The `space` string in an identity is the vector-space pin
 (`embroider/<model>@<revision>:<precision>:<dim>:<max_length>:<tuning>:v1`).
@@ -50,13 +66,26 @@ against okfgraph's in-process lane (lane A) at `abs = 0` over a 42-row bundle.
 | `--revision` | tier pin | branch, tag or sha |
 | `--dim` | `0` (native) | embed/vision width |
 | `--max-length` | the model's | token ceiling |
-| `--idle` | `600` | unload a model (and close an idle converter) after this long unused; `0` keeps everything |
+| `--idle` | `600` | unload a model (and close an idle converter) after this long unused; `0` keeps everything until the process stops. Views opened by `/admin/load` stay until `/admin/unload` |
+| `--token-stdin` | off | read the admin bearer token from **one line on stdin** at startup (else `SILK_ONNX_TOKEN`); without either, the admin routes are loopback-only and unauthenticated |
+| `-V`, `--version` | — | `silk-onnx-serve <crate> (embroider 0.16.1)`: the manager greps both halves before it spawns a host |
 
 Models open lazily on the first request that names them (or `/admin/load`) and
 stay warm until the idle sweep; a converter follows the same rule. `/v1/models`
 answers identities without opening a session: the precision tier, revision,
 width and ceiling are the ones `open()` would resolve, and a test pins that the
 pre-load row equals the loaded one.
+
+`--token-stdin` exists so the token is never on a command line, where every
+process on the machine can read it: `OnnxSidecarManager` generates 64 hex
+characters per host, writes them to the child's stdin and closes it, and sends
+`Authorization: Bearer <token>` on every `/admin/*` call. `/health` says
+`"auth": "bearer"` and never the token itself.
+
+The manager starts a host with `--idle 0`. The idle timer is Silk's
+(`onnx_idle`, ten minutes by default): a host that unloaded a view or exited on
+its own would take a lease's pin with it, so the process is left with no
+lifecycle of its own and is stopped with `POST /admin/shutdown`.
 
 `/health` never waits for a model or a converter that is in use: the session
 facts are read once at load, and a converter busy with a conversion reports
@@ -66,8 +95,12 @@ reading the NDJSON answer.
 
 ## Exposure
 
-This host has no authentication, and `/v1/convert` reads the file it is given
-and writes into the directory it is given. It binds `127.0.0.1` by default and,
+The model wire has no authentication, and `/v1/convert` reads the file it is
+given and writes into the directory it is given. The admin routes
+(`/admin/load`, `/admin/unload`, `/admin/shutdown`) take a bearer token when one
+is configured (`--token-stdin` or `SILK_ONNX_TOKEN`); without one they are
+loopback-only and unauthenticated, and `/health` answers `"auth": "none"`.
+It binds `127.0.0.1` by default and,
 on a loopback bind, refuses requests whose `Host` header is not a loopback name
 (DNS rebinding). A bind outside loopback (`--host 0.0.0.0`, a LAN address) is
 served as asked, but it prints a warning naming the risk at startup, and
@@ -104,9 +137,14 @@ expose it to something that could call `/v1/convert` anyway.
   parser; an `.html` file takes bobine's text fallback, so the plan's "HTML →
   Markdown" is whatever bobine 0.10 does for HTML (plain text), not a second
   converter.
-- **`POST /admin/load|unload` take `{model}` only.** Refcounts live in Silk's
-  `OnnxSidecarManager`, which owns the process lifetime; the host keeps no
-  counts it could not enforce.
+- **`/admin/{load,unload,shutdown}` are the admin surface, and load answers a
+  handle.** `/admin/load` opens a two-tier session — one engine per `(model,
+  revision, precision, max_length)`, one view per `dim` — and returns
+  `handle_id` plus the `endpoint` the scoped routes live at. Refcounts that
+  decide *process lifetime* live in Silk's `OnnxSidecarManager`, not here: the
+  host keeps only the counts it can enforce (a view's pins, an engine's views).
+  `/admin/unload` therefore takes a `handle_id` (or the same `{model_id, …}` the
+  load took) and never a process.
 
 ## ONNX Runtime stays in this binary
 
@@ -123,6 +161,11 @@ building. This package names `ort` nowhere: embroider 0.16.1 requires
 ```sh
 # Routes that open no session (identity, refusals, convert paths):
 cargo test -p silk-onnx-serve --test routes
+
+# The manager side: real processes, `--version` and `/health` pins, the
+# resolved device, the idle timer, /admin/shutdown. Build this binary, then
+# run the manager tests:
+cargo build -p silk-onnx-serve && cargo test -p silk-runtime --test onnx
 
 # Real weights and real conversions (ignored: they open ONNX sessions):
 export ORT_DYLIB_PATH='<venv>/Lib/site-packages/onnxruntime/capi/onnxruntime.dll'

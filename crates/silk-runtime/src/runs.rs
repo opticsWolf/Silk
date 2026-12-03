@@ -59,6 +59,7 @@ use serde::Serialize;
 use silk_core::agent_loop::{AgentLoop, RunEvent, RunInput};
 use silk_core::control::{RunControl, StopLevel};
 use silk_core::outcome::RunOutcome;
+use silk_core::toolbox::{GrantStore, RunGrantGuard};
 use silk_wire::{NodeUid, RunId};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinError, JoinHandle};
@@ -224,6 +225,10 @@ impl RunHandle {
 pub struct RunRegistration {
     handle: RunHandle,
     registry: RunRegistry,
+    /// D35: the `AllowRun` grants this run was given die with it. Dropped
+    /// after the entry is unregistered, so a late grant cannot be forgotten
+    /// twice or outlive its run. Nothing reads it: it exists for its `Drop`.
+    _guard: Option<RunGrantGuard>,
 }
 
 impl std::fmt::Debug for RunRegistration {
@@ -336,6 +341,10 @@ struct Inner {
     /// too, so a start either lands before the teardown sees the map or is
     /// refused — there is no window in between.
     closing: watch::Sender<bool>,
+    /// D35: when a registry is given a grant store, every registration holds a
+    /// [`RunGrantGuard`] for it, so an `AllowRun` answer never outlives the run
+    /// it was given to.
+    grants: Option<Arc<GrantStore>>,
 }
 
 impl std::fmt::Debug for RunRegistry {
@@ -347,6 +356,13 @@ impl std::fmt::Debug for RunRegistry {
 impl RunRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A registry whose runs also hold their `AllowRun` grants (D35): the
+    /// registration hands the store a [`RunGrantGuard`], so the run's grants
+    /// are forgotten when it ends, errors, cancels or is simply dropped.
+    pub fn with_grants(grants: Arc<GrantStore>) -> Self {
+        RunRegistry { inner: Arc::new(Inner { grants: Some(grants), ..Inner::default() }) }
     }
 
     fn map(&self) -> std::sync::MutexGuard<'_, BTreeMap<RunId, Arc<Entry>>> {
@@ -384,7 +400,10 @@ impl RunRegistry {
         runs.insert(entry.run_id.clone(), entry.clone());
         self.changed(runs.len());
         drop(runs);
-        Ok(RunRegistration { handle: RunHandle { entry }, registry: self.clone() })
+        // Only after the entry is in the map: a guard made for a refused start
+        // would clear the grants of whatever run *is* under that id.
+        let guard = self.inner.grants.as_ref().map(|grants| grants.run_guard(entry.run_id.to_string()));
+        Ok(RunRegistration { handle: RunHandle { entry }, registry: self.clone(), _guard: guard })
     }
 
     /// §4.1: the teardown has begun. Set once; every later `start` is refused,
@@ -446,6 +465,13 @@ impl RunRegistry {
         };
         if removed {
             self.inner.finished.fetch_add(1, Ordering::Relaxed);
+            // D35: the run is over, so an `AllowRun` answer to it is too. The
+            // registration's guard does the same on its own drop; doing it
+            // here as well means a run that ended while its caller still holds
+            // the task leaves nothing behind either.
+            if let Some(grants) = &self.inner.grants {
+                grants.clear_run(entry.run_id.as_str());
+            }
         }
         removed
     }

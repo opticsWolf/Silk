@@ -1,10 +1,23 @@
 //! The routes: embroider's model wire and bobine's converter wire.
 //!
-//! `GET /health`, `GET /v1/models`, `POST /v1/embeddings`,
-//! `POST /v1/images/embeddings`, `POST /v1/rerank`, `POST /v1/systemone`,
-//! `POST /tokenize` answer in embroider's Python-host shapes; `POST /v1/convert`
-//! answers bobine's NDJSON. okfgraph's `docs/external-api.md` is the contract
-//! for the first group, and lane B attaches to it.
+//! Three groups:
+//!
+//! - **Model wire** — `GET /health`, `GET /v1/models`, `POST /v1/embeddings`,
+//!   `POST /v1/images/embeddings`, `POST /v1/rerank`, `POST /v1/systemone`,
+//!   `POST /tokenize`, in embroider's Python-host shapes. `GET /v1/models` and
+//!   the inference routes answer for an *ad-hoc* view: the host defaults, or a
+//!   loaded view that matches. okfgraph's `docs/external-api.md` is the
+//!   contract for this group, and lane B attaches to it.
+//! - **Scoped wire** — `/views/{handle_id}/…`, the same routes pinned to one
+//!   loaded view. This is what `okfgraph` 0.18.1's `ExternalEmbedder` is given
+//!   (`endpoint_url = <host>/views/<handle_id>/v1`): it reads `GET
+//!   /v1/models` and inspects only the first `embroider` row, so the row it
+//!   finds has to be the view it asked for and not some other width or a
+//!   reranker that happens to be loaded.
+//! - **Admin wire** — `POST /admin/load`, `/admin/unload`, `/admin/shutdown`:
+//!   loopback only, and bearer-guarded whenever the process was started with a
+//!   token (`--token-stdin`, `SILK_ONNX_TOKEN`). The model wire stays open on
+//!   loopback so `okf serve` can attach with a plain `endpoint_url`.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -12,7 +25,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -22,8 +35,8 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::convert::ConverterPool;
-use crate::identity::{self, Facts, Host};
-use crate::models::{Need, Pool, PoolError, Session};
+use crate::identity::{self, Facts, Host, RegistryRow};
+use crate::models::{Need, Pool, PoolError, Session, UnloadRequest, View, ViewRequest};
 use crate::systemone;
 use crate::vision;
 
@@ -43,6 +56,20 @@ pub struct App {
     /// The address actually bound (after `--listen`/`--host`/`--port`):
     /// `/health` says whether serving it exposes an unauthenticated host.
     pub bound: SocketAddr,
+    /// The startup bearer token for the admin routes, when one was configured.
+    /// Never printed or logged; `/health` says only that it is on.
+    pub token: Option<Arc<str>>,
+    /// Flips to `true` on `POST /admin/shutdown`, which `main` hands to
+    /// `axum::serve` as its graceful-shutdown signal.
+    pub shutdown: tokio::sync::watch::Sender<bool>,
+}
+
+impl App {
+    /// The scoped endpoint one view is served at: what a manager hands
+    /// okfgraph as `endpoint_url` (lane B).
+    pub fn view_endpoint(&self, handle_id: &str) -> String {
+        format!("http://{}/views/{handle_id}/v1", self.bound)
+    }
 }
 
 /// A refusal, in the shape the Python hosts answer.
@@ -80,7 +107,6 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// The router, ready for `axum::serve`.
 /// Whether a `Host` header names this machine's loopback (`localhost`,
 /// `127.x.x.x`, `[::1]`, with or without a port).
 pub fn is_loopback_host(host: &str) -> bool {
@@ -95,28 +121,80 @@ pub fn is_loopback_host(host: &str) -> bool {
 }
 
 /// Refuse a request whose `Host` is not loopback with 421, as okfgraph's
-/// `okf serve` does. The process has no token, and `/v1/convert` reads and
-/// writes paths it is given, so a web page that rebinds its own name to
-/// 127.0.0.1 must not reach it.
+/// `okf serve` does. `/v1/convert` reads and writes paths it is given, so a web
+/// page that rebinds its own name to 127.0.0.1 must not reach it.
 pub async fn loopback_host_only(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let host = request.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     if !is_loopback_host(host) {
-        return (
-            StatusCode::MISDIRECTED_REQUEST,
-            Json(json!({"error": {"message": format!("Host {host:?} is not a loopback name"), "type": "host_refused"}})),
-        )
-            .into_response();
+        return misdirected(host);
+    }
+    next.run(request).await
+}
+
+fn misdirected(host: &str) -> Response {
+    (
+        StatusCode::MISDIRECTED_REQUEST,
+        Json(json!({"error": {"message": format!("Host {host:?} is not a loopback name"), "type": "host_refused"}})),
+    )
+        .into_response()
+}
+
+/// The admin routes' answer to a missing or wrong token.
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Bearer")],
+        Json(json!({"error": {"message": "valid bearer token required", "type": "auth_required"}})),
+    )
+        .into_response()
+}
+
+/// Compare two secrets without stopping at the first differing byte (`==` on
+/// slices does, and an attacker who can time the answer learns the prefix).
+fn constant_time_eq(presented: &[u8], expected: &[u8]) -> bool {
+    if presented.len() != expected.len() {
+        return false;
+    }
+    let mut differing = 0u8;
+    for (left, right) in presented.iter().zip(expected) {
+        differing |= left ^ right;
+    }
+    differing == 0
+}
+
+/// Guard the admin routes: a loopback `Host`, and — whenever the process was
+/// started with a token — `Authorization: Bearer <token>`.
+///
+/// The model wire is deliberately not guarded: okfgraph's `okf serve` attaches
+/// to it with a plain `endpoint_url`, and it cannot be made to read or write
+/// arbitrary paths the way `/v1/convert` can.
+pub async fn admin_guard(
+    State(app): State<Arc<App>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let host = request.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    if !is_loopback_host(host) {
+        return misdirected(host);
+    }
+    if let Some(token) = app.token.as_deref() {
+        let header = request.headers().get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).unwrap_or("");
+        let presented =
+            header.strip_prefix("Bearer ").or_else(|| header.strip_prefix("bearer ")).unwrap_or("").trim();
+        if !constant_time_eq(presented.as_bytes(), token.as_bytes()) {
+            return unauthorized();
+        }
     }
     next.run(request).await
 }
 
 /// Why a bind outside loopback is dangerous, or `None` for a loopback bind.
 ///
-/// This wire has no authentication and `/v1/convert` reads the file it is given
-/// and writes into the directory it is given: anything that can reach the port
-/// can convert (and so read) any path this user can. A loopback bind is the
-/// default; an address chosen on purpose is served as asked, with this warning
-/// on stderr at startup and in `/health`.
+/// The model wire has no authentication and `/v1/convert` reads the file it is
+/// given and writes into the directory it is given: anything that can reach the
+/// port can convert (and so read) any path this user can. A loopback bind is
+/// the default; an address chosen on purpose is served as asked, with this
+/// warning on stderr at startup and in `/health`.
 pub fn exposure_warning(address: &SocketAddr) -> Option<String> {
     if address.ip().is_loopback() {
         return None;
@@ -129,6 +207,11 @@ pub fn exposure_warning(address: &SocketAddr) -> Option<String> {
 }
 
 pub fn router(app: Arc<App>) -> Router {
+    let admin = Router::new()
+        .route("/admin/load", post(admin_load))
+        .route("/admin/unload", post(admin_unload))
+        .route("/admin/shutdown", post(admin_shutdown))
+        .route_layer(axum::middleware::from_fn_with_state(Arc::clone(&app), admin_guard));
     Router::new()
         .route("/health", get(health))
         .route("/v1/models", get(models_list))
@@ -142,8 +225,18 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/systemone", post(systemone_answer))
         .route("/tokenize", post(tokenize))
         .route("/v1/convert", post(convert_document))
-        .route("/admin/load", post(admin_load))
-        .route("/admin/unload", post(admin_unload))
+        // Scoped routes: the same wire pinned to one loaded view.
+        .route("/views/{handle_id}/v1/models", get(view_models))
+        .route("/views/{handle_id}/models", get(view_models))
+        .route("/views/{handle_id}/v1/embeddings", post(view_embeddings))
+        .route("/views/{handle_id}/embeddings", post(view_embeddings))
+        .route("/views/{handle_id}/v1/images/embeddings", post(view_image_embeddings))
+        .route("/views/{handle_id}/v1/rerank", post(view_rerank))
+        .route("/views/{handle_id}/rerank", post(view_rerank))
+        .route("/views/{handle_id}/v1/systemone", post(view_systemone))
+        .route("/views/{handle_id}/systemone", post(view_systemone))
+        .route("/views/{handle_id}/tokenize", post(view_tokenize))
+        .merge(admin)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .fallback(not_found)
         .with_state(app)
@@ -153,87 +246,103 @@ async fn not_found(uri: axum::http::Uri) -> ApiError {
     ApiError::NotFound(format!("no route {}", uri.path()))
 }
 
-/// The registry row for *model_id*, refused when this route cannot serve its
-/// kind — the check Python's hosts make after opening, made before opening.
-fn check_kind(model_id: &str, need: Need) -> Result<identity::RegistryRow, ApiError> {
-    let row = identity::registry_row(model_id).ok_or_else(|| {
-        ApiError::BadRequest(format!(
-            "'{model_id}' is not in embroider's registry; a host serves registry ids only"
-        ))
-    })?;
-    if !need.accepts(&row.kind) {
-        return Err(ApiError::Unsupported(format!(
-            "'{model_id}' is a {} model; this route serves {} models",
-            row.kind,
-            need.describe()
-        )));
-    }
-    Ok(row)
-}
-
 // ---------------------------------------------------------------------------
 // health and identity
 // ---------------------------------------------------------------------------
 
-async fn health(State(app): State<Arc<App>>) -> Json<Value> {
-    let loaded = app.pool.ids().await;
-    let mut rows = Vec::new();
-    for id in &loaded {
-        if let Some(model) = app.pool.get(id).await {
-            // `facts()` is a field read: a model in the middle of a run (its
-            // session lock held) still answers here at once.
-            rows.push((id.clone(), model.row.clone(), model.facts()));
-        }
+/// The device sessions actually land on. `auto` is resolved here (from the
+/// runtime report the process configured ONNX Runtime with) and is never
+/// published as `auto`: a manager has to be able to tell a GPU host from a CPU
+/// one at a glance.
+fn resolved_device(report: &Value, requested: embroider::DeviceReq) -> &'static str {
+    if requested == embroider::DeviceReq::Cpu {
+        return "cpu";
     }
-    let pins = space_pins(rows, app.host.clone()).await;
+    let usable = report.get("cuda_usable").and_then(Value::as_bool).unwrap_or_else(embroider::cuda_available);
+    if usable {
+        "cuda"
+    } else {
+        "cpu"
+    }
+}
+
+fn requested_device(requested: embroider::DeviceReq) -> &'static str {
+    match requested {
+        embroider::DeviceReq::Auto => "auto",
+        embroider::DeviceReq::Cuda => "cuda",
+        embroider::DeviceReq::Cpu => "cpu",
+    }
+}
+
+async fn health(State(app): State<Arc<App>>) -> Json<Value> {
+    let views = app.pool.views().await;
+    let loaded = app.pool.ids().await;
+    // `describe()` stats the hub cache: it belongs on a blocking thread, and it
+    // runs there once for both the view summaries and the model pins.
+    let described = {
+        let views = views.clone();
+        blocking(move || Ok(describe_views(&views))).await
+    };
+    let (summaries, pins) = described.unwrap_or_default();
     // `report()` takes the pool's map lock (briefly) and `describe()` probes
     // the device: neither belongs on an async thread, and `try_lock` inside
     // means a converter mid-conversion answers `busy: true` instead of holding
     // this request for minutes.
     let converters = Arc::clone(&app.converters);
     let warm_converters = blocking(move || Ok(converters.report())).await.unwrap_or_default();
-    let cuda = app.runtime.get("cuda_usable").and_then(Value::as_bool).unwrap_or(false);
-    let providers = if cuda { json!(["cuda", "cpu"]) } else { json!(["cpu"]) };
+    let device = resolved_device(&app.runtime, app.host.device);
+    let providers = if device == "cuda" { json!(["cuda", "cpu"]) } else { json!(["cpu"]) };
     Json(json!({
         "ok": true,
         "status": "ok",
         "engine": "embroider",
         "engine_version": identity::ENGINE_VERSION,
+        "crate_version": env!("CARGO_PKG_VERSION"),
         // `ort` 2.0-rc exposes no version string through its public API; the
         // dylib this process would load is the honest answer instead.
         "ort_version": Value::Null,
         "ort_dylib": app.runtime.get("ort_dylib").cloned().unwrap_or(Value::Null),
         "ort_dylib_exists": app.runtime.get("ort_dylib_exists").cloned().unwrap_or(Value::Null),
         "providers": providers,
-        "device": match app.host.device {
-            embroider::DeviceReq::Cpu => "cpu",
-            embroider::DeviceReq::Cuda => "cuda",
-            embroider::DeviceReq::Auto => "auto",
-        },
+        "device": device,
+        "requested_device": requested_device(app.host.device),
         "loaded": loaded,
+        "views": summaries,
         "pins": pins,
         "warm_converters": warm_converters,
         "exposed": !app.bound.ip().is_loopback(),
         "warning": exposure_warning(&app.bound),
+        // The token itself is never published, only whether one guards the
+        // admin routes.
+        "auth": if app.token.is_some() { "bearer" } else { "none" },
         "runtime": app.runtime,
     }))
 }
 
-/// `space` per loaded model, the pins okfgraph reads. `describe()` stats the hub
-/// cache, so it runs on a blocking thread like every other filesystem read.
-async fn space_pins(rows: Vec<(String, identity::RegistryRow, Facts)>, host: Host) -> Map<String, Value> {
-    if rows.is_empty() {
-        return Map::new();
+/// The per-view rows `/health` publishes plus the space pin per served model.
+/// Every one of those is a `describe()` answer, which reads the hub cache, so
+/// this runs on a blocking thread.
+fn describe_views(views: &[Arc<View>]) -> (Vec<Value>, Map<String, Value>) {
+    let mut summaries = Vec::with_capacity(views.len());
+    let mut pins = Map::new();
+    for view in views {
+        let host = view.host();
+        let identity = identity::describe(view.model_id(), view.row(), &host, view.facts());
+        let space = identity["space"].clone();
+        summaries.push(json!({
+            "handle_id": view.handle_id,
+            "model_id": view.model_id(),
+            "kind": view.row().kind,
+            "dim": view.dim,
+            "max_length": view.max_length,
+            "precision": view.facts().precision.as_str(),
+            "revision": view.key.engine.revision,
+            "refcount": view.refcount(),
+            "space": space.clone(),
+        }));
+        pins.entry(view.model_id().to_string()).or_insert(space);
     }
-    blocking(move || {
-        let pins = rows
-            .iter()
-            .map(|(id, row, facts)| (id.clone(), identity::describe(id, row, &host, *facts)["space"].clone()))
-            .collect::<Map<String, Value>>();
-        Ok(pins)
-    })
-    .await
-    .unwrap_or_default()
+    (summaries, pins)
 }
 
 #[derive(Debug, Deserialize)]
@@ -242,17 +351,25 @@ struct ModelsQuery {
     model: Option<String>,
 }
 
+/// One row of `GET /v1/models`: the id, the registry row, and — when a view is
+/// loaded — that view's host and facts, which are what its identity is built
+/// from.
+type ModelRow = (String, RegistryRow, Option<(Host, Facts)>);
+
 async fn models_list(
     State(app): State<Arc<App>>,
     Query(query): Query<ModelsQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let views = app.pool.views().await;
     let mut ids = app.declared.clone();
-    for id in app.pool.ids().await {
-        if !ids.contains(&id) {
-            ids.push(id);
+    for view in &views {
+        if !ids.iter().any(|id| id == view.model_id()) {
+            ids.push(view.model_id().to_string());
         }
     }
-    let mut rows: Vec<(String, identity::RegistryRow, Option<Facts>)> = Vec::new();
+    // `(id, row, loaded)`: a loaded model's facts and host come from the view
+    // it is served by, an unloaded one's are computed below.
+    let mut rows: Vec<ModelRow> = Vec::new();
     for id in ids {
         if let Some(wanted) = &query.model {
             if wanted != &id {
@@ -267,25 +384,134 @@ async fn models_list(
                 continue;
             }
         }
-        // A loaded model's facts are stored (`facts()` takes no lock); an
-        // unloaded one's are computed with the cache and device reads below.
-        let facts = app.pool.get(&id).await.map(|model| model.facts());
-        rows.push((id, row, facts));
+        let loaded = views.iter().find(|view| view.model_id() == id).map(|view| (view.host(), view.facts()));
+        rows.push((id, row, loaded));
     }
     // `describe()` stats the hub cache and probes the device: both block, so
     // they run off the async threads like every other filesystem read.
     let host = app.host.clone();
     let data = blocking(move || {
-        Ok(rows
-            .iter()
-            .map(|(id, row, facts)| {
-                let facts = facts.unwrap_or_else(|| host.facts(row));
-                identity::describe(id, row, &host, facts)
-            })
-            .collect::<Vec<Value>>())
+        let mut data = Vec::with_capacity(rows.len());
+        for (id, row, loaded) in rows {
+            let (host, facts) = match loaded {
+                Some((host, facts)) => (host, facts),
+                None => (host.clone(), host.facts(&row)),
+            };
+            data.push(identity::describe(&id, &row, &host, facts));
+        }
+        Ok(data)
     })
     .await?;
     Ok(Json(json!({"object": "list", "data": data})))
+}
+
+/// `GET /views/{handle_id}/v1/models`: that handle's own row first.
+///
+/// okfgraph 0.18.1's `ExternalEmbedder::open` reads this list and inspects only
+/// the first `embroider` row, so the row has to be the view that was asked for —
+/// its width, ceiling, precision, revision and `space`, never another view's.
+/// A vision view whose fusion space matches is appended second, which is how
+/// the image lane runs on the same prefix.
+async fn view_models(
+    State(app): State<Arc<App>>,
+    Path(handle_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let view = app
+        .pool
+        .view(&handle_id)
+        .await
+        .ok_or_else(|| ApiError::NotFound(format!("no view '{handle_id}' on this host")))?;
+    let views = app.pool.views().await;
+    let data = blocking(move || Ok(scoped_models(&view, &views))).await?;
+    Ok(Json(json!({"object": "list", "data": data})))
+}
+
+fn scoped_models(view: &View, views: &[Arc<View>]) -> Vec<Value> {
+    let host = view.host();
+    let own = identity::describe(view.model_id(), view.row(), &host, view.facts());
+    let space = own["space"].clone();
+    let mut data = vec![own];
+    if view.dim == 0 {
+        return data;
+    }
+    for other in views {
+        if other.handle_id == view.handle_id
+            || other.row().kind != "vision"
+            || other.dim != view.dim
+            || other.model_id() == view.model_id()
+        {
+            continue;
+        }
+        let other_host = other.host();
+        let row = identity::describe(other.model_id(), other.row(), &other_host, other.facts());
+        if row.get("text_partner_space") == Some(&space) {
+            data.push(row);
+            break;
+        }
+    }
+    data
+}
+
+// ---------------------------------------------------------------------------
+// the ad-hoc path: a request without a handle
+// ---------------------------------------------------------------------------
+
+/// The view an ad-hoc `/v1/*` call names: a matching loaded view, or one opened
+/// at the host defaults (`refcount == 0`, so `--idle` may drop it). A pinned
+/// view is never swept.
+async fn ad_hoc_view(
+    app: &App,
+    body: &Value,
+    need: Need,
+    dimensions: Option<u64>,
+) -> Result<Arc<View>, ApiError> {
+    let model_id = match body.get("model").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+        Some(model_id) => model_id.to_string(),
+        None => app.pool.default_for(need, &app.declared).await.ok_or_else(|| {
+            ApiError::BadRequest(format!(
+                "no model named and this host declares none for {}; pass \"model\" or start it \
+                 with --model <id>",
+                need.describe()
+            ))
+        })?,
+    };
+    let request = ViewRequest { dim: width_of(dimensions), ..ViewRequest::defaults(model_id, need) };
+    app.pool.view_for(request).await.map_err(ApiError::from)
+}
+
+/// The view a scoped route names, refused when it serves another kind.
+async fn scoped_view(app: &App, handle_id: &str, need: Need) -> Result<Arc<View>, ApiError> {
+    let view = app
+        .pool
+        .view(handle_id)
+        .await
+        .ok_or_else(|| ApiError::NotFound(format!("no view '{handle_id}' on this host")))?;
+    if !need.accepts(&view.row().kind) {
+        return Err(ApiError::Unsupported(format!(
+            "view {handle_id} serves a {} model; this route serves {} models",
+            view.row().kind,
+            need.describe()
+        )));
+    }
+    Ok(view)
+}
+
+/// `dimensions` (0 = the view's own width, as in the OpenAI shape).
+fn width_of(dimensions: Option<u64>) -> Option<usize> {
+    dimensions.filter(|dim| *dim != 0).map(|dim| dim as usize)
+}
+
+/// `dimensions` on a scoped route must be the view's own width: a view answers
+/// exactly one width, and silently slicing would break the space it was pinned
+/// at.
+fn check_dimensions(view: &View, dimensions: Option<u64>) -> Result<(), ApiError> {
+    match width_of(dimensions) {
+        Some(dim) if dim != view.dim => Err(ApiError::BadRequest(format!(
+            "dimensions={dim}: view {} serves {}-wide vectors",
+            view.handle_id, view.dim
+        ))),
+        _ => Ok(()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -299,24 +525,35 @@ async fn embeddings(
     let body = body_value(body)?;
     let texts = texts_of(body.get("input"))?;
     let task = task_of(&body);
-    let model_id = resolve_model(&app, &body, Need::Text).await?;
-    let row = check_kind(&model_id, Need::Text)?;
-    // `Host::facts` probes the device (once) and the cache: it belongs on a
-    // blocking thread, not on an async one.
-    let host = app.host.clone();
-    let served_dim = blocking(move || Ok(host.facts(&row).dim)).await?;
-    if let Some(dimensions) = body.get("dimensions").and_then(Value::as_u64) {
-        if dimensions != 0 && dimensions as usize != served_dim {
-            return Err(ApiError::BadRequest(format!(
-                "dimensions={dimensions}: this host serves {served_dim}-wide vectors \
-                 (open it with --dim {dimensions})"
-            )));
-        }
-    }
-    let model = app.pool.ensure(&model_id, Need::Text).await?;
-    let model_id = model_id.clone();
-    let vectors = blocking(move || {
-        let mut guard = model.lock().map_err(ApiError::Internal)?;
+    let dimensions = dimensions_of(&body);
+    let view = ad_hoc_view(&app, &body, Need::Text, dimensions).await?;
+    embeddings_of(view, texts, task, dimensions).await
+}
+
+async fn view_embeddings(
+    State(app): State<Arc<App>>,
+    Path(handle_id): Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let body = body_value(body)?;
+    let texts = texts_of(body.get("input"))?;
+    let task = task_of(&body);
+    let dimensions = dimensions_of(&body);
+    let view = scoped_view(&app, &handle_id, Need::Text).await?;
+    embeddings_of(view, texts, task, dimensions).await
+}
+
+async fn embeddings_of(
+    view: Arc<View>,
+    texts: Vec<String>,
+    task: String,
+    dimensions: Option<u64>,
+) -> Result<Json<Value>, ApiError> {
+    check_dimensions(&view, dimensions)?;
+    let model_id = view.model_id().to_string();
+    let engine = Arc::clone(&view.engine);
+    let (vectors, used) = blocking(move || {
+        let mut guard = engine.lock().map_err(ApiError::Internal)?;
         match &mut *guard {
             Session::Embed(embedder) => {
                 let vectors = embedder
@@ -329,7 +566,8 @@ async fn embeddings(
         }
     })
     .await?;
-    Ok(Json(embedding_list(&model_id, &vectors.0, vectors.1)))
+    let vectors = vectors.into_iter().map(|vector| view.project(vector)).collect::<Vec<_>>();
+    Ok(Json(embedding_list(&model_id, &vectors, used)))
 }
 
 async fn image_embeddings(
@@ -338,9 +576,23 @@ async fn image_embeddings(
 ) -> Result<Json<Value>, ApiError> {
     let body = body_value(body)?;
     let images = images_of(body.get("image").or_else(|| body.get("input")))?;
-    let model_id = resolve_model(&app, &body, Need::Image).await?;
-    check_kind(&model_id, Need::Image)?;
-    let model = app.pool.ensure(&model_id, Need::Image).await?;
+    let view = ad_hoc_view(&app, &body, Need::Image, None).await?;
+    embed_images(view, images).await
+}
+
+async fn view_image_embeddings(
+    State(app): State<Arc<App>>,
+    Path(handle_id): Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let body = body_value(body)?;
+    let images = images_of(body.get("image").or_else(|| body.get("input")))?;
+    let view = scoped_view(&app, &handle_id, Need::Image).await?;
+    embed_images(view, images).await
+}
+
+async fn embed_images(view: Arc<View>, images: Vec<Vec<u8>>) -> Result<Json<Value>, ApiError> {
+    let model_id = view.model_id().to_string();
     let prepared = {
         let model_id = model_id.clone();
         blocking(move || {
@@ -352,8 +604,9 @@ async fn image_embeddings(
         })
         .await?
     };
+    let engine = Arc::clone(&view.engine);
     let vectors = blocking(move || {
-        let mut guard = model.lock().map_err(ApiError::Internal)?;
+        let mut guard = engine.lock().map_err(ApiError::Internal)?;
         match &mut *guard {
             Session::VisionGemma(encoder) => prepared
                 .iter()
@@ -369,6 +622,7 @@ async fn image_embeddings(
         }
     })
     .await?;
+    let vectors = vectors.into_iter().map(|vector| view.project(vector)).collect::<Vec<_>>();
     Ok(Json(embedding_list(&model_id, &vectors, 0)))
 }
 
@@ -392,6 +646,10 @@ fn embedding_list(model_id: &str, vectors: &[Vec<f32>], used: usize) -> Value {
     })
 }
 
+fn dimensions_of(body: &Value) -> Option<u64> {
+    body.get("dimensions").and_then(Value::as_u64)
+}
+
 // ---------------------------------------------------------------------------
 // rerank
 // ---------------------------------------------------------------------------
@@ -404,11 +662,33 @@ async fn rerank(
     let query = body.get("query").and_then(Value::as_str).unwrap_or("").to_string();
     let documents = documents_of(body.get("documents").or_else(|| body.get("texts")))?;
     let top_n = body.get("top_n").and_then(Value::as_u64).filter(|n| *n > 0).map(|n| n as usize);
-    let model_id = resolve_model(&app, &body, Need::Rerank).await?;
-    check_kind(&model_id, Need::Rerank)?;
-    let model = app.pool.ensure(&model_id, Need::Rerank).await?;
-    let scores = blocking(move || {
-        let mut guard = model.lock().map_err(ApiError::Internal)?;
+    let view = ad_hoc_view(&app, &body, Need::Rerank, None).await?;
+    rank_of(view, query, documents, top_n).await
+}
+
+async fn view_rerank(
+    State(app): State<Arc<App>>,
+    Path(handle_id): Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let body = body_value(body)?;
+    let query = body.get("query").and_then(Value::as_str).unwrap_or("").to_string();
+    let documents = documents_of(body.get("documents").or_else(|| body.get("texts")))?;
+    let top_n = body.get("top_n").and_then(Value::as_u64).filter(|n| *n > 0).map(|n| n as usize);
+    let view = scoped_view(&app, &handle_id, Need::Rerank).await?;
+    rank_of(view, query, documents, top_n).await
+}
+
+async fn rank_of(
+    view: Arc<View>,
+    query: String,
+    documents: Vec<String>,
+    top_n: Option<usize>,
+) -> Result<Json<Value>, ApiError> {
+    let model_id = view.model_id().to_string();
+    let engine = Arc::clone(&view.engine);
+    let (scores, used) = blocking(move || {
+        let mut guard = engine.lock().map_err(ApiError::Internal)?;
         match &mut *guard {
             Session::Rerank(reranker) => {
                 let pairs: Vec<(&str, &str)> =
@@ -424,7 +704,6 @@ async fn rerank(
     })
     .await?;
     let mut results: Vec<Value> = scores
-        .0
         .iter()
         .enumerate()
         .map(|(index, score)| json!({"index": index, "relevance_score": f64::from(*score)}))
@@ -435,7 +714,6 @@ async fn rerank(
     if let Some(top_n) = top_n {
         results.truncate(top_n);
     }
-    let used = scores.1;
     Ok(Json(json!({
         "model": model_id,
         "object": "list",
@@ -458,11 +736,34 @@ async fn systemone_answer(
         body.get("questions").unwrap_or(&Value::Null),
     )
     .map_err(ApiError::BadRequest)?;
-    let model_id = resolve_model(&app, &body, Need::SystemOne).await?;
-    check_kind(&model_id, Need::SystemOne)?;
-    let model = app.pool.ensure(&model_id, Need::SystemOne).await?;
-    let answer = blocking(move || {
-        let mut guard = model.lock().map_err(ApiError::Internal)?;
+    let view = ad_hoc_view(&app, &body, Need::SystemOne, None).await?;
+    answer_of(view, state, specs).await
+}
+
+async fn view_systemone(
+    State(app): State<Arc<App>>,
+    Path(handle_id): Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let body = body_value(body)?;
+    let (state, specs) = systemone::validate(
+        body.get("state").unwrap_or(&Value::Null),
+        body.get("questions").unwrap_or(&Value::Null),
+    )
+    .map_err(ApiError::BadRequest)?;
+    let view = scoped_view(&app, &handle_id, Need::SystemOne).await?;
+    answer_of(view, state, specs).await
+}
+
+async fn answer_of(
+    view: Arc<View>,
+    state: String,
+    specs: Vec<systemone::QSpec>,
+) -> Result<Json<Value>, ApiError> {
+    let model_id = view.model_id().to_string();
+    let engine = Arc::clone(&view.engine);
+    let (answers, used) = blocking(move || {
+        let mut guard = engine.lock().map_err(ApiError::Internal)?;
         let (answers, used) = match &mut *guard {
             Session::Decide(decider) => {
                 (systemone::decide(decider, &state, &specs), decider.count_tokens(&state).unwrap_or(0))
@@ -484,8 +785,8 @@ async fn systemone_answer(
     })
     .await?;
     Ok(Json(json!({
-        "answers": answer.0,
-        "usage": {"input_tokens": answer.1, "output_tokens": 0},
+        "answers": answers,
+        "usage": {"input_tokens": used, "output_tokens": 0},
         "model": model_id,
     })))
 }
@@ -500,12 +801,25 @@ async fn tokenize(
 ) -> Result<Json<Value>, ApiError> {
     let body = body_value(body)?;
     let content = body.get("content").and_then(Value::as_str).unwrap_or("").to_string();
-    let model_id = resolve_model(&app, &body, Need::AnyText).await?;
-    check_kind(&model_id, Need::AnyText)?;
-    let model = app.pool.ensure(&model_id, Need::AnyText).await?;
-    let host = app.host.clone();
+    let view = ad_hoc_view(&app, &body, Need::AnyText, None).await?;
+    tokenize_of(view, content).await
+}
+
+async fn view_tokenize(
+    State(app): State<Arc<App>>,
+    Path(handle_id): Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let body = body_value(body)?;
+    let content = body.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+    let view = scoped_view(&app, &handle_id, Need::AnyText).await?;
+    tokenize_of(view, content).await
+}
+
+async fn tokenize_of(view: Arc<View>, content: String) -> Result<Json<Value>, ApiError> {
+    let engine = Arc::clone(&view.engine);
     let (count, ids) = blocking(move || {
-        let mut guard = model.lock().map_err(ApiError::Internal)?;
+        let mut guard = engine.lock().map_err(ApiError::Internal)?;
         let count = match &mut *guard {
             Session::Embed(model) => model.count_tokens(&content),
             Session::Rerank(model) => model.count_tokens(&content),
@@ -516,7 +830,9 @@ async fn tokenize(
         }
         .map_err(|err| ApiError::Internal(format!("{err:#}")))?;
         drop(guard);
-        let ids = model.tokenize(&content, &host);
+        // The tokenizer handle is cached on the engine and encodes without the
+        // session lock, so a native `/tokenize` never waits on an inference.
+        let ids = engine.tokenize(&content);
         Ok((count, ids))
     })
     .await?;
@@ -588,21 +904,74 @@ async fn convert_document(
 // admin
 // ---------------------------------------------------------------------------
 
+/// The view a body asks for: `/admin/load`'s fields, with `"model"` accepted as
+/// the historical alias of `"model_id"`.
+fn view_request(body: &Value, need: Need) -> Result<ViewRequest, ApiError> {
+    let model_id = body
+        .get("model_id")
+        .or_else(|| body.get("model"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| ApiError::BadRequest("missing field 'model_id'".to_string()))?
+        .to_string();
+    let precision = match body.get("precision").filter(|value| !value.is_null()).and_then(Value::as_str) {
+        Some(raw) => Some(
+            embroider::Precision::parse(raw)
+                .map_err(|err| ApiError::BadRequest(format!("precision: {err:#}")))?,
+        ),
+        None => None,
+    };
+    Ok(ViewRequest {
+        model_id,
+        revision: body.get("revision").and_then(Value::as_str).filter(|r| !r.is_empty()).map(str::to_string),
+        precision,
+        dim: usize_of(body, "dim")?,
+        max_length: usize_of(body, "max_length")?,
+        need,
+    })
+}
+
+fn usize_of(body: &Value, field: &str) -> Result<Option<usize>, ApiError> {
+    match body.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => match value.as_u64() {
+            Some(number) => Ok(Some(number as usize)),
+            None => Err(ApiError::BadRequest(format!("{field} must be a non-negative integer"))),
+        },
+    }
+}
+
 async fn admin_load(
     State(app): State<Arc<App>>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let body = body_value(body)?;
-    let model_id = body
-        .get("model")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ApiError::BadRequest("missing field 'model'".to_string()))?
-        .to_string();
-    let model = app.pool.ensure(&model_id, Need::Any).await?;
-    let host = app.host.clone();
-    let loaded =
-        blocking(move || Ok(identity::describe(&model_id, &model.row, &host, model.facts()))).await?;
-    Ok(Json(json!({"loaded": loaded})))
+    let view = app.pool.pin(view_request(&body, Need::Any)?).await?;
+    // `describe()` stats the hub cache: off the async threads, like every other
+    // filesystem read here.
+    let described = {
+        let view = Arc::clone(&view);
+        blocking(move || {
+            let host = view.host();
+            Ok(identity::describe(view.model_id(), view.row(), &host, view.facts()))
+        })
+        .await?
+    };
+    Ok(Json(json!({
+        "ok": true,
+        "handle_id": view.handle_id,
+        "model_id": view.model_id(),
+        "kind": view.row().kind,
+        "dim": view.dim,
+        "max_length": view.max_length,
+        "precision": view.facts().precision.as_str(),
+        "revision": view.key.engine.revision,
+        "device": if view.facts().used_cuda { "cuda" } else { "cpu" },
+        "space": described["space"],
+        "refcount": view.refcount(),
+        "engine_refcount": view.engine.refcount(),
+        "endpoint": app.view_endpoint(&view.handle_id),
+    })))
 }
 
 async fn admin_unload(
@@ -610,12 +979,25 @@ async fn admin_unload(
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let body = body_value(body)?;
-    let model_id = body
-        .get("model")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ApiError::BadRequest("missing field 'model'".to_string()))?;
-    let unloaded = app.pool.unload(model_id).await;
-    Ok(Json(json!({"unloaded": unloaded, "model": model_id})))
+    let request = match body.get("handle_id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+        Some(handle_id) => UnloadRequest::Handle(handle_id.to_string()),
+        None => UnloadRequest::View(view_request(&body, Need::Any)?),
+    };
+    let unloaded = app.pool.unpin(request).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "unloaded": unloaded.unloaded,
+        "view_refcount": unloaded.view_refcount,
+        "engine_dropped": unloaded.engine_dropped,
+    })))
+}
+
+async fn admin_shutdown(State(app): State<Arc<App>>) -> Json<Value> {
+    // A `watch` keeps the request: a client that shuts the host down never has
+    // to know whether the server had polled its shutdown future yet.
+    let _ = app.shutdown.send(true);
+    eprintln!("silk-onnx-serve: shutdown requested on /admin/shutdown");
+    Json(json!({"ok": true, "shutting_down": true}))
 }
 
 // ---------------------------------------------------------------------------
@@ -628,20 +1010,6 @@ fn body_value(body: Result<Json<Value>, JsonRejection>) -> Result<Value, ApiErro
         Ok(Json(_)) => Err(ApiError::BadRequest("request body must be a JSON object".to_string())),
         Err(rejection) => Err(ApiError::BadRequest(rejection.body_text())),
     }
-}
-
-/// The model a request names, or the host's default for this route.
-async fn resolve_model(app: &App, body: &Value, need: Need) -> Result<String, ApiError> {
-    if let Some(model_id) = body.get("model").and_then(Value::as_str).filter(|id| !id.is_empty()) {
-        return Ok(model_id.to_string());
-    }
-    app.pool.default_for(need, &app.declared).await.ok_or_else(|| {
-        ApiError::BadRequest(format!(
-            "no model named and this host declares none for {}; pass \"model\" or start it \
-                 with --model <id>",
-            need.describe()
-        ))
-    })
 }
 
 /// `input`: a string or a list of strings.
@@ -736,37 +1104,180 @@ async fn blocking<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::channel;
+    use std::io::{Read, Write};
     use std::time::{Duration, Instant};
+
+    const EMBED: &str = "google/embeddinggemma-2";
+    const VISION: &str = "google/embeddinggemma-2-vision";
+    const RERANK: &str = "cross-encoder/ms-marco-MiniLM-L-6-v2";
 
     /// How long a test thread pretends a conversion is running.
     const HELD: Duration = Duration::from_millis(1500);
 
-    fn test_app() -> Arc<App> {
-        let host = Host {
-            device: embroider::DeviceReq::Cpu,
+    fn host(device: embroider::DeviceReq) -> Host {
+        Host {
+            device,
             precision: embroider::Precision::Auto,
             cache_dir: None,
             revision: None,
             dim: 0,
             max_length: None,
-        };
+        }
+    }
+
+    fn test_app() -> Arc<App> {
+        let (shutdown, _stop) = tokio::sync::watch::channel(false);
         Arc::new(App {
-            pool: Arc::new(Pool::new(host.clone())),
+            pool: Arc::new(Pool::new(host(embroider::DeviceReq::Cpu))),
             converters: Arc::new(ConverterPool::new(Some(std::env::temp_dir()), Duration::from_secs(600))),
             declared: Vec::new(),
-            host,
-            runtime: json!({}),
+            host: host(embroider::DeviceReq::Cpu),
+            runtime: json!({"cuda_usable": false}),
             bound: SocketAddr::from(([127, 0, 0, 1], 8099)),
+            token: None,
+            shutdown,
         })
+    }
+
+    /// A live host: the real router on a real loopback socket, over a pool of
+    /// stub sessions, so the tests speak HTTP without weights on disk.
+    struct TestHost {
+        url: String,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    /// One HTTP answer.
+    struct Answer {
+        status: u16,
+        headers: String,
+        body: String,
+    }
+
+    impl Answer {
+        fn json(&self) -> Value {
+            serde_json::from_str(&self.body)
+                .unwrap_or_else(|err| panic!("answer is not JSON ({err}): {}\n{}", self.status, self.body))
+        }
+    }
+
+    impl TestHost {
+        async fn start(token: Option<&str>) -> TestHost {
+            TestHost::start_device(token, embroider::DeviceReq::Cpu).await
+        }
+
+        async fn start_device(token: Option<&str>, device: embroider::DeviceReq) -> TestHost {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+            let address = listener.local_addr().expect("the bound address");
+            let host = host(device);
+            let (pool, _opens) = crate::models::stub_pool(host.clone());
+            let (shutdown, mut stop) = tokio::sync::watch::channel(false);
+            let app = Arc::new(App {
+                pool: Arc::new(pool),
+                converters: Arc::new(ConverterPool::new(
+                    Some(std::env::temp_dir()),
+                    Duration::from_secs(600),
+                )),
+                declared: Vec::new(),
+                host,
+                // A host with no GPU, so `/health` resolves `auto` to `cpu`
+                // without probing ONNX Runtime.
+                runtime: json!({"cuda_usable": false}),
+                bound: address,
+                token: token.map(Arc::from),
+                shutdown,
+            });
+            let router = router(Arc::clone(&app));
+            let task = tokio::spawn(async move {
+                let _ = axum::serve(listener, router)
+                    .with_graceful_shutdown(async move {
+                        let _ = stop.wait_for(|down| *down).await;
+                    })
+                    .await;
+            });
+            TestHost { url: format!("http://{address}"), task }
+        }
+
+        fn address(&self) -> String {
+            self.url.trim_start_matches("http://").to_string()
+        }
+
+        async fn get(&self, path: &str) -> Answer {
+            self.request(None, "GET", path, None, None).await
+        }
+
+        async fn post(&self, path: &str, body: &str) -> Answer {
+            self.request(None, "POST", path, Some(body), None).await
+        }
+
+        /// A POST carrying a bearer token (or not, for the refusals).
+        async fn post_with(&self, path: &str, body: &str, token: Option<&str>) -> Answer {
+            self.request(None, "POST", path, Some(body), token).await
+        }
+
+        async fn post_as(&self, name: &str, path: &str, body: &str) -> Answer {
+            self.request(Some(name), "POST", path, Some(body), None).await
+        }
+
+        async fn request(
+            &self,
+            host_header: Option<&str>,
+            method: &str,
+            path: &str,
+            body: Option<&str>,
+            token: Option<&str>,
+        ) -> Answer {
+            let address = self.address();
+            let host_header = host_header.unwrap_or(&address).to_string();
+            let body = body.unwrap_or("");
+            let mut request = format!(
+                "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n",
+                body.len()
+            );
+            if let Some(token) = token {
+                request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+            }
+            request.push_str("\r\n");
+            request.push_str(body);
+            tokio::task::spawn_blocking(move || send(&address, &request)).await.expect("client task")
+        }
+    }
+
+    /// One HTTP/1.1 round trip on a blocking thread: the tests bring no HTTP
+    /// client dependency into the workspace's lock file.
+    fn send(address: &str, request: &str) -> Answer {
+        let mut stream = std::net::TcpStream::connect(address)
+            .unwrap_or_else(|err| panic!("cannot reach {address}: {err}"));
+        stream.set_read_timeout(Some(Duration::from_secs(60))).expect("the read timeout");
+        stream.write_all(request.as_bytes()).expect("write the request");
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).expect("read the answer");
+        let split = raw.windows(4).position(|window| window == b"\r\n\r\n").expect("the header terminator");
+        let headers = String::from_utf8_lossy(&raw[..split]).into_owned();
+        let body = String::from_utf8_lossy(&raw[split + 4..]).into_owned();
+        let status = headers
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .unwrap_or_else(|| panic!("no status line in {headers}"));
+        Answer { status, headers, body }
+    }
+
+    /// `/admin/load`'s body for one model and width.
+    fn load(model_id: &str, dim: Option<usize>) -> String {
+        match dim {
+            Some(dim) => format!(r#"{{"model_id": "{model_id}", "dim": {dim}}}"#),
+            None => format!(r#"{{"model_id": "{model_id}"}}"#),
+        }
     }
 
     #[tokio::test]
     async fn health_answers_at_once_while_a_converter_is_busy() {
         let app = test_app();
         let entry = app.converters.acquire(&json!({"routing_mode": "never"})).expect("acquire");
-        let (held_tx, held_rx) = channel::<()>();
-        let (release_tx, release_rx) = channel::<()>();
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let holder = {
             let entry = Arc::clone(&entry);
             std::thread::spawn(move || {
@@ -800,5 +1311,298 @@ mod tests {
         assert!(warning.contains("0.0.0.0:8099"), "{warning}");
         assert!(warning.contains("no authentication"), "{warning}");
         assert!(warning.contains("/v1/convert"), "{warning}");
+    }
+
+    #[tokio::test]
+    async fn health_names_the_resolved_device_and_both_versions() {
+        let host = TestHost::start(None).await;
+        let answer = host.get("/health").await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let body = answer.json();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["engine"], "embroider");
+        assert_eq!(body["engine_version"], "0.16.1");
+        assert_eq!(body["crate_version"], env!("CARGO_PKG_VERSION"), "{body}");
+        assert_eq!(body["device"], "cpu");
+        assert_eq!(body["requested_device"], "cpu");
+        assert_eq!(body["providers"][0], "cpu");
+        assert_eq!(body["views"].as_array().map(Vec::len), Some(0));
+        assert_eq!(body["auth"], "none", "no token was configured");
+
+        // An `auto` host reports the device it resolved to, never `auto`.
+        let auto = TestHost::start_device(None, embroider::DeviceReq::Auto).await;
+        let body = auto.get("/health").await.json();
+        assert_eq!(body["device"], "cpu", "no CUDA here, so auto lands on CPU: {body}");
+        assert_eq!(body["requested_device"], "auto");
+    }
+
+    #[tokio::test]
+    async fn the_admin_routes_need_the_bearer_token() {
+        let host = TestHost::start(Some("s3cret")).await;
+        let body = load(EMBED, Some(512));
+        for path in ["/admin/load", "/admin/unload", "/admin/shutdown"] {
+            let refused = host.post(path, &body).await;
+            assert_eq!(refused.status, 401, "{path} without a token: {}", refused.body);
+            assert!(
+                refused.headers.to_ascii_lowercase().contains("www-authenticate: bearer"),
+                "{path}: {}",
+                refused.headers
+            );
+            let error = refused.json();
+            assert_eq!(error["error"]["type"], "auth_required", "{path}: {error}");
+            assert_eq!(error["error"]["message"], "valid bearer token required", "{path}: {error}");
+
+            let wrong = host.post_with(path, &body, Some("not-the-token")).await;
+            assert_eq!(wrong.status, 401, "{path} with a wrong token: {}", wrong.body);
+            assert_eq!(wrong.json()["error"]["type"], "auth_required");
+        }
+        // The model wire stays open on loopback: `okf serve` attaches with a
+        // plain `endpoint_url` and never sees the token.
+        assert_eq!(host.get("/health").await.status, 200);
+        assert_eq!(host.get("/v1/models").await.status, 200);
+
+        // The right token opens the admin routes.
+        let loaded = host.post_with("/admin/load", &body, Some("s3cret")).await;
+        assert_eq!(loaded.status, 200, "{}", loaded.body);
+        let unloaded = host
+            .post_with(
+                "/admin/unload",
+                &format!(r#"{{"handle_id": "{}"}}"#, loaded.json()["handle_id"].as_str().unwrap()),
+                Some("s3cret"),
+            )
+            .await;
+        assert_eq!(unloaded.status, 200, "{}", unloaded.body);
+        assert_eq!(unloaded.json()["unloaded"], true);
+        assert_eq!(unloaded.json()["engine_dropped"], true);
+    }
+
+    #[tokio::test]
+    async fn the_admin_routes_refuse_a_non_loopback_host_even_with_a_token() {
+        let host = TestHost::start(Some("s3cret")).await;
+        let answer = host.post_as("attacker.example:8080", "/admin/load", &load(EMBED, None)).await;
+        assert_eq!(answer.status, 421, "{}", answer.body);
+        assert_eq!(answer.json()["error"]["type"], "host_refused");
+    }
+
+    #[tokio::test]
+    async fn admin_shutdown_stops_the_server() {
+        let mut host = TestHost::start(Some("s3cret")).await;
+        let answer = host.post_with("/admin/shutdown", "{}", Some("s3cret")).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(answer.json(), json!({"ok": true, "shutting_down": true}));
+        tokio::time::timeout(Duration::from_secs(15), &mut host.task)
+            .await
+            .expect("/admin/shutdown must stop the server")
+            .expect("the server task");
+    }
+
+    #[tokio::test]
+    async fn two_widths_share_one_engine_and_one_handle_each() {
+        let host = TestHost::start(None).await;
+        let wide = host.post("/admin/load", &load(EMBED, Some(512))).await;
+        assert_eq!(wide.status, 200, "{}", wide.body);
+        let wide = wide.json();
+        assert_eq!(wide["ok"], true);
+        assert_eq!(wide["model_id"], EMBED);
+        assert_eq!(wide["kind"], "embed");
+        assert_eq!(wide["dim"], 512);
+        assert_eq!(wide["max_length"], 8192);
+        assert_eq!(wide["precision"], "fp32");
+        assert_eq!(wide["device"], "cpu");
+        assert_eq!(wide["refcount"], 1);
+        assert_eq!(wide["engine_refcount"], 1, "{wide}");
+        assert_eq!(wide["handle_id"], "v1");
+        let endpoint = wide["endpoint"].as_str().expect("endpoint");
+        assert!(endpoint.ends_with("/views/v1/v1"), "{endpoint}");
+        assert!(endpoint.starts_with("http://127.0.0.1:"), "{endpoint}");
+
+        let narrow = host.post("/admin/load", &load(EMBED, Some(256))).await.json();
+        assert_eq!(narrow["dim"], 256);
+        assert_eq!(narrow["engine_refcount"], 2, "both widths share one session: {narrow}");
+        assert_eq!(narrow["refcount"], 1);
+
+        // The 256 view goes: the session stays for the 512 one.
+        let first = host
+            .post(
+                "/admin/unload",
+                &format!(r#"{{"handle_id": "{}"}}"#, narrow["handle_id"].as_str().unwrap()),
+            )
+            .await
+            .json();
+        assert_eq!(first["ok"], true);
+        assert_eq!(first["unloaded"], true);
+        assert_eq!(first["engine_dropped"], false, "{first}");
+
+        let last = host
+            .post("/admin/unload", &format!(r#"{{"handle_id": "{}"}}"#, wide["handle_id"].as_str().unwrap()))
+            .await
+            .json();
+        assert_eq!(last["unloaded"], true);
+        assert_eq!(last["engine_dropped"], true, "the last view releases the session: {last}");
+        let health = host.get("/health").await.json();
+        assert_eq!(health["views"].as_array().map(Vec::len), Some(0), "{health}");
+        assert_eq!(health["loaded"].as_array().map(Vec::len), Some(0), "{health}");
+    }
+
+    #[tokio::test]
+    async fn a_scoped_models_route_publishes_only_its_own_view() {
+        let host = TestHost::start(None).await;
+        let rerank = host.post("/admin/load", &load(RERANK, None)).await.json();
+        let wide = host.post("/admin/load", &load(EMBED, Some(512))).await.json();
+        let narrow = host.post("/admin/load", &load(EMBED, Some(256))).await.json();
+        assert_eq!(rerank["dim"], 0, "a reranker serves no vectors");
+        assert_eq!(wide["engine_refcount"], 1, "the first width opened the session: {wide}");
+        assert_eq!(narrow["engine_refcount"], 2, "the second width shares it: {narrow}");
+
+        let handle = wide["handle_id"].as_str().expect("handle");
+        let rows = host.get(&format!("/views/{handle}/v1/models")).await;
+        assert_eq!(rows.status, 200, "{}", rows.body);
+        let rows = rows.json();
+        assert_eq!(rows["object"], "list");
+        let data = rows["data"].as_array().expect("data[]");
+        assert_eq!(data.len(), 1, "only the asked-for view, though three are loaded: {rows}");
+        assert_eq!(data[0]["id"], EMBED);
+        assert_eq!(data[0]["kind"], "embed");
+        assert_eq!(data[0]["engine"], "embroider", "the first row is what okfgraph reads");
+        assert_eq!(data[0]["dim"], 512);
+        assert_eq!(data[0]["max_length"], 8192);
+        assert_eq!(data[0]["space"], wide["space"], "the row is the handle's own space");
+        assert!(data[0]["space"].as_str().unwrap_or_default().ends_with(":fp32:512:8192:text_embed:v1"));
+
+        // The alias route answers the same list, and the other width answers
+        // its own.
+        let alias = host.get(&format!("/views/{handle}/models")).await.json();
+        assert_eq!(alias["data"][0]["space"], data[0]["space"]);
+        let narrower =
+            host.get(&format!("/views/{}/v1/models", narrow["handle_id"].as_str().unwrap())).await.json();
+        assert_eq!(narrower["data"].as_array().map(Vec::len), Some(1));
+        assert_eq!(narrower["data"][0]["dim"], 256);
+        assert_eq!(narrower["data"][0]["space"], narrow["space"]);
+        let reranker =
+            host.get(&format!("/views/{}/v1/models", rerank["handle_id"].as_str().unwrap())).await.json();
+        assert_eq!(reranker["data"][0]["id"], RERANK);
+        assert_eq!(reranker["data"][0]["kind"], "rerank");
+        assert!(reranker["data"][0].get("dim").is_none(), "a reranker publishes no width: {reranker}");
+
+        // The unscoped list still names the model, and `/health` counts views.
+        let all = host.get("/v1/models").await.json();
+        let ids: Vec<&str> =
+            all["data"].as_array().expect("data[]").iter().filter_map(|row| row["id"].as_str()).collect();
+        assert!(ids.contains(&EMBED) && ids.contains(&RERANK), "{all}");
+        let health = host.get("/health").await.json();
+        let views = health["views"].as_array().expect("views[]");
+        assert_eq!(views.len(), 3, "{health}");
+        assert_eq!(views[1]["handle_id"], wide["handle_id"]);
+        assert_eq!(views[1]["refcount"], 1);
+        assert_eq!(views[1]["space"], wide["space"]);
+        assert!(health["pins"][EMBED].is_string(), "a pin per served model: {health}");
+    }
+
+    #[tokio::test]
+    async fn a_scoped_view_publishes_its_vision_partner_second() {
+        let host = TestHost::start(None).await;
+        let text = host.post("/admin/load", &load(EMBED, Some(512))).await.json();
+        let image = host.post("/admin/load", &load(VISION, Some(512))).await.json();
+        assert_eq!(image["dim"], 512);
+        let data =
+            host.get(&format!("/views/{}/v1/models", text["handle_id"].as_str().unwrap())).await.json();
+        let rows = data["data"].as_array().expect("data[]");
+        assert_eq!(rows.len(), 2, "the text row first, its vision partner second: {data}");
+        assert_eq!(rows[0]["kind"], "embed");
+        assert_eq!(rows[1]["kind"], "vision");
+        assert_eq!(rows[1]["text_partner"], EMBED);
+        assert_eq!(rows[1]["text_partner_space"], rows[0]["space"], "the image lane runs on the text prefix");
+
+        // A vision handle publishes its own row first (never the text one).
+        let vision_data =
+            host.get(&format!("/views/{}/v1/models", image["handle_id"].as_str().unwrap())).await.json();
+        assert_eq!(vision_data["data"][0]["kind"], "vision");
+    }
+
+    #[tokio::test]
+    async fn a_width_the_model_cannot_serve_is_a_400() {
+        let host = TestHost::start(None).await;
+        let narrow = host.post("/admin/load", &load(EMBED, Some(16))).await;
+        assert_eq!(narrow.status, 400, "{}", narrow.body);
+        assert!(narrow.json()["error"].as_str().unwrap_or_default().contains("32..=768"), "{}", narrow.body);
+
+        let wide = host.post("/admin/load", &load(EMBED, Some(1024))).await;
+        assert_eq!(wide.status, 400, "{}", wide.body);
+        assert!(wide.json()["error"].as_str().unwrap_or_default().contains("32..=768"), "{}", wide.body);
+
+        // Nothing loaded: a refused width must not leave a handle behind.
+        assert_eq!(host.get("/health").await.json()["views"].as_array().map(Vec::len), Some(0));
+
+        // `dimensions` on an ad-hoc request is a width too, refused the same way.
+        let ad_hoc = host.post("/v1/embeddings", r#"{"input": "hello", "dimensions": 16}"#).await;
+        assert_eq!(ad_hoc.status, 400, "{}", ad_hoc.body);
+    }
+
+    #[tokio::test]
+    async fn a_scoped_route_refuses_another_kind_a_wrong_width_and_an_unknown_handle() {
+        let host = TestHost::start(None).await;
+        let rerank = host.post("/admin/load", &load(RERANK, None)).await.json();
+        let wide = host.post("/admin/load", &load(EMBED, Some(512))).await.json();
+        let vision = host.post("/admin/load", &load(VISION, Some(512))).await.json();
+
+        let wrong_kind = host
+            .post(
+                &format!("/views/{}/v1/embeddings", rerank["handle_id"].as_str().unwrap()),
+                r#"{"input": "hi"}"#,
+            )
+            .await;
+        assert_eq!(wrong_kind.status, 501, "{}", wrong_kind.body);
+        assert!(wrong_kind.json()["error"].as_str().unwrap_or_default().contains("rerank"));
+
+        let wrong_width = host
+            .post(
+                &format!("/views/{}/v1/embeddings", wide["handle_id"].as_str().unwrap()),
+                r#"{"input": "hi", "dimensions": 256}"#,
+            )
+            .await;
+        assert_eq!(wrong_width.status, 400, "{}", wrong_width.body);
+        assert!(wrong_width.json()["error"].as_str().unwrap_or_default().contains("512-wide"));
+
+        // A vision slot has no text tokenizer, on either wire.
+        let tokenize = host
+            .post(
+                &format!("/views/{}/tokenize", vision["handle_id"].as_str().unwrap()),
+                r#"{"content": "hi"}"#,
+            )
+            .await;
+        assert_eq!(tokenize.status, 501, "{}", tokenize.body);
+
+        let unknown = host.post("/views/v99/v1/embeddings", r#"{"input": "hi"}"#).await;
+        assert_eq!(unknown.status, 404, "{}", unknown.body);
+        assert_eq!(host.get("/views/v99/v1/models").await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn an_ad_hoc_request_reuses_a_matching_view_or_opens_an_unpinned_one() {
+        let host = TestHost::start(None).await;
+        let pinned = host.post("/admin/load", &load(EMBED, Some(512))).await.json();
+        // No `dimensions` and no `--dim`: the request lands on the host default
+        // width (the model's native one), which is not the pinned view.
+        let nothing_named =
+            host.post("/v1/embeddings", r#"{"input": "hi", "model": "google/embeddinggemma-2"}"#).await;
+        // The stub session cannot embed, so the answer is the 500 from the
+        // session kind — what matters is that a view was created for it, not
+        // that a second engine was opened.
+        assert_eq!(nothing_named.status, 500, "{}", nothing_named.body);
+        let health = host.get("/health").await.json();
+        let views = health["views"].as_array().expect("views[]");
+        assert_eq!(views.len(), 2, "the pinned 512 view and the ad-hoc native one: {health}");
+        assert_eq!(views[1]["dim"], 768, "an ad-hoc view is not pinned: {health}");
+        assert_eq!(views[1]["refcount"], 0);
+        assert_eq!(views[0]["handle_id"], pinned["handle_id"]);
+    }
+
+    #[test]
+    fn a_secret_is_compared_without_stopping_at_the_first_byte() {
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secreT"));
+        assert!(!constant_time_eq(b"secret", b"secret2"));
+        assert!(!constant_time_eq(b"", b"secret"));
+        assert!(constant_time_eq(b"", b""));
     }
 }

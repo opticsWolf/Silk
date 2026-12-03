@@ -13,9 +13,14 @@
 //! # stdout, one line: {"url":"http://127.0.0.1:52341","pid":12345}
 //! ```
 //!
-//! Models open lazily on first use and stay warm until `--idle` expires, or
-//! until `/admin/unload` says otherwise; Silk's `OnnxSidecarManager` reads the
-//! `{url, pid}` line and owns the refcounts.
+//! Models open lazily on first use, one ONNX session per `(model, revision,
+//! precision, max_length)` shared by every width (`/views/{handle_id}/…`), and
+//! stay warm until `--idle` expires or `/admin/unload` says otherwise; Silk's
+//! `OnnxSidecarManager` reads the `{url, pid}` line and owns the refcounts.
+//!
+//! The admin routes take a bearer token when one is configured
+//! (`--token-stdin`, or `SILK_ONNX_TOKEN`); the model wire stays open on
+//! loopback so `okf serve` attaches with a plain `endpoint_url`.
 
 mod convert;
 mod identity;
@@ -24,6 +29,7 @@ mod routes;
 mod systemone;
 mod vision;
 
+use std::io::BufRead;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -53,14 +59,18 @@ OPTIONS:
     --revision <REV>       Branch, tag or sha to open the models at
     --dim <N>              Embed/vision width (0 = the model's native width)
     --max-length <N>       Token ceiling (the model's own by default)
-    --idle <SECS>          Unload a model (and close an idle converter) after
+    --idle <SECS>          Unload a view (and close an idle converter) after
                            this long unused (default 600, 0 keeps everything
-                           until the process stops)
+                           until the process stops). Views opened by /admin/load
+                           stay until /admin/unload.
+    --token-stdin          Read the admin bearer token from one line on stdin
+                           (else SILK_ONNX_TOKEN; without either, the admin
+                           routes are loopback-only and unauthenticated)
     -h, --help             This text
-    -V, --version          The version
+    -V, --version          The version, with the embroider it was built against
 
 ROUTES:
-    GET  /health                  ok, engine, providers, loaded models, space pins
+    GET  /health                  ok, engine, device, providers, views, pins
     GET  /v1/models               embroider identities (what okfgraph pins)
     POST /v1/embeddings           OpenAI embeddings shape
     POST /v1/images/embeddings    the vision slot, same space as its text partner
@@ -68,14 +78,28 @@ ROUTES:
     POST /v1/systemone            embroider decide / decide-laya / decide-2b
     POST /tokenize                {tokens, count} from the model's tokenizer
     POST /v1/convert              bobine: PDF/DOCX/PPTX/XLSX/HTML -> Markdown (NDJSON)
-    POST /admin/load              open a model now
-    POST /admin/unload            drop a model now
+    GET  /views/{handle_id}/v1/models      that view's own identity row first
+    POST /views/{handle_id}/v1/embeddings  the same wire, pinned to one view
+    POST /views/{handle_id}/v1/{images/embeddings,rerank,systemone}
+    POST /views/{handle_id}/tokenize
+    POST /admin/load              load (or pin) a model, answer its handle
+    POST /admin/unload            drop one pin (the last closes the session)
+    POST /admin/shutdown          graceful stop
 ";
 
 fn main() -> ExitCode {
     let options = match Options::parse(std::env::args().skip(1)) {
         Ok(Some(options)) => options,
         Ok(None) => return ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("silk-onnx-serve: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    // Before the runtime and before anything is served: a host that cannot read
+    // its token must not come up without it.
+    let token = match startup_token(&options) {
+        Ok(token) => token,
         Err(message) => {
             eprintln!("silk-onnx-serve: {message}");
             return ExitCode::from(2);
@@ -88,13 +112,40 @@ fn main() -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    match runtime.block_on(serve(options)) {
+    match runtime.block_on(serve(options, token)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("silk-onnx-serve: {message}");
             ExitCode::from(3)
         }
     }
+}
+
+/// The admin bearer token: `--token-stdin` first, then `SILK_ONNX_TOKEN`.
+///
+/// It is never printed, logged or published: `/health` says only whether one
+/// guards the admin routes. An empty line or an empty variable is not a token.
+fn startup_token(options: &Options) -> Result<Option<Arc<str>>, String> {
+    if options.token_stdin {
+        return read_token_stdin().map(|token| Some(Arc::<str>::from(token)));
+    }
+    let token = std::env::var("SILK_ONNX_TOKEN").ok().map(|token| token.trim().to_string());
+    Ok(token.filter(|token| !token.is_empty()).map(Arc::<str>::from))
+}
+
+/// One line from stdin, trimmed. A manager hands it the token it generated so
+/// the secret never reaches a command line (where every process can read it).
+fn read_token_stdin() -> Result<String, String> {
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line).map_err(|err| format!("--token-stdin: {err}"))?;
+    if read == 0 {
+        return Err("--token-stdin: stdin closed before a token line".to_string());
+    }
+    let token = line.trim().to_string();
+    if token.is_empty() {
+        return Err("--token-stdin: the token line is empty".to_string());
+    }
+    Ok(token)
 }
 
 /// One parsed command line.
@@ -108,6 +159,7 @@ struct Options {
     max_length: Option<usize>,
     idle: Duration,
     models: Vec<String>,
+    token_stdin: bool,
 }
 
 impl Options {
@@ -123,6 +175,7 @@ impl Options {
         let mut max_length = None;
         let mut idle = 600u64;
         let mut models = Vec::new();
+        let mut token_stdin = false;
 
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
@@ -135,9 +188,17 @@ impl Options {
                     return Ok(None);
                 }
                 "-V" | "--version" => {
-                    println!("silk-onnx-serve {}", env!("CARGO_PKG_VERSION"));
+                    // The manager greps both halves before it spawns this host:
+                    // the crate it expects, and the embroider the vectors (and
+                    // so every `space` a graph pinned) come from.
+                    println!(
+                        "silk-onnx-serve {} (embroider {})",
+                        env!("CARGO_PKG_VERSION"),
+                        identity::ENGINE_VERSION
+                    );
                     return Ok(None);
                 }
+                "--token-stdin" => token_stdin = true,
                 "--listen" => {
                     let raw = value("--listen")?;
                     listen = Some(raw.parse().map_err(|err| format!("--listen {raw}: {err}"))?);
@@ -200,6 +261,7 @@ impl Options {
             max_length,
             idle: Duration::from_secs(idle),
             models,
+            token_stdin,
         }))
     }
 }
@@ -211,7 +273,7 @@ fn registry_ids() -> Vec<String> {
     ids
 }
 
-async fn serve(options: Options) -> Result<(), String> {
+async fn serve(options: Options, token: Option<Arc<str>>) -> Result<(), String> {
     // Once, before the first session: the device policy lives in this call's
     // env (`ORT_DYLIB_PATH`) and the report rides `/health`.
     let report = match embroider::configure_runtime(None, &[]) {
@@ -233,6 +295,7 @@ async fn serve(options: Options) -> Result<(), String> {
         .await
         .map_err(|err| format!("cannot bind {}: {err}", options.listen))?;
     let address = listener.local_addr().map_err(|err| format!("cannot read the bound address: {err}"))?;
+    let (shutdown, stop) = tokio::sync::watch::channel(false);
     let app = Arc::new(routes::App {
         pool: Arc::new(models::Pool::new(host.clone())),
         converters: Arc::new(convert::ConverterPool::new(options.cache_dir.clone(), options.idle)),
@@ -240,6 +303,8 @@ async fn serve(options: Options) -> Result<(), String> {
         host,
         runtime: report,
         bound: address,
+        token,
+        shutdown,
     });
 
     // One line, one JSON object: a manager reads the port and the pid and
@@ -278,22 +343,36 @@ async fn serve(options: Options) -> Result<(), String> {
         router
     };
     axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(stop_signal(stop))
         .await
         .map_err(|err| format!("server failed: {err}"))?;
     eprintln!("silk-onnx-serve: stopped");
     Ok(())
 }
 
-/// One idle tick: close idle converters and unload idle models. Both tear down
+/// Ctrl+C, SIGTERM where the platform has it, or `/admin/shutdown`.
+///
+/// The admin route flips a `watch` channel: the request is kept, so a client
+/// that shuts the host down before the server polls this future still stops it.
+async fn stop_signal(mut stop: tokio::sync::watch::Receiver<bool>) {
+    let requested = async {
+        let _ = stop.wait_for(|down| *down).await;
+    };
+    tokio::select! {
+        _ = shutdown_signal() => {}
+        _ = requested => {}
+    }
+}
+
+/// One idle tick: close idle converters and unload idle views. Both tear down
 /// ONNX sessions, so neither runs on an async thread.
 async fn idle_tick(pool: Arc<models::Pool>, converters: Arc<convert::ConverterPool>, idle: Duration) {
     let closed = tokio::task::spawn_blocking(move || converters.release_idle()).await.unwrap_or(0);
     if closed > 0 {
         eprintln!("silk-onnx-serve: closed {closed} idle converter(s)");
     }
-    for id in pool.sweep(idle).await {
-        eprintln!("silk-onnx-serve: {id} unloaded after {}s idle", idle.as_secs());
+    for handle_id in pool.sweep(idle).await {
+        eprintln!("silk-onnx-serve: {handle_id} unloaded after {}s idle", idle.as_secs());
     }
 }
 

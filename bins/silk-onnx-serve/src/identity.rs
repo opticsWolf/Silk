@@ -93,6 +93,16 @@ pub struct Host {
     pub max_length: Option<usize>,
 }
 
+/// What one request asks over the host defaults (`/admin/load`'s fields, and
+/// the ad-hoc `/v1/*` path's `dimensions`).
+#[derive(Clone, Debug, Default)]
+pub struct Overrides {
+    pub revision: Option<String>,
+    pub precision: Option<Precision>,
+    pub dim: Option<usize>,
+    pub max_length: Option<usize>,
+}
+
 /// The session facts `describe()` reads off an opened model (`native.*` in
 /// Python), so a loaded row and a not-yet-loaded one are built the same way.
 #[derive(Clone, Copy, Debug)]
@@ -104,8 +114,22 @@ pub struct Facts {
 }
 
 impl Host {
+    /// This host with *overrides* applied: what one request asked for, over
+    /// the process defaults. The device and the cache are always the
+    /// process's — a request cannot move a session to another device.
+    pub fn over(&self, overrides: &Overrides) -> Host {
+        Host {
+            device: self.device,
+            precision: overrides.precision.unwrap_or(self.precision),
+            cache_dir: self.cache_dir.clone(),
+            revision: overrides.revision.clone().or_else(|| self.revision.clone()),
+            dim: overrides.dim.unwrap_or(self.dim),
+            max_length: overrides.max_length.or(self.max_length),
+        }
+    }
+
     /// The facts an `open()` would produce for *model_id*, without opening it
-    /// (`precise` is what a loaded session would report, so identity is stable
+    /// (what the session reports is what this predicts, so identity is stable
     /// before the first inference request).
     pub fn facts(&self, row: &RegistryRow) -> Facts {
         let used_cuda = match self.device {
@@ -226,8 +250,9 @@ pub fn space_id(
 /// The cache snapshot name is the revision a graph was pinned at, so it wins
 /// (Python reads the same directory name). Air-gapped or not-yet-downloaded
 /// caches fall back to the tier's pin — the value okfgraph's in-process lane
-/// uses — and only an unpinned, uncached model reads as unknown.
-fn resolved_revision(model_id: &str, row: &RegistryRow, host: &Host, precision: Precision) -> String {
+/// uses — and only an unpinned, uncached model reads as unknown. It reads the
+/// filesystem, so it belongs on a blocking thread.
+pub fn resolved_revision(model_id: &str, row: &RegistryRow, host: &Host, precision: Precision) -> String {
     if let Some(revision) = host.revision.as_deref() {
         if is_sha(revision) {
             return revision.to_string();

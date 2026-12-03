@@ -194,51 +194,336 @@ impl ApprovalPolicy {
     }
 }
 
-/// Grants: per run (`AllowRun`) and standing (`AllowAlways`, D35).
+/// One durable allowance: this tool, in this project, from this moment
+/// (`grants.py`'s `Grant`, D35). The field names and their order are
+/// Python's, so either side reads the other's `grants.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Grant {
+    pub tool_name: String,
+    pub project: String,
+    #[serde(default)]
+    pub granted_at: f64,
+    #[serde(default)]
+    pub granted_by: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Where standing grants are kept (D35).
+///
+/// `silk-core` has no OS dependencies, so the file itself
+/// (`silk_sandbox::grant_store::FileGrantStore`) lives one crate up;
+/// [`MemoryGrantBackend`] is what [`GrantStore::default`] uses and where
+/// every test that does not care about the disk lands.
+///
+/// The reads are total: a backend that cannot answer answers *nothing is
+/// granted*, which asks the person again. Every failure path leads to more
+/// prompting, never less (allow-only, `grants.py`).
+pub trait StandingGrantBackend: Send + Sync {
+    /// Whether *tool_name* is durably granted in *project*. Empty tool
+    /// names are never granted.
+    fn allows(&self, project: &str, tool_name: &str) -> bool;
+    /// Record a grant, returning it as stored. Preconditions are not
+    /// checked here: `GrantStore` owns the rules about *what* may be
+    /// granted (`Floor::Load` never is).
+    fn grant(&self, grant: Grant) -> Result<Grant, String>;
+    /// Delete one grant; whether there was one.
+    fn revoke(&self, project: &str, tool_name: &str) -> Result<bool, String>;
+    /// Delete every grant of one project; how many.
+    fn revoke_project(&self, project: &str) -> Result<usize, String>;
+    /// One project's grants, sorted by tool name.
+    fn for_project(&self, project: &str) -> Vec<Grant>;
+    /// Every project that holds a grant, sorted; `""` is "no project root".
+    fn projects(&self) -> Vec<String>;
+    /// Every grant, newest `granted_at` first (see [`newest_first`]).
+    fn all(&self) -> Vec<Grant>;
+}
+
+/// Seconds since the Unix epoch, the shape `grants.py` writes in
+/// `granted_at`.
+pub fn now_seconds() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// Newest `granted_at` first, then project, then tool name: the order
+/// Python's `GrantStore.all()` uses, so a person withdrawing authority
+/// starts from *what did I allow* rather than from a project name they
+/// would have to remember.
+pub fn newest_first(mut grants: Vec<Grant>) -> Vec<Grant> {
+    grants.sort_by(|a, b| {
+        b.granted_at
+            .total_cmp(&a.granted_at)
+            .then_with(|| a.project.cmp(&b.project))
+            .then_with(|| a.tool_name.cmp(&b.tool_name))
+    });
+    grants
+}
+
+/// Standing grants in memory: `GrantStore::default()`'s backend, and what
+/// a run that must not touch the disk gets.
 #[derive(Debug, Default)]
+pub struct MemoryGrantBackend {
+    grants: Mutex<BTreeMap<(String, String), Grant>>,
+}
+
+impl MemoryGrantBackend {
+    fn map(&self) -> std::sync::MutexGuard<'_, BTreeMap<(String, String), Grant>> {
+        self.grants.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl StandingGrantBackend for MemoryGrantBackend {
+    fn allows(&self, project: &str, tool_name: &str) -> bool {
+        !tool_name.is_empty() && self.map().contains_key(&(project.to_string(), tool_name.to_string()))
+    }
+
+    fn grant(&self, mut grant: Grant) -> Result<Grant, String> {
+        if grant.granted_at <= 0.0 {
+            grant.granted_at = now_seconds();
+        }
+        self.map().insert((grant.project.clone(), grant.tool_name.clone()), grant.clone());
+        Ok(grant)
+    }
+
+    fn revoke(&self, project: &str, tool_name: &str) -> Result<bool, String> {
+        Ok(self.map().remove(&(project.to_string(), tool_name.to_string())).is_some())
+    }
+
+    fn revoke_project(&self, project: &str) -> Result<usize, String> {
+        let mut grants = self.map();
+        let doomed: Vec<(String, String)> = grants.keys().filter(|(p, _)| p == project).cloned().collect();
+        for key in &doomed {
+            grants.remove(key);
+        }
+        Ok(doomed.len())
+    }
+
+    fn for_project(&self, project: &str) -> Vec<Grant> {
+        self.map().iter().filter(|((p, _), _)| p == project).map(|(_, g)| g.clone()).collect()
+    }
+
+    fn projects(&self) -> Vec<String> {
+        self.map().keys().map(|(p, _)| p.clone()).collect::<BTreeSet<String>>().into_iter().collect()
+    }
+
+    fn all(&self) -> Vec<Grant> {
+        newest_first(self.map().values().cloned().collect())
+    }
+}
+
+/// Grants: per run (`AllowRun`) and standing (`AllowAlways`, D35), scoped
+/// to a resolved project root (D10, D34).
+///
+/// A standing grant is stored *outside* the project it covers, keyed by the
+/// resolved project root, because a record the agent could author is not a
+/// gate (`grants.py`). Granting is allow-only: revoking deletes, so a
+/// missing or unreadable store means "ask every time" and never resurrects
+/// an authority someone withdrew.
+///
+/// One floor is never grantable at all: [`Floor::Load`] loads code into the
+/// host, so a `Load` call is asked about whatever the policy says and
+/// whatever a hand-edited `grants.json` claims (D77).
 pub struct GrantStore {
-    always: Mutex<BTreeSet<String>>,
+    backend: Arc<dyn StandingGrantBackend>,
     runs: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    /// Tools this store has been asked to grant at [`Floor::Load`]: a
+    /// second belt over the floor check, so a *tool* that loads code keeps
+    /// being refused even if a caller passes a floor it should not have.
+    never_grant: Mutex<BTreeSet<String>>,
+}
+
+impl Default for GrantStore {
+    fn default() -> Self {
+        GrantStore::with_backend(Arc::new(MemoryGrantBackend::default()))
+    }
+}
+
+impl std::fmt::Debug for GrantStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrantStore")
+            .field("runs", &self.active_run_count())
+            .field("never_grant", &self.never_grant())
+            .field("standing", &self.standing())
+            .finish()
+    }
 }
 
 impl GrantStore {
-    pub fn covers(&self, run_id: &str, tool: &str) -> bool {
-        let lock = |m: &Mutex<BTreeSet<String>>| m.lock().unwrap_or_else(|e| e.into_inner()).contains(tool);
-        lock(&self.always)
-            || self
-                .runs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(run_id)
-                .is_some_and(|s| s.contains(tool))
+    /// A store over *backend*; `GrantStore::default()` is the in-memory
+    /// one, which does no disk IO at all.
+    pub fn with_backend(backend: Arc<dyn StandingGrantBackend>) -> Self {
+        GrantStore { backend, runs: Mutex::new(BTreeMap::new()), never_grant: Mutex::new(BTreeSet::new()) }
     }
 
-    pub fn grant(&self, run_id: &str, tool: &str, decision: &Decision) {
+    pub fn backend(&self) -> &Arc<dyn StandingGrantBackend> {
+        &self.backend
+    }
+
+    fn runs(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeSet<String>>> {
+        self.runs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn never_grant(&self) -> BTreeSet<String> {
+        self.never_grant.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Whether a *tool* is barred from ever being granted, however the
+    /// floor is passed in.
+    fn barred(&self, tool: &str) -> bool {
+        self.never_grant.lock().unwrap_or_else(|e| e.into_inner()).contains(tool)
+    }
+
+    /// Whether *tool* may run in *project* for *run_id* without asking.
+    ///
+    /// [`Floor::Load`] is never covered, whatever the store holds: D77's
+    /// floor nobody may lower is enforced here and not only at the ask, so
+    /// a grant somebody typed into `grants.json` by hand still asks.
+    pub fn covers_scoped(&self, project: &str, run_id: &str, tool: &str, floor: Floor) -> bool {
+        if tool.is_empty() || floor == Floor::Load || self.barred(tool) {
+            return false;
+        }
+        let granted_run = self.runs().get(run_id).is_some_and(|tools| tools.contains(tool));
+        granted_run || self.backend.allows(project, tool)
+    }
+
+    /// Record what a person answered (D10). `Ok(None)` means the answer
+    /// granted nothing to remember (`AllowOnce`, a deny), `Ok(Some(_))` the
+    /// standing grant as stored.
+    ///
+    /// A [`Floor::Load`] tool is refused outright and pinned into
+    /// `never_grant`: nothing is written to either the run's set or the
+    /// backend.
+    // The seven arguments are the gate's own vocabulary (who, where, what,
+    // how far, what was answered, by whom, and why): folding them into a
+    // struct would only move the same list to every call site.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grant_scoped(
+        &self,
+        project: &str,
+        run_id: &str,
+        tool: &str,
+        floor: Floor,
+        decision: &Decision,
+        granted_by: &str,
+        note: &str,
+    ) -> Result<Option<Grant>, String> {
+        if floor == Floor::Load {
+            self.never_grant.lock().unwrap_or_else(|e| e.into_inner()).insert(tool.to_string());
+            return Err(format!("'{tool}' loads code into the host (Floor::Load); it is never granted."));
+        }
+        if tool.is_empty() {
+            return Ok(None);
+        }
         match decision {
             Decision::AllowRun => {
-                self.runs
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .entry(run_id.to_string())
-                    .or_default()
-                    .insert(tool.to_string());
+                self.runs().entry(run_id.to_string()).or_default().insert(tool.to_string());
+                Ok(None)
             }
             Decision::AllowAlways => {
-                self.always.lock().unwrap_or_else(|e| e.into_inner()).insert(tool.to_string());
+                let grant = Grant {
+                    tool_name: tool.to_string(),
+                    project: project.to_string(),
+                    granted_at: now_seconds(),
+                    granted_by: granted_by.to_string(),
+                    note: note.to_string(),
+                };
+                self.backend.grant(grant).map(Some)
             }
-            _ => {}
+            _ => Ok(None),
         }
     }
 
-    pub fn revoke(&self, tool: &str) -> bool {
-        self.always.lock().unwrap_or_else(|e| e.into_inner()).remove(tool)
+    /// Forget a run's `AllowRun` grants (it ended, or was cancelled).
+    pub fn clear_run(&self, run_id: &str) {
+        self.runs().remove(run_id);
     }
 
-    /// The standing grants (`AllowAlways`, D35), sorted: what the
+    /// Runs currently holding a run-scoped grant (for tests and status).
+    pub fn active_run_count(&self) -> usize {
+        self.runs().len()
+    }
+
+    /// A guard that forgets *run_id*'s run grants when dropped -- on the
+    /// normal path, on a cancel, and while a panic unwinds.
+    pub fn run_guard(self: &Arc<Self>, run_id: impl Into<String>) -> RunGrantGuard {
+        let run_id = run_id.into();
+        self.runs().entry(run_id.clone()).or_default();
+        RunGrantGuard { store: Arc::clone(self), run_id }
+    }
+
+    /// Every standing grant, newest first.
+    pub fn all_grants(&self) -> Vec<Grant> {
+        self.backend.all()
+    }
+
+    /// One project's standing grants, sorted by tool name.
+    pub fn for_project(&self, project: &str) -> Vec<Grant> {
+        self.backend.for_project(project)
+    }
+
+    /// Every project holding a grant, sorted.
+    pub fn projects(&self) -> Vec<String> {
+        self.backend.projects()
+    }
+
+    /// Revoke one grant in one project. Revocation is deletion.
+    pub fn revoke_in(&self, project: &str, tool: &str) -> Result<bool, String> {
+        self.backend.revoke(project, tool)
+    }
+
+    /// Revoke every grant of one project; how many went.
+    pub fn revoke_project(&self, project: &str) -> Result<usize, String> {
+        self.backend.revoke_project(project)
+    }
+
+    // -- the `project == ""` shims silk-runtime still calls --------------
+
+    /// [`covers_scoped`](Self::covers_scoped) for the unnamed project.
+    pub fn covers(&self, run_id: &str, tool: &str) -> bool {
+        self.covers_scoped("", run_id, tool, Floor::ReadOnly)
+    }
+
+    /// [`grant_scoped`](Self::grant_scoped) for the unnamed project.
+    pub fn grant(&self, run_id: &str, tool: &str, decision: &Decision) {
+        let _ = self.grant_scoped("", run_id, tool, Floor::ReadOnly, decision, "", "");
+    }
+
+    /// [`revoke_in`](Self::revoke_in) for the unnamed project.
+    pub fn revoke(&self, tool: &str) -> bool {
+        self.backend.revoke("", tool).unwrap_or(false)
+    }
+
+    /// The standing grants (`AllowAlways`, D35), unique and sorted: what the
     /// `GrantManagerDock` lists so a person can revoke one, and what
     /// `silk.runtime.status` reports.
     pub fn standing(&self) -> Vec<String> {
-        self.always.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+        self.all_grants().into_iter().map(|g| g.tool_name).collect::<BTreeSet<String>>().into_iter().collect()
+    }
+}
+
+/// Forgets one run's grants when dropped, so a finished, cancelled or
+/// panicking run leaves no run-scoped authority behind (D35's `AllowRun`
+/// dies with the run).
+pub struct RunGrantGuard {
+    store: Arc<GrantStore>,
+    run_id: String,
+}
+
+impl RunGrantGuard {
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+}
+
+impl Drop for RunGrantGuard {
+    fn drop(&mut self) {
+        self.store.clear_run(&self.run_id);
+    }
+}
+
+impl std::fmt::Debug for RunGrantGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunGrantGuard").field("run_id", &self.run_id).finish()
     }
 }
 
@@ -278,6 +563,11 @@ pub struct ToolBox {
     order: Vec<String>,
     pub approval: ApprovalPolicy,
     pub grants: Arc<GrantStore>,
+    /// The resolved project root the standing grants are keyed by (D10):
+    /// a grant made in a scratch project never applies to a sensitive one.
+    /// Empty is "no project root", a key of its own that applies nowhere
+    /// else.
+    pub project: String,
     pub spill: Option<(usize, Arc<dyn SpillStore>)>,
     pub default_timeout: Duration,
 }
@@ -289,6 +579,7 @@ impl Default for ToolBox {
             order: Vec::new(),
             approval: ApprovalPolicy::none(),
             grants: Arc::default(),
+            project: String::new(),
             spill: None,
             default_timeout: DEFAULT_TOOL_TIMEOUT,
         }
@@ -313,6 +604,13 @@ impl ToolBox {
 
     pub fn with(mut self, tool: Arc<dyn Tool>) -> Self {
         self.add(tool);
+        self
+    }
+
+    /// The project root standing grants are keyed by (a canonical path, as
+    /// `silk_sandbox::grant_store::project_key` spells it).
+    pub fn with_project(mut self, project: impl Into<String>) -> Self {
+        self.project = project.into();
         self
     }
 
@@ -396,7 +694,10 @@ impl ToolBox {
         }
         let floor = tool.floor();
         let load = floor == Floor::Load;
-        if load || (self.approval.ask.contains(&floor) && !self.grants.covers(&ctx.run_id, &name)) {
+        if load
+            || (self.approval.ask.contains(&floor)
+                && !self.grants.covers_scoped(&self.project, &ctx.run_id, &name, floor))
+        {
             let decision = self.ask(&call, floor, ctx).await;
             if !decision.approved() {
                 let why = decision.reason();
@@ -410,9 +711,18 @@ impl ToolBox {
                     Some("Do the work another way, or ask the user why."),
                 ));
             }
-            if !load {
-                self.grants.grant(&ctx.run_id, &name, &decision);
-            }
+            // A grant that could not be written is a grant that does not
+            // exist: the person is asked again next run, which is the whole
+            // failure mode, and the approved call still runs (`grants.py`).
+            let _ = self.grants.grant_scoped(
+                &self.project,
+                &ctx.run_id,
+                &name,
+                floor,
+                &decision,
+                &ctx.decisions.actor(),
+                "",
+            );
         }
         Prepared::Run(tool, call)
     }

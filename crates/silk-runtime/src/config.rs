@@ -11,9 +11,11 @@
 //! is the only difference between the two.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use silk_core::secrets::Secrets;
+use silk_core::toolbox::GrantStore;
 use silk_ledger::events::RunSink;
 use silk_sandbox::pins::{default_dir, PinStore};
 
@@ -37,6 +39,10 @@ pub const SIDECARS_SHUTDOWN: Duration = Duration::from_secs(5);
 /// Flushing every ledger is one `macrame` close per file; 5 s covers a large
 /// transcript on a slow disk.
 pub const LEDGERS_SHUTDOWN: Duration = Duration::from_secs(5);
+/// §4.1: how long a warm `silk-onnx-serve` with no lease stays up. Ten
+/// minutes: long enough that two nodes in one graph share a process, short
+/// enough that a desk that stops using ONNX gives the VRAM back.
+pub const ONNX_IDLE: Duration = Duration::from_secs(600);
 
 /// Where Silk keeps its state when the home directory cannot be found: the
 /// system temporary directory, so a sandboxed test or a CI run still has a
@@ -61,6 +67,9 @@ pub struct Limits {
     pub mcp: Duration,
     /// §4.1: sidecars, 5 s.
     pub sidecars: Duration,
+    /// How long an `silk-onnx-serve` with no lease stays warm (`onnx_idle`);
+    /// a test says 50 ms to watch the idle timer fire.
+    pub onnx_idle: Duration,
     /// How long `shutdown()` waits for the ledgers to flush.
     pub ledgers: Duration,
 }
@@ -74,6 +83,7 @@ impl Default for Limits {
             decisions: DECISIONS_SHUTDOWN,
             mcp: MCP_SHUTDOWN,
             sidecars: SIDECARS_SHUTDOWN,
+            onnx_idle: ONNX_IDLE,
             ledgers: LEDGERS_SHUTDOWN,
         }
     }
@@ -87,10 +97,10 @@ pub fn default_workers() -> usize {
 /// What one process's runtime is built from (§4.1 `RuntimeConfig`).
 ///
 /// The paths are the whole of `~/.weave/silk` that the runtime itself owns:
-/// `secrets.json` (read), `suite_pins.json` (read), and `runs/` (the redacted
-/// event logs). Ledgers and transcripts live under a *sandbox root* — a
-/// project directory — not here, because a graph's history belongs beside the
-/// graph.
+/// `secrets.json` (read), `suite_pins.json` (read), `grants.json` (read and
+/// written, D35), and `runs/` (the redacted event logs). Ledgers and
+/// transcripts live under a *sandbox root* — a project directory — not here,
+/// because a graph's history belongs beside the graph.
 #[derive(Clone, Debug)]
 pub struct RuntimeConfig {
     /// `~/.weave/silk`.
@@ -102,6 +112,9 @@ pub struct RuntimeConfig {
     pub secrets_file: Option<PathBuf>,
     /// `~/.weave/silk/suite_pins.json` (D3: approvals frozen to bytes).
     pub pins_file: PathBuf,
+    /// `~/.weave/silk/grants.json` (D35: the standing grants, Python's file
+    /// byte for byte, so either Silk reads the other's answers).
+    pub grants_file: PathBuf,
     /// The bounds and thread counts.
     pub limits: Limits,
 }
@@ -123,6 +136,7 @@ impl RuntimeConfig {
             runs_dir: root.join("runs"),
             secrets_file: Some(root.join("secrets.json")),
             pins_file: root.join("suite_pins.json"),
+            grants_file: root.join("grants.json"),
             limits: Limits::default(),
             root,
         }
@@ -151,6 +165,16 @@ impl RuntimeConfig {
     /// D3: the pin store this config describes, as the file beside it.
     pub fn pins(&self) -> PinStore {
         PinStore { path: self.pins_file.clone() }
+    }
+
+    /// D35: the standing grants, in `grants.json` beside the pins.
+    ///
+    /// One file, one advisory lock and an `mtime + len` cache
+    /// (`silk_sandbox::grant_store`): a grant Python Silk made is a grant
+    /// here, a revocation in another window stops covering a call at once, and
+    /// the sandbox refuses the file whatever it says (D34).
+    pub fn grants(&self) -> Arc<GrantStore> {
+        Arc::new(silk_sandbox::open_grant_store_at(self.grants_file.clone()))
     }
 
     /// T7/D85: the redacted event log, under `runs_dir`.

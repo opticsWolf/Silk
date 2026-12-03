@@ -132,10 +132,11 @@ fn unknown_route_is_404_and_bad_bodies_are_400() {
     assert_eq!(bad_input.status, 400, "{}", bad_input.body);
     assert!(bad_input.json()["error"].as_str().unwrap_or_default().contains("input must be"));
 
-    // `dimensions` is refused before anything loads: no silent truncation.
-    let bad_dimensions = host.post("/v1/embeddings", r#"{"input": "hello", "dimensions": 128}"#);
+    // `dimensions` is a width: one the ladder cannot serve is refused before
+    // anything loads (no silent truncation, no unpinnable space).
+    let bad_dimensions = host.post("/v1/embeddings", r#"{"input": "hello", "dimensions": 16}"#);
     assert_eq!(bad_dimensions.status, 400, "{}", bad_dimensions.body);
-    assert!(bad_dimensions.json()["error"].as_str().unwrap_or_default().contains("this host serves"));
+    assert!(bad_dimensions.json()["error"].as_str().unwrap_or_default().contains("32..=768"));
 }
 
 #[test]
@@ -214,4 +215,109 @@ fn bad_arguments_exit_2() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("not in embroider's registry"), "{stderr}");
+}
+
+#[test]
+fn version_names_the_crate_and_the_embroider_it_was_built_against() {
+    for flag in ["--version", "-V"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_silk-onnx-serve"))
+            .arg(flag)
+            .output()
+            .expect("cannot run the binary");
+        assert_eq!(output.status.code(), Some(0), "{flag}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // The manager greps both halves before it spawns this host.
+        assert_eq!(
+            stdout.trim(),
+            format!("silk-onnx-serve {} (embroider {})", env!("CARGO_PKG_VERSION"), "0.16.1"),
+            "{flag}"
+        );
+    }
+}
+
+#[test]
+fn the_env_token_guards_the_admin_routes_and_leaves_the_model_wire_open() {
+    let host = Host::start_with(&["--device", "cpu", "--model", EMBED], &[("SILK_ONNX_TOKEN", "s3cret")]);
+    let body = format!(r#"{{"model_id": "{EMBED}"}}"#);
+    for path in ["/admin/load", "/admin/unload", "/admin/shutdown"] {
+        let refused = host.post(path, &body);
+        assert_eq!(refused.status, 401, "{path} without a token: {}", refused.body);
+        let error = refused.json();
+        assert_eq!(error["error"]["type"], "auth_required", "{path}: {error}");
+        assert_eq!(error["error"]["message"], "valid bearer token required", "{path}: {error}");
+    }
+    // `/admin/unload` on a model nothing loaded answers 200: the token is the
+    // only gate, and no weights are needed to say "not loaded".
+    let allowed = host.post_with_token("/admin/unload", &body, "s3cret");
+    assert_eq!(allowed.status, 200, "{}", allowed.body);
+    assert_eq!(allowed.json()["unloaded"], false);
+
+    // The model wire and `/health` never want the token: `okf serve` attaches
+    // to a lane B `endpoint_url` without it.
+    assert_eq!(host.get("/health").status, 200);
+    assert_eq!(host.get("/v1/models").status, 200);
+    assert_eq!(host.get("/health").json()["auth"], "bearer");
+}
+
+#[test]
+fn a_token_on_stdin_guards_the_admin_routes() {
+    let host = Host::start_with_stdin(&["--device", "cpu", "--token-stdin"], "from-stdin");
+    let body = format!(r#"{{"model_id": "{EMBED}"}}"#);
+    assert_eq!(host.post("/admin/unload", &body).status, 401);
+    assert_eq!(host.post_with_token("/admin/unload", &body, "from-stdin").status, 200);
+}
+
+#[test]
+fn an_empty_token_line_is_refused_before_serving() {
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_silk-onnx-serve"))
+        .args(["--token-stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("cannot run the binary");
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().expect("no stdin pipe");
+        stdin.write_all(b"\n").expect("cannot write the empty line");
+    }
+    let output = child.wait_with_output().expect("the host did not exit");
+    assert_eq!(output.status.code(), Some(2), "an empty token line is a bad argument");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--token-stdin"), "{stderr}");
+    assert!(String::from_utf8_lossy(&output.stdout).is_empty(), "nothing may be served: {output:?}");
+}
+
+#[test]
+fn a_closed_stdin_is_a_bad_argument_not_a_host() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_silk-onnx-serve"))
+        .arg("--token-stdin")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("cannot run the binary");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--token-stdin"), "{stderr}");
+    assert!(String::from_utf8_lossy(&output.stdout).is_empty(), "nothing may be served");
+}
+
+#[test]
+fn an_unknown_view_is_a_404_on_the_scoped_routes() {
+    let host = Host::start(&["--device", "cpu", "--model", EMBED]);
+    let models = host.get("/views/v1/v1/models");
+    assert_eq!(models.status, 404, "{}", models.body);
+    assert!(models.json()["error"].as_str().unwrap_or_default().contains("no view"));
+    let embeddings = host.post("/views/v7/v1/embeddings", "{\"input\": \"hi\"}");
+    assert_eq!(embeddings.status, 404, "{}", embeddings.body);
+}
+
+#[test]
+fn admin_shutdown_stops_the_process_with_a_clean_exit() {
+    let mut host = Host::start(&["--device", "cpu", "--model", EMBED]);
+    let answer = host.post("/admin/shutdown", "{}");
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.json(), serde_json::json!({"ok": true, "shutting_down": true}));
+    let status =
+        host.wait_exit(std::time::Duration::from_secs(30)).expect("/admin/shutdown must stop the host");
+    assert_eq!(status.code(), Some(0), "a shutdown on request is a clean exit");
 }

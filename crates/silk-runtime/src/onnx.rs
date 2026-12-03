@@ -1,0 +1,1488 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! `silk-onnx-serve` sidecars: one process per **resolved** device, refcounted
+//! (SILK_RUST_PLAN §4.1 `OnnxSidecarManager`, §4.2, §11.2).
+//!
+//! `silk-onnx-serve` is the only process in the stack that links ONNX Runtime,
+//! so this manager owns its lifetime the way `LlamaPoolManager` owns a
+//! `llama-server`'s: nothing else spawns one, and a sidecar never outlives the
+//! Silk that started it (the child joins a Job Object on Windows and a process
+//! group elsewhere, `silk_models::job`).
+//!
+//! ```text
+//! ensure_model(req)  ─┬─► the sidecar for req.device (started when none is up)
+//!                     │       POST /admin/load  {model_id, …, dim, max_length}
+//!                     └─► OnnxModelLease { endpoint, handle_id, space, … }
+//! ensure_converter(d) ────► OnnxConverterLease { base_url, convert_url }
+//! release()          ─┬─► POST /admin/unload { handle_id }
+//!                     └─► the last lease arms the manager's idle timer
+//! ```
+//!
+//! Four rules decide the shape, each from a way it goes wrong:
+//!
+//! 1. **A sidecar is keyed by the device it really landed on.** `--device auto`
+//!    is a *request*, not an identity: the first `auto` starts a host, reads
+//!    `"device"` from `GET /health` (`cuda`, `dml` or `cpu`), remembers it in a
+//!    [`OnceLock`] and files the process under that device. Every later `auto`
+//!    request — and every explicit `cuda`/`dml`/`cpu` one — shares that process.
+//!    Two `auto` requests racing on the first start make two hosts; the loser
+//!    is stopped and shares the winner, so at most one sidecar per resolved
+//!    device stays up.
+//! 2. **The executable is pinned by what it says, not by where it is.** A
+//!    discovered binary runs `--version` first and must report
+//!    `embroider 0.16.1` ([`EXPECTED_EMBROIDER_VERSION`]); after the start its
+//!    `/health` must agree. A host built against another embroider serves
+//!    other vectors, and every `space` a graph pinned would be a lie.
+//! 3. **The manager owns the idle timer, and the host owns nothing.** Hosts
+//!    are started with `--idle 0`, so `silk-onnx-serve` never unloads a view or
+//!    exits behind the manager's back. The count that matters is the lease
+//!    count here: the last release arms `onnx_idle`, and the next `ensure_*`
+//!    cancels it.
+//! 4. **A stop is announced, then enforced.** `Ready -> Draining` under the
+//!    slot lock (a caller arriving now waits, then starts fresh), then
+//!    `POST /admin/shutdown`, then `child.wait()` for
+//!    [`SIDECARS_SHUTDOWN`](crate::config::SIDECARS_SHUTDOWN), and only then
+//!    the kill. A lease dropped without `release()` still gives its pin back:
+//!    the [`Drop`] fallback runs the same release on the manager's runtime.
+
+use std::collections::BTreeMap;
+use std::hash::{BuildHasher, Hasher};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use silk_models::job::{configure_command, ProcessGroup};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::process::Child;
+use tokio::runtime::Handle;
+use tokio::sync::{watch, Mutex};
+
+/// The embroider build a host must be, or its vectors (and so every `space` a
+/// graph pinned) belong to another engine. Kept beside the `=0.16.1` pin in
+/// the workspace `Cargo.toml` and `silk-onnx-serve`'s own `ENGINE_VERSION`.
+pub const EXPECTED_EMBROIDER_VERSION: &str = "0.16.1";
+
+/// The executable, without the platform's suffix.
+pub const BINARY_NAME: &str = "silk-onnx-serve";
+
+/// How long a spawned host gets to announce its URL and answer `/health`.
+/// `--version` links ONNX Runtime and a start initialises it: neither is
+/// instant, and a bound that is too short turns a start into a flake.
+pub const START_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the `--version` probe gets.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `/admin/load` gets: opening a model can download weights.
+pub const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long `/health` gets on a snapshot (§17.3 must not wait on a host).
+pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// `CREATE_NO_WINDOW`: a sidecar is a server, never a window on somebody's
+/// desktop.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// How often a start looks for `/health` before its bound runs out.
+const POLL: Duration = Duration::from_millis(20);
+
+/// How many stderr lines are kept for a failure report.
+const TAIL_LINES: usize = 40;
+
+/// Which device a sidecar serves (§11.2). `Auto` is *not* one of them: it is a
+/// policy, resolved from the first host's `/health` and never used as a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnnxDevice {
+    Cpu,
+    Cuda,
+    Dml,
+}
+
+impl OnnxDevice {
+    /// The word `/health` and a status row carry.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OnnxDevice::Cpu => "cpu",
+            OnnxDevice::Cuda => "cuda",
+            OnnxDevice::Dml => "dml",
+        }
+    }
+
+    /// The device a word names, as `/health` spells it. `gpu` is accepted as
+    /// CUDA because half the ecosystem says it.
+    pub fn parse(raw: &str) -> Option<OnnxDevice> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cpu" => Some(OnnxDevice::Cpu),
+            "cuda" | "gpu" => Some(OnnxDevice::Cuda),
+            "dml" | "directml" => Some(OnnxDevice::Dml),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for OnnxDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a caller asks for: a device to *resolve*, or one to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnnxDevicePolicy {
+    /// Whatever the host lands on. Resolved once, from `/health`.
+    Auto,
+    Cpu,
+    Cuda,
+    Dml,
+}
+
+impl OnnxDevicePolicy {
+    /// The `--device` word.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OnnxDevicePolicy::Auto => "auto",
+            OnnxDevicePolicy::Cpu => "cpu",
+            OnnxDevicePolicy::Cuda => "cuda",
+            OnnxDevicePolicy::Dml => "dml",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<OnnxDevicePolicy> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(OnnxDevicePolicy::Auto),
+            "cpu" => Some(OnnxDevicePolicy::Cpu),
+            "cuda" | "gpu" => Some(OnnxDevicePolicy::Cuda),
+            "dml" | "directml" => Some(OnnxDevicePolicy::Dml),
+            _ => None,
+        }
+    }
+
+    /// The device this policy names without asking a host; `None` for `Auto`.
+    pub fn fixed(self) -> Option<OnnxDevice> {
+        match self {
+            OnnxDevicePolicy::Auto => None,
+            OnnxDevicePolicy::Cpu => Some(OnnxDevice::Cpu),
+            OnnxDevicePolicy::Cuda => Some(OnnxDevice::Cuda),
+            OnnxDevicePolicy::Dml => Some(OnnxDevice::Dml),
+        }
+    }
+}
+
+impl std::fmt::Display for OnnxDevicePolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<OnnxDevice> for OnnxDevicePolicy {
+    fn from(device: OnnxDevice) -> Self {
+        match device {
+            OnnxDevice::Cpu => OnnxDevicePolicy::Cpu,
+            OnnxDevice::Cuda => OnnxDevicePolicy::Cuda,
+            OnnxDevice::Dml => OnnxDevicePolicy::Dml,
+        }
+    }
+}
+
+/// How a manager finds, starts and stops its hosts.
+#[derive(Clone, Debug)]
+pub struct OnnxConfig {
+    /// An exact binary. Beats `SILK_ONNX_SERVE` and every discovery step: a
+    /// test names one, and nothing else may.
+    pub exe: Option<PathBuf>,
+    /// Silk's state root: `<root>/bin/silk-onnx-serve[.exe]` is step 3 of the
+    /// search, and a test points it at its own temporary directory.
+    pub root: PathBuf,
+    /// `--cache-dir`: the Hugging Face hub cache the host reads.
+    pub cache_dir: Option<PathBuf>,
+    /// Overrides the runtime's `onnx_idle`. A test says 100 ms.
+    pub idle: Option<Duration>,
+    /// A start's bound: the announcement line plus `/health`.
+    pub start_timeout: Duration,
+    /// The `--version` probe's bound.
+    pub probe_timeout: Duration,
+    /// `/admin/load`'s bound.
+    pub load_timeout: Duration,
+    /// How long a stop waits for the process to exit before the kill.
+    pub shutdown_timeout: Duration,
+}
+
+impl Default for OnnxConfig {
+    fn default() -> Self {
+        OnnxConfig {
+            exe: None,
+            root: silk_sandbox::pins::default_dir().unwrap_or_else(std::env::temp_dir),
+            cache_dir: None,
+            idle: None,
+            start_timeout: START_TIMEOUT,
+            probe_timeout: PROBE_TIMEOUT,
+            load_timeout: LOAD_TIMEOUT,
+            shutdown_timeout: crate::config::SIDECARS_SHUTDOWN,
+        }
+    }
+}
+
+impl OnnxConfig {
+    /// The state root (the runtime's own): where `<root>/bin` is looked in.
+    pub fn with_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.root = root.into();
+        self
+    }
+
+    /// An exact binary to run (a test's).
+    pub fn exe(mut self, exe: impl Into<PathBuf>) -> Self {
+        self.exe = Some(exe.into());
+        self
+    }
+
+    /// How long a host with no lease stays warm.
+    pub fn idle(mut self, idle: Duration) -> Self {
+        self.idle = Some(idle);
+        self
+    }
+
+    /// The hub cache the host reads.
+    pub fn cache_dir(mut self, cache: impl Into<PathBuf>) -> Self {
+        self.cache_dir = Some(cache.into());
+        self
+    }
+}
+
+/// What [`OnnxSidecarManager::ensure_model`] is asked for.
+#[derive(Clone, Debug)]
+pub struct OnnxModelRequest {
+    pub device: OnnxDevicePolicy,
+    pub model_id: String,
+    pub revision: Option<String>,
+    pub precision: Option<String>,
+    pub dim: Option<usize>,
+    pub max_length: Option<usize>,
+}
+
+impl OnnxModelRequest {
+    /// A model on whichever device the host lands on.
+    pub fn new(model_id: impl Into<String>) -> Self {
+        OnnxModelRequest {
+            device: OnnxDevicePolicy::Auto,
+            model_id: model_id.into(),
+            revision: None,
+            precision: None,
+            dim: None,
+            max_length: None,
+        }
+    }
+
+    pub fn device(mut self, device: OnnxDevicePolicy) -> Self {
+        self.device = device;
+        self
+    }
+
+    pub fn revision(mut self, revision: impl Into<String>) -> Self {
+        self.revision = Some(revision.into());
+        self
+    }
+
+    pub fn precision(mut self, precision: impl Into<String>) -> Self {
+        self.precision = Some(precision.into());
+        self
+    }
+
+    pub fn dim(mut self, dim: usize) -> Self {
+        self.dim = Some(dim);
+        self
+    }
+
+    pub fn max_length(mut self, max_length: usize) -> Self {
+        self.max_length = Some(max_length);
+        self
+    }
+}
+
+/// One host, as `silk.runtime.status` reports it (SILK_RUST_PLAN §17.3).
+#[derive(Clone, Debug, Serialize)]
+pub struct OnnxSidecarStatus {
+    /// The **resolved** device: `cpu`, `cuda` or `dml`, never `auto`.
+    pub device: String,
+    /// The word this host was started with (`auto` for the first one).
+    pub requested: String,
+    /// `http://127.0.0.1:<port>`.
+    pub url: String,
+    pub pid: Option<u32>,
+    /// `ready` or `draining`.
+    pub state: String,
+    /// How many leases this manager holds on it (models and converters).
+    pub leases: usize,
+    pub engine_version: String,
+    /// How many views the host's own two-tier pool has open.
+    pub views: usize,
+}
+
+/// What can go wrong finding, starting or calling a host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OnnxError {
+    /// No `silk-onnx-serve` to run: every place Silk looked is named.
+    NotFound { detail: String, tried: Vec<String> },
+    /// The binary is not the pinned build.
+    VersionMismatch { exe: String, expected: String, found: String },
+    /// It started but never announced or died on the way up (the stderr tail).
+    Start { exe: String, detail: String },
+    /// An admin or health call answered with a failure.
+    Admin { call: String, status: Option<u16>, detail: String },
+    /// The manager is shutting down and takes nothing new.
+    ShuttingDown,
+}
+
+impl std::fmt::Display for OnnxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OnnxError::NotFound { detail, tried } => {
+                write!(f, "{detail} (looked in: {})", tried.join(", "))
+            }
+            OnnxError::VersionMismatch { exe, expected, found } => write!(
+                f,
+                "'{exe}' is not the silk-onnx-serve this Silk pins: it reports '{found}', and every \
+                 graph's space needs embroider {expected}. Install a build of embroider {expected} \
+                 (cargo build -p silk-onnx-serve), or point SILK_ONNX_SERVE at one."
+            ),
+            OnnxError::Start { exe, detail } => write!(f, "'{exe}' did not come up: {detail}"),
+            OnnxError::Admin { call, status, detail } => match status {
+                Some(status) => write!(f, "{call} answered {status}: {detail}"),
+                None => write!(f, "{call} failed: {detail}"),
+            },
+            OnnxError::ShuttingDown => f.write_str("Silk is shutting down and starts no sidecar"),
+        }
+    }
+}
+
+impl std::error::Error for OnnxError {}
+
+/// A model pinned on one host: everything a caller needs to call it, and the
+/// pin it gives back.
+///
+/// `endpoint` is `http://127.0.0.1:<port>/views/<handle_id>/v1`, which is
+/// exactly what okfgraph's lane B takes as `endpoint_url`: a graph pins the
+/// vectors this host serves, not a second runtime.
+///
+/// Dropping it without [`release`](Self::release) still gives the pin back —
+/// the release runs on the manager's runtime — so a caller that forgets, or a
+/// prompt future that is dropped mid-call, cannot leak a view.
+pub struct OnnxModelLease {
+    /// `http://127.0.0.1:<port>`: the host, for the unscoped routes.
+    pub base_url: String,
+    /// `{base_url}/views/{handle_id}/v1`: the scoped routes, ready for lane B.
+    pub endpoint: String,
+    pub handle_id: String,
+    pub model_id: String,
+    pub kind: String,
+    pub dim: usize,
+    pub max_length: usize,
+    pub precision: String,
+    pub revision: String,
+    /// The device the vectors land on: `cpu`, `cuda` or `dml`.
+    pub device: String,
+    /// The vector-space pin (`embroider/<model>@<rev>:<precision>:…:v1`).
+    /// Empty for a kind that has no space (a reranker, a classifier).
+    pub space: String,
+    release: Option<Release>,
+}
+
+/// A converter lease: bobine's `/v1/convert` needs no `/admin/load`, so this
+/// holds a host warm and nothing else.
+pub struct OnnxConverterLease {
+    /// `http://127.0.0.1:<port>`.
+    pub base_url: String,
+    /// `{base_url}/v1/convert`.
+    pub convert_url: String,
+    release: Option<Release>,
+}
+
+impl std::fmt::Debug for OnnxModelLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnnxModelLease")
+            .field("model_id", &self.model_id)
+            .field("handle_id", &self.handle_id)
+            .field("device", &self.device)
+            .field("endpoint", &self.endpoint)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for OnnxConverterLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnnxConverterLease")
+            .field("base_url", &self.base_url)
+            .field("convert_url", &self.convert_url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OnnxModelLease {
+    /// Give the pin back: `POST /admin/unload`, then one lease less. The last
+    /// lease arms the manager's idle timer.
+    pub async fn release(mut self) {
+        if let Some(release) = self.release.take() {
+            release.unload().await;
+        }
+    }
+}
+
+impl OnnxConverterLease {
+    /// One lease less; the last one arms the idle timer.
+    pub async fn release(mut self) {
+        if let Some(release) = self.release.take() {
+            release.unload().await;
+        }
+    }
+}
+
+impl Drop for OnnxModelLease {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            release.detached();
+        }
+    }
+}
+
+impl Drop for OnnxConverterLease {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            release.detached();
+        }
+    }
+}
+
+/// What a lease's end has to do. One per lease; taken by `release()` or, when
+/// a lease is dropped instead, handed to a task.
+struct Release {
+    manager: OnnxSidecarManager,
+    sidecar: Arc<Sidecar>,
+    /// The pin to give back, `None` for a converter (it pinned nothing).
+    handle_id: Option<String>,
+}
+
+impl Release {
+    /// The work itself: unload the pin (if any), then count the lease away.
+    async fn unload(self) {
+        if let Some(handle_id) = self.handle_id.as_deref() {
+            let _ = self
+                .manager
+                .admin(
+                    &self.sidecar,
+                    "/admin/unload",
+                    json!({ "handle_id": handle_id }),
+                    self.manager.inner.config.shutdown_timeout,
+                )
+                .await;
+        }
+        self.manager.release_lease(&self.sidecar).await;
+    }
+
+    /// The [`Drop`] path: the caller went away, so the release does too — on
+    /// the manager's runtime, where a leak would otherwise become a view that
+    /// never unloads and a host that never idles out.
+    fn detached(self) {
+        if let Some(handle) = self.manager.handle() {
+            handle.spawn(async move { self.unload().await });
+        }
+    }
+}
+
+/// The manager: cheap to clone, one per Silk process.
+#[derive(Clone)]
+pub struct OnnxSidecarManager {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    /// How long a host with no lease stays up (`onnx_idle`).
+    idle: Duration,
+    config: OnnxConfig,
+    client: reqwest::Client,
+    /// The device the first `auto` host landed on. Set once, from `/health`.
+    resolved_auto: OnceLock<OnnxDevice>,
+    /// One slot per **resolved** device. Never `Auto`.
+    slots: Mutex<BTreeMap<OnnxDevice, Arc<Slot>>>,
+    /// The probed executable: discovery and `--version` happen once.
+    exe: Mutex<Option<PathBuf>>,
+    /// Where releases and idle timers run when nobody is inside this manager.
+    handle: OnceLock<Handle>,
+    /// Distinguishes the tokens of two hosts (see [`OnnxSidecarManager::token`]).
+    tokens: AtomicU64,
+}
+
+impl std::fmt::Debug for OnnxSidecarManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnnxSidecarManager")
+            .field("idle", &self.inner.idle)
+            .field("resolved_auto", &self.inner.resolved_auto.get())
+            .field("exe", &self.inner.config.exe)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One device's sidecar slot: the process, whether a stop is in flight, and
+/// the counter that cancels a stale idle timer.
+struct Slot {
+    /// `Empty`, `Ready(sidecar)` or `Draining(sidecar)`. This lock is what
+    /// makes a lease and a stop impossible to interleave wrongly.
+    state: Mutex<SlotState>,
+    /// Bumped when a drain finishes, so a caller that found `Draining` waits
+    /// for the change instead of polling the state.
+    drained: watch::Sender<u64>,
+    /// Bumped on every lease (acquire and release): an idle timer armed with
+    /// an older generation is a no-op.
+    generation: AtomicU64,
+}
+
+impl Slot {
+    fn new() -> Slot {
+        Slot {
+            state: Mutex::new(SlotState::Empty),
+            drained: watch::Sender::new(0),
+            generation: AtomicU64::new(0),
+        }
+    }
+}
+
+enum SlotState {
+    /// Nobody has a host up for this device.
+    Empty,
+    /// A host serves this device.
+    Ready(Arc<Sidecar>),
+    /// A stop is in flight. A caller waits, then starts fresh; the process is
+    /// still reported (a status row says `draining`) until it is gone.
+    Draining(Arc<Sidecar>),
+}
+
+/// One live `silk-onnx-serve`.
+struct Sidecar {
+    /// `http://127.0.0.1:<port>`, no trailing slash.
+    base_url: String,
+    pid: Option<u32>,
+    /// The bearer token the admin routes require. Never logged, never in a
+    /// status row.
+    token: String,
+    /// The device this sidecar is filed under (resolved, never `auto`).
+    device: OnnxDevice,
+    /// The `--device` word it was started with.
+    requested: &'static str,
+    engine_version: String,
+    /// Leases this manager holds: one per model pin, one per converter.
+    leases: AtomicUsize,
+    /// The host's own view count, refreshed from `/health`.
+    views: AtomicUsize,
+    /// The process, taken once by the stop sequence.
+    process: Mutex<Option<Process>>,
+}
+
+impl Sidecar {
+    fn status(&self, draining: bool) -> OnnxSidecarStatus {
+        OnnxSidecarStatus {
+            device: self.device.as_str().to_string(),
+            requested: self.requested.to_string(),
+            url: self.base_url.clone(),
+            pid: self.pid,
+            state: if draining { "draining" } else { "ready" }.to_string(),
+            leases: self.leases.load(Ordering::SeqCst),
+            engine_version: self.engine_version.clone(),
+            views: self.views.load(Ordering::SeqCst),
+        }
+    }
+}
+
+/// A spawned child and the guarantee that it cannot outlive Silk.
+struct Process {
+    child: Child,
+    group: Option<ProcessGroup>,
+}
+
+/// The last [`TAIL_LINES`] of a host's stderr, so a start that dies says why.
+#[derive(Clone, Default)]
+struct Tail(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Tail {
+    /// Drain `stream` in the background: a piped stderr nobody reads fills up
+    /// and blocks the child, and the last lines are what explain a failure.
+    fn drain(stream: Option<tokio::process::ChildStderr>) -> Tail {
+        let tail = Tail::default();
+        let Some(stream) = stream else { return tail };
+        let sink = tail.clone();
+        tokio::spawn(async move {
+            let mut lines = tokio::io::BufReader::new(stream).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let mut kept = sink.0.lock().unwrap_or_else(|e| e.into_inner());
+                kept.push(line);
+                if kept.len() > TAIL_LINES {
+                    kept.remove(0);
+                }
+            }
+        });
+        tail
+    }
+
+    fn text(&self) -> String {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).join("\n")
+    }
+}
+
+/// How a slot's `Empty` state is filled.
+enum Incoming {
+    /// Start a host with this policy's `--device` word.
+    Policy(OnnxDevicePolicy),
+    /// A host already started (the first `auto`), to adopt when the slot is
+    /// still free and to stop when somebody else got there first.
+    Fresh(Arc<Sidecar>),
+}
+
+impl Default for OnnxSidecarManager {
+    fn default() -> Self {
+        OnnxSidecarManager::new(crate::config::ONNX_IDLE)
+    }
+}
+
+impl OnnxSidecarManager {
+    /// A manager with `idle` and Silk's own discovery (§11.2).
+    pub fn new(idle: Duration) -> OnnxSidecarManager {
+        OnnxSidecarManager::with_config(idle, OnnxConfig::default())
+    }
+
+    /// A manager with the caller's own knobs (a test's exact binary).
+    pub fn with_config(idle: Duration, config: OnnxConfig) -> OnnxSidecarManager {
+        OnnxSidecarManager {
+            inner: Arc::new(Inner {
+                idle: config.idle.unwrap_or(idle),
+                client: reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(5))
+                    .build()
+                    .unwrap_or_default(),
+                resolved_auto: OnceLock::new(),
+                slots: Mutex::new(BTreeMap::new()),
+                exe: Mutex::new(None),
+                handle: OnceLock::new(),
+                tokens: AtomicU64::new(0),
+                config,
+            }),
+        }
+    }
+
+    /// The runtime releases (and idle timers) run on: the runtime's own, so a
+    /// lease dropped outside async code still counts away.
+    pub fn with_handle(self, handle: Handle) -> Self {
+        let _ = self.inner.handle.set(handle);
+        self
+    }
+
+    pub fn config(&self) -> &OnnxConfig {
+        &self.inner.config
+    }
+
+    /// How long a host with no lease stays warm.
+    pub fn idle(&self) -> Duration {
+        self.inner.idle
+    }
+
+    /// The device the first `auto` host landed on, once one has started.
+    pub fn resolved_auto(&self) -> Option<OnnxDevice> {
+        self.inner.resolved_auto.get().copied()
+    }
+
+    fn handle(&self) -> Option<Handle> {
+        self.inner.handle.get().cloned().or_else(|| Handle::try_current().ok())
+    }
+
+    /// A model on the host for `req.device`: the pin and everything a caller
+    /// needs to call it.
+    pub async fn ensure_model(&self, req: OnnxModelRequest) -> Result<OnnxModelLease, OnnxError> {
+        let sidecar = self.lease_sidecar(req.device).await?;
+        match self.load(&sidecar, &req).await {
+            Ok(answer) => {
+                let handle_id = text(&answer, "handle_id");
+                Ok(OnnxModelLease {
+                    endpoint: format!("{}/views/{handle_id}/v1", sidecar.base_url),
+                    base_url: sidecar.base_url.clone(),
+                    handle_id: handle_id.clone(),
+                    model_id: text(&answer, "model_id"),
+                    kind: text(&answer, "kind"),
+                    dim: number(&answer, "dim"),
+                    max_length: number(&answer, "max_length"),
+                    precision: text(&answer, "precision"),
+                    revision: text(&answer, "revision"),
+                    device: text(&answer, "device"),
+                    space: text(&answer, "space"),
+                    release: Some(Release { manager: self.clone(), sidecar, handle_id: Some(handle_id) }),
+                })
+            }
+            Err(err) => {
+                // This call holds a lease it will not use.
+                self.release_lease(&sidecar).await;
+                Err(err)
+            }
+        }
+    }
+
+    /// A host warm for bobine's `/v1/convert`. No `/admin/load`: the converter
+    /// pool is the host's own.
+    pub async fn ensure_converter(&self, device: OnnxDevicePolicy) -> Result<OnnxConverterLease, OnnxError> {
+        let sidecar = self.lease_sidecar(device).await?;
+        Ok(OnnxConverterLease {
+            convert_url: format!("{}/v1/convert", sidecar.base_url),
+            base_url: sidecar.base_url.clone(),
+            release: Some(Release { manager: self.clone(), sidecar, handle_id: None }),
+        })
+    }
+
+    /// One row per live host, for `silk.runtime.status` (§17.3).
+    pub async fn status(&self) -> Vec<OnnxSidecarStatus> {
+        let slots: Vec<Arc<Slot>> = self.inner.slots.lock().await.values().cloned().collect();
+        let mut out = Vec::new();
+        for slot in slots {
+            let (sidecar, draining) = {
+                let state = slot.state.lock().await;
+                match &*state {
+                    SlotState::Empty => continue,
+                    SlotState::Ready(sidecar) => (sidecar.clone(), false),
+                    SlotState::Draining(sidecar) => (sidecar.clone(), true),
+                }
+            };
+            // A snapshot refreshes the host's own numbers; a host that does not
+            // answer keeps its last ones, and never holds the caller longer
+            // than `HEALTH_TIMEOUT`.
+            if !draining {
+                if let Ok(health) = self.health(&sidecar.base_url).await {
+                    if let Some(views) = health.get("views").and_then(Value::as_array) {
+                        sidecar.views.store(views.len(), Ordering::SeqCst);
+                    }
+                }
+            }
+            out.push(sidecar.status(draining));
+        }
+        out.sort_by(|left, right| left.device.cmp(&right.device));
+        out
+    }
+
+    /// Every host stopped, bounded by `bound`: the number that went.
+    ///
+    /// One wedged host does not hold another's stop: the drains run together,
+    /// each bounded by `shutdown_timeout`, and the whole by `bound`.
+    pub async fn shutdown(&self, bound: Duration) -> usize {
+        let devices: Vec<OnnxDevice> = self.inner.slots.lock().await.keys().copied().collect();
+        if devices.is_empty() {
+            return 0;
+        }
+        let drains = async {
+            let mut set = tokio::task::JoinSet::new();
+            for device in devices {
+                let manager = self.clone();
+                set.spawn(async move { manager.drain(device, None).await });
+            }
+            let mut stopped = 0;
+            while let Some(joined) = set.join_next().await {
+                if joined.unwrap_or(false) {
+                    stopped += 1;
+                }
+            }
+            stopped
+        };
+        tokio::time::timeout(bound, drains).await.unwrap_or(0)
+    }
+
+    // -- the slot protocol -------------------------------------------------
+
+    async fn slot(&self, device: OnnxDevice) -> Arc<Slot> {
+        let mut slots = self.inner.slots.lock().await;
+        slots.entry(device).or_insert_with(|| Arc::new(Slot::new())).clone()
+    }
+
+    async fn find_slot(&self, device: OnnxDevice) -> Option<Arc<Slot>> {
+        self.inner.slots.lock().await.get(&device).cloned()
+    }
+
+    /// The host for `device`, with one more lease on it: started when none is
+    /// up, waited for when a stop is in flight.
+    ///
+    /// `incoming` is what a caller already started (the first `auto`): it is
+    /// adopted when the slot is free and stopped when somebody else got there
+    /// first, so at most one sidecar per resolved device stays up.
+    ///
+    /// The start happens under the slot lock: that is what makes one process
+    /// per device true, at the price of a caller waiting for a start that is
+    /// already under way — the right trade, because a second host would hold a
+    /// second session on the same card.
+    async fn lease_on(&self, device: OnnxDevice, incoming: Incoming) -> Result<Arc<Sidecar>, OnnxError> {
+        let slot = self.slot(device).await;
+        let mut incoming = Some(incoming);
+        loop {
+            let mut drained = slot.drained.subscribe();
+            let mut state = slot.state.lock().await;
+            match &*state {
+                SlotState::Ready(sidecar) => {
+                    let sidecar = sidecar.clone();
+                    sidecar.leases.fetch_add(1, Ordering::SeqCst);
+                    // Any armed idle timer is stale from here on.
+                    slot.generation.fetch_add(1, Ordering::SeqCst);
+                    drop(state);
+                    if let Some(Incoming::Fresh(duplicate)) = incoming.take() {
+                        self.stop(&duplicate).await;
+                    }
+                    return Ok(sidecar);
+                }
+                SlotState::Draining(draining) => {
+                    let draining = draining.clone();
+                    drop(state);
+                    // The drain bumps `drained` after it clears the slot, and a
+                    // `watch` keeps the change, so this cannot miss it. Every
+                    // drain is bounded by `shutdown_timeout`, so a waiter that
+                    // outlives twice that is looking at a drain whose task was
+                    // cut (an aborted shutdown step) — and a slot that stayed
+                    // `Draining` forever would hang every later request, so
+                    // this caller takes it over.
+                    let bound = self.inner.config.shutdown_timeout * 2;
+                    if tokio::time::timeout(bound, drained.changed()).await.is_err() {
+                        self.abandon(&slot, &draining).await;
+                    }
+                }
+                SlotState::Empty => {
+                    let sidecar = match incoming.take() {
+                        Some(Incoming::Policy(policy)) => self.start(policy).await?,
+                        Some(Incoming::Fresh(sidecar)) => sidecar,
+                        // A lease takes its start once, in a branch that
+                        // returns, so this cannot happen — but guessing
+                        // `auto` here could file a second host under the
+                        // wrong device, which is worse than an error.
+                        None => {
+                            return Err(OnnxError::Start {
+                                exe: "<none>".to_string(),
+                                detail: "no host and no policy to start one".to_string(),
+                            })
+                        }
+                    };
+                    sidecar.leases.store(1, Ordering::SeqCst);
+                    slot.generation.fetch_add(1, Ordering::SeqCst);
+                    *state = SlotState::Ready(sidecar.clone());
+                    return Ok(sidecar);
+                }
+            }
+        }
+    }
+
+    /// One lease on the host `policy` resolves to.
+    async fn lease_sidecar(&self, policy: OnnxDevicePolicy) -> Result<Arc<Sidecar>, OnnxError> {
+        // A device already known needs no host to tell us again.
+        if let Some(device) = policy.fixed().or_else(|| self.resolved_auto()) {
+            return self.lease_on(device, Incoming::Policy(device.into())).await;
+        }
+        // The first `auto` of this process: the host decides, `/health` says
+        // which device it landed on, and that device is the key from now on.
+        let fresh = self.start(OnnxDevicePolicy::Auto).await?;
+        let _ = self.inner.resolved_auto.set(fresh.device);
+        let device = self.resolved_auto().unwrap_or(fresh.device);
+        self.lease_on(device, Incoming::Fresh(fresh)).await
+    }
+
+    /// Count one lease away; the last one arms the idle timer.
+    async fn release_lease(&self, sidecar: &Arc<Sidecar>) {
+        let previous = sidecar.leases.fetch_sub(1, Ordering::SeqCst);
+        if previous > 1 {
+            return;
+        }
+        let Some(slot) = self.find_slot(sidecar.device).await else { return };
+        self.arm_idle(sidecar.device, &slot);
+    }
+
+    /// Arm the idle timer for `device`: when it fires, with no lease and
+    /// nobody having asked since it was armed, the host goes.
+    fn arm_idle(&self, device: OnnxDevice, slot: &Arc<Slot>) {
+        if self.inner.idle.is_zero() {
+            // `onnx_idle = 0` keeps a warm host warm until the shutdown: an
+            // idle timer is a choice, and this is the one that says "never".
+            return;
+        }
+        let generation = slot.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let Some(handle) = self.handle() else { return };
+        let manager = self.clone();
+        let slot = slot.clone();
+        let idle = self.inner.idle;
+        handle.spawn(async move {
+            tokio::time::sleep(idle).await;
+            if slot.generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            manager.drain(device, Some(generation)).await;
+        });
+    }
+
+    /// `Ready -> Draining -> stop -> Empty` for `device`.
+    ///
+    /// `only_if` is the idle timer's generation: with it, the host goes only
+    /// when nobody has asked since the timer was armed *and* no lease is held,
+    /// both read under the same lock the lease path counts under.
+    async fn drain(&self, device: OnnxDevice, only_if: Option<u64>) -> bool {
+        let Some(slot) = self.find_slot(device).await else { return false };
+        let sidecar = {
+            let mut state = slot.state.lock().await;
+            match &*state {
+                SlotState::Ready(sidecar) => {
+                    if let Some(generation) = only_if {
+                        if sidecar.leases.load(Ordering::SeqCst) > 0
+                            || slot.generation.load(Ordering::SeqCst) != generation
+                        {
+                            return false;
+                        }
+                    }
+                    let sidecar = sidecar.clone();
+                    *state = SlotState::Draining(sidecar.clone());
+                    Some(sidecar)
+                }
+                _ => None,
+            }
+        };
+        let Some(sidecar) = sidecar else { return false };
+        self.stop(&sidecar).await;
+        // Only this drain's own entry is cleared: a waiter that outlived the
+        // bound may have taken the slot over and started a fresh host, and
+        // wiping that would kill a lease's host from behind.
+        let mut state = slot.state.lock().await;
+        let still = matches!(&*state, SlotState::Draining(current) if Arc::ptr_eq(current, &sidecar));
+        if still {
+            *state = SlotState::Empty;
+        }
+        drop(state);
+        if still {
+            // Everyone who found `Draining` starts fresh from here.
+            slot.drained.send_modify(|generation| *generation += 1);
+        }
+        true
+    }
+
+    /// Clear a `Draining` slot whose drain never came back, so the next
+    /// request starts a fresh host instead of waiting on a task that no longer
+    /// exists. The process is dropped with the entry, and `kill_on_drop` is
+    /// what a stop that was interrupted owes the machine.
+    async fn abandon(&self, slot: &Arc<Slot>, draining: &Arc<Sidecar>) {
+        let mut state = slot.state.lock().await;
+        let still = matches!(&*state, SlotState::Draining(current) if Arc::ptr_eq(current, draining));
+        if still {
+            *state = SlotState::Empty;
+        }
+        drop(state);
+        if still {
+            slot.drained.send_modify(|generation| *generation += 1);
+        }
+    }
+
+    /// The teardown sequence: announce, wait, then enforce (§4.1's sidecar
+    /// step).
+    async fn stop(&self, sidecar: &Arc<Sidecar>) {
+        let _ = self.admin(sidecar, "/admin/shutdown", json!({}), self.inner.config.shutdown_timeout).await;
+        let Some(mut process) = sidecar.process.lock().await.take() else { return };
+        let bound = self.inner.config.shutdown_timeout;
+        let waited = tokio::time::timeout(bound, process.child.wait()).await;
+        let exited = matches!(waited, Ok(Ok(_)));
+        if !exited {
+            // The host did not go on its own: the job (or the process group)
+            // takes it, and the child is reaped so no zombie is left.
+            if let Some(group) = &process.group {
+                group.kill();
+            }
+            let _ = process.child.kill().await;
+            let _ = process.child.wait().await;
+        }
+    }
+
+    // -- starting a host ---------------------------------------------------
+
+    /// Start a host with `policy`'s `--device` word, and wait for it to
+    /// announce itself and answer `/health`.
+    async fn start(&self, policy: OnnxDevicePolicy) -> Result<Arc<Sidecar>, OnnxError> {
+        let exe = self.executable().await?;
+        let token = self.token();
+        let mut command = tokio::process::Command::new(&exe);
+        command.arg("--listen").arg("127.0.0.1:0");
+        // The manager owns the idle timer: a host that unloaded a view or
+        // exited on its own would take a lease's pin with it.
+        command.arg("--idle").arg("0");
+        command.arg("--device").arg(policy.as_str());
+        if let Some(cache) = &self.inner.config.cache_dir {
+            command.arg("--cache-dir").arg(cache);
+        }
+        // The token arrives on stdin, never on a command line every process
+        // can read.
+        command.arg("--token-stdin");
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if let Some(parent) = exe.parent() {
+            command.current_dir(parent);
+        }
+        command.kill_on_drop(true);
+        configure_command(&mut command);
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        #[cfg(target_os = "linux")]
+        unsafe {
+            // A sidecar that outlives a killed Silk holds VRAM nothing can free.
+            use std::os::unix::process::CommandExt;
+            command.as_std_mut().pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+        let exe_name = exe.display().to_string();
+        let mut child = command.spawn().map_err(|err| OnnxError::Start {
+            exe: exe_name.clone(),
+            detail: format!("cannot run it: {err}"),
+        })?;
+        let pid = child.id();
+        let group = ProcessGroup::attach(&child).ok();
+        let tail = Tail::drain(child.stderr.take());
+        let mut process = Process { child, group };
+
+        // The token first, then EOF: the host reads exactly one line.
+        if let Some(mut stdin) = process.child.stdin.take() {
+            let _ = stdin.write_all(format!("{token}\n").as_bytes()).await;
+            let _ = stdin.flush().await;
+            drop(stdin);
+        }
+        let bound = self.inner.config.start_timeout;
+        let announcement = match tokio::time::timeout(bound, read_line(process.child.stdout.take())).await {
+            Ok(Ok(line)) => line,
+            Ok(Err(err)) => {
+                let detail = format!("{err}; stderr: {}", tail.text());
+                return Err(self.failed(exe_name, detail, process).await);
+            }
+            Err(_) => {
+                let detail = format!(
+                    "it printed no {{url, pid}} line within {} ms; stderr: {}",
+                    bound.as_millis(),
+                    tail.text()
+                );
+                return Err(self.failed(exe_name, detail, process).await);
+            }
+        };
+        let announcement: Value = match serde_json::from_str(announcement.trim()) {
+            Ok(value) => value,
+            Err(err) => {
+                let detail =
+                    format!("its first stdout line is not the {{url, pid}} object ({err}): {announcement}");
+                return Err(self.failed(exe_name, detail, process).await);
+            }
+        };
+        let Some(base_url) =
+            announcement.get("url").and_then(Value::as_str).map(|url| url.trim_end_matches('/').to_string())
+        else {
+            let detail = format!("it announced no url: {announcement}");
+            return Err(self.failed(exe_name, detail, process).await);
+        };
+        let health = match self.wait_health(&base_url).await {
+            Ok(health) => health,
+            Err(err) => {
+                let detail = format!("{err}; stderr: {}", tail.text());
+                return Err(self.failed(exe_name, detail, process).await);
+            }
+        };
+        // The post-spawn half of the pin: the process must be the embroider the
+        // binary claimed at `--version`.
+        let engine_version = health.get("engine_version").and_then(Value::as_str).unwrap_or_default();
+        if engine_version != EXPECTED_EMBROIDER_VERSION {
+            let detail = format!(
+                "its /health reports engine_version '{}', and every graph's space needs \
+                 embroider {EXPECTED_EMBROIDER_VERSION}",
+                if engine_version.is_empty() { "<missing>" } else { engine_version }
+            );
+            return Err(self.failed(exe_name, detail, process).await);
+        }
+        let health_device = health.get("device").and_then(Value::as_str).unwrap_or_default();
+        let resolved = OnnxDevice::parse(health_device).unwrap_or(OnnxDevice::Cpu);
+        if policy.fixed().is_some_and(|asked| asked != resolved) {
+            // An explicit request asked for a device the host did not land on
+            // (no CUDA on this machine, no DirectML provider): a host that
+            // answers `cpu` for `cuda` would file its vectors under the wrong
+            // key, so it is refused with the reason.
+            let detail = format!(
+                "it was asked for --device {} and /health resolved '{}'",
+                policy.as_str(),
+                if health_device.is_empty() { "<missing>" } else { health_device }
+            );
+            return Err(self.failed(exe_name, detail, process).await);
+        }
+        let views = health.get("views").and_then(Value::as_array).map_or(0, Vec::len);
+        Ok(Arc::new(Sidecar {
+            base_url,
+            pid: announcement.get("pid").and_then(Value::as_u64).map(|pid| pid as u32).or(pid),
+            token,
+            device: policy.fixed().unwrap_or(resolved),
+            requested: policy.as_str(),
+            engine_version: engine_version.to_string(),
+            leases: AtomicUsize::new(0),
+            views: AtomicUsize::new(views),
+            process: Mutex::new(Some(process)),
+        }))
+    }
+
+    /// Report a start that failed, and make sure the process is gone: a
+    /// half-started host holds a port and a session nobody can reach.
+    async fn failed(&self, exe: String, detail: String, process: Process) -> OnnxError {
+        let Process { mut child, group } = process;
+        if let Some(group) = &group {
+            group.kill();
+        }
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        OnnxError::Start { exe, detail }
+    }
+
+    /// The host's `/health`, retried until `start_timeout`: the announcement
+    /// line is printed after the bind, so the router answers a moment later.
+    async fn wait_health(&self, base_url: &str) -> Result<Value, OnnxError> {
+        let deadline = Instant::now() + self.inner.config.start_timeout;
+        loop {
+            match self.health(base_url).await {
+                Ok(health) => return Ok(health),
+                Err(err) => {
+                    if Instant::now() >= deadline {
+                        return Err(err);
+                    }
+                    tokio::time::sleep(POLL).await;
+                }
+            }
+        }
+    }
+
+    /// One `/health` call, bounded: it never opens a model, so it answers at
+    /// once or not at all.
+    async fn health(&self, base_url: &str) -> Result<Value, OnnxError> {
+        let answer = self
+            .inner
+            .client
+            .get(format!("{base_url}/health"))
+            .timeout(HEALTH_TIMEOUT)
+            .send()
+            .await
+            .map_err(|err| OnnxError::Admin {
+                call: format!("GET {base_url}/health"),
+                status: None,
+                detail: err.to_string(),
+            })?;
+        let status = answer.status();
+        let body: Value = answer.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            return Err(OnnxError::Admin {
+                call: format!("GET {base_url}/health"),
+                status: Some(status.as_u16()),
+                detail: error_detail(&body),
+            });
+        }
+        Ok(body)
+    }
+
+    /// One admin call: `POST {base_url}{route}` with the host's token.
+    async fn admin(
+        &self,
+        sidecar: &Sidecar,
+        route: &str,
+        body: Value,
+        timeout: Duration,
+    ) -> Result<Value, OnnxError> {
+        let call = format!("POST {}{route}", sidecar.base_url);
+        let answer = self
+            .inner
+            .client
+            .post(format!("{}{route}", sidecar.base_url))
+            .bearer_auth(&sidecar.token)
+            .json(&body)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|err| OnnxError::Admin { call: call.clone(), status: None, detail: err.to_string() })?;
+        let status = answer.status();
+        let value: Value = answer.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            return Err(OnnxError::Admin {
+                call,
+                status: Some(status.as_u16()),
+                detail: error_detail(&value),
+            });
+        }
+        Ok(value)
+    }
+
+    /// `POST /admin/load`: pin one model (or one width) on the host and answer
+    /// its handle.
+    async fn load(&self, sidecar: &Sidecar, req: &OnnxModelRequest) -> Result<Value, OnnxError> {
+        let mut body = json!({ "model_id": req.model_id });
+        let fields = [
+            ("revision", req.revision.as_ref().map(|value| json!(value))),
+            ("precision", req.precision.as_ref().map(|value| json!(value))),
+            ("dim", req.dim.map(|value| json!(value))),
+            ("max_length", req.max_length.map(|value| json!(value))),
+        ];
+        for (key, value) in fields {
+            if let Some(value) = value {
+                body[key] = value;
+            }
+        }
+        let answer = self.admin(sidecar, "/admin/load", body, self.inner.config.load_timeout).await?;
+        let pinned = answer.get("handle_id").and_then(Value::as_str).is_none_or(str::is_empty);
+        if pinned {
+            return Err(OnnxError::Admin {
+                call: format!("POST {}/admin/load", sidecar.base_url),
+                status: None,
+                detail: format!("the answer carries no handle_id: {answer}"),
+            });
+        }
+        Ok(answer)
+    }
+
+    // -- the executable ----------------------------------------------------
+
+    /// The pinned executable: discovered once, and probed once.
+    async fn executable(&self) -> Result<PathBuf, OnnxError> {
+        let mut cached = self.inner.exe.lock().await;
+        if let Some(exe) = cached.as_ref() {
+            return Ok(exe.clone());
+        }
+        let exe = self.discover()?;
+        self.probe(&exe).await?;
+        *cached = Some(exe.clone());
+        Ok(exe)
+    }
+
+    /// Where `silk-onnx-serve[.exe]` is, in §11.2's order.
+    ///
+    /// 1. the configured binary (a test's), else `SILK_ONNX_SERVE` — a
+    ///    variable that points at nothing is an error, never a silent
+    ///    fall-through;
+    /// 2. beside this executable: `<exe_dir>/`, `<exe_dir>/sidecars/`, and
+    ///    for `cargo test` (`<exe_dir>` is `deps`) `<exe_dir>/../`;
+    /// 3. `<root>/bin/` (`~/.weave/silk/bin/`);
+    /// 4. `PATH`.
+    pub fn discover(&self) -> Result<PathBuf, OnnxError> {
+        let name = if cfg!(windows) { format!("{BINARY_NAME}.exe") } else { BINARY_NAME.to_string() };
+        let name = name.as_str();
+        let mut tried: Vec<PathBuf> = Vec::new();
+        if let Some(exe) = &self.inner.config.exe {
+            if exe.is_file() {
+                return Ok(exe.clone());
+            }
+            return Err(OnnxError::NotFound {
+                detail: format!("the configured silk-onnx-serve '{}' does not exist", exe.display()),
+                tried: vec![exe.display().to_string()],
+            });
+        }
+        if let Some(raw) = std::env::var_os("SILK_ONNX_SERVE") {
+            let raw = PathBuf::from(raw);
+            if !raw.as_os_str().is_empty() {
+                if raw.is_file() {
+                    return Ok(raw);
+                }
+                return Err(OnnxError::NotFound {
+                    detail: format!("SILK_ONNX_SERVE points at '{}', which is not a file", raw.display()),
+                    tried: vec![raw.display().to_string()],
+                });
+            }
+        }
+        if let Ok(current) = std::env::current_exe() {
+            if let Some(dir) = current.parent() {
+                let mut siblings = vec![dir.join(name), dir.join("sidecars").join(name)];
+                if dir.file_name().is_some_and(|last| last == "deps") {
+                    if let Some(build) = dir.parent() {
+                        siblings.push(build.join(name));
+                    }
+                }
+                for candidate in siblings {
+                    if candidate.is_file() {
+                        return Ok(candidate);
+                    }
+                    tried.push(candidate);
+                }
+            }
+        }
+        let installed = self.inner.config.root.join("bin").join(name);
+        if installed.is_file() {
+            return Ok(installed);
+        }
+        tried.push(installed);
+        if let Some(path) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path) {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+            }
+        }
+        tried.push(PathBuf::from("<every directory on PATH>"));
+        Err(OnnxError::NotFound {
+            detail: format!(
+                "Silk cannot find {name}. Build it (cargo build -p silk-onnx-serve), copy it \
+                 beside silk, or set SILK_ONNX_SERVE"
+            ),
+            tried: tried.iter().map(|path| path.display().to_string()).collect(),
+        })
+    }
+
+    /// `<bin> --version` must name the embroider this Silk pins: a host built
+    /// against another one serves other vectors.
+    async fn probe(&self, exe: &Path) -> Result<(), OnnxError> {
+        let mut command = tokio::process::Command::new(exe);
+        command.arg("--version");
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.kill_on_drop(true);
+        configure_command(&mut command);
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        let child = command.spawn().map_err(|err| OnnxError::Start {
+            exe: exe.display().to_string(),
+            detail: format!("cannot run it (--version): {err}"),
+        })?;
+        let group = ProcessGroup::attach(&child).ok();
+        let probed = tokio::time::timeout(self.inner.config.probe_timeout, child.wait_with_output()).await;
+        if let Some(group) = group {
+            group.kill();
+        }
+        let output = match probed {
+            Ok(Ok(output)) => output,
+            Ok(Err(err)) => {
+                return Err(OnnxError::Start {
+                    exe: exe.display().to_string(),
+                    detail: format!("cannot read its --version answer: {err}"),
+                })
+            }
+            Err(_) => {
+                return Err(OnnxError::Start {
+                    exe: exe.display().to_string(),
+                    detail: format!(
+                        "--version did not answer within {} ms",
+                        self.inner.config.probe_timeout.as_millis()
+                    ),
+                })
+            }
+        };
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        match embroider_version(&text) {
+            Some(found) if found == EXPECTED_EMBROIDER_VERSION => Ok(()),
+            found => Err(OnnxError::VersionMismatch {
+                exe: exe.display().to_string(),
+                expected: EXPECTED_EMBROIDER_VERSION.to_string(),
+                found: found.map_or_else(|| first_line(&text), str::to_string),
+            }),
+        }
+    }
+
+    /// A fresh 64-hex-character bearer token for one host. Never logged and
+    /// never in a status row: it guards `/admin/*`, the only way to make a
+    /// sidecar load, unload or stop.
+    fn token(&self) -> String {
+        let counter = self.inner.tokens.fetch_add(1, Ordering::SeqCst);
+        // `RandomState` is seeded from the OS once per process, so its answer
+        // is not guessable from the pid and the clock the way a plain
+        // `SystemTime` hash would be.
+        let mut random = std::collections::hash_map::RandomState::new().build_hasher();
+        random.write_u64(counter);
+        random.write_u32(std::process::id());
+        random.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos()));
+        let mut hasher = Sha256::new();
+        hasher.update(random.finish().to_be_bytes());
+        hasher.update(counter.to_be_bytes());
+        hasher.update(self.inner.idle.as_nanos().to_be_bytes());
+        let digest = hasher.finalize();
+        let mut token = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            token.push_str(&format!("{byte:02x}"));
+        }
+        token
+    }
+}
+
+/// The `embroider <version>` token of a `--version` answer.
+///
+/// The token is compared whole: `contains("embroider 0.16.1")` would accept
+/// `0.16.10` as well, and that is a different engine.
+fn embroider_version(text: &str) -> Option<&str> {
+    let marker = "embroider ";
+    let start = text.find(marker)? + marker.len();
+    let rest = &text[start..];
+    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+    let version = &rest[..end];
+    (!version.is_empty()).then_some(version)
+}
+
+/// The first non-empty line, for an error message about a binary that said
+/// nothing useful.
+fn first_line(text: &str) -> String {
+    text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("<no output>").to_string()
+}
+
+/// A JSON string field, or the empty string.
+fn text(body: &Value, field: &str) -> String {
+    body.get(field).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+/// A JSON integer field, or zero.
+fn number(body: &Value, field: &str) -> usize {
+    body.get(field).and_then(Value::as_u64).unwrap_or(0) as usize
+}
+
+/// The reason an answer carries, for an error message.
+fn error_detail(body: &Value) -> String {
+    match body.get("error").and_then(Value::as_str) {
+        Some(error) => error.to_string(),
+        None => body.to_string(),
+    }
+}
+
+/// One line of a child's stdout.
+async fn read_line(stream: Option<tokio::process::ChildStdout>) -> Result<String, String> {
+    let stream = stream.ok_or_else(|| "its stdout is not piped".to_string())?;
+    let mut reader = tokio::io::BufReader::new(stream);
+    let mut line = String::new();
+    let read = reader
+        .read_line(&mut line)
+        .await
+        .map_err(|err| format!("cannot read its announcement line: {err}"))?;
+    if read == 0 {
+        return Err("it exited before announcing a url".to_string());
+    }
+    Ok(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_is_compared_whole_not_as_a_prefix() {
+        assert_eq!(embroider_version("silk-onnx-serve 0.2.0-dev (embroider 0.16.1)\n"), Some("0.16.1"));
+        assert_eq!(embroider_version("silk-onnx-serve 0.2.0-dev (embroider 0.16.10)"), Some("0.16.10"));
+        assert_eq!(embroider_version("nothing here"), None);
+        assert_ne!(embroider_version("embroider 0.16.10"), Some(EXPECTED_EMBROIDER_VERSION));
+    }
+
+    #[test]
+    fn a_token_is_sixty_four_hex_characters_and_never_repeats() {
+        let manager = OnnxSidecarManager::new(Duration::from_secs(600));
+        let first = manager.token();
+        let second = manager.token();
+        assert_eq!(first.len(), 64, "{first}");
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()), "{first}");
+        assert_ne!(first, second, "no two hosts may share an admin token");
+    }
+
+    #[test]
+    fn the_device_words_round_trip_and_auto_is_never_a_device() {
+        for device in [OnnxDevice::Cpu, OnnxDevice::Cuda, OnnxDevice::Dml] {
+            assert_eq!(OnnxDevice::parse(device.as_str()), Some(device));
+            assert_ne!(device.as_str(), "auto");
+        }
+        assert_eq!(OnnxDevice::parse("auto"), None, "auto is a policy, not a device");
+        assert_eq!(OnnxDevicePolicy::parse("auto").and_then(OnnxDevicePolicy::fixed), None);
+        assert_eq!(OnnxDevicePolicy::Auto.fixed(), None);
+        assert_eq!(OnnxDevicePolicy::from(OnnxDevice::Cuda).fixed(), Some(OnnxDevice::Cuda));
+    }
+}
