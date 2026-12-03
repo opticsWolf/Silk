@@ -24,6 +24,7 @@ pub mod plan_store;
 pub mod plan_viewer;
 pub mod task;
 pub mod task_hub;
+pub mod wire_value;
 pub mod worker;
 
 /// Parse a kind's declaration text.

@@ -51,9 +51,10 @@ pub const NO_RUNTIME: &str =
 /// Who a task that nobody named is by: Python's `DEFAULT_ACTOR`.
 pub const DEFAULT_ACTOR: &str = "agent";
 
-/// The statuses that are not work any more (the negation of Python's
-/// `_OPEN_STATUSES`).
-const CLOSED_STATUSES: [&str; 2] = ["done", "dropped"];
+/// The statuses that are still work (Python's `_OPEN_STATUSES`, kept as an
+/// allow-list): a status this build does not know is *not* open, exactly as
+/// Python's `t.status in _OPEN_STATUSES` said.
+const OPEN_STATUSES: [&str; 3] = ["pending", "in_progress", "blocked"];
 
 /// The plan at *db_path*, read through the runtime's ledger registry.
 ///
@@ -88,11 +89,11 @@ fn read(path: PathBuf, runtime: Option<&SilkRuntime>) -> Result<Option<Plan>, St
     })
 }
 
-/// The task ids that are still open: not done, not dropped.
+/// The task ids that are still open: pending, in progress or blocked.
 pub fn open_task_ids(plan: &Plan) -> Vec<&str> {
     plan.tasks
         .iter()
-        .filter(|task| !CLOSED_STATUSES.contains(&task.status.as_str()))
+        .filter(|task| OPEN_STATUSES.contains(&task.status.as_str()))
         .map(|task| task.id.as_str())
         .collect()
 }
@@ -255,8 +256,9 @@ pub fn render_markdown(plan: &Plan) -> String {
     if plan.tasks.is_empty() {
         lines.push("_No tasks yet._".to_string());
     } else {
+        let mut path: Vec<String> = Vec::new();
         for task in children(&plan.tasks, None) {
-            emit_task(&mut lines, &plan.tasks, task, 0);
+            emit_task(&mut lines, &plan.tasks, task, 0, &mut path);
         }
     }
     lines.push(String::new());
@@ -282,8 +284,23 @@ pub fn render_markdown(plan: &Plan) -> String {
 }
 
 /// One task's line, then its children one indent deeper (Python's `emit`).
-fn emit_task<'a>(lines: &mut Vec<String>, tasks: &'a [Task], task: &'a Task, depth: usize) {
-    let closed = CLOSED_STATUSES.contains(&task.status.as_str());
+///
+/// `path` is the chain of ids being emitted: a snapshot whose tasks are each
+/// other's parents is a loop, and Python's recursive `emit` raised
+/// `RecursionError` on it. A renderer that walks it once and stops is the answer
+/// a display wants — the alternative here would not be an exception, it would be
+/// a stack overflow.
+fn emit_task<'a>(
+    lines: &mut Vec<String>,
+    tasks: &'a [Task],
+    task: &'a Task,
+    depth: usize,
+    path: &mut Vec<String>,
+) {
+    if path.contains(&task.id) {
+        return;
+    }
+    let closed = !OPEN_STATUSES.contains(&task.status.as_str());
     let title = if task.status == "dropped" { format!("~~{}~~", task.title) } else { task.title.clone() };
     let owner = task
         .claimed_by
@@ -303,9 +320,11 @@ fn emit_task<'a>(lines: &mut Vec<String>, tasks: &'a [Task], task: &'a Task, dep
         task.status,
         note
     ));
+    path.push(task.id.clone());
     for child in children(tasks, Some(&task.id)) {
-        emit_task(lines, tasks, child, depth + 1);
+        emit_task(lines, tasks, child, depth + 1, path);
     }
+    path.pop();
 }
 
 /// A task's children, in `(order, id)` order (Python's `_children`).
@@ -410,6 +429,30 @@ mod tests {
     #[test]
     fn open_tasks_are_the_ones_still_being_worked_on() {
         assert_eq!(open_task_ids(&plan()), vec!["t2"]);
+        // A status this build does not know is not open (Python's allow-list).
+        let odd = from_json(&json!({"tasks": [{"id": "t1", "status": "mystery"}]}));
+        assert!(open_task_ids(&odd).is_empty());
+    }
+
+    #[test]
+    fn a_plan_whose_tasks_name_each_other_renders_once_and_stops() {
+        // Two tasks with one id is the shape that loops: the child of `t1` is
+        // itself, so Python's recursive `emit` raised RecursionError. A stack
+        // overflow would take the process with it, so the walk keeps its path.
+        let looped = from_json(&json!({"goal": {"text": "g"}, "tasks": [
+            {"id": "t1", "title": "one", "order": 1},
+            {"id": "t1", "title": "again", "parent": "t1", "order": 2},
+        ]}));
+        let markdown = render_markdown(&looped);
+        assert_eq!(markdown.matches("<!-- t1 ").count(), 1, "{markdown}");
+        // A task that is its own parent and nobody's child is not a root, so it
+        // renders as no task at all — and still does not loop.
+        let self_parent = from_json(&json!({"goal": {"text": "g"}, "tasks": [
+            {"id": "t9", "title": "alone", "parent": "t9", "order": 1},
+        ]}));
+        let markdown = render_markdown(&self_parent);
+        assert!(markdown.contains("## Tasks"), "{markdown}");
+        assert!(!markdown.contains("<!-- t9"), "{markdown}");
     }
 
     #[test]

@@ -27,6 +27,18 @@
 //! on the run's decision seam, and D59 keeps live requests with the node that
 //! asked. V6's only button was Refresh, and that is the action here — it asks for
 //! another evaluation, which re-reads the plan out of band.
+//!
+//! ## What differs from V6, and why
+//!
+//! * **No plan means Python's placeholder**, and the three ports are `null` — the
+//!   same answer Python gave for a root it could not read.
+//! * **Under that placeholder, a plan that was named says why.** Python caught
+//!   the store error and logged it at `debug`, which on a canvas is nowhere:
+//!   `_No plan yet…_` then `> reading a plan needs Silk's runtime …`. The ports
+//!   are unchanged (still `null`), so a Write node downstream sees what Python's
+//!   did.
+//! * **`plan_html` is `null`**: see `kinds::plan_store` — Python's own answer
+//!   without `mordant`.
 
 use serde_json::{json, Value};
 
@@ -36,6 +48,7 @@ use crate::registry::KindEntry;
 use super::parse_declaration;
 use super::plan_store;
 use super::task::PlanRef;
+use super::wire_value;
 use crate::migrate::plan_viewer as migrate;
 
 /// The kind's declaration (`declarations/silk.plan_viewer.json`).
@@ -70,18 +83,17 @@ pub fn migrate_state(from_version: u32, state: Value) -> Value {
 
 /// A `silk_plan` value as a reference: Python's `PlanRef.coerce` for a map.
 ///
-/// A bare string is a root (V6 accepted one), `null`/`{}` is no reference, and
-/// anything else is a value this kind does not read — the port's validator has
-/// already refused it, so there is nothing to report here.
+/// A bare string is a root (V6 accepted one), `null`/`{}`/`""` is no reference,
+/// and anything else is a value this kind does not read — the port's validator
+/// has already refused it, so there is nothing to report here. Nothing is
+/// trimmed: Python kept the string it was given, and a path is not a place to
+/// be helpful.
 pub fn coerce(value: &Value) -> Option<PlanRef> {
     match value {
         Value::Null => None,
-        Value::String(root) if !root.trim().is_empty() => {
-            Some(PlanRef { root: root.trim().to_string(), ..PlanRef::default() })
-        }
+        Value::String(root) if !root.is_empty() => Some(PlanRef { root: root.clone(), ..PlanRef::default() }),
         Value::Object(map) if !map.is_empty() => {
-            let text =
-                |key: &str| map.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+            let text = |key: &str| map.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
             Some(PlanRef {
                 root: text("root"),
                 db_path: text("db_path"),
@@ -99,23 +111,11 @@ pub fn coerce(value: &Value) -> Option<PlanRef> {
 /// it is not a plan and the viewer keeps looking.
 fn snapshot(value: &Value) -> Option<silk_ledger::Plan> {
     let map = value.as_object()?;
-    let named = |key: &str| map.get(key).is_some_and(truthy);
+    let named = |key: &str| wire_value::truthy_field(map, key);
     if !(named("goal") || named("tasks") || named("plan_id")) {
         return None;
     }
     Some(plan_store::from_json(value))
-}
-
-/// Python truthiness, for "is there a plan in this value".
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::String(text) => !text.is_empty(),
-        Value::Number(number) => number.as_f64().is_none_or(|value| value != 0.0),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(map) => !map.is_empty(),
-    }
 }
 
 /// Why a named file was not read: the one store this build has.

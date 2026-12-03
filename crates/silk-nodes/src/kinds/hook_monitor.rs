@@ -36,6 +36,7 @@ use crate::registry::KindEntry;
 
 use super::clock;
 use super::parse_declaration;
+use super::wire_value;
 use crate::migrate::hook_monitor as migrate;
 
 /// The kind's declaration (`declarations/silk.hook_monitor.json`).
@@ -52,6 +53,9 @@ const WAITING: &str = "*Waiting for agent events…*";
 
 /// What the summary says before the first event (Python's `_summary_text`).
 const NO_EVENTS: &str = "No events yet.";
+
+/// What clearing says (Python's `_clear` log line, as markdown).
+const CLEARED: &str = "*Monitor cleared.*";
 
 /// What a tool-call digest is cut at, in characters (Python's `limit`).
 const ARGS_DIGEST: usize = 80;
@@ -92,8 +96,8 @@ pub struct EventCounter {
 impl EventCounter {
     /// Count one event.
     pub fn record(&mut self, event: &Map<String, Value>) {
-        let kind = event.get("type").and_then(Value::as_str).unwrap_or("?");
-        *self.kinds.entry(kind.to_string()).or_default() += 1;
+        let kind = wire_value::event_type(event).unwrap_or_else(|| "?".to_string());
+        *self.kinds.entry(kind.clone()).or_default() += 1;
         if kind == "tool.call" {
             if let Some(tool) = event.get("tool_name").and_then(Value::as_str).filter(|t| !t.is_empty()) {
                 *self.tools.entry(tool.to_string()).or_default() += 1;
@@ -121,7 +125,8 @@ impl EventCounter {
         let per_tool = if tools.is_empty() {
             "—".to_string()
         } else {
-            tools.iter().map(|(name, calls)| format!("{calls}×{name}")).collect::<Vec<_>>().join(", ")
+            // Python's `f"{n}×{c}"`: the name first, then how many times.
+            tools.iter().map(|(name, calls)| format!("{name}×{calls}")).collect::<Vec<_>>().join(", ")
         };
         format!("{text}\n{per_tool}")
     }
@@ -137,7 +142,7 @@ impl EventCounter {
 /// One vocabulary, so one formatter (D2): a type this build does not know still
 /// logs as its own name rather than being dropped.
 pub fn format_event(event: &Map<String, Value>) -> String {
-    let kind = event.get("type").and_then(Value::as_str).unwrap_or("?");
+    let kind = wire_value::event_type(event).unwrap_or_else(|| "?".to_string());
     let stamp = clock::hh_mm_ss(event.get("ts").and_then(Value::as_f64).unwrap_or_else(clock::now));
     let tool = event.get("tool_name").and_then(Value::as_str).unwrap_or_default();
     let number = |key: &str| event.get(key).and_then(Value::as_f64);
@@ -155,7 +160,7 @@ pub fn format_event(event: &Map<String, Value>) -> String {
     };
     let text = |key: &str| event.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
 
-    let body = match kind {
+    let body = match kind.as_str() {
         "run.start" => {
             let room = match number("context_length") {
                 Some(window) if window != 0.0 => format!(" — context {window}"),
@@ -177,7 +182,7 @@ pub fn format_event(event: &Map<String, Value>) -> String {
         }
         "tool.call" => format!("→ {tool} {}", args_digest(event.get("tool_args"))),
         "tool.result" => {
-            let mark = if event.get("error").is_some_and(truthy) { "⚠" } else { "←" };
+            let mark = if event.get("error").is_some_and(wire_value::truthy) { "⚠" } else { "←" };
             format!("{mark} {tool} ({} chars)", or_zero("chars"))
         }
         "tool.denied" => format!("✗ {tool} DENIED by role"),
@@ -210,7 +215,7 @@ pub fn format_event(event: &Map<String, Value>) -> String {
         "decision.response" => format!(
             "! {} {}",
             event.get("kind").and_then(Value::as_str).unwrap_or("approval"),
-            if event.get("approved").is_some_and(truthy) { "approved" } else { "denied" }
+            if event.get("approved").is_some_and(wire_value::truthy) { "approved" } else { "denied" }
         ),
         "error" => format!(
             "✗ {}: {}",
@@ -230,8 +235,11 @@ pub fn format_event(event: &Map<String, Value>) -> String {
             text("error_type")
         ),
         "run.steered" => {
-            let mark =
-                if event.get("interrupted").is_some_and(truthy) { "⚡ interrupted" } else { "↪ steered" };
+            let mark = if event.get("interrupted").is_some_and(wire_value::truthy) {
+                "⚡ interrupted"
+            } else {
+                "↪ steered"
+            };
             let said: String = text("text").chars().take(ARGS_DIGEST).collect();
             format!("{mark}: {said}")
         }
@@ -254,18 +262,6 @@ pub fn format_event(event: &Map<String, Value>) -> String {
     }
 }
 
-/// Python truthiness of an event field.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::String(text) => !text.is_empty(),
-        Value::Number(number) => number.as_f64().is_none_or(|value| value != 0.0),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(map) => !map.is_empty(),
-    }
-}
-
 /// A tool call's arguments, shortened: Python's `_args_digest`.
 fn args_digest(args: Option<&Value>) -> String {
     let text = match args {
@@ -283,9 +279,12 @@ fn args_digest(args: Option<&Value>) -> String {
 /// The dedup key Python's `event_key` builds, or `None` when the event carries
 /// no run identity (a hand-wired event, an event outside a run).
 pub fn event_key(event: &Map<String, Value>) -> Option<EventKey> {
-    let run = event.get("run_id").and_then(Value::as_str).filter(|id| !id.is_empty())?;
-    let seq = event.get("seq").and_then(Value::as_i64)?;
-    Some((run.to_string(), seq))
+    // Python's rule is "not `None`", not "a non-empty string": an event whose
+    // run id is `""` still dedups, and `seq` is coerced to an int.
+    let run = event.get("run_id").filter(|id| !id.is_null())?;
+    let seq = event.get("seq").filter(|seq| !seq.is_null())?;
+    let seq = seq.as_i64().or_else(|| seq.as_f64().map(|value| value as i64))?;
+    Some((wire_value::string(run), seq))
 }
 
 /// The rolling log and its counters: what one monitor has seen.
@@ -309,8 +308,10 @@ impl Monitored {
         // A chat turn carries the conversation itself. It travels the same port
         // because there is one port, but a monitor showing prompt and answer in
         // full is a chat log, not a monitor.
-        let kind = event.get("type").and_then(Value::as_str);
-        if kind.is_none_or(str::is_empty) || kind == Some("chat.turn") {
+        let Some(kind) = wire_value::event_type(event) else {
+            return false;
+        };
+        if kind == "chat.turn" {
             return false;
         }
         let key = event_key(event);
@@ -378,7 +379,7 @@ impl SilkKernel for HookMonitorKernel {
     fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
         if action == CLEAR {
             self.monitored.clear();
-            cx.display("log", json!(WAITING));
+            cx.display("log", json!(CLEARED));
             cx.display("summary", json!(NO_EVENTS));
         }
         Ok(ActionOutcome::Continue)
@@ -418,7 +419,7 @@ mod tests {
                            "tool_name": "read_file", "tool_args": {"path": "a.txt"}});
         let (log, summary, counts) = compute(&mut kernel, event);
         assert_eq!(log, "```\n[19:42:07] Planner · → read_file {\"path\":\"a.txt\"}\n```");
-        assert_eq!(summary, "runs: 0 · tool calls: 1\n1×read_file");
+        assert_eq!(summary, "runs: 0 · tool calls: 1\nread_file×1");
         assert_eq!(counts, json!({"kinds": {"tool.call": 1}, "tools": {"read_file": 1}}));
     }
 
@@ -446,7 +447,7 @@ mod tests {
         let _ = compute(&mut kernel, event.clone());
         let (_log, summary, counts) = compute(&mut kernel, event);
         assert_eq!(counts["kinds"]["tool.call"], 1);
-        assert_eq!(summary, "runs: 0 · tool calls: 1\n1×read_file");
+        assert_eq!(summary, "runs: 0 · tool calls: 1\nread_file×1");
     }
 
     #[test]
@@ -475,7 +476,7 @@ mod tests {
             let mut cx = SilkCx::detached("uid-hooks", &mut sink);
             assert_eq!(kernel.on_action(CLEAR, &mut cx).unwrap(), ActionOutcome::Continue);
         }
-        assert_eq!(sink.last_display("log"), Some(&json!(WAITING)));
+        assert_eq!(sink.last_display("log"), Some(&json!(CLEARED)));
         assert_eq!(sink.last_display("summary"), Some(&json!(NO_EVENTS)));
     }
 
@@ -545,7 +546,7 @@ mod tests {
         for tool in ["zeta", "alpha"] {
             counter.record(&map(json!({"type": "tool.call", "tool_name": tool})));
         }
-        assert!(counter.summary().ends_with("1×alpha, 1×zeta"), "{}", counter.summary());
+        assert!(counter.summary().ends_with("alpha×1, zeta×1"), "{}", counter.summary());
     }
 
     #[test]

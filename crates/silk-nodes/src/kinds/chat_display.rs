@@ -26,6 +26,10 @@
 //! * **The Clear button is a control.** V6 built a `QPushButton` and never
 //!   registered it, so its probe could not record one; the declaration carries
 //!   it as an `action` control, which is what a Lace form can render (§16).
+//! * **A turn is stamped with its own time.** Python read `turn["timestamp"]`,
+//!   but `to_wire` renames that field to `ts` — so every V6 log line carried the
+//!   moment the node rendered it, not the moment of the exchange. This reads
+//!   `timestamp` if a hand-written event has one and `ts` otherwise.
 
 use serde_json::{json, Value};
 
@@ -34,6 +38,7 @@ use crate::registry::KindEntry;
 
 use super::clock;
 use super::parse_declaration;
+use super::wire_value;
 use crate::migrate::chat_display as migrate;
 
 /// The kind's declaration (`declarations/silk.chat_display.json`).
@@ -99,20 +104,23 @@ impl ChatLog {
         let Some(event) = event.as_object() else {
             return false;
         };
-        match event.get("type").and_then(Value::as_str) {
+        // Python's test, and it is not `type == "chat.turn"`: an event with no
+        // type at all is a hand-wired plain dict and still a turn, and anything
+        // else on the one shared events port is somebody else's event.
+        match event.get("type") {
             // The agent forgot the conversation: a new chat, a new page.
-            Some("context.cleared") => {
+            Some(Value::String(kind)) if kind == "context.cleared" => {
                 self.markdown.clear();
                 self.last_turn_id = None;
                 return true;
             }
-            // `None` keeps a hand-wired plain dict working; anything else on the
-            // one shared events port is somebody else's event.
-            None | Some("chat.turn") => {}
+            None | Some(Value::Null) => {}
+            Some(Value::String(kind)) if kind == "chat.turn" => {}
             Some(_) => return false,
         }
-        let turn_id =
-            event.get("turn_id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string);
+        // Dedup on the value's spelling, so a numeric id dedups as Python's
+        // `turn_id == self._last_turn_id` did.
+        let turn_id = event.get("turn_id").filter(|id| wire_value::truthy(id)).map(wire_value::string);
         // Dedup: spurious re-evaluations and re-delivered previews.
         if turn_id.is_some() && turn_id == self.last_turn_id {
             return false;
@@ -250,14 +258,7 @@ pub fn format_turn(turn: &serde_json::Map<String, Value>) -> String {
 
 /// Python truthiness of an event field.
 fn is_true(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::String(text) => !text.is_empty(),
-        Value::Number(number) => number.as_f64().is_none_or(|value| value != 0.0),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(map) => !map.is_empty(),
-    }
+    wire_value::truthy(value)
 }
 
 /// Compact, readable rendering of a tool-result body: unwraps a `{"content": …}`
@@ -287,21 +288,28 @@ pub fn format_tool_result(body: Option<&Value>) -> String {
 /// quotes. The point is that a V6 log line and this one read the same.
 fn py_repr(value: &Value) -> String {
     match value {
-        Value::Null => "None".to_string(),
-        Value::Bool(true) => "True".to_string(),
-        Value::Bool(false) => "False".to_string(),
-        Value::Number(number) => number.to_string(),
-        Value::String(text) => format!("'{text}'"),
+        Value::String(text) => quote(text),
         Value::Array(items) => {
             format!("[{}]", items.iter().map(py_repr).collect::<Vec<_>>().join(", "))
         }
         Value::Object(map) => format!(
             "{{{}}}",
             map.iter()
-                .map(|(key, value)| format!("'{key}': {}", py_repr(value)))
+                .map(|(key, value)| format!("{}: {}", quote(key), py_repr(value)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        other => wire_value::string(other),
+    }
+}
+
+/// Python's `repr` of a string: single quotes, unless the text holds one and no
+/// double quote — then it switches rather than escaping.
+fn quote(text: &str) -> String {
+    if text.contains('\'') && !text.contains('"') {
+        format!("\"{text}\"")
+    } else {
+        format!("'{}'", text.replace('\'', "\\'"))
     }
 }
 

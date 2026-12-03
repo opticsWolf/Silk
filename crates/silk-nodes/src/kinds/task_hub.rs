@@ -43,6 +43,7 @@ use crate::registry::KindEntry;
 use super::parse_declaration;
 use super::plan_store;
 use super::task;
+use super::wire_value;
 use crate::migrate::task_hub as migrate;
 
 /// The kind's declaration (`declarations/silk.task_hub.json`).
@@ -158,14 +159,14 @@ impl PendingDecisions {
 
 /// The id pairing a request with its answer; the run id when the event carries
 /// no correlation, because an event without one still stands for one blocked
-/// agent (Python's `_correlation`).
+/// agent (Python's `_correlation`, which `str()`s whatever it finds).
 fn correlation(event: &Map<String, Value>) -> Option<String> {
     for field in ["decision_id", "correlation_id", "request_id"] {
-        if let Some(value) = event.get(field).and_then(Value::as_str).filter(|id| !id.is_empty()) {
-            return Some(value.to_string());
+        if let Some(value) = event.get(field).filter(|value| wire_value::truthy(value)) {
+            return Some(wire_value::string(value));
         }
     }
-    event.get("run_id").and_then(Value::as_str).filter(|run| !run.is_empty()).map(str::to_string)
+    event.get("run_id").filter(|run| wire_value::truthy(run)).map(wire_value::string)
 }
 
 /// One plan as the board holds it: the row a scan found, and what its file says.
@@ -351,8 +352,9 @@ pub fn render_board(data: &Value) -> String {
         let label = plan.get("label").and_then(Value::as_str).unwrap_or_default();
         let goal = plan.get("goal").and_then(Value::as_str).unwrap_or_default();
         out.push(format!("### {label} — {}", if goal.is_empty() { "*no goal yet*" } else { goal }));
-        if let Some(error) = plan.get("error").and_then(Value::as_str) {
-            out.push(format!("> :warning: {error}"));
+        // Python's `if plan.get("error")`: an empty string is no error.
+        if let Some(error) = plan.get("error").filter(|error| wire_value::truthy(error)) {
+            out.push(format!("> :warning: {}", wire_value::string(error)));
             continue;
         }
         let badge = match plan.get("actors").and_then(Value::as_array) {

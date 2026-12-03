@@ -28,6 +28,20 @@
 //! a value that is not text. Each shows a status line saying the worker was not
 //! added and returns the chain unchanged — a chain that grew with a worker
 //! nobody can run would be delegated to, and would run uncapped (D26).
+//!
+//! ## Three differences from V6, all deliberate
+//!
+//! * **A `workers_in` that is not a list is refused**, with a message naming the
+//!   fix. Python ran `list(value or [])` over whatever arrived, so a map came
+//!   back as its own keys and a string as its characters — a chain of things that
+//!   are not workers. The port's validator refuses such a value in any case, so
+//!   this is the compute path the validator would otherwise hide.
+//! * **The messages say "a map", not "dict"**, because they come from
+//!   `PortValues::text`/`kind_of` — the wording every kind's readers use.
+//! * **The default role is `silk_core::RoleSpec`'s shape** (`allow: null` is every
+//!   tool) rather than Python's `Role` dict: that is the type the Orchestrator
+//!   will hand its loop (§6.8), and it names itself `default` where Python had
+//!   `id="default"`, `name="Default"`.
 
 use serde_json::{json, Value};
 use silk_core::Caps;
@@ -36,6 +50,7 @@ use crate::kernel::{kind_of, NodeError, Outputs, PortValues, SilkCx, SilkKernel}
 use crate::registry::KindEntry;
 
 use super::parse_declaration;
+use super::wire_value;
 use crate::migrate::worker as migrate;
 
 /// The kind's declaration (`declarations/silk.worker.json`).
@@ -146,11 +161,9 @@ fn valid_model(model: &Value) -> bool {
     let Some(handle) = model.as_object() else {
         return false;
     };
-    let backend = handle.get("backend").is_some_and(|value| match value {
-        Value::String(text) => !text.is_empty(),
-        other => !other.is_null(),
-    });
-    backend && (handle.contains_key("model") || handle.contains_key("pool"))
+    // Python truth-tests the backend, so `false`, `0` and `""` are no backend.
+    wire_value::truthy_field(handle, "backend")
+        && (handle.contains_key("model") || handle.contains_key("pool"))
 }
 
 /// The kernel.
@@ -224,11 +237,7 @@ impl SilkKernel for WorkerKernel {
 /// Whether a wired value is something, rather than an unwired port: `null` and
 /// an empty map are both "nothing arrived" (§5.3's absence rule).
 fn is_present(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Object(map) => !map.is_empty(),
-        _ => true,
-    }
+    wire_value::truthy(value)
 }
 
 /// The chain arriving on `workers_in`, which is a list of specs.
