@@ -77,6 +77,8 @@ pub struct ClassKind {
 pub const KINDS: &[KindEntry] = &[
     crate::kinds::classifier_loader::ENTRY,
     crate::kinds::embedder_loader::ENTRY,
+    crate::kinds::ensemble::ENTRY,
+    crate::kinds::jev_loader::ENTRY,
     crate::kinds::onnx_loader::ENTRY,
     crate::kinds::reranker_loader::ENTRY,
     crate::kinds::task::ENTRY,

@@ -18,8 +18,10 @@ use serde_json::Value;
 
 pub mod classifier_loader;
 pub mod embedder_loader;
+pub mod ensemble;
 pub mod file_path;
 pub mod gguf_pool;
+pub mod jev_loader;
 pub mod onnx_loader;
 pub mod onnx_roles;
 pub mod reranker_loader;
