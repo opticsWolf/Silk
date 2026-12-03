@@ -31,6 +31,42 @@ fn raw(dir: &Path) -> String {
     std::fs::read_to_string(dir.join(GRANT_FILE)).unwrap()
 }
 
+/// A directory junction at *link* to *target* (no privilege needed).
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let out = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "mklink /J: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[cfg(unix)]
+fn junction(link: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// The file's `(mtime, len)`, which is all the cache can see.
+fn stamp(path: &Path) -> (std::time::SystemTime, u64) {
+    let meta = std::fs::metadata(path).unwrap();
+    (meta.modified().unwrap(), meta.len())
+}
+
+/// Put *bytes* where the store is and make it look untouched: the same
+/// length as before, and the `mtime` it had. This is what any writer leaves
+/// behind on a file system whose timestamps are coarser than its writes (FAT
+/// keeps whole seconds), and how a partial write looks to the next reader:
+/// an edit `(mtime, len)` cannot see.
+fn replace_unseen(path: &Path, bytes: &[u8], before: (std::time::SystemTime, u64)) {
+    assert_eq!(bytes.len(), before.1 as usize, "the replacement keeps the length");
+    std::fs::write(path, bytes).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(before.0).unwrap();
+    assert_eq!(stamp(path), before, "and the stamp it had");
+}
+
 // ------------------------------------------- 1. Python ↔ Rust, byte for byte
 
 #[test]
@@ -227,6 +263,70 @@ fn revoking_by_another_spelling_of_the_same_directory_works() {
     assert!(store.all().is_empty());
 }
 
+#[test]
+fn a_project_that_does_not_exist_yet_gets_its_resolved_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = path::strip_verbatim(dir.path().canonicalize().unwrap());
+    let real = base.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    // A junction, so one directory has two spellings and the leaf below
+    // them does not exist yet -- which is every project a caller is about to
+    // create, and the one case `canonicalize` refuses outright.
+    junction(&base.join("link"), &real);
+
+    let through_link = base.join("link").join("made-up-project");
+    let straight = real.join("made-up-project");
+    assert!(!through_link.exists(), "the leaf does not exist yet");
+    assert_eq!(
+        project_key(Some(&through_link)),
+        project_key(Some(&straight)),
+        "one project has one key, or consent given in one spelling leaks into the other"
+    );
+    assert_eq!(project_key(Some(&through_link)), straight.to_string_lossy());
+
+    // And it is the key a grant made there is found by.
+    let store = at(dir.path());
+    let key = project_key(Some(&through_link));
+    store.grant(grant("write_file", &key, 1.0)).unwrap();
+    assert!(store.allows(&project_key(Some(&straight)), "write_file"));
+    assert_eq!(store.for_project(&project_key(Some(&straight))).len(), 1);
+}
+
+#[test]
+fn a_project_key_matches_however_the_platform_folds_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("Proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let key = project_key(Some(&project));
+    let store = at(dir.path());
+    store.grant(grant("write_file", &key, 1.0)).unwrap();
+    // Whatever the fold, what lands on disk keeps the canonical spelling, so
+    // Python reads it back unchanged.
+    let written = raw(dir.path());
+    assert!(written.replace(r"\\", r"\").contains(&key), "{written}");
+
+    // Windows' file system ignores case, so a caller (a remote `silk.grants`
+    // call, a hand-typed path, a UI holding an older spelling) that spells
+    // the same directory with another case is asking about the same
+    // directory. Every lookup folds the same way.
+    let shouted = key.to_uppercase();
+    if cfg!(windows) {
+        assert!(store.allows(&shouted, "write_file"), "allows: {shouted}");
+        assert_eq!(store.for_project(&shouted).len(), 1, "for_project: {shouted}");
+        assert!(store.revoke(&shouted, "write_file").unwrap(), "revoke: {shouted}");
+        assert!(store.all().is_empty());
+        store.grant(grant("edit_file", &key, 2.0)).unwrap();
+        assert_eq!(store.revoke_project(&shouted).unwrap(), 1, "revoke_project: {shouted}");
+        assert!(store.all().is_empty());
+    } else {
+        // Two directories that differ only in case are two directories.
+        assert!(!store.allows(&shouted, "write_file"));
+        assert!(store.for_project(&shouted).is_empty());
+        assert!(!store.revoke(&shouted, "write_file").unwrap());
+        assert_eq!(store.all().len(), 1);
+    }
+}
+
 // ------------------------------------ Edge Case 2: the cache notices others
 
 #[test]
@@ -280,6 +380,36 @@ fn an_external_grant_and_a_deleted_file_are_both_seen() {
 }
 
 // ------------------------------------------ Edge Case 5a: a corrupt file
+
+#[test]
+fn a_read_that_failed_is_not_remembered_as_the_files_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(GRANT_FILE);
+    let store = at(dir.path());
+    store.grant(grant("write_file", "p", 1.0)).unwrap();
+    let good = std::fs::read(&file).unwrap();
+    let unharmed = stamp(&file);
+
+    // Two ways the same file answers a read with an error and then, once
+    // whatever took it away lets go, with the grants it always held: a shape
+    // no reader accepts (a top level that is not an object), and bytes that
+    // are not UTF-8. A virus scanner's hold, or Python's `write_text` caught
+    // between truncate and write, leaves the same thing behind.
+    let mut not_an_object = good.clone();
+    not_an_object[0] = b'[';
+    let mut not_utf8 = good.clone();
+    not_utf8[0] = 0xFF;
+
+    for broken in [not_an_object, not_utf8] {
+        replace_unseen(&file, &broken, unharmed);
+        assert!(!store.allows("p", "write_file"), "an unreadable store grants nothing");
+        replace_unseen(&file, &good, unharmed);
+        assert!(
+            store.allows("p", "write_file"),
+            "the cache kept the failed read's stamp, so the file that is readable again stays empty"
+        );
+    }
+}
 
 #[test]
 fn a_corrupt_file_reads_empty_and_is_backed_up_before_a_write() {

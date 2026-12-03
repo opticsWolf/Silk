@@ -13,14 +13,23 @@
 //! Six rules keep that honest, each from a way this file gets hurt:
 //!
 //! 1. **One spelling per project.** [`project_key`] is `str(Path(p)
-//!    .resolve())`: canonical on disk, verbatim prefixes stripped (Windows
-//!    writes `\\?\C:\…`, Python does not), and a path that no longer exists
-//!    keeps the spelling it had. Consent given in a scratch project must not
-//!    leak into a sensitive one. Revocation still works for a deleted
-//!    directory: recall is matched by the stored string too.
+//!    .resolve())`: absolute, resolved on disk as far as it goes (a leaf that
+//!    does not exist yet is appended to its resolved parent), verbatim
+//!    prefixes stripped (Windows writes `\\?\C:\…`, Python does not), and a
+//!    path that no longer exists keeps the spelling it had. Consent given in
+//!    a scratch project must not leak into a sensitive one. Revocation still
+//!    works for a deleted directory: recall is matched by the stored string
+//!    too. The map is indexed by that key folded the way the platform folds
+//!    paths (case on Windows), so one directory is one entry however a caller
+//!    spells it.
 //! 2. **A cache that notices other writers.** Every read stats the file
 //!    (`mtime` + `len`) and reloads when either moved, so a grant revoked
 //!    in the UI -- or by another process -- stops covering a call at once.
+//!    A stamp is remembered only when the read *worked*: caching a failed
+//!    one would keep its empty answer long after the file came back. And a
+//!    stamp younger than [`SETTLE`] is not believed, because a file system's
+//!    clock is coarser than its writes: a same-length edit in the same tick
+//!    would otherwise go unseen, and a revoked grant would still cover.
 //! 3. **Multi-process writes.** Writes take an advisory exclusive lock on
 //!    `grants.json.lock` (`LockFileEx` / `flock`; not `File::lock`, which
 //!    needs Rust 1.89 and this workspace is 1.88), re-read inside it, then
@@ -55,6 +64,16 @@ pub const LOCK_FILE: &str = "grants.json.lock";
 /// Rename attempts when another process holds the target open for a moment.
 const RENAME_ATTEMPTS: usize = 4;
 const RENAME_BACKOFF: Duration = Duration::from_millis(15);
+/// How long a write must be old before its `(mtime, len)` may be trusted.
+///
+/// A file system's timestamp is coarser than its writes (FAT keeps whole
+/// seconds), so an edit that lands in the same tick and keeps the length
+/// leaves the pair unchanged — and so does the state Python's
+/// `write_text` leaves between the truncate and the write. Until a stamp is
+/// this old, every lookup reads the file again: a few milliseconds of one
+/// small file after a grant, against a cache that can answer from bytes that
+/// no longer exist.
+const SETTLE: Duration = Duration::from_secs(2);
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -62,18 +81,46 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Python spells it.
 ///
 /// `None`, or an empty path, is the empty key -- a key of its own, because
-/// there is no such thing as a grant that applies everywhere. A root that
-/// no longer exists (a deleted scratch directory) keeps the spelling it was
-/// given, after the same verbatim-prefix strip, so its grant can still be
-/// listed and revoked.
+/// there is no such thing as a grant that applies everywhere. Everything
+/// else is made absolute and resolved on disk as far as it goes, and a root
+/// that no longer exists (a deleted scratch directory) keeps the spelling it
+/// was given, after the same verbatim-prefix strip, so its grant can still
+/// be listed and revoked.
+///
+/// `std::fs::canonicalize` alone is not `resolve()`: it refuses a leaf that
+/// is not there yet, which is every project a caller is about to create, and
+/// the raw spelling it leaves comes back spelled through whatever junction
+/// the caller used. One directory would then have two keys, and consent
+/// given under one spelling would not cover the other. [`path::canonical`]
+/// resolves the existing ancestors and appends the rest.
 pub fn project_key(root: Option<&Path>) -> String {
     let Some(root) = root else { return String::new() };
     if root.as_os_str().is_empty() {
         return String::new();
     }
-    match std::fs::canonicalize(root) {
+    let absolute = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    match path::canonical(&absolute) {
         Ok(real) => path::strip_verbatim(real).to_string_lossy().into_owned(),
-        Err(_) => path::strip_verbatim(root.to_path_buf()).to_string_lossy().into_owned(),
+        // A dangling link, or a `..` below a directory that does not exist:
+        // the spelling it was given is what a revocation surface must show.
+        Err(_) => path::strip_verbatim(absolute).to_string_lossy().into_owned(),
+    }
+}
+
+/// The key a grants map is indexed by: the project key folded the way the
+/// platform's file system folds it, so one directory is one entry however it
+/// is spelled. Two directories that differ only in case are two directories
+/// on Linux, so the fold is Windows' alone.
+///
+/// The map is the only thing folded: the [`Grant`] keeps the canonical
+/// spelling it was given, which is what lands in `grants.json` for Python to
+/// read back unchanged (`grants.py` resolves every component it can, so it
+/// only ever writes one case itself).
+fn lookup(project: &str) -> String {
+    if cfg!(windows) {
+        project.to_lowercase()
+    } else {
+        project.to_string()
     }
 }
 
@@ -135,7 +182,7 @@ fn parse(text: &str, path: &Path) -> Loaded {
             for row in rows {
                 match serde_json::from_value::<Grant>(row.clone()) {
                     Ok(grant) => {
-                        grants.insert((grant.project.clone(), grant.tool_name.clone()), grant);
+                        grants.insert((lookup(&grant.project), grant.tool_name.clone()), grant);
                     }
                     // `grants.py:138`: one bad row does not cost the rest.
                     Err(e) => eprintln!("Silk: skipping an invalid grant in '{}': {e}", path.display()),
@@ -161,11 +208,35 @@ type Map = BTreeMap<(String, String), Grant>;
 
 #[derive(Debug, Default)]
 struct Cache {
-    /// `(mtime, len)` of the file the map came from; `None` for no file.
+    /// `(mtime, len)` of the file the map came from, and only ever set by a
+    /// read that *worked*: caching the stamp of a failed one would keep the
+    /// empty map it left behind long after the file became readable again.
     stamp: Option<(SystemTime, u64)>,
     grants: Map,
     /// The `version` field the file carried, for diagnostics.
     version: Option<u32>,
+    /// The stamp a warning was printed for, so an unreadable store warns once
+    /// rather than on every gated call.
+    warned: Option<(SystemTime, u64)>,
+}
+
+impl Cache {
+    /// Forget what was read, keeping what was said about it. Nothing is
+    /// cached afterwards, so the next lookup reads the file again.
+    fn forget(&mut self) {
+        self.stamp = None;
+        self.grants.clear();
+        self.version = None;
+    }
+
+    /// Print *line* unless this exact state of the file was already
+    /// reported.
+    fn warn_once(&mut self, stamp: (SystemTime, u64), line: impl FnOnce() -> String) {
+        if self.warned != Some(stamp) {
+            self.warned = Some(stamp);
+            eprintln!("{}", line());
+        }
+    }
 }
 
 /// Standing grants in `grants.json`, shared by every run of every process
@@ -212,36 +283,63 @@ impl FileGrantStore {
     /// Bring the cache up to date with the file, by `mtime` + `len`, and
     /// hand it back. A file that is gone, unreadable or corrupt is no
     /// grants at all.
+    ///
+    /// A stamp is trusted only when it is (a) from a read that worked and
+    /// (b) older than [`SETTLE`]. The first half is the wedge the empty cache
+    /// used to keep: `refresh` saved the stamp *before* reading, so one
+    /// failed read -- a virus scanner's hold, Python's `write_text` caught
+    /// between truncate and write -- pinned "no grants" to that stamp for as
+    /// long as the file kept it. The second half is the other direction: a
+    /// same-length edit in the same timestamp tick moves neither half of the
+    /// pair, so the cache answered from bytes that no longer existed, and a
+    /// revoked grant kept covering calls. Reading a small file again for the
+    /// couple of seconds after it was written costs nothing a person would
+    /// notice; walking through a revoked gate costs exactly what the gate was
+    /// for.
     fn refresh(&self) -> MutexGuard<'_, Cache> {
         let mut cache = self.cache();
-        match std::fs::metadata(&self.path) {
-            Ok(meta) => {
-                let stamp = (meta.modified().unwrap_or(UNIX_EPOCH), meta.len());
-                if cache.stamp != Some(stamp) {
-                    cache.stamp = Some(stamp);
-                    cache.grants.clear();
-                    cache.version = None;
-                    match load(&self.path) {
-                        Loaded::Missing => {}
-                        Loaded::Corrupt(why) => eprintln!(
-                            "Silk: grant store '{}' is unreadable ({why}); treating it as empty -- every gated call will ask.",
-                            self.path.display()
-                        ),
-                        Loaded::Newer(version) => eprintln!(
-                            "Silk: grant store '{}' holds format version {version}, newer than this Silk's {FORMAT_VERSION}; treating it as empty.",
-                            self.path.display()
-                        ),
-                        Loaded::Grants(grants, version) => {
-                            cache.grants = grants;
-                            cache.version = Some(version);
-                        }
-                    }
-                }
+        let Ok(meta) = std::fs::metadata(&self.path) else {
+            // No file, or none that can be looked at: nothing is granted, and
+            // nothing is remembered, so the next lookup reads again.
+            cache.forget();
+            return cache;
+        };
+        let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+        let stamp = (mtime, meta.len());
+        let settled = SystemTime::now().duration_since(mtime).is_ok_and(|age| age >= SETTLE);
+        if settled && cache.stamp == Some(stamp) {
+            return cache;
+        }
+        match load(&self.path) {
+            Loaded::Missing => cache.forget(),
+            Loaded::Corrupt(why) => {
+                cache.forget();
+                cache.warn_once(stamp, || {
+                    format!(
+                        "Silk: grant store '{}' is unreadable ({why}); treating it as empty -- every gated call will ask.",
+                        self.path.display()
+                    )
+                });
             }
-            Err(_) => {
-                cache.stamp = None;
-                cache.version = None;
+            Loaded::Newer(version) => {
+                // A schema from a newer Silk grants nothing either, but the
+                // read worked: its stamp is safe to keep, and keeping it is
+                // what stops a warning per gated call.
+                cache.stamp = Some(stamp);
                 cache.grants.clear();
+                cache.version = None;
+                cache.warn_once(stamp, || {
+                    format!(
+                        "Silk: grant store '{}' holds format version {version}, newer than this Silk's {FORMAT_VERSION}; treating it as empty.",
+                        self.path.display()
+                    )
+                });
+            }
+            Loaded::Grants(grants, version) => {
+                cache.stamp = Some(stamp);
+                cache.grants = grants;
+                cache.version = Some(version);
+                cache.warned = None;
             }
         }
         cache
@@ -305,9 +403,12 @@ impl FileGrantStore {
 
     /// Serialize and land the file: temp beside it, `sync_all`, rename.
     fn write(&self, dir: &Path, grants: &Map) -> Result<(), String> {
-        // `BTreeMap` iterates in `(project, tool_name)` order, which is the
-        // order Python flushes in.
-        let document = Document { version: FORMAT_VERSION, grants: grants.values().cloned().collect() };
+        // Sorted by `(project, tool_name)` on the *stored* spelling, which is
+        // the order Python flushes in. The map is keyed by the folded
+        // spelling, so its own order is not that order.
+        let mut rows: Vec<Grant> = grants.values().cloned().collect();
+        rows.sort_by(|a, b| (&a.project, &a.tool_name).cmp(&(&b.project, &b.tool_name)));
+        let document = Document { version: FORMAT_VERSION, grants: rows };
         let text = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = dir.join(format!("{GRANT_FILE}.tmp.{}.{seq}", std::process::id()));
@@ -333,9 +434,10 @@ impl FileGrantStore {
         landed
     }
 
-    /// Remove every grant whose project is *project*; how many went.
-    fn drop_project(grants: &mut Map, project: &str) -> usize {
-        let doomed: Vec<(String, String)> = grants.keys().filter(|(p, _)| p == project).cloned().collect();
+    /// Remove every grant whose project is *project* (already folded into a
+    /// map key); how many went.
+    fn drop_project(grants: &mut Map, folded: &str) -> usize {
+        let doomed: Vec<(String, String)> = grants.keys().filter(|(p, _)| p == folded).cloned().collect();
         for key in &doomed {
             grants.remove(key);
         }
@@ -367,7 +469,7 @@ impl StandingGrantBackend for FileGrantStore {
         if tool_name.is_empty() {
             return false;
         }
-        self.refresh().grants.contains_key(&(project.to_string(), tool_name.to_string()))
+        self.refresh().grants.contains_key(&(lookup(project), tool_name.to_string()))
     }
 
     fn grant(&self, mut grant: Grant) -> Result<Grant, String> {
@@ -378,7 +480,7 @@ impl StandingGrantBackend for FileGrantStore {
             grant.granted_at = now_seconds();
         }
         let stored = grant.clone();
-        let key = (grant.project.clone(), grant.tool_name.clone());
+        let key = (lookup(&grant.project), grant.tool_name.clone());
         self.mutate(move |grants| {
             grants.insert(key, grant);
             true
@@ -388,7 +490,7 @@ impl StandingGrantBackend for FileGrantStore {
 
     fn revoke(&self, project: &str, tool_name: &str) -> Result<bool, String> {
         self.mutate(|grants| {
-            if grants.remove(&(project.to_string(), tool_name.to_string())).is_some() {
+            if grants.remove(&(lookup(project), tool_name.to_string())).is_some() {
                 return true;
             }
             // The grant may have been made under the canonical spelling of a
@@ -397,16 +499,17 @@ impl StandingGrantBackend for FileGrantStore {
                 return false;
             }
             let key = project_key(Some(Path::new(project)));
-            key != project && grants.remove(&(key, tool_name.to_string())).is_some()
+            let key = lookup(&key);
+            key != lookup(project) && grants.remove(&(key, tool_name.to_string())).is_some()
         })
     }
 
     fn revoke_project(&self, project: &str) -> Result<usize, String> {
         let mut gone = 0;
         self.mutate(|grants| {
-            gone = Self::drop_project(grants, project);
+            gone = Self::drop_project(grants, &lookup(project));
             if gone == 0 && !project.is_empty() {
-                gone = Self::drop_project(grants, &project_key(Some(Path::new(project))));
+                gone = Self::drop_project(grants, &lookup(&project_key(Some(Path::new(project)))));
             }
             gone > 0
         })?;
@@ -414,14 +517,15 @@ impl StandingGrantBackend for FileGrantStore {
     }
 
     fn for_project(&self, project: &str) -> Vec<Grant> {
-        self.refresh().grants.iter().filter(|((p, _), _)| p == project).map(|(_, g)| g.clone()).collect()
+        let folded = lookup(project);
+        self.refresh().grants.iter().filter(|((p, _), _)| *p == folded).map(|(_, g)| g.clone()).collect()
     }
 
     fn projects(&self) -> Vec<String> {
         self.refresh()
             .grants
-            .keys()
-            .map(|(p, _)| p.clone())
+            .values()
+            .map(|g| g.project.clone())
             .collect::<BTreeSet<String>>()
             .into_iter()
             .collect()
