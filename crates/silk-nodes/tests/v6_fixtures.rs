@@ -38,7 +38,6 @@ use silk_nodes::{declaration, kind, kind_for_class, migrated_violations, port_vi
 /// from here fails the harness, and this list must shrink as they are written:
 /// the next worker takes its class off it.
 const PENDING: &[&str] = &[
-    "AgentInferenceSettingsNode",
     "ChatDisplayNode",
     "ClassifierLoaderNode",
     "EmbedderLoaderNode",

@@ -1,0 +1,238 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.inference_settings",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Inference Settings",
+    "class": "Silk AI",
+    "subclass": "Configuration",
+    "description": "Configures sampling and generation parameters for a model loader. Save and recall configurations as named presets.",
+    "tags": [
+      "silk",
+      "inference",
+      "sampling",
+      "settings",
+      "gen_params"
+    ],
+    "icon": "brackets-contain",
+    "title": "Inference Settings",
+    "version": 1,
+    "supersedes": [
+      "AgentInferenceSettingsNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [],
+  "outputs": [
+    {
+      "name": "gen_params",
+      "datatype": "dict",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "widget",
+      "name": "preset",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "",
+      "widget_class": "PresetBarWidget"
+    },
+    {
+      "kind": "float",
+      "name": "temperature",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "float",
+      "persisted": true,
+      "default": 0.7,
+      "minimum": 0.0,
+      "maximum": 2.0,
+      "step": 0.05,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "kind": "bool",
+      "name": "use_max_tokens",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Limit Response Length"
+    },
+    {
+      "kind": "int",
+      "name": "max_tokens",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 1024,
+      "minimum": 1,
+      "maximum": 131072,
+      "step": 1,
+      "suffix": ""
+    },
+    {
+      "kind": "text",
+      "name": "stop_strings",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "",
+      "placeholder": "Enter comma-separated stop strings…"
+    },
+    {
+      "kind": "int",
+      "name": "top_k",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 40,
+      "minimum": 0,
+      "maximum": 100,
+      "step": 1,
+      "suffix": ""
+    },
+    {
+      "kind": "bool",
+      "name": "use_top_p",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": true,
+      "text": "Top P"
+    },
+    {
+      "kind": "float",
+      "name": "top_p",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "float",
+      "persisted": true,
+      "default": 0.95,
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "step": 0.01,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "kind": "bool",
+      "name": "use_min_p",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Min P"
+    },
+    {
+      "kind": "float",
+      "name": "min_p",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "float",
+      "persisted": true,
+      "default": 0.0,
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "step": 0.01,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "kind": "bool",
+      "name": "use_repeat_penalty",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Repeat Penalty"
+    },
+    {
+      "kind": "float",
+      "name": "repeat_penalty",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "float",
+      "persisted": true,
+      "default": 1.0,
+      "minimum": 0.0,
+      "maximum": 2.0,
+      "step": 0.01,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "kind": "bool",
+      "name": "use_presence_penalty",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Presence Penalty"
+    },
+    {
+      "kind": "float",
+      "name": "presence_penalty",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "float",
+      "persisted": true,
+      "default": 0.0,
+      "minimum": -2.0,
+      "maximum": 2.0,
+      "step": 0.05,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "kind": "bool",
+      "name": "use_frequency_penalty",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Frequency Penalty"
+    },
+    {
+      "kind": "float",
+      "name": "frequency_penalty",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "float",
+      "persisted": true,
+      "default": 0.0,
+      "minimum": -2.0,
+      "maximum": 2.0,
+      "step": 0.05,
+      "decimals": 2,
+      "suffix": ""
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.inference_settings",
+  "state": {
+    "api": 2
+  }
+}

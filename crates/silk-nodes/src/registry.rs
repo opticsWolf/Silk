@@ -74,7 +74,10 @@ pub struct ClassKind {
 }
 
 /// Every kind, in registration order: the ones written so far.
-pub const KINDS: &[KindEntry] = &[crate::kinds::task::ENTRY];
+pub const KINDS: &[KindEntry] = &[
+    crate::kinds::task::ENTRY,
+    crate::kinds::inference_settings::ENTRY,
+];
 
 /// §15.1's whole inventory: the 40 V6 classes and the 38 kinds they become.
 ///

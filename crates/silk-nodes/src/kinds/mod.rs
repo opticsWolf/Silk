@@ -16,6 +16,8 @@
 
 use serde_json::Value;
 
+pub mod controls;
+pub mod inference_settings;
 pub mod task;
 
 /// Parse a kind's declaration text.
