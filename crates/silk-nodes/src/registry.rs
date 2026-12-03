@@ -78,6 +78,7 @@ pub const KINDS: &[KindEntry] = &[
     crate::kinds::task::ENTRY,
     crate::kinds::chat_display::ENTRY,
     crate::kinds::hook_monitor::ENTRY,
+    crate::kinds::mcp_server::ENTRY,
     crate::kinds::plan_viewer::ENTRY,
     crate::kinds::task_hub::ENTRY,
     crate::kinds::worker::ENTRY,

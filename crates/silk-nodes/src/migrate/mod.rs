@@ -28,6 +28,7 @@ use serde_json::{Map, Value};
 
 pub mod chat_display;
 pub mod hook_monitor;
+pub mod mcp_server;
 pub mod plan_viewer;
 pub mod task;
 pub mod task_hub;

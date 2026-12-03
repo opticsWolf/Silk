@@ -1,0 +1,159 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.mcp_server",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk MCP Server",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "Connects to one MCP server and shares the live session with every downstream agent \u2014 one handshake per server, not per agent.",
+    "tags": [
+      "silk",
+      "agent",
+      "tools",
+      "mcp",
+      "llm"
+    ],
+    "icon": "tool",
+    "title": "Silk MCP Server",
+    "version": 1,
+    "supersedes": [
+      "SilkMCPServerNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "mcp_in",
+      "datatype": "mcp_servers",
+      "description": "The servers already on the wire; this one is added to them."
+    },
+    {
+      "name": "server_id",
+      "datatype": "string",
+      "description": "The namespace every tool of this server carries."
+    },
+    {
+      "name": "transport",
+      "datatype": "string",
+      "description": "How it is reached: stdio, http or sse."
+    },
+    {
+      "name": "command",
+      "datatype": "string",
+      "description": "stdio: the program to run."
+    },
+    {
+      "name": "args",
+      "datatype": "string",
+      "description": "stdio: its arguments, whitespace separated."
+    },
+    {
+      "name": "url",
+      "datatype": "string",
+      "description": "http / sse: where it answers."
+    },
+    {
+      "name": "credential",
+      "datatype": "string",
+      "description": "The name of a credential, never its value."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "mcp",
+      "datatype": "mcp_servers",
+      "description": "The wire plus this server's session."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "text",
+      "name": "server_id",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "mcp",
+      "placeholder": ""
+    },
+    {
+      "kind": "choice",
+      "name": "transport",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "stdio",
+      "options": [
+        {
+          "label": "stdio",
+          "value": "stdio"
+        },
+        {
+          "label": "http",
+          "value": "http"
+        },
+        {
+          "label": "sse",
+          "value": "sse"
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "name": "command",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "python  (stdio only)"
+    },
+    {
+      "kind": "text",
+      "name": "args",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "-m my_server --flag"
+    },
+    {
+      "kind": "text",
+      "name": "url",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "http://localhost:8000/mcp"
+    },
+    {
+      "kind": "text",
+      "name": "credential",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "MY_SERVER_TOKEN (a name, never a value)"
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Not connected."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.mcp_server",
+  "state": {
+    "api": 1
+  }
+}
