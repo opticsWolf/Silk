@@ -59,7 +59,7 @@ pub const ENTRY: KindEntry = KindEntry {
 
 /// A new `silk.inference_settings` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
-    Box::new(InferenceSettingsKernel::default())
+    Box::new(InferenceSettingsKernel)
 }
 
 /// §18's V6 migration for this kind, in `migrate::inference_settings`.
@@ -107,16 +107,10 @@ pub fn gen_params(inputs: &PortValues) -> Result<Value, NodeError> {
         params.insert("repeat_penalty".into(), json!(controls::number(inputs, "repeat_penalty", 1.0)?));
     }
     if controls::flag(inputs, "use_presence_penalty", false)? {
-        params.insert(
-            "presence_penalty".into(),
-            json!(controls::number(inputs, "presence_penalty", 0.0)?),
-        );
+        params.insert("presence_penalty".into(), json!(controls::number(inputs, "presence_penalty", 0.0)?));
     }
     if controls::flag(inputs, "use_frequency_penalty", false)? {
-        params.insert(
-            "frequency_penalty".into(),
-            json!(controls::number(inputs, "frequency_penalty", 0.0)?),
-        );
+        params.insert("frequency_penalty".into(), json!(controls::number(inputs, "frequency_penalty", 0.0)?));
     }
 
     let raw_stop = controls::text_trimmed(inputs, "stop_strings", "")?;
@@ -163,10 +157,7 @@ mod tests {
         assert_eq!(off, json!({"temperature": 0.7, "top_k": 40}));
 
         let on = compute(
-            PortValues::new()
-                .with("use_top_p", false)
-                .with("use_max_tokens", true)
-                .with("max_tokens", 2048),
+            PortValues::new().with("use_top_p", false).with("use_max_tokens", true).with("max_tokens", 2048),
         );
         assert_eq!(on, json!({"temperature": 0.7, "top_k": 40, "max_tokens": 2048}));
     }

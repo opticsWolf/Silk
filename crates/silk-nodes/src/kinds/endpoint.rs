@@ -120,11 +120,7 @@ impl EndpointSpec {
     /// The three rows off the ports (Python's `provider_spec_from`).
     fn read(inputs: &PortValues) -> Result<Self, NodeError> {
         let provider = controls::text_trimmed(inputs, "provider", "custom")?;
-        let provider = if provider.is_empty() {
-            "custom".to_string()
-        } else {
-            provider.to_ascii_lowercase()
-        };
+        let provider = if provider.is_empty() { "custom".to_string() } else { provider.to_ascii_lowercase() };
         Ok(EndpointSpec {
             provider,
             base_url: controls::text_trimmed(inputs, "base_url", "")?,
@@ -157,12 +153,7 @@ impl EndpointSpec {
 
     /// `<preset label> → <url>  ·  <key note>` — Python's status line.
     pub fn status_line(&self, cx: &SilkCx<'_>) -> String {
-        format!(
-            "{} → {}  ·  {}",
-            provider_for(&self.provider).label,
-            self.base_url,
-            self.key_note(cx)
-        )
+        format!("{} → {}  ·  {}", provider_for(&self.provider).label, self.base_url, self.key_note(cx))
     }
 
     /// Whether the credential's name resolves, said without the value (D22).
@@ -247,9 +238,8 @@ mod tests {
 
     #[test]
     fn an_unknown_provider_is_custom_rather_than_an_error() {
-        let (value, _status) = compute(
-            PortValues::new().with("provider", "SomeFutureGateway").with("base_url", "http://x/v1"),
-        );
+        let (value, _status) =
+            compute(PortValues::new().with("provider", "SomeFutureGateway").with("base_url", "http://x/v1"));
         assert_eq!(value["provider"], "custom");
     }
 
@@ -265,9 +255,8 @@ mod tests {
     fn a_port_that_is_not_text_is_reported() {
         let mut sink = RecordingSink::new();
         let mut cx = SilkCx::detached("uid-endpoint", &mut sink);
-        let error = EndpointKernel
-            .compute(&PortValues::new().with("provider", json!([1])), &mut cx)
-            .unwrap_err();
+        let error =
+            EndpointKernel.compute(&PortValues::new().with("provider", json!([1])), &mut cx).unwrap_err();
         assert_eq!(error.message, "'provider' needs text, got a list");
     }
 

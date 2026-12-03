@@ -109,7 +109,7 @@ impl SilkKernel for HFDownloadKernel {
         let revision = controls::text_trimmed(inputs, "revision", "")?;
         let revision = if revision.is_empty() { "main".to_string() } else { revision };
         info["revision"] = json!(revision);
-        info["target"] = json!(target(&inputs, &reference)?);
+        info["target"] = json!(target(inputs, &reference)?);
         cx.display(
             "status",
             json!(format!(
@@ -222,9 +222,7 @@ mod tests {
 
     #[test]
     fn a_custom_target_with_no_folder_is_refused() {
-        let (result, _shown) = compute(
-            PortValues::new().with("repo", "org/name").with("target", "custom"),
-        );
+        let (result, _shown) = compute(PortValues::new().with("repo", "org/name").with("target", "custom"));
         assert_eq!(result.unwrap_err().message, "Custom folder target needs a folder path.");
     }
 
@@ -232,18 +230,14 @@ mod tests {
     fn the_hub_target_is_the_layout_the_cache_node_reads() {
         let reference = parse_ref("org/name").unwrap();
         let root = tempfile::tempdir().unwrap();
-        let hub_target = target(
-            &PortValues::new().with("target_folder", root.path().to_string_lossy()),
-            &reference,
-        )
-        .unwrap();
+        let hub_target =
+            target(&PortValues::new().with("target_folder", root.path().to_string_lossy()), &reference)
+                .unwrap();
         assert!(hub_target.contains("models--org--name"), "{hub_target}");
         assert!(std::path::Path::new(&hub_target).ends_with("snapshots"), "{hub_target}");
         // A custom folder is named outright, because it is a shelf, not a cache.
         let custom = target(
-            &PortValues::new()
-                .with("target", "custom")
-                .with("target_folder", " D:/models "),
+            &PortValues::new().with("target", "custom").with("target_folder", " D:/models "),
             &reference,
         )
         .unwrap();
@@ -264,9 +258,7 @@ mod tests {
     #[test]
     fn the_transfer_is_the_one_missing_service_and_is_reported_last() {
         let (result, shown) = compute(
-            PortValues::new()
-                .with("repo", "bartowski/Qwen3-8B-GGUF:Q4_K_M.gguf")
-                .with("revision", "main"),
+            PortValues::new().with("repo", "bartowski/Qwen3-8B-GGUF:Q4_K_M.gguf").with("revision", "main"),
         );
         assert_eq!(result.unwrap_err().message, MISSING_SERVICE);
         assert!(

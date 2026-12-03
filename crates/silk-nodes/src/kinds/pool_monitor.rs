@@ -87,9 +87,10 @@ impl SilkKernel for PoolMonitorKernel {
     }
 
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let pool = inputs.get("model_obj").and_then(Handle::of).and_then(|handle| {
-            handle.pool_id().map(|id| (id.to_string(), handle.label()))
-        });
+        let pool = inputs
+            .get("model_obj")
+            .and_then(Handle::of)
+            .and_then(|handle| handle.pool_id().map(|id| (id.to_string(), handle.label())));
         let Some((pool_id, label)) = pool else {
             // No pool named: a remote model, an unwired port, or a handle from
             // a node that has not run. Python returned `{"pool_status": None}`
@@ -123,8 +124,7 @@ impl SilkKernel for PoolMonitorKernel {
 
 /// Every label back to the em dash, plus the one line saying why.
 fn show_absent(cx: &mut SilkCx<'_>, why: &str) {
-    for field in ["display_model", "display_usage", "display_prefix", "display_affinity", "display_flags"]
-    {
+    for field in ["display_model", "display_usage", "display_prefix", "display_affinity", "display_flags"] {
         cx.display(field, json!(NOTHING));
     }
     cx.display("display_usage", json!(why));
@@ -185,7 +185,11 @@ pub fn usage_note(status: &PoolStatus) -> String {
 /// `clear-on-return` is a pool property in Python and a slot hold in Rust
 /// (D47/D91), plus what is queued behind the one server (D43/D53).
 pub fn flags_note(status: &PoolStatus) -> String {
-    let mut text = format!("backend: {}  ·  restarts: {}", if status.backend.is_empty() { "?" } else { &status.backend }, status.restarts);
+    let mut text = format!(
+        "backend: {}  ·  restarts: {}",
+        if status.backend.is_empty() { "?" } else { &status.backend },
+        status.restarts
+    );
     if let Some(build) = status.build {
         text.push_str(&format!("  ·  build b{build}"));
     }
@@ -236,11 +240,13 @@ impl PoolWatcher {
         let manager = runtime.models.pools()?.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let wanted = pool_id.to_string();
-        let _ = runtime.rt.spawn(async move {
+        // Detached on purpose: the answer comes back over the channel, and a
+        // JoinHandle held here would only be a second way to observe it.
+        drop(runtime.rt.spawn(async move {
             let found = manager.status().await.into_iter().find(|row| row.id == wanted);
             // A closed receiver is the timeout's doing, not an error to report.
             let _ = tx.send(found);
-        });
+        }));
         wait(&rx)
     }
 }
@@ -337,10 +343,7 @@ mod tests {
     #[test]
     fn the_display_lines_say_the_four_facts_python_showed() {
         let row = status();
-        assert_eq!(
-            usage_note(&row),
-            "0 bound  ·  2 idle  ·  capacity 2 slot(s)  ·  1 in flight  ·  ready"
-        );
+        assert_eq!(usage_note(&row), "0 bound  ·  2 idle  ·  capacity 2 slot(s)  ·  1 in flight  ·  ready");
         assert_eq!(flags_note(&row), "backend: CUDA  ·  restarts: 1  ·  build b4692");
         // Unmeasured is said as unmeasured, never as zero.
         assert_eq!(prefix_note(&row), "— (no requests measured yet)");
@@ -379,6 +382,38 @@ mod tests {
         let (_tx, rx) = std::sync::mpsc::channel::<Option<PoolStatus>>();
         drop(_tx);
         assert!(wait(&rx).is_none(), "a closed channel is the timeout's answer");
+    }
+
+    /// The bridge itself: a real runtime, a pool id nothing holds, and the
+    /// answer coming back through `Handle::spawn` — no `block_on`, no thread
+    /// held, and an empty manager that says so rather than hanging.
+    #[test]
+    fn a_runtime_with_no_such_pool_answers_through_the_bridge() {
+        let state = tempfile::tempdir().unwrap();
+        let config = silk_runtime::RuntimeConfig::at(state.path().join("silk")).environment_only();
+        let runtime = silk_runtime::SilkRuntime::builder().config(config).build().unwrap();
+        assert!(PoolWatcher::ask(&runtime, "gguf:not-loaded").is_none());
+        let mut sink = RecordingSink::new();
+        {
+            let mut cx = SilkCx::new(&runtime, "uid-monitor", &mut sink);
+            let outputs = PoolMonitorKernel
+                .compute(
+                    &PortValues::new()
+                        .with("model_obj", json!({"backend": "gguf", "pool": "gguf:not-loaded"})),
+                    &mut cx,
+                )
+                .expect("a pool that is not running is not an error");
+            assert!(outputs.get("pool_status").is_some_and(Value::is_null));
+        }
+        assert!(
+            sink.last_display("display_usage")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.ends_with("press Refresh once it is.")),
+            "{:?}",
+            sink.last_display("display_usage")
+        );
+        let report = runtime.shutdown_blocking();
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 
     #[test]

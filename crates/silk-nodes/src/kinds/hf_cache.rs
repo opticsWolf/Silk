@@ -43,7 +43,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
-use silk_models::hf::{default_cache_dir, CachedRepo, CachedFile};
+use silk_models::hf::{default_cache_dir, CachedFile, CachedRepo};
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::migrate::hf_cache as migrate;
@@ -103,7 +103,10 @@ impl SilkKernel for HFCacheKernel {
         info.insert("size".into(), json!(0));
 
         if !dir.is_dir() {
-            cx.display("status", json!(format!("Cache not found: {} ({source}) -- set the path.", dir.display())));
+            cx.display(
+                "status",
+                json!(format!("Cache not found: {} ({source}) -- set the path.", dir.display())),
+            );
             return Ok(Outputs::new()
                 .with("model_path", Value::Null)
                 .with("cache_dir", Value::Null)
@@ -138,25 +141,23 @@ impl SilkKernel for HFCacheKernel {
 
         cx.display(
             "status",
-            json!(format!(
-                "{} repos ({source}). Picked {} > {}.",
-                repos.len(),
-                repo.repo_id,
-                picked.name
-            )),
+            json!(format!("{} repos ({source}). Picked {} > {}.", repos.len(), repo.repo_id, picked.name)),
         );
         Ok(Outputs::new()
             .with("model_path", json!(picked.path.to_string_lossy()))
             .with("cache_dir", json!(dir.to_string_lossy()))
-            .with("file_info", json!({
-                "cache_dir": dir.to_string_lossy(),
-                "source": source,
-                "repos": repos.len(),
-                "repo": repo.repo_id,
-                "revision": repo.revision,
-                "file": picked.name,
-                "size": picked.size,
-            })))
+            .with(
+                "file_info",
+                json!({
+                    "cache_dir": dir.to_string_lossy(),
+                    "source": source,
+                    "repos": repos.len(),
+                    "repo": repo.repo_id,
+                    "revision": repo.revision,
+                    "file": picked.name,
+                    "size": picked.size,
+                }),
+            ))
     }
 }
 
@@ -212,9 +213,7 @@ mod tests {
         let mut sink = RecordingSink::new();
         let produced = {
             let mut cx = SilkCx::detached("uid-hf-cache", &mut sink);
-            HFCacheKernel
-                .compute(&inputs, &mut cx)
-                .expect("the three ports are text")
+            HFCacheKernel.compute(&inputs, &mut cx).expect("the three ports are text")
         };
         (
             produced.get("model_path").cloned().unwrap(),
@@ -245,8 +244,7 @@ mod tests {
 
     #[test]
     fn a_cache_that_is_not_there_says_so_and_names_the_source() {
-        let (path, dir, info, status) =
-            compute(PortValues::new().with("cache_path", "C:/nowhere/hub"));
+        let (path, dir, info, status) = compute(PortValues::new().with("cache_path", "C:/nowhere/hub"));
         assert!(path.is_null());
         assert!(dir.is_null(), "there is no directory to name");
         assert_eq!(info["repos"], json!(0));
@@ -262,9 +260,7 @@ mod tests {
         assert_eq!(empty, "1 repos (explicit). Pick a model.");
 
         let (_path, _dir, _info, missing) = compute(
-            PortValues::new()
-                .with("cache_path", cache.path().to_string_lossy())
-                .with("model", "org/other"),
+            PortValues::new().with("cache_path", cache.path().to_string_lossy()).with("model", "org/other"),
         );
         assert_eq!(missing, "1 repos (explicit). org/other is not in the cache.");
     }
@@ -303,9 +299,7 @@ mod tests {
     fn a_snapshot_with_no_weights_is_named_rather_than_emitted() {
         let cache = hub(&[("org/name", "README.md", 4)]);
         let (path, _dir, info, status) = compute(
-            PortValues::new()
-                .with("cache_path", cache.path().to_string_lossy())
-                .with("model", "org/name"),
+            PortValues::new().with("cache_path", cache.path().to_string_lossy()).with("model", "org/name"),
         );
         assert!(path.is_null());
         assert_eq!(info["repo"], Value::Null, "nothing was picked, so nothing is claimed");

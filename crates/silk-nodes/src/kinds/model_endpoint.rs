@@ -145,8 +145,7 @@ mod tests {
 
     #[test]
     fn no_url_says_the_provider_note_and_emits_no_model() {
-        let (value, status) =
-            compute(PortValues::new().with("provider", "lmstudio").with("model", "m"));
+        let (value, status) = compute(PortValues::new().with("provider", "lmstudio").with("model", "m"));
         assert!(value.is_null());
         assert_eq!(status, "LM Studio's local server, default port 1234.");
     }
@@ -160,8 +159,7 @@ mod tests {
 
     #[test]
     fn the_window_ceiling_is_the_spinners_and_reduces_a_wired_value() {
-        let (value, _status) =
-            compute(wired().with("context_max", 65_536).with("context_length", 131_072));
+        let (value, _status) = compute(wired().with("context_max", 65_536).with("context_length", 131_072));
         assert_eq!(value["context_length"], json!(65_536));
     }
 

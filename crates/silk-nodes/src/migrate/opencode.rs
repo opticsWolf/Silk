@@ -109,10 +109,9 @@ mod tests {
     fn every_saved_name_is_a_persisted_control_of_both_declarations() {
         use crate::kernel::SilkKernel;
 
-        for declaration in [
-            crate::kinds::OpenCodeZenKernel::declaration(),
-            crate::kinds::OpenCodeGoKernel::declaration(),
-        ] {
+        for declaration in
+            [crate::kinds::OpenCodeZenKernel::declaration(), crate::kinds::OpenCodeGoKernel::declaration()]
+        {
             for (saved, control) in TABLE {
                 let found = crate::declaration::control(&declaration, control)
                     .unwrap_or_else(|| panic!("{saved} → {control}: not a control"));

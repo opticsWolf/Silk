@@ -293,12 +293,7 @@ impl Ceilings {
     /// less than [`MIN_SLOT_CONTEXT`] tokens of the window above.
     fn slots(&self, wanted: i64, n_ctx: i64) -> i64 {
         let by_window = (n_ctx / MIN_SLOT_CONTEXT).max(1);
-        let ceiling = self
-            .context_max
-            .map(|_| by_window)
-            .unwrap_or(MAX_SLOTS)
-            .min(MAX_SLOTS)
-            .max(1);
+        let ceiling = self.context_max.map(|_| by_window).unwrap_or(MAX_SLOTS).clamp(1, MAX_SLOTS);
         wanted.clamp(1, ceiling)
     }
 }
@@ -413,10 +408,12 @@ impl PoolLoader {
     ) -> Result<String, String> {
         let ready = spec.ready_timeout + Duration::from_secs(30);
         let (tx, rx) = std::sync::mpsc::channel();
-        let _ = runtime.rt.spawn(async move {
+        // Detached on purpose: the answer comes back over the channel, and a
+        // JoinHandle held here would only be a second way to observe it.
+        drop(runtime.rt.spawn(async move {
             let result = manager.ensure(spec).await.map(|pool| pool.id.clone());
             let _ = tx.send(result);
-        });
+        }));
         match rx.recv_timeout(ready) {
             Ok(Ok(pool_id)) => Ok(pool_id),
             Ok(Err(error)) => Err(error),
@@ -435,15 +432,16 @@ impl PoolLoader {
     ) -> Option<Value> {
         let (tx, rx) = std::sync::mpsc::channel();
         let wanted = pool_id.to_string();
-        let _ = runtime.rt.spawn(async move {
+        // Detached on purpose: the answer comes back over the channel, and a
+        // JoinHandle held here would only be a second way to observe it.
+        drop(runtime.rt.spawn(async move {
             let found = manager.status().await.into_iter().find(|row| row.id == wanted);
             let _ = tx.send(found);
-        });
+        }));
         let status = rx.recv_timeout(Duration::from_secs(5)).ok().flatten()?;
         Some(super::pool_monitor::info(&status))
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -452,7 +450,12 @@ mod tests {
     use serde_json::json;
 
     /// A GGUF v3 file with a header and no tensors — enough for the reader.
-    fn write_gguf(name: &str, context: u32, layers: u32, template: Option<&str>) -> (tempfile::TempDir, PathBuf) {
+    fn write_gguf(
+        name: &str,
+        context: u32,
+        layers: u32,
+        template: Option<&str>,
+    ) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(name);
         let mut body = Vec::new();
@@ -500,10 +503,7 @@ mod tests {
     fn the_header_clamps_the_window_the_layers_and_the_slots() {
         let (_dir, path) = write_gguf("qwen3-8b.gguf", 32_768, 32, None);
         let limits = Limits::read(
-            &PortValues::new()
-                .with("n_ctx", 1_048_576)
-                .with("gpu_layers", 256)
-                .with("pool_size", 16),
+            &PortValues::new().with("n_ctx", 1_048_576).with("gpu_layers", 256).with("pool_size", 16),
             read_gguf_meta(&path).ok().as_ref(),
         )
         .unwrap();
@@ -624,13 +624,14 @@ mod tests {
         let (_dir, path) = write_gguf("m.gguf", 8192, 4, None);
         let limits = Limits::read(&PortValues::new(), None).unwrap();
         let spec = limits
-            .spec(&path, &PortValues::new().with("enable_mmproj", true).with("mmproj_path", "C:/nowhere/mm.gguf"))
+            .spec(
+                &path,
+                &PortValues::new().with("enable_mmproj", true).with("mmproj_path", "C:/nowhere/mm.gguf"),
+            )
             .unwrap();
         assert!(spec.mmproj.is_none());
         // Switched off entirely, the path is not even read.
-        let spec = limits
-            .spec(&path, &PortValues::new().with("mmproj_path", "C:/nowhere/mm.gguf"))
-            .unwrap();
+        let spec = limits.spec(&path, &PortValues::new().with("mmproj_path", "C:/nowhere/mm.gguf")).unwrap();
         assert!(spec.mmproj.is_none());
     }
 

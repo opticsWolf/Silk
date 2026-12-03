@@ -200,10 +200,7 @@ mod tests {
         let (value, chain, status) = compute(PortValues::new());
         assert!(value.is_null());
         assert_eq!(chain, "Nothing wired.");
-        assert_eq!(
-            status,
-            "Wire a model into `primary`, and the one to fall back to into `fallback`."
-        );
+        assert_eq!(status, "Wire a model into `primary`, and the one to fall back to into `fallback`.");
     }
 
     #[test]
@@ -266,9 +263,8 @@ mod tests {
             "backend": "gguf", "pool": "gguf:b", "model_path": "/m/b.gguf",
             "fallbacks": [{"backend": "gguf", "pool": "gguf:c", "model_path": "/m/c.gguf"}],
         });
-        let (value, chain, _status) = compute(
-            PortValues::new().with("primary", model("openai", "a")).with("fallback", inner),
-        );
+        let (value, chain, _status) =
+            compute(PortValues::new().with("primary", model("openai", "a")).with("fallback", inner));
         assert_eq!(value["fallbacks"].as_array().unwrap().len(), 2);
         assert_eq!(chain, "openai:a → gguf:b.gguf → gguf:c.gguf");
     }

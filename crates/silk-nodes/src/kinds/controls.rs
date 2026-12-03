@@ -133,8 +133,7 @@ mod tests {
 
     #[test]
     fn a_port_of_the_wrong_shape_names_itself() {
-        let inputs =
-            PortValues::new().with("n_ctx", json!({"a": 1})).with("temperature", json!(["x"]));
+        let inputs = PortValues::new().with("n_ctx", json!({"a": 1})).with("temperature", json!(["x"]));
         assert_eq!(int(&inputs, "n_ctx", 0).unwrap_err().message, "'n_ctx' needs an integer, got a map");
         assert_eq!(
             number(&inputs, "temperature", 0.0).unwrap_err().message,

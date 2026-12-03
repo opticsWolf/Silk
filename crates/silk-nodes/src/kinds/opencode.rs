@@ -205,11 +205,7 @@ impl OpenCodeKernel {
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
         let catalog = self.catalog(cx);
         let model = super::controls::text_trimmed(inputs, "model", "")?;
-        let ceiling = catalog
-            .models
-            .get(&model)
-            .and_then(|entry| entry.context_length)
-            .unwrap_or(0);
+        let ceiling = catalog.models.get(&model).and_then(|entry| entry.context_length).unwrap_or(0);
         let rows = Rows::read_plan(inputs, self.plan.key, self.plan.base_url(), as_int(ceiling))?;
 
         // The two labels Python kept beside the model, from the same catalogue.
@@ -300,10 +296,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut map = serde_json::Map::new();
         for (id, window, api) in models {
-            map.insert(
-                (*id).to_string(),
-                json!({"id": id, "context_length": window, "api": api}),
-            );
+            map.insert((*id).to_string(), json!({"id": id, "context_length": window, "api": api}));
         }
         let catalog = json!({
             "version": 1,
@@ -312,11 +305,8 @@ mod tests {
             "models": Value::Object(map),
             "overrides": {},
         });
-        std::fs::write(
-            dir.path().join("opencode.json"),
-            serde_json::to_string_pretty(&catalog).unwrap(),
-        )
-        .unwrap();
+        std::fs::write(dir.path().join("opencode.json"), serde_json::to_string_pretty(&catalog).unwrap())
+            .unwrap();
         dir
     }
 
@@ -402,10 +392,7 @@ mod tests {
             sink.last_display("catalog_status").and_then(Value::as_str),
             Some("No catalogue yet: press Refresh.")
         );
-        assert_eq!(
-            sink.last_display("context_label").and_then(Value::as_str),
-            Some("unknown")
-        );
+        assert_eq!(sink.last_display("context_label").and_then(Value::as_str), Some("unknown"));
     }
 
     #[test]
