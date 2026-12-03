@@ -24,9 +24,21 @@
 //! computation and back (§15.3); it is not `Sync`, and it holds no socket, no
 //! pool and no ledger handle. What a run needs it names on a port and looks up
 //! in [`SilkCx::runtime`] (§5).
+//!
+//! ## The one sync→async bridge
+//!
+//! Every manager a kind reaches is an actor (§4.2), so every call it makes is
+//! `async` — and `compute` is not. [`SilkCx::wait`] is the seam's whole answer:
+//! one place that spawns a future on the runtime and waits for it with a bound,
+//! safe on any thread and reporting one sentence when the context is detached.
+//! A kind with its own `block_on` panics from a runtime thread; a kind with its
+//! own channel is a second timeout policy. Both were tried in M-S9a and both are
+//! gone.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 use silk_runtime::SilkRuntime;
@@ -310,6 +322,55 @@ impl<'a> SilkCx<'a> {
         self.node_uid
     }
 
+    /// The runtime this context holds, as the `Arc` itself, for the future a
+    /// [`wait`](SilkCx::wait) sends to it: an async block that outlives the
+    /// call has to own the runtime, not borrow one of its managers.
+    pub fn runtime_arc(&self) -> Option<&'a Arc<SilkRuntime>> {
+        self.runtime
+    }
+
+    /// Wait for one async runtime call, from a synchronous `compute`.
+    ///
+    /// Every manager on [`SilkCx::runtime`] is an actor (§4.2): its calls are
+    /// `async`, and `SilkKernel::compute` is not. This is the seam's one answer
+    /// to that — `spawn` the future on the runtime's own handle, hand the answer
+    /// back over a standard channel, and wait for it with a bound:
+    ///
+    /// * **safe on any thread.** Nothing here is `block_on`, so a node worker
+    ///   that happens to sit on a runtime thread cannot panic on a nested
+    ///   runtime (the failure the deleted `plan_store`/`mcp_server` bridges had),
+    ///   and no runtime thread is held while the node waits;
+    /// * **bounded.** `timeout` is the wait's ceiling, not the call's: a wedged
+    ///   actor becomes an error naming *what* was asked, never a hung node. The
+    ///   future itself is not cancelled — it is the runtime's actor doing its
+    ///   own work, and dropping the answer is the whole of the caller's
+    ///   participation;
+    /// * **one detached message.** A context with no runtime says
+    ///   `<what> needs Silk's runtime and this node was computed without one`,
+    ///   which is the sentence §5's boundary has always used.
+    ///
+    /// *what* names the call in both errors, so a person reading either one
+    /// knows which of the node's services did not answer: `"a llama-server
+    /// pool"`, `"reading a plan"`.
+    pub fn wait<F, T>(&self, what: &str, timeout: Duration, future: F) -> Result<T, NodeError>
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let Some(runtime) = self.runtime else {
+            return Err(detached_error(what));
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Detached on purpose: the answer comes back over the channel, and a
+        // `JoinHandle` held here would only be a second way to observe it.
+        drop(runtime.rt.spawn(async move {
+            // A closed receiver is the timeout's doing, not an error to report.
+            let _ = tx.send(future.await);
+        }));
+        rx.recv_timeout(timeout)
+            .map_err(|_| NodeError::new(format!("{what} did not answer within {}s", timeout.as_secs_f64())))
+    }
+
     /// [`LiveSink::display`], through the context.
     pub fn display(&mut self, name: &str, value: Value) {
         self.live.display(name, value);
@@ -372,6 +433,15 @@ pub enum ActionOutcome {
     Continue,
     /// Run the node again, now.
     Reevaluate,
+}
+
+/// §5's boundary, in one sentence: *what* needed the runtime there was none of.
+///
+/// [`SilkCx::wait`] is the only caller: every async call a kind makes goes
+/// through it, so a kind that needs the runtime says so the same way whoever it
+/// is.
+pub fn detached_error(what: &str) -> NodeError {
+    NodeError::new(format!("{what} needs Silk's runtime and this node was computed without one"))
 }
 
 /// The JSON kind of *value*, for an error message ("got array").
@@ -438,6 +508,71 @@ mod tests {
         assert_eq!(cx.node_uid(), "uid-1");
         let error = cx.require_runtime().unwrap_err();
         assert!(error.message.contains("'uid-1' needs Silk's runtime"), "{error}");
+    }
+
+    /// A Silk runtime on a temporary root, for the three tests that need a real
+    /// `Handle` to spawn on. `environment_only` keeps it off `~/.weave/silk` and
+    /// off the network, and every caller shuts it down — and drops the temp
+    /// directory after that, so the report's own files are still writable.
+    fn runtime() -> (tempfile::TempDir, Arc<SilkRuntime>) {
+        let state = tempfile::tempdir().unwrap();
+        let config = silk_runtime::RuntimeConfig::at(state.path().join("silk")).environment_only();
+        let runtime = SilkRuntime::builder().config(config).build().unwrap();
+        (state, runtime)
+    }
+
+    #[test]
+    fn waiting_without_a_runtime_names_what_needed_one() {
+        let mut sink = RecordingSink::new();
+        let cx = SilkCx::detached("uid-1", &mut sink);
+        let error = cx.wait("a llama-server pool", Duration::from_secs(1), async { 7 }).unwrap_err();
+        assert_eq!(
+            error.message,
+            "a llama-server pool needs Silk's runtime and this node was computed without one"
+        );
+    }
+
+    #[test]
+    fn waiting_hands_the_answer_back_from_the_runtime() {
+        let (state, runtime) = runtime();
+        let mut sink = RecordingSink::new();
+        let cx = SilkCx::new(&runtime, "uid-1", &mut sink);
+        let answer = cx.wait("a test answer", Duration::from_secs(5), async { 41 + 1 }).unwrap();
+        assert_eq!(answer, 42);
+        let text = cx.wait("a test string", Duration::from_secs(5), async { "ok".to_string() }).unwrap();
+        assert_eq!(text, "ok");
+        // The temp directory outlives the runtime, so the shutdown report has
+        // somewhere to be written.
+        drop(state);
+        let report = runtime.shutdown_blocking();
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
+    }
+
+    #[test]
+    fn a_future_that_never_settles_is_a_bounded_timeout_that_names_what() {
+        let (_state, runtime) = runtime();
+        let mut sink = RecordingSink::new();
+        let cx = SilkCx::new(&runtime, "uid-1", &mut sink);
+        let error =
+            cx.wait("a wedged actor", Duration::from_millis(20), std::future::pending::<()>()).unwrap_err();
+        assert_eq!(error.message, "a wedged actor did not answer within 0.02s");
+        let report = runtime.shutdown_blocking();
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
+    }
+
+    /// The reason this bridge exists: `block_on` from a runtime thread panics,
+    /// and `recv_timeout` from one does not. The call happens *inside* the
+    /// runtime, so a block-on bridge would fail here and nowhere else.
+    #[test]
+    fn waiting_from_inside_a_runtime_thread_does_not_panic() {
+        let (_state, runtime) = runtime();
+        let mut sink = RecordingSink::new();
+        let cx = SilkCx::new(&runtime, "uid-1", &mut sink);
+        let answer =
+            runtime.rt.block_on(async { cx.wait("a nested answer", Duration::from_secs(30), async { 7 }) });
+        assert_eq!(answer.unwrap(), 7);
+        let report = runtime.shutdown_blocking();
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 
     #[test]
