@@ -504,7 +504,7 @@ async fn a_host_that_dies_on_its_way_up_fails_fast() {
     let tmp = tempfile::tempdir().unwrap();
     // Announces a port nothing serves, then exits: the shape of a host that
     // crashes after the bind and before the router answers.
-    let body = format!("echo {{\"url\":\"http://127.0.0.1:9\"}}\n{}", exit_now(3));
+    let body = format!("{}{}", announce("http://127.0.0.1:9"), exit_now(3));
     let exe = honest_fake(tmp.path(), "crashing-onnx-serve", &body);
     let mut settings = config(tmp.path(), exe);
     settings.start_timeout = Duration::from_secs(20);
@@ -530,7 +530,8 @@ async fn a_version_probe_that_failed_is_not_an_answer() {
         manager.ensure_converter(OnnxDevicePolicy::Cpu).await.expect_err("a failed --version is not a host");
     let text = err.to_string();
     assert!(text.contains("--version"), "the refusal names the probe: {text}");
-    assert!(text.contains("exit code"), "and what it exited with: {text}");
+    // `ExitStatus` prints "exit code: 1" on Windows and "exit status: 1" on Unix.
+    assert!(text.contains("exit code") || text.contains("exit status"), "and what it exited with: {text}");
     assert!(manager.status().await.is_empty());
 }
 
@@ -680,7 +681,17 @@ fn fake(dir: &Path, name: &str, version: &str, version_exit: u32, body: &str) ->
 /// "Announce this URL and stay up": `start()` reads the line and then polls
 /// `/health`, so a fake has to outlive the announcement.
 fn announce_and_wait(url: &str) -> String {
-    format!("echo {{\"url\":\"{url}\"}}\n{}", wait_forever())
+    format!("{}{}", announce(url), wait_forever())
+}
+
+/// The `{url}` line a host prints first. `sh` strips bare double quotes, so
+/// the Unix line is single-quoted; `cmd`'s `echo` prints them as they are.
+fn announce(url: &str) -> String {
+    if cfg!(windows) {
+        format!("echo {{\"url\":\"{url}\"}}\n")
+    } else {
+        format!("echo '{{\"url\":\"{url}\"}}'\n")
+    }
 }
 
 /// A line in a file, so a test can see that the process really ran.
@@ -725,10 +736,15 @@ fn alive(pid: u32) -> bool {
     }
     #[cfg(unix)]
     {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .is_ok_and(|status| status.success())
+        // Not `kill -0`: it succeeds on a zombie, and a killed host stays one
+        // until the manager reaps it, which is the very thing being tested.
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .expect("ps runs");
+        let stat = String::from_utf8_lossy(&out.stdout);
+        let stat = stat.trim();
+        !stat.is_empty() && !stat.starts_with('Z')
     }
 }
 
