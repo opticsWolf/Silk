@@ -13,6 +13,10 @@ fixtures/v6/kinds/** -text
 # writes LF, and a checkout that turned them into CRLF would make the next
 # regeneration look like a whole-file change.
 crates/silk-nodes/reference/** -text
+# The kind declarations themselves, for the same reason: `include_str!` embeds
+# their bytes, so a checkout that turned them into CRLF would make the
+# contract test compare two spellings of one file.
+crates/silk-nodes/declarations/** -text
 *.rs text eol=lf
 *.toml text eol=lf
 Cargo.lock text eol=lf

@@ -73,36 +73,42 @@ pub struct ClassKind {
     pub role: Option<&'static str>,
 }
 
-/// Every kind, in registration order: the ones written so far.
+/// Every kind, in **§15.1's row order** — which is [`INVENTORY`]'s order.
+///
+/// One order for the whole file, because [`catalog`] is what `silk-cli` lists
+/// and what a person compares against the plan: a registration order that grew
+/// group by group reads like three half-lists interleaved, and the row number is
+/// the one handle §15.1 gives every kind. A test holds the two tables to the
+/// same order.
 pub const KINDS: &[KindEntry] = &[
+    crate::kinds::worker::ENTRY,
+    crate::kinds::chat_display::ENTRY,
     crate::kinds::task::ENTRY,
+    crate::kinds::task_hub::ENTRY,
+    crate::kinds::plan_viewer::ENTRY,
+    crate::kinds::hook_monitor::ENTRY,
+    crate::kinds::gguf_loader::ENTRY,
+    crate::kinds::pool_monitor::ENTRY,
     crate::kinds::inference_settings::ENTRY,
     crate::kinds::endpoint::ENTRY,
     crate::kinds::model_endpoint::ENTRY,
     crate::kinds::opencode::ZEN_ENTRY,
     crate::kinds::opencode::GO_ENTRY,
     crate::kinds::model_fallback::ENTRY,
-    crate::kinds::gguf_loader::ENTRY,
-    crate::kinds::pool_monitor::ENTRY,
     crate::kinds::hf_cache::ENTRY,
     crate::kinds::hf_download::ENTRY,
+    crate::kinds::embedder_loader::ENTRY,
+    crate::kinds::reranker_loader::ENTRY,
+    crate::kinds::onnx_loader::ENTRY,
     crate::kinds::classifier_loader::ENTRY,
-    crate::kinds::converter_settings::ENTRY,
+    crate::kinds::jev_loader::ENTRY,
+    crate::kinds::ensemble::ENTRY,
+    crate::kinds::knowledge_graph::ENTRY,
+    crate::kinds::mcp_server::ENTRY,
     crate::kinds::document_nodes::DOCUMENT_ENTRY,
     crate::kinds::document_nodes::EXCEL_ENTRY,
     crate::kinds::document_nodes::JATS_ENTRY,
-    crate::kinds::embedder_loader::ENTRY,
-    crate::kinds::ensemble::ENTRY,
-    crate::kinds::jev_loader::ENTRY,
-    crate::kinds::knowledge_graph::ENTRY,
-    crate::kinds::onnx_loader::ENTRY,
-    crate::kinds::reranker_loader::ENTRY,
-    crate::kinds::chat_display::ENTRY,
-    crate::kinds::hook_monitor::ENTRY,
-    crate::kinds::mcp_server::ENTRY,
-    crate::kinds::plan_viewer::ENTRY,
-    crate::kinds::task_hub::ENTRY,
-    crate::kinds::worker::ENTRY,
+    crate::kinds::converter_settings::ENTRY,
 ];
 
 /// §15.1's whole inventory: the 40 V6 classes and the 38 kinds they become.
@@ -274,6 +280,23 @@ mod tests {
                 entry.id
             );
         }
+    }
+
+    /// §15.1's rows are numbered, and `INVENTORY` follows them: so does
+    /// `KINDS`, which makes `catalog()` a reading of the plan rather than of the
+    /// order the kinds happened to be written in.
+    #[test]
+    fn the_catalog_follows_the_row_order_of_the_inventory() {
+        let row_of = |kind_id: &str| {
+            class_kinds()
+                .into_iter()
+                .position(|found| found.kind == kind_id && found.role.is_none())
+                .unwrap_or_else(|| panic!("{kind_id} is not a row of §15.1's inventory"))
+        };
+        let rows: Vec<usize> = catalog().iter().map(|entry| row_of(entry.id)).collect();
+        let mut sorted = rows.clone();
+        sorted.sort_unstable();
+        assert_eq!(rows, sorted, "KINDS follows §15.1's row order, which is INVENTORY's");
     }
 
     #[test]

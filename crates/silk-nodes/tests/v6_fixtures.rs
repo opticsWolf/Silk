@@ -31,12 +31,13 @@ use std::path::PathBuf;
 use serde_json::Value;
 use silk_nodes::{declaration, kind, kind_for_class, migrated_violations, port_violations};
 
-/// The 39 V6 classes no kind replaces yet, in class-name order.
+/// The 10 V6 classes still waiting for their kind, in class-name order.
 ///
-/// M-S9a writes one kind (`silk.task`) as the worked example; the rest are this
-/// list, and every one of them is a row of §15.1. A kind whose class is missing
-/// from here fails the harness, and this list must shrink as they are written:
-/// the next worker takes its class off it.
+/// M-S9a wrote the 28 form-D kinds; what is left is the ten **R** and **C**
+/// classes of §15.1 (rows 1, 2, 4, 6–9, 18, 32, 36 — a renderer, a control, or
+/// both), which is M-S9b's work. Every one of them is a row of §15.1, and the
+/// list shrinks as each kind is written: a class removed too early fails the
+/// harness, and a kind whose class is left here fails it too.
 const PENDING: &[&str] = &[
     "SilkAgentNode",
     "SilkClassifierNode",

@@ -71,12 +71,17 @@ The worked example is `silk.task` (§15.1 row 10): read `src/kinds/task.rs`,
    stale value under a live control's name. A V6 port the kind drops or renames
    goes in the `KindEntry`'s `dropped_ports` / `renamed_ports` instead (the
    Agent's `inference_settings`, `stop`/`clear` → `run`).
-5. **Register it**: add the `ENTRY` to `registry::KINDS`. A test holds its
-   `supersedes` to §15.1's `INVENTORY` and to its own `meta.supersedes`, and
-   `tests/contract.rs`'s `every_kind_mirrors_its_v6_class` holds its ports,
-   controls and `meta` to the V6 reference. A deliberate difference goes in that
-   file's `PARITY_EXCEPTIONS` as `(kind, what, why)`; a row that is no longer
-   needed fails the test.
+5. **Register it**: add the `ENTRY` to `registry::KINDS`, in §15.1 row order —
+   a test holds `KINDS` to `INVENTORY`'s order, so `catalog()` reads like the
+   plan. A test holds its `supersedes` to §15.1's `INVENTORY` and to its own
+   `meta.supersedes`, and `tests/contract.rs`'s
+   `every_kind_mirrors_its_v6_class` holds its ports, controls and `meta` to the
+   V6 reference. A deliberate difference goes in that file's
+   `PARITY_EXCEPTIONS` as `(kind, what, why)`; a row that is no longer needed
+   fails the test. One difference needs **no** row: a control whose `role`
+   changed from `INPUT` to `BIDIRECTIONAL` alone, because the check does not
+   compare `role` (the schema has no `INPUT`) — and a row for it fails, since a
+   row whose check would pass is reported as no longer needed.
 6. **Take the class off `PENDING`** in `tests/v6_fixtures.rs`, then run
    `cargo test -p silk-nodes --test v6_fixtures`. The rows it checks are: the
    migration, that every name the migration produced is a control of the
