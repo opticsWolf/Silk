@@ -284,6 +284,316 @@ async fn shutdown_stops_an_active_sidecar_inside_the_bound_and_reports_it() {
     assert!(health(&base_url).await.is_err(), "the process is gone");
 }
 
+// --------------------------------------------------------------------- C4
+
+/// C4.1: `ShuttingDown` is a state a manager is really in, not a variant
+/// nothing constructs. A lease asked for after `shutdown()` returns has to be
+/// refused: it may not start a fresh host after step 4 has finished.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manager_that_shut_down_starts_no_sidecar() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = manager_for(config(tmp.path(), binary()));
+    let lease = manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect("a host starts");
+    lease.release().await;
+    assert_eq!(manager.shutdown(Duration::from_secs(5)).await, 1, "the host is stopped");
+    assert!(manager.status().await.is_empty());
+
+    let err = manager
+        .ensure_converter(OnnxDevicePolicy::Auto)
+        .await
+        .expect_err("a closed manager takes nothing new");
+    assert!(matches!(err, OnnxError::ShuttingDown), "not {err:?}");
+    assert!(manager.status().await.is_empty(), "and no host was started behind the refusal");
+}
+
+/// C4.2: a start in flight holds no slot lock, so a status snapshot answers
+/// while the host is still being waited for, and the teardown's own drain is
+/// not queued behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_in_flight_does_not_stall_status_or_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let marker = tmp.path().join("started");
+    let exe =
+        honest_fake(tmp.path(), "hung-onnx-serve", &format!("{}{}", record_start(&marker), wait_forever()));
+    let mut settings = config(tmp.path(), exe);
+    settings.start_timeout = Duration::from_secs(30);
+    settings.shutdown_timeout = Duration::from_secs(1);
+    let manager = manager_for(settings);
+
+    let asking = tokio::spawn({
+        let manager = manager.clone();
+        async move { manager.ensure_converter(OnnxDevicePolicy::Cuda).await.map(|lease| lease.base_url.clone()) }
+    });
+    assert!(wait_for(|| marker.is_file(), Duration::from_secs(10)), "the fake sidecar started");
+
+    // The start is waiting for an announcement that never comes. A snapshot
+    // must not wait with it.
+    let snapshot = tokio::time::timeout(Duration::from_secs(2), manager.status()).await;
+    assert!(snapshot.is_ok(), "a start in flight must not stall `status()`");
+    let stopped =
+        tokio::time::timeout(Duration::from_secs(3), manager.shutdown(Duration::from_secs(1))).await;
+    assert!(stopped.is_ok(), "nor the teardown's own drain");
+
+    // And the start is cancelled rather than left waiting 30 s for a host the
+    // shutdown already refused: its lease comes back as an error.
+    let asked = tokio::time::timeout(Duration::from_secs(10), asking)
+        .await
+        .expect("the start is cancelled, not left waiting")
+        .expect("the task ran");
+    assert!(asked.is_err(), "a cancelled start owes an error, not a host: {asked:?}");
+}
+
+/// C4.3: a host that ignores `/admin/shutdown` is killed inside the stop's
+/// budget. The courtesy gets about a second; the kill and the reap keep the
+/// rest, so the outer bound never cuts the stop before the process is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wedged_sidecar_is_killed_inside_the_stop_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let health = Health::serve(healthy("cpu")).await;
+    let exe = honest_fake(tmp.path(), "wedged-onnx-serve", &announce_and_wait(&health.url));
+    let mut settings = config(tmp.path(), exe);
+    settings.shutdown_timeout = Duration::from_millis(1500);
+    let bound = settings.shutdown_timeout;
+    let manager = manager_for(settings);
+
+    let lease = manager.ensure_converter(OnnxDevicePolicy::Cpu).await.expect("a host starts");
+    lease.release().await;
+    let pid = manager.status().await[0].pid.expect("the row carries a pid");
+    assert!(alive(pid), "the fake host is up");
+
+    let started = Instant::now();
+    let stopped = manager.shutdown(bound).await;
+    let elapsed = started.elapsed();
+    assert_eq!(stopped, 1, "the wedged host is stopped, not abandoned in `Draining`");
+    assert!(elapsed < bound, "inside the bound, not cut by it: {elapsed:?}");
+    assert!(!alive(pid), "the process was killed and reaped");
+    assert!(manager.status().await.is_empty());
+}
+
+/// C4.4: a host that died is replaced, not served. A `Ready` slot checks the
+/// process before it hands the URL out again, so a crash does not mean a dead
+/// endpoint for the next 10 minutes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crashed_sidecar_is_replaced_instead_of_served() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = manager_for(config(tmp.path(), binary()));
+    let first = manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect("a host starts");
+    let device = manager.resolved_auto().expect("auto is resolved from /health");
+    let pid = manager.status().await[0].pid.expect("the row carries a pid");
+    kill(pid);
+    assert!(wait_for(|| !alive(pid), Duration::from_secs(10)), "the host crashed");
+
+    // The slot still says `Ready`; the lease it hands out must not be the dead
+    // host's endpoint.
+    let second = manager.ensure_converter(device.into()).await.expect("a fresh host starts");
+    assert_ne!(second.base_url, first.base_url, "the dead host's port is not handed out again");
+    let rows = manager.status().await;
+    assert_eq!(rows.len(), 1, "one host per resolved device: {rows:?}");
+    assert_ne!(rows[0].pid, Some(pid), "the row is the new process: {rows:?}");
+
+    second.release().await;
+    first.release().await;
+    assert_eq!(manager.shutdown(Duration::from_secs(5)).await, 1);
+}
+
+// ------------------------------------------------------------------ fakes
+
+/// A manager over a fresh `config`.
+fn manager_for(config: OnnxConfig) -> OnnxSidecarManager {
+    let idle = config.idle.unwrap_or(Duration::from_secs(600));
+    OnnxSidecarManager::with_config(idle, config)
+}
+
+/// The knobs every test here starts from: the binary under test, a long idle,
+/// and Silk's own stop budget.
+fn config(root: &Path, exe: PathBuf) -> OnnxConfig {
+    OnnxConfig::default().with_root(root).exe(exe).idle(Duration::from_secs(600))
+}
+
+/// A `/health` answer a fake host gives: the two fields `start()` reads.
+fn healthy(device: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "device": device,
+        "engine_version": silk_runtime::EXPECTED_EMBROIDER_VERSION,
+        "providers": [],
+        "views": [],
+        "pins": [],
+    })
+}
+
+/// The HTTP half of a fake host, served by the test.
+///
+/// A fake process announces whatever URL it is told, so the answers can be
+/// the ones no real host gives: a device the pin does not know, a
+/// `/admin/shutdown` that never completes.
+struct Health {
+    url: String,
+    stop: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Health {
+    async fn serve(body: serde_json::Value) -> Health {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("a loopback port");
+        let address = listener.local_addr().expect("the bound address");
+        let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let answer = body.to_string();
+        let task = tokio::spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    _ = stopped.changed() => break,
+                    accepted = listener.accept() => accepted,
+                };
+                let Ok((mut socket, _)) = accepted else { break };
+                let answer = answer.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut request = vec![0u8; 2048];
+                    let read = socket.read(&mut request).await.unwrap_or(0);
+                    if read == 0 {
+                        return;
+                    }
+                    let head = String::from_utf8_lossy(&request[..read]).to_string();
+                    if !head.starts_with("GET /health") {
+                        // A stop that never comes: the manager's own bound is
+                        // what has to end it, not a courtesy answer.
+                        tokio::time::sleep(Duration::from_secs(3600)).await;
+                        return;
+                    }
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                         content-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        Health { url: format!("http://{address}"), stop, task }
+    }
+}
+
+impl Drop for Health {
+    fn drop(&mut self) {
+        self.stop.send_replace(true);
+        self.task.abort();
+    }
+}
+
+/// The pin a fake reports at `--version`.
+const FAKE_VERSION: &str = "silk-onnx-serve 0.2.0-dev (embroider 0.16.1)";
+
+/// A fake `silk-onnx-serve` as a script: a real process that answers
+/// `--version` (the pin's own probe) and then runs `body`.
+///
+/// A script and not a second Rust build: what these tests need is a process
+/// the manager really spawns, kills and reaps, and the answers can come from
+/// the test's own [`Health`].
+fn honest_fake(dir: &Path, name: &str, body: &str) -> PathBuf {
+    fake(dir, name, FAKE_VERSION, 0, body)
+}
+
+/// [`honest_fake`], with the version line and its exit code in the test's
+/// hands.
+fn fake(dir: &Path, name: &str, version: &str, version_exit: u32, body: &str) -> PathBuf {
+    let (path, text) = if cfg!(windows) {
+        let text = format!(
+            "@echo off\r\nif \"%1\"==\"--version\" goto silkfake_version\r\n{}\r\nexit /b 0\r\n\
+             :silkfake_version\r\necho {version}\r\nexit /b {version_exit}\r\n",
+            body.replace('\n', "\r\n")
+        );
+        (dir.join(format!("{name}.cmd")), text)
+    } else {
+        let text = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo '{version}'\n  exit {version_exit}\nfi\n{body}\n"
+        );
+        (dir.join(name), text)
+    };
+    std::fs::write(&path, text).expect("the fake sidecar script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    }
+    path
+}
+
+/// "Announce this URL and stay up": `start()` reads the line and then polls
+/// `/health`, so a fake has to outlive the announcement.
+fn announce_and_wait(url: &str) -> String {
+    format!("echo {{\"url\":\"{url}\"}}\n{}", wait_forever())
+}
+
+/// A line in a file, so a test can see that the process really ran.
+fn record_start(marker: &Path) -> String {
+    #[cfg(windows)]
+    {
+        format!("echo started>>\"{}\"\n", marker.display())
+    }
+    #[cfg(unix)]
+    {
+        format!("echo started >> '{}'\n", marker.display())
+    }
+}
+
+/// The body of a script that never announces, or never exits.
+fn wait_forever() -> String {
+    if cfg!(windows) {
+        "ping -n 60 127.0.0.1 >NUL\n".to_string()
+    } else {
+        "sleep 60\n".to_string()
+    }
+}
+
+/// Whether a pid is still in the process table, without a syscall of our own.
+fn alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .expect("tasklist runs");
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    }
+    #[cfg(unix)]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
+/// Kill a pid from outside the manager: a crash, which is what a slot has to
+/// notice.
+fn kill(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .output()
+            .expect("taskkill runs");
+    }
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+    }
+}
+
+/// Poll `ready` until it is true or `bound` runs out.
+fn wait_for(mut ready: impl FnMut() -> bool, bound: Duration) -> bool {
+    let deadline = Instant::now() + bound;
+    while Instant::now() < deadline {
+        if ready() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ready()
+}
+
 /// A stand-in for `silk-onnx-serve` whose `--version` says whatever the test
 /// wants. A script, because the point is a *binary that lies*, not a second
 /// Rust build.

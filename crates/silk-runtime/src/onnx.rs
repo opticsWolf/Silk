@@ -29,6 +29,13 @@
 //!    Two `auto` requests racing on the first start make two hosts; the loser
 //!    is stopped and shares the winner, so at most one sidecar per resolved
 //!    device stays up.
+//!
+//!    A slot is `Empty`, `Starting`, `Ready` or `Draining`, and a start holds
+//!    the slot in `Starting` — *not* its lock — so a status snapshot and the
+//!    teardown's own drain answer while a host is still coming up. A start in
+//!    flight belongs to the caller that claimed it; every other caller waits
+//!    on that slot's change signal, and a claimed start whose task went away
+//!    is taken over rather than waited on for ever.
 //! 2. **The executable is pinned by what it says, not by where it is.** A
 //!    discovered binary runs `--version` first and must report
 //!    `embroider 0.16.1` ([`EXPECTED_EMBROIDER_VERSION`]); after the start its
@@ -39,12 +46,20 @@
 //!    exits behind the manager's back. The count that matters is the lease
 //!    count here: the last release arms `onnx_idle`, and the next `ensure_*`
 //!    cancels it.
-//! 4. **A stop is announced, then enforced.** `Ready -> Draining` under the
-//!    slot lock (a caller arriving now waits, then starts fresh), then
-//!    `POST /admin/shutdown`, then `child.wait()` for
-//!    [`SIDECARS_SHUTDOWN`](crate::config::SIDECARS_SHUTDOWN), and only then
-//!    the kill. A lease dropped without `release()` still gives its pin back:
-//!    the [`Drop`] fallback runs the same release on the manager's runtime.
+//! 4. **A stop is announced, then enforced — inside one budget.** `Ready ->
+//!    Draining` under the slot lock (a caller arriving now waits, then starts
+//!    fresh), then `POST /admin/shutdown` for about a second, then `child.wait()`
+//!    for the rest of [`SIDECARS_SHUTDOWN`], and then the kill and the reap.
+//!    The reserve is what keeps the kill inside §4.1's bound; a bound that runs
+//!    out anyway is cleared by a force kill, so no `Draining` slot keeps a
+//!    process alive. A lease dropped without `release()` still gives its pin
+//!    back: the [`Drop`] fallback runs the same release on the manager's runtime.
+//!
+//! 5. **A shutdown closes the door behind it.** The first `shutdown()` sets the
+//!    closing flag, and from then on every new lease fails with
+//!    [`OnnxError::ShuttingDown`] and every start in flight is cancelled and
+//!    killed: a host started after step 4 of the teardown would be one nothing
+//!    ever stops.
 
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, Hasher};
@@ -88,6 +103,15 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// How often a start looks for `/health` before its bound runs out.
 const POLL: Duration = Duration::from_millis(20);
+
+/// How much of a stop's budget `/admin/shutdown` may use. The announcement is
+/// a courtesy — a host that answers it is gone in milliseconds — and the kill
+/// is the promise, so the courtesy is the part that is bounded tightly.
+const ADMIN_SHUTDOWN: Duration = Duration::from_secs(1);
+
+/// Held back from a stop's budget so the kill and the reap always run inside
+/// it. `SIDECARS_SHUTDOWN` is the *whole* stop (§4.1), not one step of it.
+const KILL_RESERVE: Duration = Duration::from_millis(250);
 
 /// How many stderr lines are kept for a failure report.
 const TAIL_LINES: usize = 40;
@@ -507,6 +531,10 @@ struct Inner {
     resolved_auto: OnceLock<OnnxDevice>,
     /// One slot per **resolved** device. Never `Auto`.
     slots: Mutex<BTreeMap<OnnxDevice, Arc<Slot>>>,
+    /// The teardown's own flag, set once by [`OnnxSidecarManager::shutdown`].
+    /// A `watch` and not an `AtomicBool` alone, because a caller waiting for a
+    /// start has to be woken by it.
+    closing: watch::Sender<bool>,
     /// The probed executable: discovery and `--version` happen once.
     exe: Mutex<Option<PathBuf>>,
     /// Where releases and idle timers run when nobody is inside this manager.
@@ -525,15 +553,21 @@ impl std::fmt::Debug for OnnxSidecarManager {
     }
 }
 
-/// One device's sidecar slot: the process, whether a stop is in flight, and
-/// the counter that cancels a stale idle timer.
+/// One device's sidecar slot: the process, whether a start or a stop is in
+/// flight, and the counter that cancels a stale idle timer.
 struct Slot {
-    /// `Empty`, `Ready(sidecar)` or `Draining(sidecar)`. This lock is what
-    /// makes a lease and a stop impossible to interleave wrongly.
+    /// `Empty`, `Starting`, `Ready(sidecar)` or `Draining(sidecar)`. This lock
+    /// is what makes a lease and a stop impossible to interleave wrongly — and
+    /// it is never held across a start or a stop, which is what keeps a
+    /// snapshot and the teardown from queueing behind one.
     state: Mutex<SlotState>,
-    /// Bumped when a drain finishes, so a caller that found `Draining` waits
-    /// for the change instead of polling the state.
-    drained: watch::Sender<u64>,
+    /// Bumped whenever the state a waiter is watching changes: a start that
+    /// finished, a start that was given up, a drain that finished. Waiting on
+    /// this instead of the lock is what makes a slot a queue and not a hotspot.
+    changed: watch::Sender<u64>,
+    /// Distinguishes two starts of one device, so a start that comes back
+    /// after its slot was taken over does not adopt its own host into it.
+    starts: AtomicU64,
     /// Bumped on every lease (acquire and release): an idle timer armed with
     /// an older generation is a no-op.
     generation: AtomicU64,
@@ -543,7 +577,8 @@ impl Slot {
     fn new() -> Slot {
         Slot {
             state: Mutex::new(SlotState::Empty),
-            drained: watch::Sender::new(0),
+            changed: watch::Sender::new(0),
+            starts: AtomicU64::new(0),
             generation: AtomicU64::new(0),
         }
     }
@@ -552,6 +587,10 @@ impl Slot {
 enum SlotState {
     /// Nobody has a host up for this device.
     Empty,
+    /// A start is under way, claimed by the ticket it carries. A caller that
+    /// finds this waits for [`Slot::changed`]; the process is not announced
+    /// anywhere until it is `Ready`, so a snapshot has nothing to report yet.
+    Starting(u64),
     /// A host serves this device.
     Ready(Arc<Sidecar>),
     /// A stop is in flight. A caller waits, then starts fresh; the process is
@@ -662,6 +701,7 @@ impl OnnxSidecarManager {
                     .unwrap_or_default(),
                 resolved_auto: OnceLock::new(),
                 slots: Mutex::new(BTreeMap::new()),
+                closing: watch::Sender::new(false),
                 exe: Mutex::new(None),
                 handle: OnceLock::new(),
                 tokens: AtomicU64::new(0),
@@ -689,6 +729,14 @@ impl OnnxSidecarManager {
     /// The device the first `auto` host landed on, once one has started.
     pub fn resolved_auto(&self) -> Option<OnnxDevice> {
         self.inner.resolved_auto.get().copied()
+    }
+
+    /// Whether [`shutdown`](Self::shutdown) has begun. From then on this
+    /// manager starts no host: a lease it is asked for is
+    /// [`OnnxError::ShuttingDown`], and a start already in flight is cancelled
+    /// and killed.
+    pub fn is_closing(&self) -> bool {
+        *self.inner.closing.borrow()
     }
 
     fn handle(&self) -> Option<Handle> {
@@ -744,7 +792,9 @@ impl OnnxSidecarManager {
             let (sidecar, draining) = {
                 let state = slot.state.lock().await;
                 match &*state {
-                    SlotState::Empty => continue,
+                    // A host that has not announced itself yet has no row: a
+                    // snapshot reports what is up, not what is coming up.
+                    SlotState::Empty | SlotState::Starting(_) => continue,
                     SlotState::Ready(sidecar) => (sidecar.clone(), false),
                     SlotState::Draining(sidecar) => (sidecar.clone(), true),
                 }
@@ -767,9 +817,14 @@ impl OnnxSidecarManager {
 
     /// Every host stopped, bounded by `bound`: the number that went.
     ///
+    /// The closing flag goes up first, so a lease asked for during or after
+    /// this call starts nothing (§4.1 step 4 is the last word on sidecars).
     /// One wedged host does not hold another's stop: the drains run together,
-    /// each bounded by `shutdown_timeout`, and the whole by `bound`.
+    /// each bounded by its own stop budget, and the whole by `bound`. What the
+    /// bound cut anyway is killed outright — a process left in a `Draining`
+    /// slot would outlive the Silk that owns it.
     pub async fn shutdown(&self, bound: Duration) -> usize {
+        self.inner.closing.send_replace(true);
         let devices: Vec<OnnxDevice> = self.inner.slots.lock().await.keys().copied().collect();
         if devices.is_empty() {
             return 0;
@@ -788,7 +843,44 @@ impl OnnxSidecarManager {
             }
             stopped
         };
-        tokio::time::timeout(bound, drains).await.unwrap_or(0)
+        let stopped = tokio::time::timeout(bound, drains).await.unwrap_or(0);
+        stopped + self.kill_all().await
+    }
+
+    /// The fallback §4.1's bound owes the machine: kill every process still in
+    /// a slot, and clear the slot it sat in.
+    ///
+    /// A drain cut by the bound leaves its process behind in `Draining`, and a
+    /// `Starting` slot whose task was dropped leaves one in flight; neither
+    /// can be reached by the polite path any more, so this one does not
+    /// announce and does not wait.
+    async fn kill_all(&self) -> usize {
+        let slots: Vec<Arc<Slot>> = self.inner.slots.lock().await.values().cloned().collect();
+        let mut killed = 0;
+        for slot in slots {
+            let sidecar = {
+                let mut state = slot.state.lock().await;
+                let sidecar = match &*state {
+                    SlotState::Empty => continue,
+                    // Nothing to kill yet: the start's own task owns the child,
+                    // and `closing` is what stops it.
+                    SlotState::Starting(_) => None,
+                    SlotState::Ready(current) | SlotState::Draining(current) => Some(current.clone()),
+                };
+                *state = SlotState::Empty;
+                sidecar
+            };
+            slot.changed.send_modify(|generation| *generation += 1);
+            let Some(sidecar) = sidecar else { continue };
+            let Some(mut process) = sidecar.process.lock().await.take() else { continue };
+            if let Some(group) = &process.group {
+                group.kill();
+            }
+            let _ = process.child.kill().await;
+            let _ = process.child.wait().await;
+            killed += 1;
+        }
+        killed
     }
 
     // -- the slot protocol -------------------------------------------------
@@ -803,25 +895,38 @@ impl OnnxSidecarManager {
     }
 
     /// The host for `device`, with one more lease on it: started when none is
-    /// up, waited for when a stop is in flight.
+    /// up, waited for when a start or a stop is in flight.
     ///
     /// `incoming` is what a caller already started (the first `auto`): it is
     /// adopted when the slot is free and stopped when somebody else got there
     /// first, so at most one sidecar per resolved device stays up.
     ///
-    /// The start happens under the slot lock: that is what makes one process
-    /// per device true, at the price of a caller waiting for a start that is
-    /// already under way — the right trade, because a second host would hold a
-    /// second session on the same card.
+    /// The start is *claimed* under the slot lock and runs outside it: one
+    /// process per device stays true (a second caller finds `Starting` and
+    /// waits) without a caller's start blocking a status snapshot, a stop, or
+    /// the teardown's own drain for as long as a host takes to come up.
     async fn lease_on(&self, device: OnnxDevice, incoming: Incoming) -> Result<Arc<Sidecar>, OnnxError> {
-        let slot = self.slot(device).await;
         let mut incoming = Some(incoming);
+        if self.is_closing() {
+            return Err(self.closing(incoming.take()).await);
+        }
+        let slot = self.slot(device).await;
         loop {
-            let mut drained = slot.drained.subscribe();
+            let mut changed = slot.changed.subscribe();
             let mut state = slot.state.lock().await;
             match &*state {
                 SlotState::Ready(sidecar) => {
                     let sidecar = sidecar.clone();
+                    // `Ready` is a claim about a process, and the process can
+                    // have died: a crashed host is replaced here, not handed
+                    // out again until its idle timer fires.
+                    if self.has_exited(&sidecar).await {
+                        *state = SlotState::Empty;
+                        slot.generation.fetch_add(1, Ordering::SeqCst);
+                        drop(state);
+                        slot.changed.send_modify(|generation| *generation += 1);
+                        continue;
+                    }
                     sidecar.leases.fetch_add(1, Ordering::SeqCst);
                     // Any armed idle timer is stale from here on.
                     slot.generation.fetch_add(1, Ordering::SeqCst);
@@ -831,47 +936,147 @@ impl OnnxSidecarManager {
                     }
                     return Ok(sidecar);
                 }
+                SlotState::Starting(ticket) => {
+                    let ticket = *ticket;
+                    drop(state);
+                    // A start is at most two bounds (its announcement, then
+                    // `/health`), so a waiter that outlives both is looking at
+                    // one whose caller is gone: it takes the slot over rather
+                    // than waiting for ever.
+                    let bound = self.inner.config.start_timeout * 2 + KILL_RESERVE;
+                    match tokio::time::timeout(bound, self.changed_or_closing(&mut changed)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => return Err(err),
+                        Err(_) => self.settle(&slot, ticket).await,
+                    }
+                }
                 SlotState::Draining(draining) => {
                     let draining = draining.clone();
                     drop(state);
-                    // The drain bumps `drained` after it clears the slot, and a
+                    // The drain bumps `changed` after it clears the slot, and a
                     // `watch` keeps the change, so this cannot miss it. Every
-                    // drain is bounded by `shutdown_timeout`, so a waiter that
+                    // drain is bounded by the stop budget, so a waiter that
                     // outlives twice that is looking at a drain whose task was
                     // cut (an aborted shutdown step) — and a slot that stayed
                     // `Draining` forever would hang every later request, so
                     // this caller takes it over.
                     let bound = self.inner.config.shutdown_timeout * 2;
-                    if tokio::time::timeout(bound, drained.changed()).await.is_err() {
-                        self.abandon(&slot, &draining).await;
+                    match tokio::time::timeout(bound, self.changed_or_closing(&mut changed)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => return Err(err),
+                        Err(_) => self.abandon(&slot, &draining).await,
                     }
                 }
                 SlotState::Empty => {
-                    let sidecar = match incoming.take() {
-                        Some(Incoming::Policy(policy)) => self.start(policy).await?,
-                        Some(Incoming::Fresh(sidecar)) => sidecar,
+                    if self.is_closing() {
+                        drop(state);
+                        return Err(self.closing(incoming.take()).await);
+                    }
+                    let ticket = slot.starts.fetch_add(1, Ordering::SeqCst) + 1;
+                    *state = SlotState::Starting(ticket);
+                    drop(state);
+                    let started = match incoming.take() {
+                        Some(Incoming::Policy(policy)) => self.start(policy).await,
+                        Some(Incoming::Fresh(sidecar)) => Ok(sidecar),
                         // A lease takes its start once, in a branch that
                         // returns, so this cannot happen — but guessing
                         // `auto` here could file a second host under the
                         // wrong device, which is worse than an error.
-                        None => {
-                            return Err(OnnxError::Start {
-                                exe: "<none>".to_string(),
-                                detail: "no host and no policy to start one".to_string(),
-                            })
+                        None => Err(OnnxError::Start {
+                            exe: "<none>".to_string(),
+                            detail: "no host and no policy to start one".to_string(),
+                        }),
+                    };
+                    let sidecar = match started {
+                        Ok(sidecar) if !self.is_closing() => sidecar,
+                        // The teardown began while this host was coming up.
+                        Ok(sidecar) => {
+                            self.stop(&sidecar).await;
+                            self.settle(&slot, ticket).await;
+                            return Err(OnnxError::ShuttingDown);
+                        }
+                        Err(err) => {
+                            self.settle(&slot, ticket).await;
+                            return Err(err);
                         }
                     };
+                    let mut state = slot.state.lock().await;
+                    if !matches!(&*state, SlotState::Starting(current) if *current == ticket) {
+                        // The slot was taken over while this start ran (a
+                        // waiter gave up on it, or the teardown cleared it):
+                        // the host belongs to nobody now, so it goes.
+                        drop(state);
+                        self.stop(&sidecar).await;
+                        continue;
+                    }
                     sidecar.leases.store(1, Ordering::SeqCst);
                     slot.generation.fetch_add(1, Ordering::SeqCst);
                     *state = SlotState::Ready(sidecar.clone());
+                    drop(state);
+                    slot.changed.send_modify(|generation| *generation += 1);
                     return Ok(sidecar);
                 }
             }
         }
     }
 
+    /// Wait for a slot's next change, and give up when the manager starts
+    /// closing: a lease that arrived during a start must not sit out the
+    /// teardown it was asked in.
+    async fn changed_or_closing(&self, changed: &mut watch::Receiver<u64>) -> Result<(), OnnxError> {
+        tokio::select! {
+            _ = self.closing_signal() => Err(OnnxError::ShuttingDown),
+            _ = changed.changed() => Ok(()),
+        }
+    }
+
+    /// The future a wait selects on: it completes once the teardown has begun.
+    /// `()` and not the flag, so a waiter never holds the watch's lock across
+    /// a wait of its own.
+    async fn closing_signal(&self) {
+        let mut closing = self.inner.closing.subscribe();
+        let _ = closing.wait_for(|down| *down).await;
+    }
+
+    /// A refusal for a closing manager: a host the caller already started is
+    /// stopped rather than left running behind a lease nobody will get.
+    async fn closing(&self, incoming: Option<Incoming>) -> OnnxError {
+        if let Some(Incoming::Fresh(sidecar)) = incoming {
+            self.stop(&sidecar).await;
+        }
+        OnnxError::ShuttingDown
+    }
+
+    /// Clear a `Starting` slot whose start never came back, so the next request
+    /// starts a host instead of waiting on a task that no longer exists.
+    async fn settle(&self, slot: &Arc<Slot>, ticket: u64) {
+        let mut state = slot.state.lock().await;
+        let still = matches!(&*state, SlotState::Starting(current) if *current == ticket);
+        if still {
+            *state = SlotState::Empty;
+        }
+        drop(state);
+        if still {
+            slot.changed.send_modify(|generation| *generation += 1);
+        }
+    }
+
+    /// Whether the process behind a `Ready` host is gone. `try_wait` reaps it,
+    /// so a crash leaves no zombie behind, and a host a stop already took the
+    /// process out of counts as gone too.
+    async fn has_exited(&self, sidecar: &Sidecar) -> bool {
+        let mut process = sidecar.process.lock().await;
+        match process.as_mut() {
+            Some(process) => matches!(process.child.try_wait(), Ok(Some(_))),
+            None => true,
+        }
+    }
+
     /// One lease on the host `policy` resolves to.
     async fn lease_sidecar(&self, policy: OnnxDevicePolicy) -> Result<Arc<Sidecar>, OnnxError> {
+        if self.is_closing() {
+            return Err(OnnxError::ShuttingDown);
+        }
         // A device already known needs no host to tell us again.
         if let Some(device) = policy.fixed().or_else(|| self.resolved_auto()) {
             return self.lease_on(device, Incoming::Policy(device.into())).await;
@@ -954,7 +1159,7 @@ impl OnnxSidecarManager {
         drop(state);
         if still {
             // Everyone who found `Draining` starts fresh from here.
-            slot.drained.send_modify(|generation| *generation += 1);
+            slot.changed.send_modify(|generation| *generation += 1);
         }
         true
     }
@@ -971,17 +1176,28 @@ impl OnnxSidecarManager {
         }
         drop(state);
         if still {
-            slot.drained.send_modify(|generation| *generation += 1);
+            slot.changed.send_modify(|generation| *generation += 1);
         }
     }
 
-    /// The teardown sequence: announce, wait, then enforce (§4.1's sidecar
-    /// step).
+    /// The teardown sequence: announce, wait, then enforce — inside one budget
+    /// (§4.1's sidecar step).
+    ///
+    /// The budget is `shutdown_timeout` **in total**, not per step: the
+    /// courtesy call gets about a second of it, and [`KILL_RESERVE`] is held
+    /// back so the kill and the reap always happen inside the bound. A host
+    /// that ignores `/admin/shutdown` is therefore killed, not abandoned
+    /// half-stopped with its process still in a `Draining` slot.
     async fn stop(&self, sidecar: &Arc<Sidecar>) {
-        let _ = self.admin(sidecar, "/admin/shutdown", json!({}), self.inner.config.shutdown_timeout).await;
+        // The process is taken first, so two stops cannot both wait on one
+        // child and a second one finds nothing to do.
         let Some(mut process) = sidecar.process.lock().await.take() else { return };
-        let bound = self.inner.config.shutdown_timeout;
-        let waited = tokio::time::timeout(bound, process.child.wait()).await;
+        let budget = self.inner.config.shutdown_timeout;
+        let deadline = Instant::now() + budget.saturating_sub(KILL_RESERVE);
+        let courtesy = ADMIN_SHUTDOWN.min(budget / 2);
+        let _ = self.admin(sidecar, "/admin/shutdown", json!({}), courtesy).await;
+        let left = deadline.saturating_duration_since(Instant::now());
+        let waited = tokio::time::timeout(left, process.child.wait()).await;
         let exited = matches!(waited, Ok(Ok(_)));
         if !exited {
             // The host did not go on its own: the job (or the process group)
@@ -1047,19 +1263,30 @@ impl OnnxSidecarManager {
             drop(stdin);
         }
         let bound = self.inner.config.start_timeout;
-        let announcement = match tokio::time::timeout(bound, read_line(process.child.stdout.take())).await {
-            Ok(Ok(line)) => line,
-            Ok(Err(err)) => {
-                let detail = format!("{err}; stderr: {}", tail.text());
-                return Err(self.failed(exe_name, detail, process).await);
+        let announcement = tokio::select! {
+            biased;
+            // A start the teardown interrupted is not a start: the host it
+            // spawned goes with the answer, so no sidecar is born after §4.1
+            // step 4 has finished.
+            _ = self.closing_signal() => {
+                return Err(self.failed_as(OnnxError::ShuttingDown, process).await)
             }
-            Err(_) => {
-                let detail = format!(
-                    "it printed no {{url, pid}} line within {} ms; stderr: {}",
-                    bound.as_millis(),
-                    tail.text()
-                );
-                return Err(self.failed(exe_name, detail, process).await);
+            announcement = tokio::time::timeout(bound, read_line(process.child.stdout.take())) => {
+                match announcement {
+                    Ok(Ok(line)) => line,
+                    Ok(Err(err)) => {
+                        let detail = format!("{err}; stderr: {}", tail.text());
+                        return Err(self.failed(exe_name, detail, process).await);
+                    }
+                    Err(_) => {
+                        let detail = format!(
+                            "it printed no {{url, pid}} line within {} ms; stderr: {}",
+                            bound.as_millis(),
+                            tail.text()
+                        );
+                        return Err(self.failed(exe_name, detail, process).await);
+                    }
+                }
             }
         };
         let announcement: Value = match serde_json::from_str(announcement.trim()) {
@@ -1078,9 +1305,13 @@ impl OnnxSidecarManager {
         };
         let health = match self.wait_health(&base_url).await {
             Ok(health) => health,
-            Err(err) => {
-                let detail = format!("{err}; stderr: {}", tail.text());
-                return Err(self.failed(exe_name, detail, process).await);
+            Err(detail) => {
+                let detail = format!("{detail}; stderr: {}", tail.text());
+                return Err(if self.is_closing() {
+                    self.failed_as(OnnxError::ShuttingDown, process).await
+                } else {
+                    self.failed(exe_name, detail, process).await
+                });
             }
         };
         // The post-spawn half of the pin: the process must be the embroider the
@@ -1125,25 +1356,40 @@ impl OnnxSidecarManager {
     /// Report a start that failed, and make sure the process is gone: a
     /// half-started host holds a port and a session nobody can reach.
     async fn failed(&self, exe: String, detail: String, process: Process) -> OnnxError {
+        self.failed_as(OnnxError::Start { exe, detail }, process).await
+    }
+
+    /// [`failed`](Self::failed) for an answer that is not a start failure — a
+    /// shutdown that cancelled the start still owes the machine its process
+    /// back.
+    async fn failed_as(&self, err: OnnxError, process: Process) -> OnnxError {
         let Process { mut child, group } = process;
         if let Some(group) = &group {
             group.kill();
         }
         let _ = child.start_kill();
         let _ = child.wait().await;
-        OnnxError::Start { exe, detail }
+        err
     }
 
     /// The host's `/health`, retried until `start_timeout`: the announcement
     /// line is printed after the bind, so the router answers a moment later.
-    async fn wait_health(&self, base_url: &str) -> Result<Value, OnnxError> {
+    ///
+    /// It gives up early when the manager is closing: a start the teardown
+    /// interrupted is not a start.
+    async fn wait_health(&self, base_url: &str) -> Result<Value, String> {
         let deadline = Instant::now() + self.inner.config.start_timeout;
+        let mut closing = self.inner.closing.subscribe();
         loop {
+            let stopping = *closing.borrow_and_update();
+            if stopping {
+                return Err("the manager began shutting down".to_string());
+            }
             match self.health(base_url).await {
                 Ok(health) => return Ok(health),
                 Err(err) => {
                     if Instant::now() >= deadline {
-                        return Err(err);
+                        return Err(err.to_string());
                     }
                     tokio::time::sleep(POLL).await;
                 }
