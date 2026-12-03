@@ -657,14 +657,20 @@ struct Process {
     stdin: Option<tokio::process::ChildStdin>,
 }
 
-/// The last [`TAIL_LINES`] of a host's stderr, so a start that dies says why.
+/// The last [`TAIL_LINES`] of what a host printed, so a start that dies says
+/// why.
 #[derive(Clone, Default)]
 struct Tail(Arc<std::sync::Mutex<Vec<String>>>);
 
 impl Tail {
-    /// Drain `stream` in the background: a piped stderr nobody reads fills up
-    /// and blocks the child, and the last lines are what explain a failure.
-    fn drain(stream: Option<tokio::process::ChildStderr>) -> Tail {
+    /// Drain `stream` in the background: a piped stream nobody reads fills up
+    /// and blocks the child, and a parent that closed it instead leaves the
+    /// child writing into a broken pipe (SIGPIPE on Unix, `ERROR_BROKEN_PIPE`
+    /// on Windows).
+    fn drain<S>(stream: Option<S>) -> Tail
+    where
+        S: tokio::io::AsyncRead + Unpin + Send + 'static,
+    {
         let tail = Tail::default();
         let Some(stream) = stream else { return tail };
         let sink = tail.clone();
@@ -1320,9 +1326,9 @@ impl OnnxSidecarManager {
             _ = self.closing_signal() => {
                 return Err(self.failed_as(OnnxError::ShuttingDown, process).await)
             }
-            announcement = tokio::time::timeout(bound, read_line(process.child.stdout.take())) => {
+            announcement = tokio::time::timeout(bound, read_announcement(process.child.stdout.take())) => {
                 match announcement {
-                    Ok(Ok(line)) => line,
+                    Ok(Ok((line, _printed))) => line,
                     Ok(Err(err)) => {
                         let detail = format!("{err}; stderr: {}", tail.text());
                         return Err(self.failed(exe_name, detail, process).await);
@@ -1352,7 +1358,7 @@ impl OnnxSidecarManager {
             let detail = format!("it announced no url: {announcement}");
             return Err(self.failed(exe_name, detail, process).await);
         };
-        let health = match self.wait_health(&base_url).await {
+        let health = match self.wait_health(&mut process.child, &base_url).await {
             Ok(health) => health,
             Err(detail) => {
                 let detail = format!("{detail}; stderr: {}", tail.text());
@@ -1375,7 +1381,16 @@ impl OnnxSidecarManager {
             return Err(self.failed(exe_name, detail, process).await);
         }
         let health_device = health.get("device").and_then(Value::as_str).unwrap_or_default();
-        let resolved = OnnxDevice::parse(health_device).unwrap_or(OnnxDevice::Cpu);
+        // A `/health` whose `device` is not a word this manager knows is not a
+        // CPU host: guessing `cpu` would file a host whose device nothing
+        // checked under a key every graph then trusts.
+        let Some(resolved) = OnnxDevice::parse(health_device) else {
+            let detail = format!(
+                "its /health resolves the unknown device '{}' (one of cpu, cuda, dml)",
+                if health_device.is_empty() { "<missing>" } else { health_device }
+            );
+            return Err(self.failed(exe_name, detail, process).await);
+        };
         if policy.fixed().is_some_and(|asked| asked != resolved) {
             // An explicit request asked for a device the host did not land on
             // (no CUDA on this machine, no DirectML provider): a host that
@@ -1424,12 +1439,19 @@ impl OnnxSidecarManager {
     /// The host's `/health`, retried until `start_timeout`: the announcement
     /// line is printed after the bind, so the router answers a moment later.
     ///
-    /// It gives up early when the manager is closing: a start the teardown
-    /// interrupted is not a start.
-    async fn wait_health(&self, base_url: &str) -> Result<Value, String> {
+    /// It gives up early on the two things that are not a slow host: a process
+    /// that is already gone (a crash deserves a reason now, not the whole
+    /// `START_TIMEOUT` later) and a manager that is closing.
+    async fn wait_health(&self, child: &mut Child, base_url: &str) -> Result<Value, String> {
         let deadline = Instant::now() + self.inner.config.start_timeout;
         let mut closing = self.inner.closing.subscribe();
         loop {
+            // A host that died on its way up never answers `/health`, so
+            // waiting for the bound would turn a crash into a minute of
+            // silence. `try_wait` reaps it too.
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!("it exited ({status}) before answering /health"));
+            }
             let stopping = *closing.borrow_and_update();
             if stopping {
                 return Err("the manager began shutting down".to_string());
@@ -1660,6 +1682,14 @@ impl OnnxSidecarManager {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        // A `--version` that failed did not answer: a binary that prints the
+        // right build and then exits non-zero is not a binary to run.
+        if !output.status.success() {
+            return Err(OnnxError::Start {
+                exe: exe.display().to_string(),
+                detail: format!("`--version` failed ({}): {}", output.status, first_line(&text)),
+            });
+        }
         match embroider_version(&text) {
             Some(found) if found == EXPECTED_EMBROIDER_VERSION => Ok(()),
             found => Err(OnnxError::VersionMismatch {
@@ -1732,8 +1762,13 @@ fn error_detail(body: &Value) -> String {
     }
 }
 
-/// One line of a child's stdout.
-async fn read_line(stream: Option<tokio::process::ChildStdout>) -> Result<String, String> {
+/// One line of a child's stdout, and a drainer for everything after it.
+///
+/// The second half is not an option: a host that logs is writing into this
+/// pipe, and a parent that stopped reading at the first line would break it
+/// under the child (SIGPIPE on Unix, `ERROR_BROKEN_PIPE` on Windows) and could
+/// take a healthy sidecar down with it.
+async fn read_announcement(stream: Option<tokio::process::ChildStdout>) -> Result<(String, Tail), String> {
     let stream = stream.ok_or_else(|| "its stdout is not piped".to_string())?;
     let mut reader = tokio::io::BufReader::new(stream);
     let mut line = String::new();
@@ -1744,7 +1779,7 @@ async fn read_line(stream: Option<tokio::process::ChildStdout>) -> Result<String
     if read == 0 {
         return Err("it exited before announcing a url".to_string());
     }
-    Ok(line)
+    Ok((line, Tail::drain(Some(reader))))
 }
 
 #[cfg(test)]
@@ -1827,5 +1862,55 @@ mod tests {
             matches!(&*cpu.state.lock().await, SlotState::Ready(current) if current.device == OnnxDevice::Cpu),
             "the `cpu` slot holds the host that landed there"
         );
+    }
+
+    /// A stand-in host that announces and then prints one more line before it
+    /// exits: what a real sidecar does when it logs, and what a parent that
+    /// stopped reading at the first line turns into a broken pipe.
+    #[cfg(windows)]
+    fn chatty_script(dir: &Path) -> PathBuf {
+        let path = dir.join("chatty.cmd");
+        std::fs::write(
+            &path,
+            "@echo off\r\necho {\"url\":\"http://127.0.0.1:9\"}\r\nping -n 2 127.0.0.1 >NUL\r\n\
+             echo late\r\n",
+        )
+        .expect("the fake host script");
+        path
+    }
+
+    #[cfg(unix)]
+    fn chatty_script(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("chatty");
+        std::fs::write(&path, "#!/bin/sh\necho '{\"url\":\"http://127.0.0.1:9\"}'\nsleep 1\necho late\n")
+            .expect("the fake host script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("executable");
+        path
+    }
+
+    /// M2: the parent keeps reading a host's stdout after the announcement. A
+    /// host that prints a second line is writing into that pipe, and a parent
+    /// that dropped it would break the pipe (SIGPIPE on Unix, a broken-pipe
+    /// error on Windows) and could take a healthy sidecar down with it.
+    #[tokio::test]
+    async fn the_hosts_stdout_is_drained_after_the_announcement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut command = tokio::process::Command::new(chatty_script(tmp.path()));
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().expect("the fake host runs");
+        let (line, tail) = read_announcement(child.stdout.take()).await.expect("its first line");
+        assert!(line.contains("url"), "{line}");
+
+        // The second line comes a moment later: only a parent that kept
+        // reading ever sees it.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(
+            tail.text().contains("late"),
+            "the rest of stdout is read, not left to fill: {:?}",
+            tail.text()
+        );
+        let _ = child.start_kill();
+        let _ = child.wait().await;
     }
 }

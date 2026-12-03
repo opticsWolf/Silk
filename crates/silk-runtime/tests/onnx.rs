@@ -494,6 +494,65 @@ async fn the_first_auto_resolves_once_however_many_ask() {
     assert_eq!(manager.shutdown(Duration::from_secs(5)).await, 1);
 }
 
+// --------------------------------------------------------------------- M2
+
+/// M2: a host that dies on its way up fails in milliseconds, not at the
+/// `START_TIMEOUT` bound. `/health` is retried for a minute because a start is
+/// slow; a process that is already gone is not slow, it is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_dies_on_its_way_up_fails_fast() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Announces a port nothing serves, then exits: the shape of a host that
+    // crashes after the bind and before the router answers.
+    let body = format!("echo {{\"url\":\"http://127.0.0.1:9\"}}\n{}", exit_now(3));
+    let exe = honest_fake(tmp.path(), "crashing-onnx-serve", &body);
+    let mut settings = config(tmp.path(), exe);
+    settings.start_timeout = Duration::from_secs(20);
+    let manager = manager_for(settings);
+
+    let started = Instant::now();
+    let err = manager.ensure_converter(OnnxDevicePolicy::Cpu).await.expect_err("a dead host is not a lease");
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "a crash must not wait for the bound: {elapsed:?}");
+    assert!(err.to_string().contains("exited"), "the failure says what happened: {err}");
+    assert!(manager.status().await.is_empty());
+}
+
+/// M2: `--version` is the pin's own probe, and a probe that failed did not
+/// answer. A binary that prints the right build and exits non-zero is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_probe_that_failed_is_not_an_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = fake(tmp.path(), "failing-onnx-serve", FAKE_VERSION, 1, "");
+    let manager = manager_for(config(tmp.path(), exe));
+
+    let err =
+        manager.ensure_converter(OnnxDevicePolicy::Cpu).await.expect_err("a failed --version is not a host");
+    let text = err.to_string();
+    assert!(text.contains("--version"), "the refusal names the probe: {text}");
+    assert!(text.contains("exit code"), "and what it exited with: {text}");
+    assert!(manager.status().await.is_empty());
+}
+
+/// M2: `/health`'s `device` is what the host really landed on. A word the
+/// manager does not know is a refusal, not a silent `cpu`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_health_answer_with_an_unknown_device_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let health = Health::serve(healthy("tpu")).await;
+    let exe = honest_fake(tmp.path(), "tpu-onnx-serve", &announce_and_wait(&health.url));
+    let manager = manager_for(config(tmp.path(), exe));
+
+    let err = manager
+        .ensure_converter(OnnxDevicePolicy::Auto)
+        .await
+        .expect_err("an unknown device is not a CPU host");
+    let text = err.to_string();
+    assert!(text.contains("tpu"), "the refusal names the word: {text}");
+    assert!(text.contains("cpu, cuda, dml"), "and the words it takes: {text}");
+    assert!(manager.status().await.is_empty(), "nothing was filed under a guessed device");
+}
+
 // ------------------------------------------------------------------ fakes
 
 /// A manager over a fresh `config`.
@@ -642,6 +701,15 @@ fn wait_forever() -> String {
         "ping -n 60 127.0.0.1 >NUL\n".to_string()
     } else {
         "sleep 60\n".to_string()
+    }
+}
+
+/// The fragment that ends a script with `code`.
+fn exit_now(code: u32) -> String {
+    if cfg!(windows) {
+        format!("exit /b {code}\n")
+    } else {
+        format!("exit {code}\n")
     }
 }
 
