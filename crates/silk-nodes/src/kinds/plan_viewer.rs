@@ -150,7 +150,11 @@ impl PlanViewerKernel {
             self.note = None;
             return Some(plan);
         }
-        if let Some(reference) = self.plan_ref.clone() {
+        // A reference with neither a file nor a root names nothing, so it is
+        // not a source at all (Python's `is_explicit or reference.root`).
+        if let Some(reference) =
+            self.plan_ref.clone().filter(|ref_| ref_.is_explicit() || !ref_.root.is_empty())
+        {
             if reference.is_explicit() && !reference.db_path.ends_with(".macrame") {
                 // A plan file this build cannot open is not a reason to fall
                 // through to a *different* plan: the reference was explicit.
@@ -159,24 +163,27 @@ impl PlanViewerKernel {
             }
             let read = if reference.is_explicit() {
                 plan_store::load(&reference.db_path, runtime)
-            } else if !reference.root.is_empty() {
-                plan_store::newest_in(&reference.root, runtime)
             } else {
-                Ok(None)
+                // A reference with a root and no file names the root's newest
+                // plan — which is also the third source, so there is nothing to
+                // fall through to either.
+                plan_store::newest_in(&reference.root, runtime)
             };
-            match read {
-                Ok(None) => {}
+            return match read {
                 Ok(Some(plan)) => {
                     self.note = None;
-                    return Some(plan);
+                    Some(plan)
                 }
+                // The file opened and holds no plan, so a *different* plan is
+                // not the answer either (Python returned here too).
+                Ok(None) => None,
                 Err(error) => {
                     // A bad reference must not crash an evaluation, and must not
                     // silently show another plan either.
                     self.note = Some(error);
-                    return None;
+                    None
                 }
-            }
+            };
         }
         let root = self.root.clone()?;
         match plan_store::newest_in(&root, runtime) {
@@ -343,6 +350,21 @@ mod tests {
             .with("plan_ref", json!({"root": "/somewhere", "db_path": "/somewhere/plan-a.macrame"}));
         let (_outputs, view) = compute(&mut kernel, inputs);
         assert!(view.contains(plan_store::NO_RUNTIME), "{view}");
+    }
+
+    #[test]
+    fn a_named_plan_that_holds_nothing_does_not_become_another_plan() {
+        // Python returned as soon as the reference was usable: a `root` is *not*
+        // consulted for a plan the reference already named, whatever came back.
+        // The two sources answer differently here, which is what makes the
+        // difference visible.
+        let mut kernel = PlanViewerKernel::default();
+        let inputs = PortValues::new()
+            .with("root", "/somewhere")
+            .with("plan_ref", json!({"root": "/somewhere", "db_path": "/somewhere/plan-1.db"}));
+        let (_outputs, view) = compute(&mut kernel, inputs);
+        assert!(view.contains("is a SQLite plan"), "{view}");
+        assert!(!view.contains(plan_store::NO_RUNTIME), "the root was consulted too: {view}");
     }
 
     #[test]
