@@ -38,9 +38,8 @@ tokio = { workspace = true, features = [
     "macros",
 ] }
 
-# `PR_SET_PDEATHSIG`: a sidecar must not outlive a killed Silk (§4.1).
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
+# A sidecar's parent death is stdin EOF (H2), not `PR_SET_PDEATHSIG`: no libc
+# here any more.
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "net", "macros"] }

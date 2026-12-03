@@ -396,6 +396,60 @@ async fn a_crashed_sidecar_is_replaced_instead_of_served() {
     assert_eq!(manager.shutdown(Duration::from_secs(5)).await, 1);
 }
 
+// --------------------------------------------------------------------- H2
+
+/// H2: a sidecar learns its parent is gone from its own stdin, on all three
+/// platforms, and not from a signal that follows the OS thread that spawned it.
+///
+/// The manager writes the token on the host's stdin and then *keeps the pipe
+/// open* for the host's whole life, so EOF on it is the parent closing — or
+/// dying. The host watches it and stops itself; nothing here depends on
+/// `PR_SET_PDEATHSIG` (Linux, per-thread) or on a job object (Windows, killed
+/// parents only).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sidecar_exits_when_its_parent_closes_its_stdin() {
+    use std::io::{BufRead, Write};
+
+    let child = std::process::Command::new(binary())
+        .args(["--listen", "127.0.0.1:0", "--device", "cpu", "--idle", "0", "--token-stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("the sidecar starts");
+    // The guard kills it whatever this test says, so a failure leaves no host
+    // holding a port.
+    let mut child = ChildGuard(child);
+    let mut stdin = child.0.stdin.take().expect("its stdin is piped");
+    stdin.write_all(b"00112233445566778899aabbccddeeff\n").expect("the token line");
+    stdin.flush().expect("flushed");
+
+    let mut announcement = String::new();
+    std::io::BufReader::new(child.0.stdout.take().expect("its stdout is piped"))
+        .read_line(&mut announcement)
+        .expect("the announcement line");
+    let announced: serde_json::Value =
+        serde_json::from_str(announcement.trim()).expect("the {url, pid} line");
+    let url = announced["url"].as_str().expect("the announced url").to_string();
+    assert!(health(&url).await.is_ok(), "the host is serving before its parent goes: {url}");
+
+    // The parent goes away. EOF is what it leaves behind.
+    drop(stdin);
+    let gone = wait_for(|| !matches!(child.0.try_wait(), Ok(None)), Duration::from_secs(20));
+    assert!(gone, "the host exited on stdin EOF within 20 s");
+}
+
+/// A child process the test owns: killed when the guard drops, whatever the
+/// assertions did.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 // ------------------------------------------------------------------ fakes
 
 /// A manager over a fresh `config`.

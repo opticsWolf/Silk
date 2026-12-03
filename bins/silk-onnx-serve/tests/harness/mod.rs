@@ -21,6 +21,11 @@ pub struct Host {
     pub url: String,
     pub pid: u32,
     stdout: Receiver<String>,
+    /// The write end of the host's stdin, when it was started with
+    /// `--token-stdin`: the manager keeps it open for the host's whole life,
+    /// and so must the harness, because EOF on it is how the host is told its
+    /// parent is gone (H2).
+    stdin: Option<std::process::ChildStdin>,
 }
 
 /// One HTTP answer.
@@ -64,12 +69,15 @@ impl Host {
             command.stdin(Stdio::null());
         }
         let mut child = command.spawn().expect("cannot start silk-onnx-serve");
-        if let Some(line) = stdin_line {
+        let stdin = if let Some(line) = stdin_line {
             let mut stdin = child.stdin.take().expect("no stdin pipe");
-            // The line first, then EOF: the host reads one line at startup.
+            // The token line, and the pipe stays open: EOF is the stop signal.
             stdin.write_all(format!("{line}\n").as_bytes()).expect("cannot write the token line");
             stdin.flush().expect("cannot flush the token line");
-        }
+            Some(stdin)
+        } else {
+            None
+        };
         let stdout = child.stdout.take().expect("no stdout pipe");
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
@@ -96,7 +104,7 @@ impl Host {
             .to_string();
         let pid =
             announcement["pid"].as_u64().unwrap_or_else(|| panic!("announcement has no pid: {line}")) as u32;
-        let host = Host { child, url, pid, stdout: rx };
+        let host = Host { child, url, pid, stdout: rx, stdin };
         host.wait_ready();
         host
     }

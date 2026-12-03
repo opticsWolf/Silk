@@ -21,6 +21,14 @@
 //! The admin routes take a bearer token when one is configured
 //! (`--token-stdin`, or `SILK_ONNX_TOKEN`); the model wire stays open on
 //! loopback so `okf serve` attaches with a plain `endpoint_url`.
+//!
+//! **`--token-stdin` is also the parent's liveness channel.** The manager
+//! writes the token line and then keeps the write end of that pipe open for
+//! this process's whole life, so end-of-file on stdin means the parent closed
+//! it — a clean stop, or a crash — and this host stops itself. That is the one
+//! answer that behaves the same on Windows, Linux and macOS; `PR_SET_PDEATHSIG`
+//! does not (on Linux it follows the OS thread that spawned the child, not the
+//! process that owns it).
 
 mod convert;
 mod identity;
@@ -296,6 +304,11 @@ async fn serve(options: Options, token: Option<Arc<str>>) -> Result<(), String> 
         .map_err(|err| format!("cannot bind {}: {err}", options.listen))?;
     let address = listener.local_addr().map_err(|err| format!("cannot read the bound address: {err}"))?;
     let (shutdown, stop) = tokio::sync::watch::channel(false);
+    // Before the first request is served: a host whose parent is already gone
+    // must not start taking work.
+    if options.token_stdin {
+        watch_stdin(shutdown.clone());
+    }
     let app = Arc::new(routes::App {
         pool: Arc::new(models::Pool::new(host.clone())),
         converters: Arc::new(convert::ConverterPool::new(options.cache_dir.clone(), options.idle)),
@@ -350,7 +363,8 @@ async fn serve(options: Options, token: Option<Arc<str>>) -> Result<(), String> 
     Ok(())
 }
 
-/// Ctrl+C, SIGTERM where the platform has it, or `/admin/shutdown`.
+/// Ctrl+C, SIGTERM where the platform has it, `/admin/shutdown`, or the
+/// parent closing this process's stdin.
 ///
 /// The admin route flips a `watch` channel: the request is kept, so a client
 /// that shuts the host down before the server polls this future still stops it.
@@ -362,6 +376,38 @@ async fn stop_signal(mut stop: tokio::sync::watch::Receiver<bool>) {
         _ = shutdown_signal() => {}
         _ = requested => {}
     }
+}
+
+/// Ask for a clean stop when this process's stdin reaches end-of-file.
+///
+/// A manager hands the token over on stdin with `--token-stdin` and then keeps
+/// the write end open for as long as it lives, so EOF is the parent closing the
+/// pipe — or dying and letting the OS close it. Two things follow: a sidecar
+/// cannot outlive a Silk that was killed, and a host that was started from a
+/// terminal without `--token-stdin` is not shut down by the shell's stdin, which
+/// is why this only runs for that flag.
+///
+/// A plain thread and not a task: `std::io::Stdin` blocks, and a parked worker
+/// thread is not what a server wants.
+fn watch_stdin(stop: tokio::sync::watch::Sender<bool>) {
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut stdin = std::io::stdin();
+        let mut sink = [0u8; 256];
+        loop {
+            match stdin.read(&mut sink) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(err) => {
+                    eprintln!("silk-onnx-serve: cannot read stdin: {err}");
+                    break;
+                }
+            }
+        }
+        eprintln!("silk-onnx-serve: the parent closed stdin; stopping");
+        stop.send_replace(true);
+    });
 }
 
 /// One idle tick: close idle converters and unload idle views. Both tear down

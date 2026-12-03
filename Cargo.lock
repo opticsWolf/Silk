@@ -5685,7 +5685,6 @@ name = "silk-runtime"
 version = "0.2.0-dev"
 dependencies = [
  "async-trait",
- "libc",
  "reqwest",
  "serde",
  "serde_json",

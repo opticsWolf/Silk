@@ -98,7 +98,9 @@ pub const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// `CREATE_NO_WINDOW`: a sidecar is a server, never a window on somebody's
-/// desktop.
+/// desktop. Windows only: everywhere else this would be a constant no code
+/// path can read, which `-D warnings` turns into a build failure.
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// How often a start looks for `/health` before its bound runs out.
@@ -638,6 +640,16 @@ impl Sidecar {
 struct Process {
     child: Child,
     group: Option<ProcessGroup>,
+    /// The child's stdin: the token line goes here, and the pipe then stays
+    /// open for the child's whole life.
+    ///
+    /// Closing it is EOF, and EOF is how a host learns its parent is gone —
+    /// the one answer that works the same on Windows, Linux and macOS.
+    /// `PR_SET_PDEATHSIG` could not stand in: on Linux the signal fires when
+    /// the OS *thread* that spawned the child exits, and tokio retires a
+    /// worker or a blocking thread whenever it likes, which would have sent a
+    /// healthy sidecar SIGTERM.
+    stdin: Option<tokio::process::ChildStdin>,
 }
 
 /// The last [`TAIL_LINES`] of a host's stderr, so a start that dies says why.
@@ -1196,6 +1208,10 @@ impl OnnxSidecarManager {
         let deadline = Instant::now() + budget.saturating_sub(KILL_RESERVE);
         let courtesy = ADMIN_SHUTDOWN.min(budget / 2);
         let _ = self.admin(sidecar, "/admin/shutdown", json!({}), courtesy).await;
+        // Closing the child's stdin is EOF, which every host reads as "the
+        // parent is gone": the portable half of the stop, and the one that
+        // reaches a host the courtesy route no longer answers from.
+        drop(process.stdin.take());
         let left = deadline.saturating_duration_since(Instant::now());
         let waited = tokio::time::timeout(left, process.child.wait()).await;
         let exited = matches!(waited, Ok(Ok(_)));
@@ -1237,15 +1253,6 @@ impl OnnxSidecarManager {
         configure_command(&mut command);
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
-        #[cfg(target_os = "linux")]
-        unsafe {
-            // A sidecar that outlives a killed Silk holds VRAM nothing can free.
-            use std::os::unix::process::CommandExt;
-            command.as_std_mut().pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
         let exe_name = exe.display().to_string();
         let mut child = command.spawn().map_err(|err| OnnxError::Start {
             exe: exe_name.clone(),
@@ -1254,14 +1261,15 @@ impl OnnxSidecarManager {
         let pid = child.id();
         let group = ProcessGroup::attach(&child).ok();
         let tail = Tail::drain(child.stderr.take());
-        let mut process = Process { child, group };
-
-        // The token first, then EOF: the host reads exactly one line.
-        if let Some(mut stdin) = process.child.stdin.take() {
+        // The token first, and the pipe *stays open*: the host reads one line
+        // and then watches the rest of stdin, where EOF is this process
+        // closing — or dying (H2).
+        let mut stdin = child.stdin.take();
+        if let Some(stdin) = stdin.as_mut() {
             let _ = stdin.write_all(format!("{token}\n").as_bytes()).await;
             let _ = stdin.flush().await;
-            drop(stdin);
         }
+        let mut process = Process { child, group, stdin };
         let bound = self.inner.config.start_timeout;
         let announcement = tokio::select! {
             biased;
@@ -1363,7 +1371,7 @@ impl OnnxSidecarManager {
     /// shutdown that cancelled the start still owes the machine its process
     /// back.
     async fn failed_as(&self, err: OnnxError, process: Process) -> OnnxError {
-        let Process { mut child, group } = process;
+        let Process { mut child, group, .. } = process;
         if let Some(group) = &group {
             group.kill();
         }
