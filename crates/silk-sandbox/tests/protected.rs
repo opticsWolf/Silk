@@ -132,10 +132,7 @@ fn a_walk_never_descends_into_the_state_directory() {
     // descends by, and descending is how its files get listed.
     let mut sb = sandbox_over(
         &r,
-        vec![
-            FileGrant::new(".", Mode::ReadWrite),
-            FileGrant::new(".weave/silk", Mode::ReadWrite),
-        ],
+        vec![FileGrant::new(".", Mode::ReadWrite), FileGrant::new(".weave/silk", Mode::ReadWrite)],
     );
     sb.limits.delete_enabled = true;
     let silk = path::canonical(&r.silk).unwrap();

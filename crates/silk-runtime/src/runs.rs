@@ -225,9 +225,12 @@ impl RunHandle {
 pub struct RunRegistration {
     handle: RunHandle,
     registry: RunRegistry,
-    /// D35: the `AllowRun` grants this run was given die with it. Dropped
-    /// after the entry is unregistered, so a late grant cannot be forgotten
-    /// twice or outlive its run. Nothing reads it: it exists for its `Drop`.
+    /// D35: the `AllowRun` grants this run was given die with it. It is
+    /// dropped after the entry is unregistered, so a late grant cannot be
+    /// forgotten twice or outlive its run — and it is
+    /// [disarmed](RunGrantGuard::disarm) when the registry reports that this
+    /// registration's entry is already gone, because the id then names a
+    /// successor. Nothing reads it: it exists for its `Drop`.
     _guard: Option<RunGrantGuard>,
 }
 
@@ -276,7 +279,15 @@ impl RunRegistration {
 
 impl Drop for RunRegistration {
     fn drop(&mut self) {
-        self.registry.unregister(&self.handle.entry);
+        // The entry and the run's grants are the same instance's, so the
+        // registry's answer about one is the answer about the other: an
+        // entry this registration does not own means the run ended earlier
+        // and the id may already name a successor, whose grants must stay.
+        if !self.registry.unregister(&self.handle.entry) {
+            if let Some(guard) = self._guard.take() {
+                guard.disarm();
+            }
+        }
     }
 }
 
@@ -450,30 +461,32 @@ impl RunRegistry {
     ///
     /// Removes `entry` itself, not whatever is under its id: once this run has
     /// left, a later run may reuse the id, and a late drop of this run's
-    /// registration must not take that one out of the map.
+    /// registration must not take that one out of the map. The same answer
+    /// covers the run's `AllowRun` grants, which are cleared under this same
+    /// lock — the lock `start` takes before it installs a successor's guard, so
+    /// a clear that runs here cannot reach a run that has not started yet.
+    ///
+    /// Returns whether this run's own entry was the one removed.
     fn unregister(&self, entry: &Arc<Entry>) -> bool {
-        let removed = {
-            let mut runs = self.map();
-            let removed = match runs.get(&entry.run_id) {
-                Some(live) if Arc::ptr_eq(live, entry) => runs.remove(&entry.run_id).is_some(),
-                _ => false,
-            };
-            if removed {
-                self.changed(runs.len());
-            }
-            removed
+        let mut runs = self.map();
+        let removed = match runs.get(&entry.run_id) {
+            Some(live) if Arc::ptr_eq(live, entry) => runs.remove(&entry.run_id).is_some(),
+            _ => false,
         };
-        if removed {
-            self.inner.finished.fetch_add(1, Ordering::Relaxed);
-            // D35: the run is over, so an `AllowRun` answer to it is too. The
-            // registration's guard does the same on its own drop; doing it
-            // here as well means a run that ended while its caller still holds
-            // the task leaves nothing behind either.
-            if let Some(grants) = &self.inner.grants {
-                grants.clear_run(entry.run_id.as_str());
-            }
+        if !removed {
+            return false;
         }
-        removed
+        self.changed(runs.len());
+        // D35: the run is over, so an `AllowRun` answer to it is too. The
+        // registration's guard does the same on its own drop; doing it here as
+        // well means a run that ended while its caller still holds the task
+        // leaves nothing behind either.
+        if let Some(grants) = &self.inner.grants {
+            grants.clear_run(entry.run_id.as_str());
+        }
+        drop(runs);
+        self.inner.finished.fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     pub fn len(&self) -> usize {

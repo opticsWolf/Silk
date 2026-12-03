@@ -448,7 +448,7 @@ impl GrantStore {
     pub fn run_guard(self: &Arc<Self>, run_id: impl Into<String>) -> RunGrantGuard {
         let run_id = run_id.into();
         self.runs().entry(run_id.clone()).or_default();
-        RunGrantGuard { store: Arc::clone(self), run_id }
+        RunGrantGuard { store: Arc::clone(self), run_id, armed: true }
     }
 
     /// Every standing grant, newest first.
@@ -504,26 +504,47 @@ impl GrantStore {
 /// Forgets one run's grants when dropped, so a finished, cancelled or
 /// panicking run leaves no run-scoped authority behind (D35's `AllowRun`
 /// dies with the run).
+///
+/// A guard speaks for one run *instance*, not for whatever the id names by
+/// the time it drops: two runs may share an id over a process's life (the
+/// first ends, the second starts), and only the registry can tell them
+/// apart — it holds the entry the id was registered with. So a caller that
+/// has learned its entry is already gone [disarms](Self::disarm) the guard
+/// rather than letting it withdraw the successor's authority.
 pub struct RunGrantGuard {
     store: Arc<GrantStore>,
     run_id: String,
+    armed: bool,
 }
 
 impl RunGrantGuard {
     pub fn run_id(&self) -> &str {
         &self.run_id
     }
+
+    /// Give up the right to clear this run's grants: the run's registry
+    /// entry is already gone, so the id belongs to a successor (or to
+    /// nobody) and clearing it now would withdraw a grant the person gave
+    /// to a run that is still going.
+    pub fn disarm(mut self) {
+        self.armed = false;
+    }
 }
 
 impl Drop for RunGrantGuard {
     fn drop(&mut self) {
-        self.store.clear_run(&self.run_id);
+        if self.armed {
+            self.store.clear_run(&self.run_id);
+        }
     }
 }
 
 impl std::fmt::Debug for RunGrantGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RunGrantGuard").field("run_id", &self.run_id).finish()
+        f.debug_struct("RunGrantGuard")
+            .field("run_id", &self.run_id)
+            .field("armed", &self.armed)
+            .finish()
     }
 }
 
