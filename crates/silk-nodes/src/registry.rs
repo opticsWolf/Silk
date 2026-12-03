@@ -82,6 +82,8 @@ pub const KINDS: &[KindEntry] = &[
     crate::kinds::opencode::ZEN_ENTRY,
     crate::kinds::opencode::GO_ENTRY,
     crate::kinds::model_fallback::ENTRY,
+    crate::kinds::gguf_loader::ENTRY,
+    crate::kinds::pool_monitor::ENTRY,
 ];
 
 /// §15.1's whole inventory: the 40 V6 classes and the 38 kinds they become.

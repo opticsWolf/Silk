@@ -23,19 +23,23 @@ use serde_json::Value;
 
 pub mod controls;
 pub mod endpoint;
+pub mod gguf_loader;
 pub mod inference_settings;
 pub mod model_endpoint;
 pub mod model_fallback;
 pub mod model_wire;
 pub mod opencode;
+pub mod pool_monitor;
 pub mod remote_model;
 pub mod task;
 
 pub use endpoint::EndpointKernel;
+pub use gguf_loader::GGUFLoaderKernel;
 pub use inference_settings::InferenceSettingsKernel;
 pub use model_endpoint::ModelEndpointKernel;
 pub use model_fallback::ModelFallbackKernel;
 pub use opencode::{OpenCodeGoKernel, OpenCodeZenKernel};
+pub use pool_monitor::PoolMonitorKernel;
 
 /// Parse a kind's declaration text.
 ///
