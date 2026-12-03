@@ -35,6 +35,15 @@ use crate::identity::{self, Facts, Host, Overrides, RegistryRow};
 /// vector is noise, and every ladder embroider ships starts at 32.
 const MIN_DIM: usize = 32;
 
+/// The prefix of every handle id. It must be a word, never a bare number:
+/// okfgraph's `ExternalReranker::open` builds its base by stripping a trailing
+/// `/v1` from the handle's endpoint **repeatedly** (`src/embed/external.rs`
+/// ~1187), so an id that ends in a `v1` segment takes the endpoint
+/// (`.../views/v1/v1`) down to `.../views` and every route built from it 404s.
+/// `view-1` never reads as a version segment, so the client's base always
+/// lands on `.../views/view-1`.
+const HANDLE_PREFIX: &str = "view-";
+
 /// One model kind behind one loaded session.
 pub enum Session {
     Embed(Box<JinaV5>),
@@ -250,9 +259,10 @@ impl Engine {
 
 /// One served handle over a shared engine.
 pub struct View {
-    /// `"v1"`, `"v2"`, …: stable and unique for its whole life, never reused
-    /// (a graph that pinned a handle must never reach another model through
-    /// it).
+    /// `"view-1"`, `"view-2"`, … ([`HANDLE_PREFIX`]): stable and unique for its
+    /// whole life, never reused (a graph that pinned a handle must never reach
+    /// another model through it), and never a `v1`-like segment, so okfgraph's
+    /// `/v1`-stripping base keeps the handle.
     pub handle_id: String,
     pub key: ViewKey,
     pub engine: Arc<Engine>,
@@ -503,7 +513,8 @@ pub struct Pool {
     /// same key open one session, while loading model A never waits on B. The
     /// map is bounded by the distinct keys this process has been asked for.
     opening: tokio::sync::Mutex<HashMap<EngineKey, Arc<tokio::sync::Mutex<()>>>>,
-    /// Handle ids, in creation order (`v1`, `v2`, …).
+    /// Handle ids, in creation order (`view-1`, `view-2`, …
+    /// [`HANDLE_PREFIX`]).
     next_handle: AtomicU64,
     /// Handle ids in load order, for `/health` and `GET /v1/models`.
     loaded_at: Mutex<Vec<(String, SystemTime)>>,
@@ -579,7 +590,7 @@ impl Pool {
         if let Some(view) = views.values().find(|view| view.key == resolved.view) {
             return Ok(Arc::clone(view));
         }
-        let handle_id = format!("v{}", self.next_handle.fetch_add(1, Ordering::SeqCst) + 1);
+        let handle_id = format!("{HANDLE_PREFIX}{}", self.next_handle.fetch_add(1, Ordering::SeqCst) + 1);
         let view = View::new(handle_id.clone(), engine, resolved.facts.dim, resolved.facts.max_length);
         views.insert(handle_id.clone(), Arc::clone(&view));
         drop(views);
@@ -899,6 +910,27 @@ mod tests {
 
     fn at(model_id: &str, dim: Option<usize>, need: Need) -> ViewRequest {
         ViewRequest { dim, ..ViewRequest::defaults(model_id, need) }
+    }
+
+    #[tokio::test]
+    async fn handle_ids_never_read_as_a_version_segment() {
+        let (pool, _opens) = stub_pool(host());
+        let mut handles = Vec::new();
+        for dim in [128, 256, 512, 768] {
+            let view = pool.pin(at(EMBED, Some(dim), Need::Text)).await.expect("load a width");
+            handles.push(view.handle_id.clone());
+            // okfgraph's `ExternalReranker::open` strips a trailing `/v1`
+            // repeatedly; the base it lands on has to keep the handle.
+            let endpoint = format!("http://127.0.0.1:1/views/{}/v1", view.handle_id);
+            let base = endpoint.trim_end_matches("/v1").trim_end_matches('/');
+            assert_eq!(
+                base,
+                format!("http://127.0.0.1:1/views/{}", view.handle_id),
+                "handle {} does not survive the client's /v1 strip ({endpoint})",
+                view.handle_id
+            );
+        }
+        assert_eq!(handles, vec!["view-1", "view-2", "view-3", "view-4"], "the handle scheme");
     }
 
     #[tokio::test]

@@ -304,10 +304,10 @@ fn a_closed_stdin_is_a_bad_argument_not_a_host() {
 #[test]
 fn an_unknown_view_is_a_404_on_the_scoped_routes() {
     let host = Host::start(&["--device", "cpu", "--model", EMBED]);
-    let models = host.get("/views/v1/v1/models");
+    let models = host.get("/views/view-1/v1/models");
     assert_eq!(models.status, 404, "{}", models.body);
     assert!(models.json()["error"].as_str().unwrap_or_default().contains("no view"));
-    let embeddings = host.post("/views/v7/v1/embeddings", "{\"input\": \"hi\"}");
+    let embeddings = host.post("/views/view-7/v1/embeddings", "{\"input\": \"hi\"}");
     assert_eq!(embeddings.status, 404, "{}", embeddings.body);
 }
 

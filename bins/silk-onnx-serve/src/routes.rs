@@ -1272,6 +1272,38 @@ mod tests {
         }
     }
 
+    /// The base okfgraph's `ExternalEmbedder` and `ExternalVision` derive from
+    /// a handle's endpoint: `normalize_endpoint` (`external.rs:55`), which adds
+    /// `/v1` when missing and never strips it.
+    fn okfgraph_base(endpoint_url: &str) -> String {
+        let mut base = endpoint_url.trim().trim_end_matches('/').to_string();
+        for suffix in ["/images/embeddings", "/embeddings", "/rerank"] {
+            if base.ends_with(suffix) {
+                base.truncate(base.len() - suffix.len());
+            }
+        }
+        if !base.ends_with("/v1") {
+            base.push_str("/v1");
+        }
+        base
+    }
+
+    /// The base okfgraph's `ExternalReranker` derives from a handle's
+    /// `endpoint_url`: `normalize_endpoint` and then
+    /// `.trim_end_matches("/v1")`, which strips a trailing `/v1`
+    /// **repeatedly** (`external.rs:1187`). Copied from the client on purpose:
+    /// this is the string the client actually builds, not the one the server
+    /// wishes it built.
+    fn okfgraph_rerank_base(endpoint_url: &str) -> String {
+        okfgraph_base(endpoint_url).trim_end_matches("/v1").trim_end_matches('/').to_string()
+    }
+
+    /// The path part of `url` on *host*, so a test can ask for the routes
+    /// okfgraph derives from a handle's endpoint.
+    fn path_on(host: &TestHost, url: &str) -> String {
+        url.strip_prefix(&host.url).unwrap_or_else(|| panic!("{url} is not on {}", host.url)).to_string()
+    }
+
     #[tokio::test]
     async fn health_answers_at_once_while_a_converter_is_busy() {
         let app = test_app();
@@ -1411,9 +1443,9 @@ mod tests {
         assert_eq!(wide["device"], "cpu");
         assert_eq!(wide["refcount"], 1);
         assert_eq!(wide["engine_refcount"], 1, "{wide}");
-        assert_eq!(wide["handle_id"], "v1");
+        assert_eq!(wide["handle_id"], "view-1");
         let endpoint = wide["endpoint"].as_str().expect("endpoint");
-        assert!(endpoint.ends_with("/views/v1/v1"), "{endpoint}");
+        assert!(endpoint.ends_with("/views/view-1/v1"), "{endpoint}");
         assert!(endpoint.starts_with("http://127.0.0.1:"), "{endpoint}");
 
         let narrow = host.post("/admin/load", &load(EMBED, Some(256))).await.json();
@@ -1442,6 +1474,62 @@ mod tests {
         let health = host.get("/health").await.json();
         assert_eq!(health["views"].as_array().map(Vec::len), Some(0), "{health}");
         assert_eq!(health["loaded"].as_array().map(Vec::len), Some(0), "{health}");
+    }
+
+    #[tokio::test]
+    async fn a_handle_endpoint_survives_okfgraphs_v1_trimming() {
+        let host = TestHost::start(None).await;
+        // Handle 1 is the interesting one: the old `v{n}` scheme made its
+        // endpoint `.../views/v1/v1`.
+        let rerank = host.post("/admin/load", &load(RERANK, None)).await.json();
+        let handle = rerank["handle_id"].as_str().expect("handle_id");
+        let endpoint = rerank["endpoint"].as_str().expect("endpoint");
+        assert_eq!(endpoint, format!("{}/views/{handle}/v1", host.url), "{rerank}");
+
+        let base = okfgraph_rerank_base(endpoint);
+        assert_eq!(
+            base,
+            format!("{}/views/{handle}", host.url),
+            "the client's base must name the handle ({endpoint})"
+        );
+
+        // The routes `ExternalReranker` builds off that base: `{base}/v1/rerank`,
+        // `{base}/tokenize` (external.rs:1265-1267) and the identity probe
+        // `{base}/v1/models`.
+        let base = path_on(&host, &base);
+        let reranked = host.post(&format!("{base}/v1/rerank"), r#"{"query": "q", "documents": ["d"]}"#).await;
+        assert_ne!(reranked.status, 404, "{}", reranked.body);
+        let counted = host.post(&format!("{base}/tokenize"), r#"{"content": "hi"}"#).await;
+        assert_ne!(counted.status, 404, "{}", counted.body);
+        let probed = host.get(&format!("{base}/v1/models")).await;
+        assert_eq!(probed.status, 200, "{}", probed.body);
+        assert_eq!(probed.json()["data"][0]["id"], RERANK);
+
+        // A vision handle: `ExternalVision` posts `{base}/images/embeddings`
+        // with the base it normalized from `image_endpoint_url`
+        // (external.rs:1599, 1727) — no `/v1` stripping there.
+        let vision = host.post("/admin/load", &load(VISION, Some(512))).await.json();
+        let vision_handle = vision["handle_id"].as_str().expect("handle_id");
+        let vision_base = okfgraph_base(vision["endpoint"].as_str().expect("endpoint"));
+        assert_eq!(vision_base, format!("{}/views/{vision_handle}/v1", host.url), "{vision}");
+        let images = host
+            .post(&format!("{}/images/embeddings", path_on(&host, &vision_base)), r#"{"image": "aGk="}"#)
+            .await;
+        assert_ne!(images.status, 404, "{}", images.body);
+
+        // And the text lane: `ExternalEmbedder` reads `{base}/v1/models`, posts
+        // `{base}/v1/embeddings` and counts at `{base}/tokenize`
+        // (`tokenize_url` strips the `/v1`, external.rs:68).
+        let text = host.post("/admin/load", &load(EMBED, Some(512))).await.json();
+        let text_handle = text["handle_id"].as_str().expect("handle_id");
+        let text_base = okfgraph_base(text["endpoint"].as_str().expect("endpoint"));
+        assert_eq!(text_base, format!("{}/views/{text_handle}/v1", host.url), "{text}");
+        let text_base = path_on(&host, &text_base);
+        assert_eq!(host.get(&format!("{text_base}/models")).await.status, 200);
+        let embedded = host.post(&format!("{text_base}/embeddings"), r#"{"input": "hi"}"#).await;
+        assert_ne!(embedded.status, 404, "{}", embedded.body);
+        let counted = host.post(&format!("{}/tokenize", text_base.trim_end_matches("/v1")), "{}").await;
+        assert_ne!(counted.status, 404, "{}", counted.body);
     }
 
     #[tokio::test]
@@ -1572,9 +1660,9 @@ mod tests {
             .await;
         assert_eq!(tokenize.status, 501, "{}", tokenize.body);
 
-        let unknown = host.post("/views/v99/v1/embeddings", r#"{"input": "hi"}"#).await;
+        let unknown = host.post("/views/view-99/v1/embeddings", r#"{"input": "hi"}"#).await;
         assert_eq!(unknown.status, 404, "{}", unknown.body);
-        assert_eq!(host.get("/views/v99/v1/models").await.status, 404);
+        assert_eq!(host.get("/views/view-99/v1/models").await.status, 404);
     }
 
     #[tokio::test]
