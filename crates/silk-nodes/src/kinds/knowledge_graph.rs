@@ -21,10 +21,12 @@
 //!
 //! **What the node does not pass:** the lane's settings. `ensure` serves on the
 //! manager's defaults; handing over `LaneConfig` (the width, the bundle root, a
-//! wired host's address) is `ensure_with`'s job, and `silk-okf`'s lane types are
-//! not nameable from this crate without a new dependency (§3.3's pins). The lane
-//! still travels on the `okf_graph` wire, so the run layer that owns those
-//! addresses is what adds them.
+//! wired host's address) is `ensure_with`'s job, and the hosts' addresses come
+//! from the run layer (M-S9b). Until then only a graph the defaults describe —
+//! lane A on the default bundle root ([`Plan::served_by_defaults`]) — is
+//! served; any other is refused with [`LANE_HANDOVER`] rather than started on
+//! okfgraph's own model, which would be a re-embed to undo. The lane still
+//! travels on the `okf_graph` wire.
 //!
 //! ## The three lanes (§12.3), as this node picks them
 //!
@@ -78,6 +80,11 @@ pub const SERVING: &str = "serving this graph";
 /// first: this is the bound for a manager that stopped answering, not for a
 /// cold database.
 pub const SERVE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Why a lane B or C graph, or one with its own bundle root, is not served yet.
+pub const LANE_HANDOVER: &str = "serving a lane B or C graph, or one with its own bundle root, needs \
+     its lane settings handed to okf (`OkfDaemonManager::ensure_with`), which the run layer does \
+     not supply yet (M-S9b); okfgraph's defaults would embed with the wrong model";
 
 /// The model a graph is embedded with when nothing is wired: Silk's default, not
 /// okf's (okf's is the jina small model).
@@ -241,6 +248,12 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Whether okfgraph's own defaults serve this plan: lane A and the
+    /// default bundle root, which is all `OkfDaemonManager::ensure` can start.
+    pub fn served_by_defaults(&self) -> bool {
+        matches!(self.lane, Lane::Unwired { .. }) && self.bundle_root == bundle_root_for(&self.db_path)
+    }
+
     /// The `okf_graph` value: `{db_path, space, lane, bundle_root}`.
     pub fn handle(&self) -> Value {
         json!({
@@ -675,6 +688,15 @@ impl SilkKernel for KnowledgeGraphKernel {
             }
         };
         cx.display("status", json!(plan.status().join("\n")));
+        // `ensure` serves on okfgraph's defaults: lane A and the default bundle.
+        // Anything else needs the lane handed over (`ensure_with`), which waits
+        // for M-S9b's run layer to supply the hosts' addresses. Serving such a
+        // graph on the defaults would embed with the wrong model — a re-embed
+        // to undo — so it is refused, not guessed.
+        if !plan.served_by_defaults() {
+            cx.display("status", json!(LANE_HANDOVER));
+            return Err(NodeError::new(LANE_HANDOVER));
+        }
         // Everything decidable is decided; serving is the runtime's call, and
         // `OkfDaemonManager::ensure` is `async` — so [`SilkCx::wait`] is the
         // seam's one answer, and a context with no runtime gets its sentence.
@@ -835,6 +857,25 @@ mod tests {
         assert_eq!(plan.dim, 512);
         assert_eq!(plan.handle()["lane"], "C");
         ports::validate("okf_graph", &plan.handle()).expect("an okf_graph");
+
+        // `ensure` would start it on okfgraph's own model, so it is refused
+        // before the runtime is asked, with or without one.
+        assert!(!plan.served_by_defaults());
+        let mut sink = RecordingSink::new();
+        let error = {
+            let mut cx = SilkCx::detached("uid-kg", &mut sink);
+            KnowledgeGraphKernel.compute(&inputs, &mut cx).unwrap_err()
+        };
+        assert_eq!(error.message, LANE_HANDOVER);
+        assert_eq!(sink.last_display("status"), Some(&json!(LANE_HANDOVER)));
+    }
+
+    #[test]
+    fn only_lane_a_on_the_default_bundle_is_served_by_okfgraphs_defaults() {
+        let plan = plan(&form()).expect("lane A");
+        assert!(plan.served_by_defaults());
+        let plan = super::plan(&form().with("bundle_root", "D:/elsewhere/bundle")).expect("lane A");
+        assert!(!plan.served_by_defaults(), "a bundle root of its own needs ensure_with");
     }
 
     #[test]
