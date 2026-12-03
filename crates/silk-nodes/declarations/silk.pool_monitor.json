@@ -1,0 +1,114 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.pool_monitor",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Pool Monitor",
+    "class": "Silk AI",
+    "subclass": "Display",
+    "description": "Displays GGUF pool usage: active/idle instances, capacity. Wire any agent's 'done' port to 'refresh' for live updates.",
+    "tags": [
+      "silk",
+      "pool",
+      "monitor",
+      "status",
+      "observability"
+    ],
+    "icon": "device-desktop-analytics",
+    "title": "Pool Monitor",
+    "version": 1,
+    "supersedes": [
+      "PoolMonitorNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "model_obj",
+      "datatype": "model_handle",
+      "description": ""
+    },
+    {
+      "name": "refresh",
+      "datatype": "exec",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "pool_status",
+      "datatype": "dict",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "display",
+      "name": "display_model",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    },
+    {
+      "kind": "display",
+      "name": "display_usage",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    },
+    {
+      "kind": "display",
+      "name": "display_prefix",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    },
+    {
+      "kind": "display",
+      "name": "display_affinity",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    },
+    {
+      "kind": "display",
+      "name": "display_flags",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    },
+    {
+      "kind": "widget",
+      "name": "btn_refresh",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": null,
+      "widget_class": "SyncButton"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.pool_monitor",
+  "state": {
+    "api": 1
+  }
+}

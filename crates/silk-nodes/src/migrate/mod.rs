@@ -26,6 +26,7 @@
 
 use serde_json::{Map, Value};
 
+pub mod endpoint;
 pub mod inference_settings;
 pub mod task;
 

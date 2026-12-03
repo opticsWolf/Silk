@@ -1,0 +1,145 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.endpoint",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Endpoint",
+    "class": "Silk AI",
+    "subclass": "Loaders",
+    "description": "A provider (preset, base URL, credential name) forwarded to Model nodes. One Endpoint feeds many Models; switching the provider here re-points them all.",
+    "tags": [
+      "silk",
+      "endpoint",
+      "provider",
+      "openai",
+      "openrouter",
+      "lmstudio",
+      "litellm",
+      "vllm",
+      "ollama",
+      "remote"
+    ],
+    "icon": "server",
+    "title": "Endpoint",
+    "version": 1,
+    "supersedes": [
+      "SilkEndpointNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "provider",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "base_url",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "credential",
+      "datatype": "string",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "endpoint",
+      "datatype": "endpoint",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "choice",
+      "name": "provider",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "custom",
+      "options": [
+        {
+          "label": "Custom (any OpenAI-compatible URL)",
+          "value": "custom"
+        },
+        {
+          "label": "LM Studio",
+          "value": "lmstudio"
+        },
+        {
+          "label": "llama.cpp server",
+          "value": "llamacpp"
+        },
+        {
+          "label": "Ollama",
+          "value": "ollama"
+        },
+        {
+          "label": "vLLM",
+          "value": "vllm"
+        },
+        {
+          "label": "LiteLLM proxy",
+          "value": "litellm"
+        },
+        {
+          "label": "OpenRouter",
+          "value": "openrouter"
+        },
+        {
+          "label": "OpenCode Zen",
+          "value": "opencode"
+        },
+        {
+          "label": "OpenCode Go",
+          "value": "opencode-go"
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "name": "base_url",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "http://localhost:1234/v1"
+    },
+    {
+      "kind": "text",
+      "name": "credential",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "OPENROUTER_API_KEY (a name, never a value)"
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Anything that serves /v1/chat/completions -- a hosted gateway, a colleague's box, your own proxy."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.endpoint",
+  "state": {
+    "api": 1
+  }
+}

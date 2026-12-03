@@ -1,0 +1,286 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.opencode_go",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "OpenCode Go",
+    "class": "Silk AI",
+    "subclass": "Loaders",
+    "description": "OpenCode Go's subscription models, picked from a cached list with their context windows filled in.",
+    "tags": [
+      "silk",
+      "llm",
+      "opencode",
+      "go",
+      "remote",
+      "inference"
+    ],
+    "icon": "bolt",
+    "title": "OpenCode Go",
+    "version": 2,
+    "supersedes": [
+      "SilkOpenCodeGoNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "model",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "context_length",
+      "datatype": "int",
+      "description": ""
+    },
+    {
+      "name": "credential",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "supports_tools",
+      "datatype": "bool",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "model_obj",
+      "datatype": "model_handle",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "choice",
+      "name": "model",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "muse-spark-1.3-contributor",
+      "options": [
+        {
+          "label": "beam-free",
+          "value": "beam-free"
+        },
+        {
+          "label": "cat-jam-free",
+          "value": "cat-jam-free"
+        },
+        {
+          "label": "claude-haiku-5-5",
+          "value": "claude-haiku-5-5"
+        },
+        {
+          "label": "deepseek-v4-pro",
+          "value": "deepseek-v4-pro"
+        },
+        {
+          "label": "deepseek-v4.1-flash",
+          "value": "deepseek-v4.1-flash"
+        },
+        {
+          "label": "gemini-4-argon",
+          "value": "gemini-4-argon"
+        },
+        {
+          "label": "gemini-4-argon-contributor",
+          "value": "gemini-4-argon-contributor"
+        },
+        {
+          "label": "glm-5.2",
+          "value": "glm-5.2"
+        },
+        {
+          "label": "glm-5.3",
+          "value": "glm-5.3"
+        },
+        {
+          "label": "glm-5.3-flash",
+          "value": "glm-5.3-flash"
+        },
+        {
+          "label": "gpt-5.6-luna",
+          "value": "gpt-5.6-luna"
+        },
+        {
+          "label": "gpt-6-luna",
+          "value": "gpt-6-luna"
+        },
+        {
+          "label": "grok-4.7",
+          "value": "grok-4.7"
+        },
+        {
+          "label": "hy3",
+          "value": "hy3"
+        },
+        {
+          "label": "hy4-preview",
+          "value": "hy4-preview"
+        },
+        {
+          "label": "iceman-contributor-free",
+          "value": "iceman-contributor-free"
+        },
+        {
+          "label": "kimi-k2.7-code",
+          "value": "kimi-k2.7-code"
+        },
+        {
+          "label": "kimi-k3",
+          "value": "kimi-k3"
+        },
+        {
+          "label": "kimi-k3.1-pro",
+          "value": "kimi-k3.1-pro"
+        },
+        {
+          "label": "longcat-2.0",
+          "value": "longcat-2.0"
+        },
+        {
+          "label": "longcat-2.5-preview-free",
+          "value": "longcat-2.5-preview-free"
+        },
+        {
+          "label": "mimo-v2.5",
+          "value": "mimo-v2.5"
+        },
+        {
+          "label": "mimo-v2.5-pro",
+          "value": "mimo-v2.5-pro"
+        },
+        {
+          "label": "mimo-v2.6-flash",
+          "value": "mimo-v2.6-flash"
+        },
+        {
+          "label": "mimo-v2.6-pro",
+          "value": "mimo-v2.6-pro"
+        },
+        {
+          "label": "minimax-m2.7",
+          "value": "minimax-m2.7"
+        },
+        {
+          "label": "minimax-m3",
+          "value": "minimax-m3"
+        },
+        {
+          "label": "minimax-m3.1-flash",
+          "value": "minimax-m3.1-flash"
+        },
+        {
+          "label": "minimax-m3.1-flash-free",
+          "value": "minimax-m3.1-flash-free"
+        },
+        {
+          "label": "muse-spark-1.2-contributor",
+          "value": "muse-spark-1.2-contributor"
+        },
+        {
+          "label": "muse-spark-1.3-contributor",
+          "value": "muse-spark-1.3-contributor"
+        },
+        {
+          "label": "qwen3.7-plus",
+          "value": "qwen3.7-plus"
+        },
+        {
+          "label": "qwen3.8-flash",
+          "value": "qwen3.8-flash"
+        },
+        {
+          "label": "qwen3.8-max",
+          "value": "qwen3.8-max"
+        },
+        {
+          "label": "space-bunny",
+          "value": "space-bunny"
+        },
+        {
+          "label": "step-5-preview",
+          "value": "step-5-preview"
+        },
+        {
+          "label": "step-5-preview-free",
+          "value": "step-5-preview-free"
+        }
+      ]
+    },
+    {
+      "kind": "widget",
+      "name": "context_length",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 0,
+      "widget_class": "QSlider"
+    },
+    {
+      "kind": "display",
+      "name": "context_label",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "1M (max)"
+    },
+    {
+      "kind": "text",
+      "name": "credential",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "OPENCODE_API_KEY",
+      "placeholder": "OPENCODE_API_KEY (a name, never a value)"
+    },
+    {
+      "kind": "bool",
+      "name": "supports_tools",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Native tool calling"
+    },
+    {
+      "kind": "display",
+      "name": "catalog_status",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "37 models · refreshed 31 days ago · models.dev only (the endpoint did not list models)"
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Not connected."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.opencode_go",
+  "state": {
+    "api": 2
+  }
+}

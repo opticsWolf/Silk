@@ -13,6 +13,10 @@ publish.workspace = true
 # adapts this crate to `weave_core::Kernel` (R3).
 [dependencies]
 silk-wire.workspace = true
+# §10's model layer, which `silk-runtime` already depends on: a loader's GGUF
+# header, an endpoint's presets, the Hub cache and the pool status a Monitor
+# reads. A kind names them; it never builds one (§5).
+silk-models.workspace = true
 # §15.2's `SilkCx` holds the process's one runtime; a kernel that needs no
 # resource takes a `SilkCx` without it (`SilkCx::detached`).
 silk-runtime.workspace = true

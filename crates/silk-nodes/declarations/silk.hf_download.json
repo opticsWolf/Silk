@@ -1,0 +1,311 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.hf_download",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "HF Download",
+    "class": "Silk AI",
+    "subclass": "Loaders",
+    "description": "Searches HuggingFace, downloads repos or single files with resume, progress and cancel. Targets the hub cache (visible to the HF Cache node) or any folder. Stdlib only; the token never leaves huggingface.co.",
+    "tags": [
+      "silk",
+      "huggingface",
+      "download",
+      "models"
+    ],
+    "icon": "cloud-download",
+    "title": "HF Download",
+    "version": 1,
+    "supersedes": [
+      "SilkHFDownloadNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "repo",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "revision",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "file",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "target",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "target_folder",
+      "datatype": "dirpath",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "file_path",
+      "datatype": "filepath",
+      "description": ""
+    },
+    {
+      "name": "download_info",
+      "datatype": "dict",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "text",
+      "name": "search",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "search the Hub…"
+    },
+    {
+      "kind": "choice",
+      "name": "sort",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "downloads",
+      "options": [
+        {
+          "label": "Most downloaded",
+          "value": "downloads"
+        },
+        {
+          "label": "Most liked",
+          "value": "likes"
+        },
+        {
+          "label": "Recently updated",
+          "value": "lastModified"
+        }
+      ]
+    },
+    {
+      "kind": "choice",
+      "name": "kind",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "any",
+      "options": [
+        {
+          "label": "Any file",
+          "value": "any"
+        },
+        {
+          "label": "safetensors",
+          "value": "safetensors"
+        },
+        {
+          "label": "GGUF",
+          "value": "gguf"
+        }
+      ]
+    },
+    {
+      "kind": "widget",
+      "name": "results",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": false,
+      "default": "",
+      "widget_class": "_SharedCombo"
+    },
+    {
+      "kind": "text",
+      "name": "repo",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "org/name"
+    },
+    {
+      "kind": "choice",
+      "name": "revision",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": null,
+      "options": []
+    },
+    {
+      "kind": "text",
+      "name": "file_filter",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "filter files…"
+    },
+    {
+      "kind": "choice",
+      "name": "file",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": null,
+      "options": []
+    },
+    {
+      "kind": "text",
+      "name": "credential",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "HF_TOKEN",
+      "placeholder": ""
+    },
+    {
+      "kind": "choice",
+      "name": "target",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "hub",
+      "options": [
+        {
+          "label": "Hub cache",
+          "value": "hub"
+        },
+        {
+          "label": "Custom folder",
+          "value": "custom"
+        }
+      ]
+    },
+    {
+      "kind": "widget",
+      "name": "target_folder",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "dirpath",
+      "persisted": true,
+      "default": "",
+      "widget_class": "PathHistoryPicker"
+    },
+    {
+      "kind": "bool",
+      "name": "download_all",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "All weight files"
+    },
+    {
+      "kind": "bool",
+      "name": "include_config",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": true,
+      "text": "Include config + tokenizer"
+    },
+    {
+      "kind": "progress",
+      "name": "progress",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "float",
+      "persisted": false,
+      "default": null
+    },
+    {
+      "kind": "widget",
+      "name": "btn_search",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": null,
+      "widget_class": "SyncButton"
+    },
+    {
+      "kind": "widget",
+      "name": "btn_open",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": null,
+      "widget_class": "SyncButton"
+    },
+    {
+      "kind": "widget",
+      "name": "btn_download",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": null,
+      "widget_class": "SyncButton"
+    },
+    {
+      "kind": "widget",
+      "name": "btn_resume",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": null,
+      "widget_class": "SyncButton"
+    },
+    {
+      "kind": "widget",
+      "name": "btn_cancel",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": null,
+      "widget_class": "SyncButton"
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Pick a repo to download."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.hf_download",
+  "state": {
+    "api": 3
+  }
+}
