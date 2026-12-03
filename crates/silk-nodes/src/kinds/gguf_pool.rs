@@ -16,7 +16,8 @@
 //! * [`device`] and [`gpu_layers`] — the Device row, and the `--n-gpu-layers` it means;
 //! * [`Settings`] — the numeric rows, read once so all three read them alike;
 //! * [`pool_id`] — `gguf:<stem>`, the id `LlamaSpec::new` gives the same file;
-//! * [`lazy_pool_info`] — the `pool_info` a pool that has not started reports;
+//! * [`lazy_pool_info`] and [`started_info`] — the one `pool_info` wire, before
+//!   a pool starts and after;
 //! * [`status`] — the one status line the three loaders differ only in wording on.
 //!
 //! ## What is not here, and why
@@ -28,10 +29,17 @@
 //! that id into a live pool. `pool_info` is the snapshot a pool reports before
 //! its first use — `started: false` — which is exactly what Python reported for
 //! a loader nothing downstream had asked yet.
+//!
+//! **Python's eager/lazy split, kept:** `silk.gguf_loader` loads its pool
+//! eagerly (it asks the runtime's manager to start the server and reports what
+//! came up), while the embedder, reranker and classifier loaders emit a lazy
+//! *descriptor* and start nothing — a run starts their pool when something
+//! downstream first needs it (§5: a wire names a resource, it never owns one).
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use silk_models::llama_pool::PoolStatus;
 
 use crate::kernel::{NodeError, PortValues};
 
@@ -71,7 +79,7 @@ pub fn device(raw: &str) -> &'static str {
 /// message names the path as it was given, which is the one the person can see
 /// in the widget.
 pub fn model_file(inputs: &PortValues) -> Result<PathBuf, NodeError> {
-    let raw = inputs.text("model_path")?;
+    let raw = super::controls::text_trimmed(inputs, "model_path", "")?;
     if raw.is_empty() {
         return Err(NodeError::new("No model path provided."));
     }
@@ -137,37 +145,99 @@ fn threads(inputs: &PortValues) -> Option<i64> {
     }
 }
 
-/// A bool row, or *default* when nothing is wired.
+/// A checkbox row, or *default* when nothing is wired.
+///
+/// Python's `inputs.get("use_mmap", True)`: an unwired (or null) row keeps the
+/// form's value, and a wired one is read with [`crate::ports::truthy`] — the one
+/// home of Python truthiness — so a hand-built wire carrying `0` or `""` is
+/// false, as it was in Python.
 fn boolean(inputs: &PortValues, port: &str, default: bool) -> bool {
     match inputs.get(port) {
-        Some(Value::Bool(value)) => *value,
-        _ => default,
+        None | Some(Value::Null) => default,
+        Some(value) => crate::ports::truthy(value),
     }
 }
 
 /// The pool id the runtime keys *path* by: `gguf:<stem>`.
 ///
-/// This is `silk_models::llama_pool::LlamaSpec::new`'s own rule, spelled here
-/// because that function is where the pool is *built* and this is where it is
-/// *named*: the two must agree, or a run would build a second pool beside the
-/// one this handle means.
+/// The id is `silk_models::llama_pool::LlamaSpec::new`'s own rule — that
+/// function names the pool it *builds*, and this one names the pool a
+/// descriptor *means* — so the two must agree or a run would build a second
+/// pool beside the one the handle points at. `silk-models` names the stem, not
+/// the id, so the spelling lives here once and a test holds it to
+/// `LlamaSpec::new(path).id` over both separators and a path with no extension.
 pub fn pool_id(path: &Path) -> String {
     format!("gguf:{}", file_path::stem(path))
 }
 
-/// The `pool_info` snapshot of a pool nothing has used yet.
+/// The `pool_info` wire of a pool nothing has used yet.
 ///
-/// Python's `LazyGGUFPool.snapshot()` before its first start:
-/// `{"model_path": <name>, "full_path": <path>, "started": false}`. Everything
-/// else a running pool reports (capacity, KV use, prefix reuse, affinity) is
-/// live, and live pool status is `silk.pool_monitor`'s job (§15.1 row 15), not
-/// a loader's.
+/// One shape for both states: [`started_info`] is this map with the live facts
+/// filled in, and this is the same keys with `started: false` and `null` for
+/// everything only a running server knows. The two the file settles are here
+/// (the id the runtime will create and the model it will serve), so a
+/// downstream reader never has to spell `gguf:<stem>` itself.
+///
+/// Python's `LazyGGUFPool.snapshot()` reported `{model_path: <name>,
+/// full_path, started: false}`; `model_path` is the path here, as it is on a
+/// started pool, and there is no second spelling of it.
 pub fn lazy_pool_info(path: &Path) -> Value {
     json!({
-        "model_path": file_path::file_name(path),
-        "full_path": path.display().to_string(),
+        "id": pool_id(path),
+        "model": file_path::stem(path),
+        "model_path": path.display().to_string(),
+        "url": Value::Null,
+        "state": Value::Null,
+        "slots": Value::Null,
+        "in_flight": Value::Null,
+        "restarts": Value::Null,
+        "backend": Value::Null,
+        "build": Value::Null,
         "started": false,
+        "session_affinity": Value::Null,
+        "error": Value::Null,
+        "log_tail": Value::Null,
     })
+}
+
+/// The `pool_info` wire of a pool that is running: [`lazy_pool_info`]'s keys,
+/// with what the manager reports.
+///
+/// `PoolStatus` is not `Serialize` on purpose (`silk-models` keeps the shape
+/// private to itself), so the map is spelled here — the one place both pool
+/// kinds come for their `pool_info` (`silk.pool_monitor` for the live row,
+/// `silk.gguf_loader` for the pool it just started). Every field a person can
+/// act on is present, and no field is a live handle (§5).
+pub fn started_info(status: &PoolStatus) -> Value {
+    let mut map = Map::new();
+    map.insert("id".into(), json!(status.id));
+    map.insert("model".into(), json!(status.model));
+    map.insert("model_path".into(), json!(status.model_path.to_string_lossy()));
+    map.insert("url".into(), json!(status.url));
+    map.insert("state".into(), json!(status.state.as_str()));
+    map.insert("slots".into(), json!(status.slots));
+    map.insert("in_flight".into(), json!(status.in_flight));
+    map.insert("restarts".into(), json!(status.restarts));
+    map.insert("backend".into(), json!(status.backend));
+    map.insert("build".into(), json!(status.build));
+    map.insert("started".into(), json!(true));
+    map.insert(
+        "session_affinity".into(),
+        json!({
+            "slots": status.affinity.slots,
+            "bound": status.affinity.bound,
+            "grouped": status.affinity.grouped,
+            "expired": status.affinity.expired,
+        }),
+    );
+    map.insert("error".into(), json!(status.error));
+    // A pool that has not failed has no tail: the key is there for the shape's
+    // sake, and null is "nothing to report", never "an empty log".
+    map.insert(
+        "log_tail".into(),
+        if status.log_tail.is_empty() { Value::Null } else { json!(status.log_tail) },
+    );
+    Value::Object(map)
 }
 
 /// The status line: `"<file name> on <DEVICE>: <tail>"`.
@@ -200,6 +270,18 @@ mod tests {
     }
 
     #[test]
+    fn a_path_is_trimmed_before_it_is_checked() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().display().to_string();
+        let inputs = PortValues::new().with("model_path", format!("  {path}  "));
+        assert_eq!(model_file(&inputs).unwrap(), file_path::absolute(file.path()));
+        // The message names the path as it was given, so a person sees what
+        // they typed rather than a resolved path they did not.
+        let error = model_file(&PortValues::new().with("model_path", " ~/no-such-model.gguf ")).unwrap_err();
+        assert_eq!(error.message, "Invalid path: ~/no-such-model.gguf");
+    }
+
+    #[test]
     fn a_directory_is_not_a_model() {
         let root = tempfile::tempdir().unwrap();
         let inputs = PortValues::new().with("model_path", root.path().display().to_string());
@@ -225,9 +307,80 @@ mod tests {
     fn a_pool_id_and_a_lazy_snapshot_name_the_same_file() {
         let path = Path::new(r"C:\models\bge-m3.gguf");
         assert_eq!(pool_id(path), "gguf:bge-m3");
-        assert_eq!(
-            lazy_pool_info(path),
-            json!({"model_path": "bge-m3.gguf", "full_path": r"C:\models\bge-m3.gguf", "started": false})
-        );
+        let info = lazy_pool_info(path);
+        assert_eq!(info["id"], "gguf:bge-m3");
+        assert_eq!(info["model"], "bge-m3");
+        assert_eq!(info["model_path"], r"C:\models\bge-m3.gguf");
+        assert_eq!(info["started"], false);
+        assert!(info["url"].is_null(), "a pool that has not started has no address");
+        assert!(info["slots"].is_null(), "and no measured capacity");
+    }
+
+    /// The one id: what a descriptor names is what `LlamaSpec::new` builds, on
+    /// both separators, with a dotted name and with no extension at all.
+    #[test]
+    fn the_pool_id_is_the_one_llamaspec_gives_the_same_file() {
+        for path in [
+            "/models/qwen3-8b.gguf",
+            r"C:\models\qwen3-8b.gguf",
+            "/models/nomic-embed-text-v1.5.gguf",
+            "/models/README",
+            ".hidden",
+            "/",
+        ] {
+            assert_eq!(pool_id(Path::new(path)), silk_models::llama_pool::LlamaSpec::new(path).id, "{path}");
+        }
+    }
+
+    /// §5.1 gives `pool_info` one type, so both spellings of it must pass that
+    /// type's validator: the loader that describes a pool and the monitor that
+    /// reads one publish the same keys.
+    #[test]
+    fn both_pool_info_shapes_are_the_port_type() {
+        let lazy = lazy_pool_info(Path::new("/models/x.gguf"));
+        crate::ports::validate("pool_info", &lazy).expect("the not-started shape");
+        let live = started_info(&status());
+        crate::ports::validate("pool_info", &live).expect("the live shape");
+        let keys = |value: &Value| {
+            let mut names: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+            names.sort();
+            names
+        };
+        assert_eq!(keys(&lazy), keys(&live), "one key set, two states");
+    }
+
+    /// A pool status with no live server behind it, which is what a pool row is.
+    fn status() -> PoolStatus {
+        PoolStatus {
+            id: "gguf:qwen3-8b".into(),
+            model: "qwen3-8b".into(),
+            model_path: PathBuf::from(r"C:\models\qwen3-8b.gguf"),
+            url: "http://127.0.0.1:8080/v1".into(),
+            state: silk_models::llama_pool::PoolState::Ready,
+            slots: 2,
+            restarts: 1,
+            backend: "CUDA".into(),
+            build: Some(4692),
+            affinity: silk_models::affinity::AffinityReport { slots: 2, ..Default::default() },
+            in_flight: 1,
+            log_tail: String::new(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn a_started_snapshot_is_the_lazy_one_with_the_live_facts() {
+        let value = started_info(&status());
+        assert_eq!(value["started"], true);
+        assert_eq!(value["state"], "ready");
+        assert_eq!(value["slots"], json!(2));
+        assert!(value["log_tail"].is_null(), "an empty tail is not a fact");
+        let failed = started_info(&PoolStatus {
+            log_tail: "port 8080 busy".into(),
+            error: Some("the server exited".into()),
+            ..status()
+        });
+        assert_eq!(failed["log_tail"], "port 8080 busy");
+        assert_eq!(failed["error"], "the server exited");
     }
 }

@@ -38,6 +38,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Map, Value};
 
 use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::ports::truthy;
 use crate::registry::KindEntry;
 
 use super::parse_declaration;
@@ -162,11 +163,11 @@ impl PendingDecisions {
 /// agent (Python's `_correlation`, which `str()`s whatever it finds).
 fn correlation(event: &Map<String, Value>) -> Option<String> {
     for field in ["decision_id", "correlation_id", "request_id"] {
-        if let Some(value) = event.get(field).filter(|value| wire_value::truthy(value)) {
+        if let Some(value) = event.get(field).filter(|value| truthy(value)) {
             return Some(wire_value::string(value));
         }
     }
-    event.get("run_id").filter(|run| wire_value::truthy(run)).map(wire_value::string)
+    event.get("run_id").filter(|run| truthy(run)).map(wire_value::string)
 }
 
 /// One plan as the board holds it: the row a scan found, and what its file says.
@@ -353,7 +354,7 @@ pub fn render_board(data: &Value) -> String {
         let goal = plan.get("goal").and_then(Value::as_str).unwrap_or_default();
         out.push(format!("### {label} — {}", if goal.is_empty() { "*no goal yet*" } else { goal }));
         // Python's `if plan.get("error")`: an empty string is no error.
-        if let Some(error) = plan.get("error").filter(|error| wire_value::truthy(error)) {
+        if let Some(error) = plan.get("error").filter(|error| truthy(error)) {
             out.push(format!("> :warning: {}", wire_value::string(error)));
             continue;
         }
@@ -409,7 +410,7 @@ impl TaskHubKernel {
     fn read_rows(&self, cx: &SilkCx<'_>) -> Vec<BoardRow> {
         scan_roots(&self.roots)
             .into_iter()
-            .map(|(root, row)| match plan_store::load(&row.db_path, cx.runtime()) {
+            .map(|(root, row)| match plan_store::load(&row.db_path, cx) {
                 Ok(Some(plan)) => BoardRow {
                     root,
                     db_path: row.db_path,

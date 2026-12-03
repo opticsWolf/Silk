@@ -51,7 +51,7 @@
 //! reports that in one sentence ([`MISSING_RUNTIME`]) and emits nothing, which
 //! is the boundary §5 draws.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -63,6 +63,8 @@ use crate::migrate::gguf_loader as migrate;
 use crate::registry::KindEntry;
 
 use super::controls;
+use super::file_path;
+use super::gguf_pool;
 use super::model_wire::Handle;
 use super::parse_declaration;
 
@@ -89,6 +91,17 @@ pub const MIN_SLOT_CONTEXT: i64 = 512;
 pub const MISSING_RUNTIME: &str =
     "silk.gguf_loader needs Silk's runtime: a GGUF pool is a llama-server, and only the runtime's \
      pool manager starts one.";
+
+/// What the wait names when this node asks for its pool: the `ensure` call.
+pub const WHAT: &str = "starting this model's llama-server pool";
+
+/// What the wait names when it reads the pool back after it came up.
+pub const SNAPSHOT_WHAT: &str = "reading this model's pool status";
+
+/// How long the follow-up status read gets. It answers from memory, so this is
+/// the bound that keeps a wedged manager from wedging a node, not a timeout in
+/// the network sense.
+pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `silk.gguf_loader`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry {
@@ -127,7 +140,7 @@ impl SilkKernel for GGUFLoaderKernel {
     }
 
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let path = model_path(inputs)?;
+        let path = gguf_pool::model_file(inputs)?;
         let meta = header(&path, cx);
         let limits = Limits::read(inputs, meta.as_ref())?;
         cx.display("status", json!(estimate(&path, meta.as_ref(), &limits)));
@@ -144,31 +157,17 @@ impl SilkKernel for GGUFLoaderKernel {
                 "this Silk runtime has no llama-server pools, so the model cannot be loaded",
             ));
         };
-        let pool_id = PoolLoader::load(runtime, manager.clone(), spec.clone(), cx)
-            .map_err(|error| NodeError::new(format!("Server failed to start: {error}")))?;
+        // The pool's id is named once, by `gguf_pool::pool_id`, which
+        // `LlamaSpec::new` is held to by a test: the pool this node starts and
+        // the pool its handle points at are the same string by construction.
+        let pool_id = gguf_pool::pool_id(&path);
+        PoolLoader::load(cx, manager.clone(), spec)
+            .map_err(|error| NodeError::new(format!("Server failed to start: {}", error.message)))?;
 
         let handle = model_handle(&pool_id, &path, meta.as_ref(), &limits, inputs)?;
-        let info = PoolLoader::snapshot(runtime, manager.clone(), &pool_id).unwrap_or(Value::Null);
+        let info = PoolLoader::snapshot(cx, manager.clone(), &pool_id).unwrap_or(Value::Null);
         Ok(Outputs::new().with("model_obj", handle.to_value()).with("pool_info", info))
     }
-}
-
-/// The model's path, as Python read it: the port, else the fix.
-///
-/// Python resolved the path and then refused a missing file with
-/// `Invalid path: …`; both messages are kept word for word, because a person
-/// reading the node acts on the sentence, not on the code.
-pub fn model_path(inputs: &PortValues) -> Result<PathBuf, NodeError> {
-    let raw = super::controls::text_trimmed(inputs, "model_path", "")?;
-    if raw.is_empty() {
-        return Err(NodeError::new("No model path provided."));
-    }
-    let absolute = std::path::absolute(&raw)
-        .map_err(|error| NodeError::new(format!("Path resolution error: {error}")))?;
-    if !absolute.is_file() {
-        return Err(NodeError::new(format!("Invalid path: {}", absolute.display())));
-    }
-    Ok(absolute)
 }
 
 /// The file's header, or `None` when it cannot be read.
@@ -225,7 +224,7 @@ impl Limits {
         spec.cache_type = controls::text_trimmed(inputs, "type_k", "f16")?;
         let mmproj = controls::text_trimmed(inputs, "mmproj_path", "")?;
         if controls::flag(inputs, "enable_mmproj", false)? && !mmproj.is_empty() {
-            let expanded = std::path::absolute(&mmproj).unwrap_or_else(|_| PathBuf::from(&mmproj));
+            let expanded = file_path::absolute(&file_path::expand_home(&mmproj));
             // Python's rule: a projector that is not there costs a log line and
             // a text-only load, never a failure.
             if expanded.is_file() {
@@ -396,50 +395,36 @@ pub struct PoolLoader;
 impl PoolLoader {
     /// Start (or hand back) the pool for *spec*, waiting the way Python waited.
     ///
-    /// The manager's `ensure` is `async`; the future runs on the runtime's own
-    /// handle and the answer comes back over a standard channel, so the node
-    /// worker waits without holding a runtime thread (§15.3 gives node jobs a
-    /// compute pool of their own).
-    fn load(
-        runtime: &silk_runtime::SilkRuntime,
-        manager: LlamaPoolManager,
-        spec: LlamaSpec,
-        cx: &mut SilkCx<'_>,
-    ) -> Result<String, String> {
+    /// The manager's `ensure` is `async`; [`SilkCx::wait`] is the seam's one
+    /// answer to that — the future runs on the runtime's own handle and the
+    /// answer comes back over a channel, so the node worker waits without
+    /// holding a runtime thread (§15.3 gives node jobs a compute pool of their
+    /// own).
+    ///
+    /// The bound is the spec's own readiness timeout plus a margin: `ensure`
+    /// reports a server that will not come up itself, so this only catches a
+    /// manager that stopped answering altogether.
+    fn load(cx: &SilkCx<'_>, manager: LlamaPoolManager, spec: LlamaSpec) -> Result<(), NodeError> {
         let ready = spec.ready_timeout + Duration::from_secs(30);
-        let (tx, rx) = std::sync::mpsc::channel();
-        // Detached on purpose: the answer comes back over the channel, and a
-        // JoinHandle held here would only be a second way to observe it.
-        drop(runtime.rt.spawn(async move {
-            let result = manager.ensure(spec).await.map(|pool| pool.id.clone());
-            let _ = tx.send(result);
-        }));
-        match rx.recv_timeout(ready) {
-            Ok(Ok(pool_id)) => Ok(pool_id),
-            Ok(Err(error)) => Err(error),
-            Err(_) => {
-                cx.display("status", json!("The server did not become ready in time."));
-                Err("the model did not become ready in time".to_string())
-            }
+        match cx.wait(WHAT, ready, async move { manager.ensure(spec).await }) {
+            Ok(Ok(_pool)) => Ok(()),
+            // The manager said why it would not start: its sentence is the
+            // sentence the node reports.
+            Ok(Err(error)) => Err(NodeError::new(error)),
+            Err(error) => Err(error),
         }
     }
 
     /// The pool's status after it came up, as the `pool_info` value.
-    fn snapshot(
-        runtime: &silk_runtime::SilkRuntime,
-        manager: LlamaPoolManager,
-        pool_id: &str,
-    ) -> Option<Value> {
-        let (tx, rx) = std::sync::mpsc::channel();
+    fn snapshot(cx: &SilkCx<'_>, manager: LlamaPoolManager, pool_id: &str) -> Option<Value> {
         let wanted = pool_id.to_string();
-        // Detached on purpose: the answer comes back over the channel, and a
-        // JoinHandle held here would only be a second way to observe it.
-        drop(runtime.rt.spawn(async move {
-            let found = manager.status().await.into_iter().find(|row| row.id == wanted);
-            let _ = tx.send(found);
-        }));
-        let status = rx.recv_timeout(Duration::from_secs(5)).ok().flatten()?;
-        Some(super::pool_monitor::info(&status))
+        let status = cx
+            .wait(SNAPSHOT_WHAT, SNAPSHOT_TIMEOUT, async move {
+                manager.status().await.into_iter().find(|row| row.id == wanted)
+            })
+            .ok()
+            .flatten()?;
+        Some(gguf_pool::started_info(&status))
     }
 }
 
@@ -448,6 +433,7 @@ mod tests {
     use super::*;
     use crate::sinks::RecordingSink;
     use serde_json::json;
+    use std::path::PathBuf;
 
     /// A GGUF v3 file with a header and no tensors — enough for the reader.
     fn write_gguf(

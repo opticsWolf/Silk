@@ -17,12 +17,11 @@
 //! state lives — and shows the answer through the sink. The port value is the
 //! same map, so a wire downstream reads what the panel shows.
 //!
-//! The manager's API is `async` (it is an actor behind a channel) and a kernel
-//! is synchronous, so [`PoolWatcher`] is the bridge: spawn the future on the
-//! runtime's own handle, hand the answer back through a channel, wait with a
-//! bound. Nothing here blocks a runtime thread — `Handle::spawn` from any
-//! thread, and the wait happens on the node's worker (§15.3 gives node jobs a
-//! compute pool of their own).
+//! The manager's API is `async` (it is an actor behind a channel) and a kernel is
+//! synchronous, so [`PoolWatcher`] asks the seam's one bridge, [`SilkCx::wait`]:
+//! the future runs on the runtime's own handle and the answer comes back over a
+//! channel, so nothing here blocks a runtime thread and the wait happens on the
+//! node's worker (§15.3 gives node jobs a compute pool of their own).
 //!
 //! ## The two answers it must not confuse
 //!
@@ -30,16 +29,16 @@
 //! says reuse is being lost. Python's `prefix_note` says so, and keeps saying
 //! it here — an unmeasured metric is named as unmeasured.
 
-use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use silk_models::llama_pool::PoolStatus;
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::migrate::pool_monitor as migrate;
 use crate::registry::KindEntry;
 
+use super::gguf_pool;
 use super::model_wire::Handle;
 use super::parse_declaration;
 
@@ -55,6 +54,9 @@ pub const NOTHING: &str = "—";
 /// the network sense: it is the bound that keeps a wedged actor from wedging a
 /// node. The panel says so when it expires.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What the wait names, in either of [`SilkCx::wait`]'s errors.
+pub const WHAT: &str = "reading a llama-server pool's status";
 
 /// `silk.pool_monitor`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry {
@@ -100,15 +102,15 @@ impl SilkKernel for PoolMonitorKernel {
             return Ok(Outputs::new().with("pool_status", Value::Null));
         };
 
-        let Some(runtime) = cx.runtime() else {
+        if cx.runtime().is_none() {
             show_absent(
                 cx,
                 "No runtime: a pool's state lives in Silk's runtime, and this node was computed \
                  without one.",
             );
             return Ok(Outputs::new().with("pool_status", Value::Null));
-        };
-        let Some(status) = PoolWatcher::ask(runtime, &pool_id) else {
+        }
+        let Some(status) = PoolWatcher::ask(cx, &pool_id) else {
             show_absent(cx, "No pool is running under that id yet; press Refresh once it is.");
             return Ok(Outputs::new().with("pool_status", Value::Null));
         };
@@ -118,7 +120,7 @@ impl SilkKernel for PoolMonitorKernel {
         cx.display("display_flags", json!(flags_note(&status)));
         cx.display("display_prefix", json!(prefix_note(&status)));
         cx.display("display_affinity", json!(affinity_note(&status)));
-        Ok(Outputs::new().with("pool_status", info(&status)))
+        Ok(Outputs::new().with("pool_status", gguf_pool::started_info(&status)))
     }
 }
 
@@ -128,41 +130,6 @@ fn show_absent(cx: &mut SilkCx<'_>, why: &str) {
         cx.display(field, json!(NOTHING));
     }
     cx.display("display_usage", json!(why));
-}
-
-/// The `pool_info` wire value: one pool's status as a map.
-///
-/// `PoolStatus` is not `Serialize` on purpose (`silk-models` keeps the shape
-/// private to itself), so the map is spelled here — in the kind that publishes
-/// it, which is where `silk.gguf_loader`'s `pool_info` output comes for its own
-/// value too. Every field a person can act on is present, and no field is a
-/// live handle (§5).
-pub fn info(status: &PoolStatus) -> Value {
-    let mut map = Map::new();
-    map.insert("id".into(), json!(status.id));
-    map.insert("model".into(), json!(status.model));
-    map.insert("model_path".into(), json!(status.model_path.to_string_lossy()));
-    map.insert("url".into(), json!(status.url));
-    map.insert("state".into(), json!(status.state.as_str()));
-    map.insert("slots".into(), json!(status.slots));
-    map.insert("in_flight".into(), json!(status.in_flight));
-    map.insert("restarts".into(), json!(status.restarts));
-    map.insert("backend".into(), json!(status.backend));
-    map.insert("build".into(), json!(status.build));
-    map.insert(
-        "session_affinity".into(),
-        json!({
-            "slots": status.affinity.slots,
-            "bound": status.affinity.bound,
-            "grouped": status.affinity.grouped,
-            "expired": status.affinity.expired,
-        }),
-    );
-    map.insert("error".into(), json!(status.error));
-    if !status.log_tail.is_empty() {
-        map.insert("log_tail".into(), json!(status.log_tail));
-    }
-    Value::Object(map)
 }
 
 /// `{bound} bound · {idle} idle · {total} total · capacity {capacity}`.
@@ -231,29 +198,23 @@ pub struct PoolWatcher;
 impl PoolWatcher {
     /// The status of *pool_id*, or `None` when no pool holds that id.
     ///
-    /// The future runs on the runtime's own handle and the answer comes back
-    /// over a standard channel: no `block_on`, so this is safe from a node
-    /// worker that may itself sit on a runtime thread, and nothing holds a
-    /// runtime thread while the node waits. Two nothings are told apart by the
-    /// caller's own words; this answers the question it was asked.
-    pub fn ask(runtime: &silk_runtime::SilkRuntime, pool_id: &str) -> Option<PoolStatus> {
-        let manager = runtime.models.pools()?.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
+    /// [`SilkCx::wait`] is the wait: the future runs on the runtime's own
+    /// handle and the answer comes back over a channel, so nothing holds a
+    /// runtime thread while the node waits. A pool that is not there and an
+    /// actor that does not answer in [`ASK_TIMEOUT`] are both `None`; the two
+    /// nothings are told apart by the caller's own words, and this answers the
+    /// question it was asked.
+    pub fn ask(cx: &SilkCx<'_>, pool_id: &str) -> Option<PoolStatus> {
+        let manager = cx.runtime()?.models.pools()?.clone();
         let wanted = pool_id.to_string();
-        // Detached on purpose: the answer comes back over the channel, and a
-        // JoinHandle held here would only be a second way to observe it.
-        drop(runtime.rt.spawn(async move {
-            let found = manager.status().await.into_iter().find(|row| row.id == wanted);
-            // A closed receiver is the timeout's doing, not an error to report.
-            let _ = tx.send(found);
-        }));
-        wait(&rx)
+        cx.wait(
+            WHAT,
+            ASK_TIMEOUT,
+            async move { manager.status().await.into_iter().find(|row| row.id == wanted) },
+        )
+        .ok()
+        .flatten()
     }
-}
-
-/// One bounded wait, in one place.
-fn wait(rx: &Receiver<Option<PoolStatus>>) -> Option<PoolStatus> {
-    rx.recv_timeout(ASK_TIMEOUT).ok().flatten()
 }
 
 #[cfg(test)]
@@ -329,15 +290,16 @@ mod tests {
 
     #[test]
     fn the_pool_info_map_carries_the_facts_and_no_handle() {
-        let value = info(&status());
+        let value = gguf_pool::started_info(&status());
         assert_eq!(value["id"], "gguf:qwen3-8b");
         assert_eq!(value["state"], "ready");
         assert_eq!(value["slots"], json!(2));
         assert_eq!(value["build"], json!(4692));
         assert_eq!(value["in_flight"], json!(1));
-        assert!(value.get("log_tail").is_none(), "an empty tail is not a fact");
+        assert!(value["log_tail"].is_null(), "an empty tail is not a fact");
         // A map is what the `dict` port carries, and every value in it is JSON.
         assert!(value.is_object());
+        crate::ports::validate("pool_info", &value).expect("a live pool_info");
     }
 
     #[test]
@@ -374,28 +336,21 @@ mod tests {
     fn a_pool_with_an_error_says_so_on_its_flags_line() {
         let row = PoolStatus { error: Some("the server exited".into()), ..status() };
         assert!(flags_note(&row).contains("the server exited"));
-        assert_eq!(info(&row)["error"], "the server exited");
-    }
-
-    #[test]
-    fn waiting_for_no_answer_is_a_bounded_none() {
-        let (_tx, rx) = std::sync::mpsc::channel::<Option<PoolStatus>>();
-        drop(_tx);
-        assert!(wait(&rx).is_none(), "a closed channel is the timeout's answer");
+        assert_eq!(gguf_pool::started_info(&row)["error"], "the server exited");
     }
 
     /// The bridge itself: a real runtime, a pool id nothing holds, and the
-    /// answer coming back through `Handle::spawn` — no `block_on`, no thread
+    /// answer coming back through [`SilkCx::wait`] — no `block_on`, no thread
     /// held, and an empty manager that says so rather than hanging.
     #[test]
     fn a_runtime_with_no_such_pool_answers_through_the_bridge() {
         let state = tempfile::tempdir().unwrap();
         let config = silk_runtime::RuntimeConfig::at(state.path().join("silk")).environment_only();
         let runtime = silk_runtime::SilkRuntime::builder().config(config).build().unwrap();
-        assert!(PoolWatcher::ask(&runtime, "gguf:not-loaded").is_none());
         let mut sink = RecordingSink::new();
         {
             let mut cx = SilkCx::new(&runtime, "uid-monitor", &mut sink);
+            assert!(PoolWatcher::ask(&cx, "gguf:not-loaded").is_none());
             let outputs = PoolMonitorKernel
                 .compute(
                     &PortValues::new()

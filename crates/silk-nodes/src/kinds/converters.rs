@@ -16,9 +16,11 @@
 //! In `silk-onnx-serve`, not here and not in Weave's process: `import bobine`
 //! loads an ONNX Runtime, and a second one beside the host's takes the process
 //! down (§11.2 — the same reason the ONNX Loader describes a model instead of
-//! loading it). `silk-runtime`'s `OnnxConverterLease` gives the host's
-//! `/v1/convert`, and `ensure_converter` is async, so a kernel plans the work and
-//! names the service ([`CONVERT_MISSING`]); it never shells out to a worker.
+//! loading it). `silk-runtime`'s `OnnxConverterLease` names the host's
+//! `/v1/convert`, and `ensure_converter` is a public call a kernel can make
+//! through [`crate::kernel::SilkCx::wait`] — but the conversion itself is a `POST` no crate in
+//! this workspace can make yet, so a kernel plans the work and names the call it
+//! lacks ([`CONVERT_MISSING`]); it never shells out to a worker.
 //!
 //! The *settings* themselves are plain data, so `silk.converter_settings` ports
 //! completely: a graph can be built, saved and diffed with the right settings
@@ -29,7 +31,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Map, Value};
 
 use crate::kernel::{NodeError, PortValues};
+use crate::ports::truthy;
 
+use super::controls;
 use super::file_path;
 
 /// The routes a PDF page may take, cheapest first.
@@ -61,15 +65,22 @@ pub const INSTALL_HINT: &str = "pip install bobine (Silk's `documents` extra)";
 /// The status a converter shows when nothing is picked.
 pub const PICK_A_FILE: &str = "Pick a file.";
 
-/// What a converter reports: the conversion itself needs the host.
+/// What a converter reports: the conversion needs a *call* that does not exist.
+///
+/// Not "it is async": `OnnxSidecarManager::ensure_converter` is a public call
+/// and [`crate::kernel::SilkCx::wait`] can make it. What is missing is the conversion itself —
+/// a `POST /v1/convert` client — and naming the wrong absence would send the
+/// next reader looking for a bridge that is already there.
 pub const CONVERT_MISSING: &str =
-    "converting needs bobine in silk-onnx-serve's `/v1/convert` host (OnnxSidecarManager::ensure_converter, \
-     which is async); a kernel cannot run it";
+    "converting needs a `POST /v1/convert` to silk-onnx-serve's host, and Silk has no client for \
+     that call yet (`OnnxSidecarManager::ensure_converter` leases the host and stops there); a \
+     kernel cannot make it";
 
-/// What the Check button reports: the model cache is the host's to list.
+/// What the Check button reports: there is no call that lists bobine's cache.
 pub const CHECK_MISSING: &str =
-    "listing bobine's model cache needs silk-onnx-serve, which owns it (OnnxSidecarManager, async); a \
-     kernel cannot ask it";
+    "listing bobine's model cache needs a cache-listing call from silk-onnx-serve, and Silk has \
+     none yet (`OnnxSidecarManager` leases the host, it does not list the cache); a kernel cannot \
+     make it";
 
 /// bobine's options, as a graph stores them.
 ///
@@ -192,18 +203,6 @@ pub fn describe(settings: &Value) -> String {
     line
 }
 
-/// Python's truthiness, for the two check boxes.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(map) => !map.is_empty(),
-    }
-}
-
 /// A JSON value as an integer, the way Python's `int()` read it.
 fn as_int(value: &Value) -> Option<i64> {
     match value {
@@ -253,7 +252,9 @@ pub fn plan_document(inputs: &PortValues) -> Result<(Vec<PathBuf>, PathBuf), Nod
         if !root.is_dir() {
             return Err(NodeError::new(format!("No folder at {folder}.")));
         }
-        let recursive = inputs.get("recursive").and_then(Value::as_bool).unwrap_or(false);
+        // A checkbox with a default is `controls::flag`'s question, and Python
+        // asked it the same way: `inputs.get("recursive", False)`.
+        let recursive = controls::flag(inputs, "recursive", false)?;
         let files = files_in(&root, recursive);
         if files.is_empty() {
             return Err(NodeError::new(format!("No document bobine reads in {folder}.")));

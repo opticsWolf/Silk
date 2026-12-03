@@ -12,8 +12,9 @@
 //!   the read goes through `silk-ledger`'s `TaskLedger` **opened on the
 //!   runtime's registry** — one handle per file per process (D62) — and never
 //!   through a database of this crate's own. That is why every read here takes
-//!   the runtime: a context without one is the one case that answers with
-//!   [`NO_RUNTIME`] instead of a plan.
+//!   the node's context: a context without a runtime is the one case that
+//!   answers with [`NO_RUNTIME`] instead of a plan, and a context with one
+//!   waits for the actor through [`SilkCx::wait`].
 //! * [`to_json`] / [`from_json`]: Python's `plan_to_json` / `plan_from_json`,
 //!   which is the `plan_json` output port's shape and how a plan arrives on the
 //!   `plan` input.
@@ -31,22 +32,36 @@
 //! display shows, exactly as V6 did without `mordant`.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use silk_ledger::{Deviation, Goal, LedgerKind, Plan, Task, TaskLedger};
-use silk_runtime::SilkRuntime;
+
+use crate::kernel::SilkCx;
 
 /// What the viewer shows when there is no plan: Python's `_PLACEHOLDER`.
 pub const PLACEHOLDER: &str = "_No plan yet. Wire a `root` path or a `plan` snapshot._";
+
+/// What a read names, in [`SilkCx::wait`]'s two errors — and the sentence a
+/// caller shows: "reading a plan needs Silk's runtime and this node was
+/// computed without one" is exactly the boundary a plan read sits on.
+pub const READING: &str = "reading a plan";
 
 /// The one sentence a read says when there is no runtime to read through.
 ///
 /// A plan file is a ledger, a ledger is a runtime resource (D62), and a context
 /// with no runtime is a CLI or a test — not a graph. The caller decides what to
 /// do with it: the Task Hub shows it as a lane's error (Python's rule for a plan
-/// that will not open), the Plan Viewer shows it under the placeholder.
-pub const NO_RUNTIME: &str =
-    "reading a plan needs Silk's runtime (its ledger registry) and this node was computed without one";
+/// that will not open), the Plan Viewer shows it under the placeholder. The
+/// words are [`READING`]'s, so the sentence and the bridge cannot drift.
+pub const NO_RUNTIME: &str = "reading a plan needs Silk's runtime and this node was computed without one";
+
+/// How long one ledger read gets.
+///
+/// The read is a local file through `silk-ledger`, so a wait longer than this
+/// is a wedged actor rather than a slow disk; the bound is what keeps a node
+/// from waiting forever on one.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Who a task that nobody named is by: Python's `DEFAULT_ACTOR`.
 pub const DEFAULT_ACTOR: &str = "agent";
@@ -62,31 +77,37 @@ const OPEN_STATUSES: [&str; 3] = ["pending", "in_progress", "blocked"];
 /// names nothing) — Python's `store.load()` returning `None`, which is not an
 /// error. `Err` is a file that would not open at all, or a context with no
 /// runtime.
-pub fn load(db_path: &str, runtime: Option<&SilkRuntime>) -> Result<Option<Plan>, String> {
-    read(PathBuf::from(db_path), runtime)
+pub fn load(db_path: &str, cx: &SilkCx<'_>) -> Result<Option<Plan>, String> {
+    read(PathBuf::from(db_path), cx)
 }
 
 /// The plan under *root*, which is `<root>/ledger.macrame` (§7.6: the ledger is
 /// the only task store).
-pub fn newest_in(root: &str, runtime: Option<&SilkRuntime>) -> Result<Option<Plan>, String> {
-    read(LedgerKind::Tasks.path_in(root), runtime)
+pub fn newest_in(root: &str, cx: &SilkCx<'_>) -> Result<Option<Plan>, String> {
+    read(LedgerKind::Tasks.path_in(root), cx)
 }
 
 /// One read, from a compute thread.
 ///
 /// Macrame's write actor is a tokio task, so opening or reading a ledger is
 /// `async` and a kernel — which `weave-silk` calls on a compute thread, not from
-/// inside a runtime (§15.3) — has to wait for it. `block_on` is that wait, and
-/// it is the same call `SilkRuntime::shutdown_blocking` makes: the kernel owns
-/// no actor and no handle here, it borrows the runtime's.
-fn read(path: PathBuf, runtime: Option<&SilkRuntime>) -> Result<Option<Plan>, String> {
-    let Some(runtime) = runtime else {
+/// inside a runtime (§15.3) — has to wait for it: [`SilkCx::wait`] is that wait,
+/// and the owner of the ledger is the runtime's registry, not this crate's.
+fn read(path: PathBuf, cx: &SilkCx<'_>) -> Result<Option<Plan>, String> {
+    let Some(runtime) = cx.runtime_arc() else {
         return Err(NO_RUNTIME.to_string());
     };
-    runtime.rt.block_on(async move {
-        let ledger = TaskLedger::open_at(&runtime.ledgers, &path).await.map_err(|error| error.to_string())?;
-        ledger.load(None).await.map_err(|error| error.to_string())
-    })
+    let owned = std::sync::Arc::clone(runtime);
+    // The wait answers with the read's own result: the outer error is the
+    // bridge's (no runtime, or the bound expired), the inner one the ledger's.
+    let read = cx
+        .wait(READING, READ_TIMEOUT, async move {
+            let ledger =
+                TaskLedger::open_at(&owned.ledgers, &path).await.map_err(|error| error.to_string())?;
+            ledger.load(None).await.map_err(|error| error.to_string())
+        })
+        .map_err(|error| error.message)?;
+    read
 }
 
 /// The task ids that are still open: pending, in progress or blocked.
@@ -457,8 +478,13 @@ mod tests {
 
     #[test]
     fn a_read_without_a_runtime_says_which_service_it_needs() {
-        assert_eq!(load("/nowhere/ledger.macrame", None).unwrap_err(), NO_RUNTIME);
-        assert_eq!(newest_in("/nowhere", None).unwrap_err(), NO_RUNTIME);
+        let mut sink = crate::sinks::RecordingSink::new();
+        let cx = SilkCx::detached("uid-plan", &mut sink);
+        assert_eq!(load("/nowhere/ledger.macrame", &cx).unwrap_err(), NO_RUNTIME);
+        assert_eq!(newest_in("/nowhere", &cx).unwrap_err(), NO_RUNTIME);
+        // The sentence is the bridge's own, so the two cannot spell it
+        // differently and a reader of either error sees the same boundary.
+        assert_eq!(crate::kernel::detached_error(READING).message, NO_RUNTIME);
     }
 
     #[test]

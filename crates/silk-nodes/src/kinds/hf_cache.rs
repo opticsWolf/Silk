@@ -40,7 +40,7 @@
 //! the canvas; a saved graph carries the name, and a name the cache no longer
 //! holds falls through to the first weight file, as Python's did.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
 use silk_models::hf::{default_cache_dir, CachedFile, CachedRepo};
@@ -50,6 +50,7 @@ use crate::migrate::hf_cache as migrate;
 use crate::registry::KindEntry;
 
 use super::controls;
+use super::file_path;
 use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.hf_cache.json`).
@@ -166,12 +167,17 @@ impl SilkKernel for HFCacheKernel {
 /// Python's `find_cache_dir`: an explicit path wins and is named as
 /// "explicit"; otherwise the Hub's precedence order, whose answer already
 /// carries its own source (`~/.cache/huggingface/hub`, `HF_HOME`, …).
+///
+/// An explicit path is read the way every other path in these kinds is
+/// ([`file_path::expand_home`] then [`file_path::absolute`]): a `~` is the
+/// user's home, and a relative folder is relative to the process, which is what
+/// `Path.resolve()` gave Python.
 pub fn resolve_cache(asked: &str) -> (PathBuf, String) {
     let asked = asked.trim();
     if asked.is_empty() {
         return default_cache_dir();
     }
-    (Path::new(asked).to_path_buf(), "explicit".to_string())
+    (file_path::absolute(&file_path::expand_home(asked)), "explicit".to_string())
 }
 
 /// The file a saved graph names, else the first weight file
@@ -248,7 +254,10 @@ mod tests {
         assert!(path.is_null());
         assert!(dir.is_null(), "there is no directory to name");
         assert_eq!(info["repos"], json!(0));
-        assert_eq!(status, "Cache not found: C:/nowhere/hub (explicit) -- set the path.");
+        // The path is the one `file_path::absolute` made, so the sentence names
+        // the folder the scan actually looked in.
+        let asked = file_path::absolute(&file_path::expand_home("C:/nowhere/hub"));
+        assert_eq!(status, format!("Cache not found: {} (explicit) -- set the path.", asked.display()));
     }
 
     #[test]
@@ -308,7 +317,12 @@ mod tests {
 
     #[test]
     fn an_explicit_path_is_named_explicit_and_a_blank_one_falls_back_to_the_hub_rule() {
-        assert_eq!(resolve_cache("C:/mine"), (PathBuf::from("C:/mine"), "explicit".to_string()));
+        let asked = file_path::absolute(&file_path::expand_home("C:/mine"));
+        assert_eq!(resolve_cache("C:/mine"), (asked, "explicit".to_string()));
+        // A relative folder is made absolute and a leading `~` is the user's
+        // home: the one path rule these kinds read every folder with.
+        assert!(resolve_cache("cache/hf").0.is_absolute());
+        assert_eq!(resolve_cache("~/hf").0, file_path::absolute(&file_path::expand_home("~/hf")));
         let (dir, source) = resolve_cache("   ");
         assert!(source != "explicit", "{source}");
         assert!(!dir.as_os_str().is_empty() || source.contains("missing"));

@@ -173,7 +173,12 @@ mod tests {
         let (outputs, status) = compute(inputs);
         assert_eq!(outputs.get("model_obj").unwrap()["settings"]["n_gpu_layers"], -1);
         assert_eq!(outputs.get("pool_info").unwrap()["started"], false);
-        assert_eq!(outputs.get("pool_info").unwrap()["model_path"], "qwen3-embedding-0.6b.gguf");
+        assert_eq!(outputs.get("pool_info").unwrap()["model"], "qwen3-embedding-0.6b");
+        assert_eq!(
+            outputs.get("pool_info").unwrap()["model_path"],
+            json!(path.display().to_string()),
+            "the same spelling a started pool reports"
+        );
         ports::validate("pool_info", outputs.get("pool_info").unwrap()).expect("pool_info is a map");
         assert!(status.starts_with("qwen3-embedding-0.6b.gguf on GPU: "), "{status}");
     }

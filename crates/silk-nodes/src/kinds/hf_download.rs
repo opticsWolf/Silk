@@ -49,6 +49,7 @@ use crate::migrate::hf_download as migrate;
 use crate::registry::KindEntry;
 
 use super::controls;
+use super::file_path;
 use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.hf_download.json`).
@@ -148,13 +149,20 @@ fn empty(info: Value) -> Outputs {
 pub fn target(inputs: &PortValues, reference: &HubRef) -> Result<String, NodeError> {
     let mode = controls::text_trimmed(inputs, "target", "hub")?;
     let folder = controls::text_trimmed(inputs, "target_folder", "")?;
+    // Every folder here is read the one way (`file_path`): a `~` is home, and
+    // the result is absolute, because a download target must not depend on the
+    // working directory the app happened to start in.
     if mode == "custom" {
         if folder.is_empty() {
             return Err(NodeError::new("Custom folder target needs a folder path."));
         }
-        return Ok(folder);
+        return Ok(file_path::absolute(&file_path::expand_home(&folder)).display().to_string());
     }
-    let root = if folder.is_empty() { default_cache_dir().0 } else { PathBuf::from(&folder) };
+    let root = if folder.is_empty() {
+        default_cache_dir().0
+    } else {
+        file_path::absolute(&file_path::expand_home(&folder))
+    };
     Ok(root
         .join(format!("models--{}", reference.repo.replace('/', "--")))
         .join("snapshots")
@@ -241,7 +249,7 @@ mod tests {
             &reference,
         )
         .unwrap();
-        assert_eq!(custom, "D:/models");
+        assert_eq!(custom, file_path::absolute(&file_path::expand_home("D:/models")).display().to_string());
     }
 
     #[test]

@@ -28,6 +28,7 @@
 use serde_json::Value;
 
 use crate::kernel::{kind_of, NodeError, PortValues};
+use crate::ports::truthy;
 
 /// *number* as a float, for a port typed `float`.
 pub fn number(inputs: &PortValues, port: &str, default: f64) -> Result<f64, NodeError> {
@@ -56,24 +57,12 @@ pub fn int(inputs: &PortValues, port: &str, default: i64) -> Result<i64, NodeErr
     }
 }
 
-/// A checkbox, with Python's truthiness.
+/// A checkbox, with Python's truthiness ([`crate::ports::truthy`], the one home
+/// of the rule — a `1` on the wire is `true`, as it was in Python).
 pub fn flag(inputs: &PortValues, port: &str, default: bool) -> Result<bool, NodeError> {
     match inputs.get(port) {
         None | Some(Value::Null) => Ok(default),
         Some(value) => Ok(truthy(value)),
-    }
-}
-
-/// Python's truthiness of a JSON value: `""`, `0`, `false`, `null`, `[]` and
-/// `{}` are false, everything else true.
-pub fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::String(text) => !text.is_empty(),
-        Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(map) => !map.is_empty(),
     }
 }
 

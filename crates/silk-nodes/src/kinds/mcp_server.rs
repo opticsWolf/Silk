@@ -40,7 +40,7 @@
 use serde_json::{json, Value};
 use silk_mcp::{McpBundle, McpServerSpec, McpSessionRef, Transport};
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{detached_error, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::parse_declaration;
@@ -55,9 +55,20 @@ pub const DEFAULT_ID: &str = "mcp";
 /// The default transport, as V6's choice's default (Python's `STDIO`).
 pub const DEFAULT_TRANSPORT: &str = "stdio";
 
-/// What a compute without a runtime says.
+/// What a compute without a runtime says: the bridge's own sentence, naming the
+/// call rather than the crate's internals. A test holds it to
+/// [`detached_error`].
 pub const NO_SESSION: &str =
-    "connecting to an MCP server needs Silk's runtime (its MCP supervisor) and this node was computed without one";
+    "connecting to an MCP server needs Silk's runtime and this node was computed without one";
+
+/// What [`SilkCx::wait`] names for the reconcile: the connect this node asks for.
+pub const CONNECTING: &str = "connecting to an MCP server";
+
+/// How long one reconcile gets. A server that will not come up reports for
+/// itself (Python's rule: a status line, never a failed node), so this only
+/// bounds a supervisor that stopped answering — a stdio handshake is seconds,
+/// not minutes.
+pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// `silk.mcp_server`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry {
@@ -151,15 +162,24 @@ impl SilkKernel for McpServerKernel {
             return Ok(Outputs::new().with("mcp", json!(upstream)));
         }
 
-        let Some(runtime) = cx.runtime() else {
-            return Err(NodeError::new(NO_SESSION));
-        };
         let node_uid = cx.node_uid().to_string();
         let server_id = spec.id.clone();
+        let wanted_uid = node_uid.clone();
         // One evaluation asks the supervisor to make this node's sessions match
         // what it now describes: unchanged is left alone, changed is restarted,
         // new is opened (D19).
-        let statuses = runtime.rt.block_on(runtime.mcp.reconcile(&node_uid, vec![spec]));
+        //
+        // The supervisor is the runtime's, and its `reconcile` is `async`:
+        // [`SilkCx::wait`] is the seam's one answer to that. The explicit
+        // absence check is for the sentence — [`NO_SESSION`] is the bridge's own
+        // words, held to them by a test — and for the clone the future needs to
+        // outlive this call.
+        let Some(supervisor) = cx.runtime().map(|runtime| runtime.mcp.clone()) else {
+            return Err(detached_error(CONNECTING));
+        };
+        let statuses = cx.wait(CONNECTING, CONNECT_TIMEOUT, async move {
+            supervisor.reconcile(&wanted_uid, vec![spec]).await
+        })?;
         let Some(status) = statuses.iter().find(|status| status.server_id == server_id) else {
             cx.display("status", json!(format!("{server_id}: the MCP supervisor did not report it")));
             return Ok(Outputs::new().with("mcp", json!(upstream)));
@@ -235,6 +255,8 @@ mod tests {
         let (outcome, _status) = compute(inputs);
         let error = outcome.expect_err("a live session is a runtime resource");
         assert_eq!(error.message, NO_SESSION);
+        // One sentence, said by the bridge, not a second spelling of it here.
+        assert_eq!(detached_error(CONNECTING).message, NO_SESSION);
     }
 
     #[test]

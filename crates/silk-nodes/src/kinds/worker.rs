@@ -47,10 +47,10 @@ use serde_json::{json, Value};
 use silk_core::Caps;
 
 use crate::kernel::{kind_of, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::ports::{truthy, truthy_field};
 use crate::registry::KindEntry;
 
 use super::parse_declaration;
-use super::wire_value;
 use crate::migrate::worker as migrate;
 
 /// The kind's declaration (`declarations/silk.worker.json`).
@@ -162,8 +162,7 @@ fn valid_model(model: &Value) -> bool {
         return false;
     };
     // Python truth-tests the backend, so `false`, `0` and `""` are no backend.
-    wire_value::truthy_field(handle, "backend")
-        && (handle.contains_key("model") || handle.contains_key("pool"))
+    truthy_field(handle, "backend") && (handle.contains_key("model") || handle.contains_key("pool"))
 }
 
 /// The kernel.
@@ -237,7 +236,7 @@ impl SilkKernel for WorkerKernel {
 /// Whether a wired value is something, rather than an unwired port: `null` and
 /// an empty map are both "nothing arrived" (§5.3's absence rule).
 fn is_present(value: &Value) -> bool {
-    wire_value::truthy(value)
+    truthy(value)
 }
 
 /// The chain arriving on `workers_in`, which is a list of specs.

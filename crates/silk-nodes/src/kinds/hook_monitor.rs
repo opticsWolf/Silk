@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, VecDeque};
 use serde_json::{json, Map, Value};
 
 use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::ports::truthy;
 use crate::registry::KindEntry;
 
 use super::clock;
@@ -182,7 +183,7 @@ pub fn format_event(event: &Map<String, Value>) -> String {
         }
         "tool.call" => format!("→ {tool} {}", args_digest(event.get("tool_args"))),
         "tool.result" => {
-            let mark = if event.get("error").is_some_and(wire_value::truthy) { "⚠" } else { "←" };
+            let mark = if event.get("error").is_some_and(truthy) { "⚠" } else { "←" };
             format!("{mark} {tool} ({} chars)", or_zero("chars"))
         }
         "tool.denied" => format!("✗ {tool} DENIED by role"),
@@ -215,7 +216,7 @@ pub fn format_event(event: &Map<String, Value>) -> String {
         "decision.response" => format!(
             "! {} {}",
             event.get("kind").and_then(Value::as_str).unwrap_or("approval"),
-            if event.get("approved").is_some_and(wire_value::truthy) { "approved" } else { "denied" }
+            if event.get("approved").is_some_and(truthy) { "approved" } else { "denied" }
         ),
         "error" => format!(
             "✗ {}: {}",
@@ -235,11 +236,8 @@ pub fn format_event(event: &Map<String, Value>) -> String {
             text("error_type")
         ),
         "run.steered" => {
-            let mark = if event.get("interrupted").is_some_and(wire_value::truthy) {
-                "⚡ interrupted"
-            } else {
-                "↪ steered"
-            };
+            let mark =
+                if event.get("interrupted").is_some_and(truthy) { "⚡ interrupted" } else { "↪ steered" };
             let said: String = text("text").chars().take(ARGS_DIGEST).collect();
             format!("{mark}: {said}")
         }

@@ -8,15 +8,23 @@
 //! an `OkfGraph` (a client to a live `okf serve`) and re-embedded it when the
 //! settings changed; this kernel ports everything that can be decided **from the
 //! form and the wires** — the paths, the lane, the space, and every refusal that
-//! can be read off a handle — and then stops at the one thing it cannot do:
+//! can be read off a handle — and then asks the runtime for the daemon:
 //!
-//! > `OkfDaemonManager::ensure` is async, and a `SilkKernel::compute` is not.
+//! > `OkfDaemonManager::ensure` is `async`, and a `SilkKernel::compute` is not.
 //!
-//! So a graph that is ready to serve returns the [`MISSING_SERVICE`] error, and
-//! `silk-cli`/`weave-silk` report it: nothing here pretends to serve a graph.
-//! The ported half is the half that decides *what* would be served, which is also
-//! the half every V6 refusal lives in (Python refused a wiring before asking a
-//! lazy pool for its address, because asking starts the server — §5.1's rule).
+//! [`SilkCx::wait`] is the seam's one answer to that, so a ready graph is served
+//! through it: the manager attaches to the owner of that database or starts one,
+//! and the node emits the `okf_graph` wire it built. §5.1's rule still holds —
+//! a wiring that would be refused never launches a server, because every refusal
+//! is decided before the call. A context with no runtime is the one case that
+//! answers instead of serving, in [`SERVING`]'s own sentence.
+//!
+//! **What the node does not pass:** the lane's settings. `ensure` serves on the
+//! manager's defaults; handing over `LaneConfig` (the width, the bundle root, a
+//! wired host's address) is `ensure_with`'s job, and `silk-okf`'s lane types are
+//! not nameable from this crate without a new dependency (§3.3's pins). The lane
+//! still travels on the `okf_graph` wire, so the run layer that owns those
+//! addresses is what adds them.
 //!
 //! ## The three lanes (§12.3), as this node picks them
 //!
@@ -45,11 +53,12 @@
 //!   at boot (§12.3, OKF-8).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use silk_models::gguf::read_embedding_meta;
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{detached_error, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::file_path;
@@ -60,10 +69,15 @@ use crate::migrate::knowledge_graph as migrate;
 /// The kind's declaration (`declarations/silk.knowledge_graph.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.knowledge_graph.json");
 
-/// What `compute` reports when the graph is ready and cannot be served.
-pub const MISSING_SERVICE: &str =
-    "serving this graph needs silk-okf's `okf serve` daemon (OkfDaemonManager::ensure, which is \
-     async); a kernel cannot start it";
+/// What [`SilkCx::wait`] names for the serve, in both of its errors.
+pub const SERVING: &str = "serving this graph";
+
+/// How long the daemon manager gets to attach or start an `okf serve`.
+///
+/// Longer than the manager's own start timeout (60 s), so its report arrives
+/// first: this is the bound for a manager that stopped answering, not for a
+/// cold database.
+pub const SERVE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The model a graph is embedded with when nothing is wired: Silk's default, not
 /// okf's (okf's is the jina small model).
@@ -661,10 +675,28 @@ impl SilkKernel for KnowledgeGraphKernel {
             }
         };
         cx.display("status", json!(plan.status().join("\n")));
-        // Everything decidable is decided; serving is not. The message names the
-        // one service that is missing, in one sentence, and `knowledge` stays
-        // unwritten: a graph nothing serves is not a graph to wire.
-        Err(NodeError::new(format!("{MISSING_SERVICE}: {}", plan.db_path.display())))
+        // Everything decidable is decided; serving is the runtime's call, and
+        // `OkfDaemonManager::ensure` is `async` — so [`SilkCx::wait`] is the
+        // seam's one answer, and a context with no runtime gets its sentence.
+        let Some(manager) = cx.runtime().map(|runtime| runtime.okf.clone()) else {
+            return Err(detached_error(SERVING));
+        };
+        let db = plan.db_path.clone();
+        let started = cx.wait(SERVING, SERVE_TIMEOUT, async move { manager.ensure(&db).await });
+        let daemon = match started {
+            Ok(Ok(daemon)) => daemon,
+            // The manager's own refusal — no `okf` binary, a database another
+            // process holds, a graph that will not boot — is this node's
+            // failure: a graph nothing serves is not a graph to wire.
+            Ok(Err(error)) => {
+                let message = format!("{SERVING} failed: {error}");
+                cx.display("status", json!(message));
+                return Err(NodeError::new(message));
+            }
+            Err(error) => return Err(error),
+        };
+        cx.display("status", json!(format!("Serving at {}", daemon.url())));
+        Ok(Outputs::new().with("knowledge", plan.handle()))
     }
 }
 
@@ -737,13 +769,16 @@ mod tests {
     }
 
     #[test]
-    fn a_ready_graph_is_described_and_then_names_the_daemon_it_needs() {
+    fn a_ready_graph_is_described_and_then_asks_for_the_runtime_that_serves_it() {
         let (outputs, result, status) = run(form());
         assert!(outputs.is_empty(), "a graph nothing serves is not on the wire");
-        let error = result.expect_err("the daemon is async");
+        // Serving is the daemon manager's call, and a detached context has no
+        // manager: the refusal is now the bridge's one sentence, not "async".
+        let error = result.expect_err("serving needs the runtime it names");
+        assert_eq!(error.message, detached_error(SERVING).message);
         assert_eq!(
             error.message,
-            format!("{MISSING_SERVICE}: {}", file_path::absolute(Path::new(&db())).display())
+            "serving this graph needs Silk's runtime and this node was computed without one"
         );
         assert!(status.starts_with("lane A (okfgraph's own model, in the daemon)\n"), "{status}");
         assert!(status.contains("No embedder wired: okf loads google/embeddinggemma-2 itself"), "{status}");

@@ -25,8 +25,9 @@
 //! Python's handle carried a live pool object; here the `pool` key carries the
 //! *lease request* — the same four fields `OnnxModelRequest` is built from — and
 //! no address, because an address only exists once a sidecar is up
-//! (`OnnxSidecarManager::ensure_model`, which is async and therefore a run's
-//! business, not a kernel's).
+//! (`OnnxSidecarManager::ensure_model` — a call a kernel *could* make through
+//! `SilkCx::wait`, and one that starts a process, which is the run layer's
+//! decision and not a descriptor's, §5.1).
 //!
 //! ## Two rows a static declaration has to widen
 //!

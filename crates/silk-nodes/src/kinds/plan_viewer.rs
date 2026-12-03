@@ -43,12 +43,12 @@
 use serde_json::{json, Value};
 
 use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::ports::truthy_field;
 use crate::registry::KindEntry;
 
 use super::parse_declaration;
 use super::plan_store;
 use super::task::PlanRef;
-use super::wire_value;
 use crate::migrate::plan_viewer as migrate;
 
 /// The kind's declaration (`declarations/silk.plan_viewer.json`).
@@ -111,7 +111,7 @@ pub fn coerce(value: &Value) -> Option<PlanRef> {
 /// it is not a plan and the viewer keeps looking.
 fn snapshot(value: &Value) -> Option<silk_ledger::Plan> {
     let map = value.as_object()?;
-    let named = |key: &str| wire_value::truthy_field(map, key);
+    let named = |key: &str| truthy_field(map, key);
     if !(named("goal") || named("tasks") || named("plan_id")) {
         return None;
     }
@@ -141,11 +141,7 @@ pub struct PlanViewerKernel {
 
 impl PlanViewerKernel {
     /// The first source that yields a plan wins (Python's `_resolve_plan`).
-    fn resolve(
-        &mut self,
-        inputs: &PortValues,
-        runtime: Option<&silk_runtime::SilkRuntime>,
-    ) -> Option<silk_ledger::Plan> {
+    fn resolve(&mut self, inputs: &PortValues, cx: &SilkCx<'_>) -> Option<silk_ledger::Plan> {
         if let Some(plan) = inputs.get("plan").and_then(snapshot) {
             self.note = None;
             return Some(plan);
@@ -162,12 +158,12 @@ impl PlanViewerKernel {
                 return None;
             }
             let read = if reference.is_explicit() {
-                plan_store::load(&reference.db_path, runtime)
+                plan_store::load(&reference.db_path, cx)
             } else {
                 // A reference with a root and no file names the root's newest
                 // plan — which is also the third source, so there is nothing to
                 // fall through to either.
-                plan_store::newest_in(&reference.root, runtime)
+                plan_store::newest_in(&reference.root, cx)
             };
             return match read {
                 Ok(Some(plan)) => {
@@ -186,7 +182,7 @@ impl PlanViewerKernel {
             };
         }
         let root = self.root.clone()?;
-        match plan_store::newest_in(&root, runtime) {
+        match plan_store::newest_in(&root, cx) {
             Ok(plan) => {
                 if plan.is_some() {
                     self.note = None;
@@ -228,7 +224,7 @@ impl SilkKernel for PlanViewerKernel {
             self.plan_ref = Some(reference);
         }
 
-        let plan = self.resolve(inputs, cx.runtime());
+        let plan = self.resolve(inputs, cx);
         let Some(plan) = plan else {
             let shown = Self::display_text(None, self.note.as_deref());
             cx.display(VIEW, json!(shown));

@@ -204,7 +204,7 @@ impl Handle {
 
     /// Whether this model calls tools natively, as opposed to never.
     pub fn supports_tools(&self) -> bool {
-        self.0.get("supports_tools").is_some_and(crate::kinds::controls::truthy)
+        self.0.get("supports_tools").is_some_and(crate::ports::truthy)
     }
 
     /// Whether this member quotes a price (D88).

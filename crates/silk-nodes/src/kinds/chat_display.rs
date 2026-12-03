@@ -34,6 +34,7 @@
 use serde_json::{json, Value};
 
 use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::ports::truthy;
 use crate::registry::KindEntry;
 
 use super::clock;
@@ -120,7 +121,7 @@ impl ChatLog {
         }
         // Dedup on the value's spelling, so a numeric id dedups as Python's
         // `turn_id == self._last_turn_id` did.
-        let turn_id = event.get("turn_id").filter(|id| wire_value::truthy(id)).map(wire_value::string);
+        let turn_id = event.get("turn_id").filter(|id| truthy(id)).map(wire_value::string);
         // Dedup: spurious re-evaluations and re-delivered previews.
         if turn_id.is_some() && turn_id == self.last_turn_id {
             return false;
@@ -258,7 +259,7 @@ pub fn format_turn(turn: &serde_json::Map<String, Value>) -> String {
 
 /// Python truthiness of an event field.
 fn is_true(value: &Value) -> bool {
-    wire_value::truthy(value)
+    truthy(value)
 }
 
 /// Compact, readable rendering of a tool-result body: unwraps a `{"content": …}`

@@ -143,15 +143,30 @@ fn absent_list(value: &Value) -> bool {
 
 /// Python's truthiness of a JSON value: `""`, `0`, `false`, `null`, `[]` and `{}`
 /// are false, everything else true.
-fn truthy(value: Option<&Value>) -> bool {
+///
+/// The one home of the rule. Every kind that reads an untyped wire asks it (an
+/// event's `type`, a handle's `backend`, a plan's `error`) and so does every
+/// validator here, because "a required key is populated" *is* Python's `if
+/// value`. A number that is not a non-zero float — `serde_json` can hold one
+/// only with `arbitrary_precision`, which this workspace does not enable — is
+/// false, which is the reading `if value` gives it too.
+pub fn truthy(value: &Value) -> bool {
     match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::Bool(true)) => true,
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|value| value != 0.0),
-        Some(Value::Array(items)) => !items.is_empty(),
-        Some(Value::Object(map)) => !map.is_empty(),
+        Value::Null | Value::Bool(false) => false,
+        Value::Bool(true) => true,
+        Value::String(text) => !text.is_empty(),
+        Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
     }
+}
+
+/// Whether *key* of *map* is there **and** true: Python's `if d.get(key)`.
+///
+/// The field spelling of [`truthy`], which is how every `d.get("type")` test in
+/// Python was written — and a missing key is false, as `None` is.
+pub fn truthy_field(map: &Map<String, Value>, key: &str) -> bool {
+    map.get(key).is_some_and(truthy)
 }
 
 /// The string *key* holds, when it holds one.
@@ -179,7 +194,7 @@ fn model_handle(value: &Value) -> Result<(), String> {
     let Some(map) = map(value) else {
         return Err(not_a_map("model_handle", value));
     };
-    if !truthy(map.get("backend")) {
+    if !truthy_field(map, "backend") {
         return Err("needs \"backend\" (the generator: \"gguf\", \"openai\", …); wire a GGUF Loader or a \
              Model node"
             .into());
@@ -225,7 +240,7 @@ fn silk_role(value: &Value) -> Result<(), String> {
     let Some(map) = map(value) else {
         return Err(not_a_map("silk_role", value));
     };
-    if !truthy(map.get("name")) {
+    if !truthy_field(map, "name") {
         return Err("needs \"name\" (the role's id); wire a Silk Role node".into());
     }
     if !map.contains_key("toolset") {
@@ -372,7 +387,7 @@ fn toolchains(value: &Value) -> Result<(), String> {
                 kind_of(item)
             ));
         };
-        if !truthy(map.get("executable")) {
+        if !truthy_field(map, "executable") {
             return Err(format!(
                 "needs an \"executable\" in the toolchain spec at [{index}]; select it on the Toolchain node"
             ));
@@ -464,7 +479,7 @@ fn okf_graph(value: &Value) -> Result<(), String> {
     let Some(map) = map(value) else {
         return Err(not_a_map("okf_graph", value));
     };
-    if !truthy(map.get("db_path")) {
+    if !truthy_field(map, "db_path") {
         return Err("needs \"db_path\" (the database it serves); wire a Silk Knowledge Graph node".into());
     }
     Ok(())
@@ -507,7 +522,7 @@ fn reranker_model(value: &Value) -> Result<(), String> {
     let ok = match text(map, "runtime") {
         Some("embroider") => true,
         Some("gguf" | "onnx") => map.get("pool").is_some_and(|pool| !pool.is_null()),
-        Some("external") => truthy(map.get("endpoint_url")),
+        Some("external") => truthy_field(map, "endpoint_url"),
         _ => false,
     };
     if !ok {
@@ -531,7 +546,7 @@ fn image_model(value: &Value) -> Result<(), String> {
     if text(map, "role") != Some("vision") {
         return Err(format!("needs \"role\": \"vision\"; {FIX}"));
     }
-    if !(map.get("pool").is_some_and(|pool| !pool.is_null()) || truthy(map.get("endpoint_url"))) {
+    if !(map.get("pool").is_some_and(|pool| !pool.is_null()) || truthy_field(map, "endpoint_url")) {
         return Err(format!("needs a \"pool\" or an \"endpoint_url\" (where it runs); {FIX}"));
     }
     Ok(())
@@ -553,10 +568,10 @@ fn endpoint(value: &Value) -> Result<(), String> {
     let Some(map) = map(value) else {
         return Err(not_a_map("endpoint", value));
     };
-    if !truthy(map.get("provider")) {
+    if !truthy_field(map, "provider") {
         return Err("needs \"provider\" (which API it speaks); wire an Endpoint node".into());
     }
-    if !truthy(map.get("base_url")) {
+    if !truthy_field(map, "base_url") {
         return Err("needs \"base_url\" (where it answers); wire an Endpoint node".into());
     }
     Ok(())
@@ -612,14 +627,21 @@ mod tests {
 
     #[test]
     fn python_truthiness_is_kept_for_the_keys_that_used_it() {
-        assert!(!truthy(None));
-        assert!(!truthy(Some(&Value::Null)));
-        assert!(!truthy(Some(&json!(""))));
-        assert!(!truthy(Some(&json!(0))));
-        assert!(!truthy(Some(&json!([]))));
-        assert!(!truthy(Some(&json!({}))));
-        assert!(truthy(Some(&json!("openai"))));
-        assert!(truthy(Some(&json!(1))));
-        assert!(truthy(Some(&json!([0]))));
+        for false_value in [Value::Null, json!(false), json!(""), json!(0), json!(0.0), json!([]), json!({})]
+        {
+            assert!(!truthy(&false_value), "{false_value} is falsy in Python");
+        }
+        for true_value in [json!(true), json!("openai"), json!(1), json!(1.5), json!([0]), json!({"a": 1})] {
+            assert!(truthy(&true_value), "{true_value} is truthy in Python");
+        }
+    }
+
+    #[test]
+    fn a_missing_field_is_false_and_a_present_one_is_its_own_answer() {
+        let map = json!({"or_empty": "", "or_text": "x", "zero": 0}).as_object().cloned().unwrap();
+        assert!(!truthy_field(&map, "absent"), "a key that is not there is Python's None");
+        assert!(!truthy_field(&map, "or_empty"));
+        assert!(!truthy_field(&map, "zero"));
+        assert!(truthy_field(&map, "or_text"));
     }
 }

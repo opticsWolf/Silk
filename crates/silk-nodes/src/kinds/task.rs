@@ -156,9 +156,7 @@ impl SilkKernel for TaskKernel {
         let plan = plan_ref(&root, &choice, &name, &rows);
         let chosen = rows.iter().find(|row| row.db_path == plan.db_path);
         let status = match (chosen, plan.is_explicit()) {
-            (Some(row), _) => {
-                chosen_status(row, plan_store::load(&row.db_path, cx.runtime()).ok().flatten().as_ref())
-            }
+            (Some(row), _) => chosen_status(row, plan_store::load(&row.db_path, cx).ok().flatten().as_ref()),
             (None, true) => format!("{} · new plan, not created yet", plan.label),
             (None, false) => format!(
                 "newest of {} plan(s) under the root — shared discovery, not a named plan",

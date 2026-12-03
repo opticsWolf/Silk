@@ -14,8 +14,9 @@
 //! which suffix, and Python's refusal for each mistake a person can make
 //! (`No folder at …`, `Pick a file or a folder to convert.`, `book.docx: expected
 //! .nxml, .xml.`). The conversion itself runs in `silk-onnx-serve`, because
-//! `import bobine` loads an ONNX Runtime (§11.2), and `ensure_converter` is async
-//! — so `compute` reports [`super::converters::CONVERT_MISSING`] once the plan is
+//! `import bobine` loads an ONNX Runtime (§11.2), and the `POST /v1/convert` it
+//! needs is a call no crate here makes yet — so `compute` reports
+//! [`super::converters::CONVERT_MISSING`] once the plan is
 //! good, and no output is written: a `markdown` value nothing produced would be
 //! worse than an error.
 //!
