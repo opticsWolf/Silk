@@ -76,6 +76,10 @@ pub struct ClassKind {
 /// Every kind, in registration order: the ones written so far.
 pub const KINDS: &[KindEntry] = &[
     crate::kinds::classifier_loader::ENTRY,
+    crate::kinds::converter_settings::ENTRY,
+    crate::kinds::document_nodes::DOCUMENT_ENTRY,
+    crate::kinds::document_nodes::EXCEL_ENTRY,
+    crate::kinds::document_nodes::JATS_ENTRY,
     crate::kinds::embedder_loader::ENTRY,
     crate::kinds::ensemble::ENTRY,
     crate::kinds::jev_loader::ENTRY,

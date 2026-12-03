@@ -27,8 +27,12 @@
 use serde_json::{Map, Value};
 
 pub mod classifier_loader;
+pub mod converter_settings;
+pub mod document_converter;
 pub mod embedder_loader;
 pub mod ensemble;
+pub mod excel_converter;
+pub mod jats_converter;
 pub mod jev_loader;
 pub mod knowledge_graph;
 pub mod onnx_loader;

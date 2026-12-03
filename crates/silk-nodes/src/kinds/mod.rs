@@ -17,6 +17,9 @@
 use serde_json::Value;
 
 pub mod classifier_loader;
+pub mod converter_settings;
+pub mod converters;
+pub mod document_nodes;
 pub mod embedder_loader;
 pub mod ensemble;
 pub mod file_path;
