@@ -167,6 +167,15 @@ impl Keeper {
             Err(err) if err.category() == ErrorCategory::InvalidParams => {
                 let name = retake_name(&current);
                 if let Ok(fresh) = self.client.take_lease(&name).await {
+                    // The retake can land after `release()` set `stop`: the
+                    // slot `store` writes to is closed by then, and a lease
+                    // dropped on the floor keeps the daemon's `--idle-exit`
+                    // away for a whole ttl. Give this one back now -- it is
+                    // the one lease nobody is attached to.
+                    if self.stop.load(Ordering::SeqCst) {
+                        let _ = self.client.release_lease(&fresh).await;
+                        return;
+                    }
                     self.store(fresh);
                 }
             }
@@ -321,6 +330,45 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(owner.renewals(), settled, "a dropped keeper must not keep renewing");
         assert_eq!(owner.leases(), 0, "and must not take the lease back");
+    }
+
+    #[tokio::test]
+    async fn a_lease_retaken_while_releasing_is_given_back_at_once() {
+        // M7: `renew` retakes a lease when the daemon has forgotten the old
+        // one, and `release` sets `stop` underneath that retake. The keeper's
+        // slot is closed by then, so the fresh lease was dropped on the floor
+        // -- and the daemon, which counts leases to decide whether it may idle
+        // out, waited a whole ttl for a Silk that had already gone.
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("okfgraph.db");
+        let mut state = State::for_db(&db);
+        // Long enough that the background renewer never fires: this test
+        // drives the one renewal it is about.
+        state.ttl = 60.0;
+        // And the retake hangs, so `release` lands while it is in flight
+        // rather than after it (a race, made deterministic).
+        state.lease_delay = Duration::from_millis(300);
+        let owner = FakeOwner::start(state);
+
+        let keeper = LeaseKeeper::take(client(owner.url()), "weave-gpui").await.unwrap();
+        assert_eq!(owner.leases(), 1);
+        // The daemon forgot it: the next renewal answers "no lease", so the
+        // keeper takes a new one.
+        owner.forget_leases();
+
+        let inner = keeper.inner.clone();
+        let renewing = tokio::spawn(async move { inner.renew().await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        keeper.release().await;
+        renewing.await.unwrap();
+
+        assert_eq!(
+            owner.leases(),
+            0,
+            "the retaken lease was left on the daemon to expire instead of being given back"
+        );
+        assert!(owner.releases() >= 1, "the release reached the daemon");
+        assert!(keeper.lease_id().is_none());
     }
 
     #[tokio::test]

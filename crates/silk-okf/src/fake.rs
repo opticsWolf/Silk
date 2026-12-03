@@ -34,6 +34,9 @@ pub struct State {
     pub pins_mismatch: bool,
     /// The `ttl` a lease carries.
     pub ttl: f64,
+    /// How long `POST /leases` takes to answer: a lease the client is still
+    /// taking when something else happens to it.
+    pub lease_delay: Duration,
     leases: Vec<String>,
     renewals: u32,
     releases: u32,
@@ -54,6 +57,7 @@ impl State {
             token: None,
             pins_mismatch: false,
             ttl: 60.0,
+            lease_delay: Duration::ZERO,
             leases: Vec::new(),
             renewals: 0,
             releases: 0,
@@ -122,6 +126,13 @@ impl FakeOwner {
         self.change(|state| {
             state.leases.push("someone-else".into());
         });
+    }
+
+    /// Forget every lease, as a daemon that restarted, or one whose ttl ran
+    /// out while the client was frozen, has: the client's next renewal is
+    /// answered with an unknown lease, so it takes a new one.
+    pub fn forget_leases(&self) {
+        self.change(|state| state.leases.clear());
     }
 
     pub fn renewals(&self) -> u32 {
@@ -274,6 +285,11 @@ fn route(request: &Request, state: &mut State) -> (&'static str, &'static str, V
     match (request.method.as_str(), segments.as_slice()) {
         ("GET", ["health"]) => ok("health", health(state)),
         ("POST", ["leases"]) => {
+            if !state.lease_delay.is_zero() {
+                // The client is still taking the lease: whatever it does with
+                // the answer happens after this sleeps.
+                std::thread::sleep(state.lease_delay);
+            }
             state.sequences += 1;
             let id = format!("lease-{}", state.sequences);
             state.leases.push(id.clone());
