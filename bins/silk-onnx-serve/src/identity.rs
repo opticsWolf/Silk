@@ -218,6 +218,14 @@ pub fn describe(model_id: &str, row: &RegistryRow, host: &Host, facts: Facts) ->
                     &partner_rev,
                     facts.precision,
                     facts.dim,
+                    // Known limit: the partner's registry ceiling, not the
+                    // `max_length` of the text lease the vectors are compared
+                    // with. This view cannot see that lease. Silk opens both
+                    // from the same defaults, so the two only differ when a
+                    // caller pins both with an explicit `max_length`. If that
+                    // ever matters, `/admin/load` for a vision slot should
+                    // take the partner's `max_length` too (SILK_RUST_PLAN
+                    // §4.1, open items).
                     partner_row.max_tokens,
                     "text_embed"
                 )),

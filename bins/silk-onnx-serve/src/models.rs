@@ -43,6 +43,11 @@ const MIN_DIM: usize = 32;
 /// (`.../views/v1/v1`) down to `.../views` and every route built from it 404s.
 /// `view-1` never reads as a version segment, so the client's base always
 /// lands on `.../views/view-1`.
+///
+/// Upstream follow-up (not required while this prefix holds): okfgraph could
+/// use `strip_suffix("/v1")` there, as its `ExternalEmbedder::tokenize_url`
+/// already does. Keep this prefix even then, for okfgraph releases before
+/// that change. Tracked in Weave's `docs/OKFGRAPH_INTEGRATION_PLAN.md`.
 const HANDLE_PREFIX: &str = "view-";
 
 /// One model kind behind one loaded session.
