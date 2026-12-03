@@ -405,16 +405,36 @@ impl Sandbox {
     }
 
     /// Whether every rule beneath *dir* grants read/write, so the whole
-    /// subtree may be moved or deleted without touching a narrower grant.
+    /// subtree may be moved or deleted without touching a narrower grant —
+    /// and nothing protected lies under it.
+    ///
+    /// The two clauses are different questions. The rules one is about a
+    /// narrower grant inside *dir*: moving `a/` takes `a/secret/` with it,
+    /// and at the new name no rule covers it. The protected one is about a
+    /// *hole*: `move_file(".weave", "x")` renames the state directory out of
+    /// the span its protection is spelled in, and nothing but "Silk's own
+    /// state is not under here" can refuse it — the rules say `~` is
+    /// read/write, and `x/silk/secrets.json` is covered by that same rule
+    /// afterwards. Deleting the ancestor loses it just as finally (C1).
     pub fn subtree_writable(&self, dir: &Path) -> bool {
         self.mode_of(dir).writable()
+            // `under` includes equality: a protected *dir* is refused here
+            // too, beside the `Blocked` that `mode_of` already gives it.
+            && !self.protected.iter().any(|p| path::under(p, dir))
             && self.rules.iter().all(|(p, m)| !path::under(p, dir) || path::same(p, dir) || m.writable())
     }
 
     /// Whether *dir* or something beneath it is readable (a walk descends
     /// into a blocked directory only to reach a grant inside it).
+    ///
+    /// Never for a protected directory: a rule naming it (a hand-edited
+    /// `grants.json` can add one) would otherwise make a walk descend into
+    /// the state directory and list it, and a caller that descends does not
+    /// go through [`Sandbox::resolve`] for each entry.
     pub fn reachable(&self, dir: &Path) -> bool {
-        self.mode_of(dir).readable() || self.rules.iter().any(|(p, m)| m.readable() && path::under(p, dir))
+        !self.is_protected(dir)
+            && (self.mode_of(dir).readable()
+                || self.rules.iter().any(|(p, m)| m.readable() && path::under(p, dir)))
     }
 
     /// Append to an existing checked file.
