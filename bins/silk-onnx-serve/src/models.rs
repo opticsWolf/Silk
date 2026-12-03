@@ -17,6 +17,7 @@
 //! Silk's `OnnxSidecarManager` owns the process-level refcounts and tells this
 //! side what to drop (`/admin/load`, `/admin/unload`, `--idle`).
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -231,11 +232,15 @@ impl Engine {
         slot.as_ref()?.as_ref()?.encode_ids(text).ok()
     }
 
-    /// The number of views pointing here.
+    /// The number of views pointing here. It changes only under the pool's
+    /// state lock (see `Loaded`), so a reader outside it gets a snapshot.
     pub fn refcount(&self) -> usize {
         self.refcount.load(Ordering::SeqCst)
     }
 
+    /// Count *view* for a session that is about to serve it. Called by
+    /// `Loaded::insert`, under the pool's state lock and in the same step that
+    /// takes the session from the map.
     fn add_view(&self) {
         self.refcount.fetch_add(1, Ordering::SeqCst);
     }
@@ -271,13 +276,17 @@ pub struct View {
     pub max_length: usize,
     last_used: AtomicU64,
     /// Explicit `/admin/load` count. An ad-hoc `/v1/*` view is created at `0`
-    /// and may be dropped by `--idle`; a pinned view is not.
+    /// and may be dropped by `--idle`; a pinned view is not. Changes only under
+    /// the pool's state lock (see `Loaded`), which is what makes "pin it" and
+    /// "retire it only while nothing holds it" the same decision.
     refcount: AtomicUsize,
 }
 
 impl View {
+    /// A view over *engine*. The engine's view count is not bumped here: the
+    /// pool counts the view when it inserts it (`Loaded::insert`), because that
+    /// is the step that must be atomic with taking the engine from the map.
     fn new(handle_id: String, engine: Arc<Engine>, dim: usize, max_length: usize) -> Arc<Self> {
-        engine.add_view();
         Arc::new(View {
             handle_id,
             key: ViewKey { engine: engine.key.clone(), dim },
@@ -504,21 +513,138 @@ struct Resolved {
     view: ViewKey,
 }
 
+/// Test-only seam: a callback the pool runs at the moment it decides what a
+/// load means, so a test can drive the interleaving (a sweep, an unload) that
+/// production scheduling would only hit by chance.
+#[cfg(test)]
+type Seam = Arc<dyn Fn() + Send + Sync>;
+
+/// The pool's maps and the refcounts that have to move with them, under one
+/// lock.
+///
+/// **Lock order.** No pool lock is taken while another is held, with one
+/// exception, and it is the first one taken: `Pool::opening` (the per-key open
+/// gate) is acquired before this state and released before it. The state is a
+/// `std::sync::Mutex`, so no critical section may `.await`: a session is
+/// opened outside it (blocking, on a blocking thread), and an `Arc<Engine>`
+/// that has to be dropped is handed to `spawn_blocking` *after* the guard is
+/// released. Every critical section is a handful of map operations, which is
+/// what makes a `std` mutex the right tool: it cannot be held across an await
+/// point by accident.
+///
+/// Because the maps and the counters share it, each of these is one step:
+/// looking a view up and pinning it, taking an engine from the map and
+/// counting a new view on it, releasing a view and retiring it. That is the
+/// fix for the pool races the review found: the old pool took three locks in
+/// sequence, so a `sweep` or an `unpin` running in a gap could evict a view a
+/// load had just answered, or drop a session that was about to gain a view
+/// (and the next load then opened a second ONNX session for it).
+struct Loaded {
+    /// Sessions by identity, each held by at least one view: a session is
+    /// inserted only by the critical section that first counts a view on it,
+    /// and removed only with the last view of it.
+    engines: HashMap<EngineKey, Arc<Engine>>,
+    /// Served handles by id.
+    views: HashMap<String, Arc<View>>,
+    /// Handle ids in load order, for `/health` and `GET /v1/models`.
+    loaded_at: Vec<(String, SystemTime)>,
+    /// The number the last handle id ended with.
+    last_handle: u64,
+}
+
+impl Loaded {
+    /// The view serving *key*, if one is loaded.
+    fn view_by_key(&self, key: &ViewKey) -> Option<Arc<View>> {
+        self.views.values().find(|view| &view.key == key).cloned()
+    }
+
+    /// The next handle id ([`HANDLE_PREFIX`]), never reused.
+    fn next_handle(&mut self) -> String {
+        self.last_handle += 1;
+        format!("{HANDLE_PREFIX}{}", self.last_handle)
+    }
+
+    /// The served views, oldest load first.
+    fn ordered_views(&self) -> Vec<Arc<View>> {
+        let mut ordered: Vec<(SystemTime, Arc<View>)> = self
+            .loaded_at
+            .iter()
+            .filter_map(|(handle_id, at)| self.views.get(handle_id).map(|view| (*at, Arc::clone(view))))
+            .collect();
+        ordered.sort_by_key(|(at, _)| *at);
+        ordered.into_iter().map(|(_, view)| view).collect()
+    }
+
+    /// Serve *view*, counting it as a view of its engine. Both halves are one
+    /// step, so no session can be dropped for having no views while a view of
+    /// it is being made.
+    fn insert(&mut self, view: Arc<View>) -> Arc<View> {
+        view.engine.add_view();
+        self.loaded_at.push((view.handle_id.clone(), SystemTime::now()));
+        self.views.insert(view.handle_id.clone(), Arc::clone(&view));
+        view
+    }
+
+    /// Close *view*, and its engine when it held the last view of it.
+    fn remove(&mut self, view: &View) -> Removed {
+        if self.views.remove(&view.handle_id).is_none() {
+            return Removed { removed: false, engine: None };
+        }
+        self.loaded_at.retain(|(handle_id, _)| handle_id != &view.handle_id);
+        if view.engine.drop_view() > 0 {
+            return Removed { removed: true, engine: None };
+        }
+        // Only the session this view was opened on: a replacement opened for
+        // the same key must never be evicted by a stale removal.
+        let engine = match self.engines.get(&view.key.engine) {
+            Some(engine) if Arc::ptr_eq(engine, &view.engine) => self.engines.remove(&view.key.engine),
+            _ => None,
+        };
+        Removed { removed: true, engine }
+    }
+}
+
+/// What [`Loaded::remove`] did.
+struct Removed {
+    /// The view was still served (`false`: another caller had removed it).
+    removed: bool,
+    /// The session went with the last view of it, for the caller to drop off
+    /// the async threads.
+    engine: Option<Arc<Engine>>,
+}
+
+/// What one pass at the pool's maps produced.
+enum Lease {
+    /// A view this call found and (when asked) pinned.
+    View(Arc<View>),
+    /// A view this call opened and inserted; the caller logs it once the lock
+    /// is released.
+    Opened(Arc<View>),
+    /// The pool holds no session for the key: open one and ask again.
+    Open,
+}
+
+impl Unload {
+    /// Nothing was held: the answer for a handle this pool does not serve.
+    fn none() -> Unload {
+        Unload { unloaded: false, view_refcount: 0, engine_dropped: false }
+    }
+}
+
 /// The models this host serves, in two tiers.
 pub struct Pool {
     pub host: Host,
-    engines: tokio::sync::RwLock<HashMap<EngineKey, Arc<Engine>>>,
-    views: tokio::sync::RwLock<HashMap<String, Arc<View>>>,
+    /// Both maps and every refcount that has to move with them; see [`Loaded`]
+    /// for the lock order and why it is one lock.
+    loaded: Mutex<Loaded>,
     /// One open at a time *per engine key*: two concurrent requests for the
     /// same key open one session, while loading model A never waits on B. The
     /// map is bounded by the distinct keys this process has been asked for.
     opening: tokio::sync::Mutex<HashMap<EngineKey, Arc<tokio::sync::Mutex<()>>>>,
-    /// Handle ids, in creation order (`view-1`, `view-2`, …
-    /// [`HANDLE_PREFIX`]).
-    next_handle: AtomicU64,
-    /// Handle ids in load order, for `/health` and `GET /v1/models`.
-    loaded_at: Mutex<Vec<(String, SystemTime)>>,
     opener: Opener,
+    /// The tests' interleaving seam; see [`Seam`].
+    #[cfg(test)]
+    seam: Mutex<Option<Seam>>,
 }
 
 impl Pool {
@@ -531,19 +657,53 @@ impl Pool {
     pub fn with_opener(host: Host, opener: Opener) -> Self {
         Pool {
             host,
-            engines: tokio::sync::RwLock::new(HashMap::new()),
-            views: tokio::sync::RwLock::new(HashMap::new()),
+            loaded: Mutex::new(Loaded {
+                engines: HashMap::new(),
+                views: HashMap::new(),
+                loaded_at: Vec::new(),
+                last_handle: 0,
+            }),
             opening: tokio::sync::Mutex::new(HashMap::new()),
-            next_handle: AtomicU64::new(0),
-            loaded_at: Mutex::new(Vec::new()),
             opener,
+            #[cfg(test)]
+            seam: Mutex::new(None),
+        }
+    }
+
+    /// The pool's state. A panic inside a critical section cannot leave a map
+    /// half-updated (every mutation is a whole step), so a poisoned lock is
+    /// still consistent and is kept in use rather than taken down with the
+    /// process.
+    fn state(&self) -> std::sync::MutexGuard<'_, Loaded> {
+        self.loaded.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Park the pool at the seam until *seam* returns. Test-only.
+    #[cfg(test)]
+    fn set_seam(&self, seam: Seam) {
+        if let Ok(mut slot) = self.seam.lock() {
+            *slot = Some(seam);
+        }
+    }
+
+    /// Run the tests' seam, if one is set. The seam sits inside the critical
+    /// section that decides what a load means, which is where a concurrent
+    /// `unpin` or `sweep` has to wait — that is the property the test asserts.
+    ///
+    /// The seam's own lock is a leaf: it is taken while `Loaded` is held and
+    /// never held while `Loaded` is taken.
+    #[cfg(test)]
+    fn at_seam(&self) {
+        let seam = self.seam.lock().ok().and_then(|slot| slot.clone());
+        if let Some(seam) = seam {
+            seam();
         }
     }
 
     /// The model ids with a warm session, oldest load first.
     pub async fn ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = Vec::new();
-        for view in self.ordered_views().await {
+        for view in self.state().ordered_views() {
             if !ids.iter().any(|id| id == view.model_id()) {
                 ids.push(view.model_id().to_string());
             }
@@ -553,17 +713,17 @@ impl Pool {
 
     /// The served handles, oldest load first.
     pub async fn views(&self) -> Vec<Arc<View>> {
-        self.ordered_views().await
+        self.state().ordered_views()
     }
 
     pub async fn view(&self, handle_id: &str) -> Option<Arc<View>> {
-        self.views.read().await.get(handle_id).cloned()
+        self.state().views.get(handle_id).cloned()
     }
 
     /// The model a request without an explicit `model` names: the model of the
     /// first served view this need accepts, else the first declared one.
     pub async fn default_for(&self, need: Need, declared: &[String]) -> Option<String> {
-        for view in self.ordered_views().await {
+        for view in self.state().ordered_views() {
             if need.accepts(&view.row().kind) {
                 return Some(view.model_id().to_string());
             }
@@ -578,128 +738,167 @@ impl Pool {
     /// view carries no explicit load: `/admin/load` pins it, an ad-hoc `/v1/*`
     /// call leaves it at `refcount == 0` for `--idle` to sweep.
     pub async fn view_for(&self, request: ViewRequest) -> Result<Arc<View>, PoolError> {
-        let resolved = self.resolve(&request).await?;
-        if let Some(view) = self.view_by_key(&resolved.view).await {
-            view.touch();
-            return Ok(view);
-        }
-        let engine = self.engine(&resolved).await?;
-        let mut views = self.views.write().await;
-        // Two requests can race past the lookup above; the loser finds the
-        // winner's view and reuses it instead of inserting a second one.
-        if let Some(view) = views.values().find(|view| view.key == resolved.view) {
-            return Ok(Arc::clone(view));
-        }
-        let handle_id = format!("{HANDLE_PREFIX}{}", self.next_handle.fetch_add(1, Ordering::SeqCst) + 1);
-        let view = View::new(handle_id.clone(), engine, resolved.facts.dim, resolved.facts.max_length);
-        views.insert(handle_id.clone(), Arc::clone(&view));
-        drop(views);
-        if let Ok(mut log) = self.loaded_at.lock() {
-            log.push((handle_id.clone(), SystemTime::now()));
-        }
-        eprintln!(
-            "silk-onnx-serve: loaded {handle_id} {} at dim {} (engine refcount {})",
-            view.model_id(),
-            view.dim,
-            view.engine.refcount()
-        );
-        Ok(view)
+        self.lease(request, false).await
     }
 
     /// `/admin/load`: get or open the view and hold it (`refcount += 1`).
     pub async fn pin(&self, request: ViewRequest) -> Result<Arc<View>, PoolError> {
-        let view = self.view_for(request).await?;
-        view.pin();
-        Ok(view)
+        self.lease(request, true).await
+    }
+
+    /// The view *request* names — found, or opened — and, when *pin*, its
+    /// explicit load count bumped.
+    ///
+    /// The lookup and the count are one critical section, so a concurrent
+    /// `unpin` or `sweep` either runs before it (and this call finds or opens
+    /// the view again) or after it (and sees `refcount == 1`, so it leaves the
+    /// view alone). A handle `/admin/load` answers can therefore never be
+    /// retired before the answer is written.
+    async fn lease(&self, request: ViewRequest, pin: bool) -> Result<Arc<View>, PoolError> {
+        let resolved = self.resolve(&request).await?;
+        loop {
+            match self.lease_locked(&resolved, pin) {
+                Lease::View(view) => return Ok(view),
+                Lease::Opened(view) => {
+                    eprintln!(
+                        "silk-onnx-serve: loaded {} {} at dim {} (engine refcount {})",
+                        view.handle_id,
+                        view.model_id(),
+                        view.dim,
+                        view.engine.refcount()
+                    );
+                    return Ok(view);
+                }
+                // No session for this key (or the one that was there went away
+                // with its last view): open it outside the lock, then come back
+                // to count the view in the same critical section that takes the
+                // session from the map. The second pass sees the session this
+                // call just inserted.
+                Lease::Open => self.open_engine(&resolved).await?,
+            }
+        }
+    }
+
+    /// One pass at the pool's maps, with no await in it: a synchronous
+    /// function so that the state lock cannot be held across one.
+    fn lease_locked(&self, resolved: &Resolved, pin: bool) -> Lease {
+        let mut loaded = self.state();
+        #[cfg(test)]
+        self.at_seam();
+        if let Some(view) = loaded.view_by_key(&resolved.view) {
+            if pin {
+                view.pin();
+            }
+            view.touch();
+            return Lease::View(view);
+        }
+        let Some(engine) = loaded.engines.get(&resolved.engine).cloned() else {
+            return Lease::Open;
+        };
+        let handle_id = loaded.next_handle();
+        let view = loaded.insert(View::new(handle_id, engine, resolved.facts.dim, resolved.facts.max_length));
+        if pin {
+            view.pin();
+        }
+        Lease::Opened(view)
     }
 
     /// `/admin/unload`: drop one explicit load, and the view with its last one.
     pub async fn unpin(&self, request: UnloadRequest) -> Result<Unload, PoolError> {
-        let view = match request {
-            UnloadRequest::Handle(handle_id) => self.view(&handle_id).await,
-            UnloadRequest::View(request) => {
-                let resolved = self.resolve(&request).await?;
-                self.view_by_key(&resolved.view).await
+        // A model-shaped request resolves to a key off the async threads
+        // first, so that the lookup and the release below are one step too.
+        let key = match &request {
+            UnloadRequest::Handle(_) => None,
+            UnloadRequest::View(view) => Some(self.resolve(view).await?.view),
+        };
+        let (answer, engine, log) = {
+            let mut loaded = self.state();
+            let view = match &request {
+                UnloadRequest::Handle(handle_id) => loaded.views.get(handle_id).cloned(),
+                UnloadRequest::View(_) => key.and_then(|key| loaded.view_by_key(&key)),
+            };
+            let Some(view) = view else {
+                return Ok(Unload::none());
+            };
+            let left = view.release();
+            if left > 0 {
+                (Unload { unloaded: false, view_refcount: left, engine_dropped: false }, None, None)
+            } else {
+                // The last explicit load: the view goes in the same step, so no
+                // pin can land on it between the release and the removal.
+                let removed = loaded.remove(&view);
+                let log = format!(
+                    "silk-onnx-serve: unloaded {} {} (engine dropped: {})",
+                    view.handle_id,
+                    view.model_id(),
+                    removed.engine.is_some()
+                );
+                (
+                    Unload {
+                        unloaded: removed.removed,
+                        view_refcount: 0,
+                        engine_dropped: removed.engine.is_some(),
+                    },
+                    removed.engine,
+                    Some(log),
+                )
             }
         };
-        let Some(view) = view else {
-            return Ok(Unload { unloaded: false, view_refcount: 0, engine_dropped: false });
-        };
-        let left = view.release();
-        if left > 0 {
-            return Ok(Unload { unloaded: false, view_refcount: left, engine_dropped: false });
+        drop_engine(engine).await;
+        if let Some(log) = log {
+            eprintln!("{log}");
         }
-        Ok(self.retire(&view).await)
+        Ok(answer)
     }
 
     /// Drop every view idle for at least *idle*. Only an unpinned view
     /// (`refcount == 0`, what an ad-hoc `/v1/*` call leaves behind) is swept,
     /// and never one whose session is mid-call.
+    ///
+    /// Selecting and retiring are one critical section: a view pinned between
+    /// the two would otherwise be evicted after its pin was answered.
     pub async fn sweep(&self, idle: Duration) -> Vec<String> {
-        let mut released = Vec::new();
         if idle.is_zero() {
-            return released;
+            return Vec::new();
         }
-        let stale: Vec<Arc<View>> = self
-            .ordered_views()
-            .await
-            .into_iter()
-            .filter(|view| view.refcount() == 0 && view.idle_for() >= idle && !view.engine.is_busy())
-            .collect();
-        for view in stale {
-            if self.retire(&view).await.unloaded {
+        let (released, engines, log) = {
+            let mut loaded = self.state();
+            let stale: Vec<Arc<View>> = loaded
+                .ordered_views()
+                .into_iter()
+                .filter(|view| view.refcount() == 0 && view.idle_for() >= idle && !view.engine.is_busy())
+                .collect();
+            let mut released = Vec::with_capacity(stale.len());
+            let mut engines = Vec::new();
+            let mut log = String::new();
+            for view in stale {
+                let removed = loaded.remove(&view);
+                if !removed.removed {
+                    continue;
+                }
+                log.push_str(&format!(
+                    "silk-onnx-serve: unloaded {} {} (engine dropped: {})
+",
+                    view.handle_id,
+                    view.model_id(),
+                    removed.engine.is_some()
+                ));
                 released.push(view.handle_id.clone());
+                if let Some(engine) = removed.engine {
+                    engines.push(engine);
+                }
             }
+            (released, engines, log)
+        };
+        if !log.is_empty() {
+            eprint!("{log}");
+        }
+        // A session tears down runtime state: never on the async threads, and
+        // never while the pool's maps are held.
+        for engine in engines {
+            drop_engine(Some(engine)).await;
         }
         released
-    }
-
-    /// Close *view* and, when it was the last one, its engine. Both teardowns
-    /// happen off the async threads: releasing an ONNX session tears down
-    /// runtime state.
-    ///
-    /// Only the call that removes the handle from the map releases the engine,
-    /// so a sweep racing an unload cannot count one view twice.
-    async fn retire(&self, view: &Arc<View>) -> Unload {
-        let removed = self.views.write().await.remove(&view.handle_id);
-        if removed.is_none() {
-            return Unload { unloaded: false, view_refcount: view.refcount(), engine_dropped: false };
-        }
-        if let Ok(mut log) = self.loaded_at.lock() {
-            log.retain(|(handle_id, _)| handle_id != &view.handle_id);
-        }
-        let left = view.engine.drop_view();
-        let mut engine_dropped = false;
-        if left == 0 {
-            let removed = self.engines.write().await.remove(&view.key.engine);
-            engine_dropped = removed.is_some();
-            if let Some(engine) = removed {
-                let _ = tokio::task::spawn_blocking(move || drop(engine)).await;
-            }
-        }
-        eprintln!(
-            "silk-onnx-serve: unloaded {} {} (engine dropped: {engine_dropped})",
-            view.handle_id,
-            view.model_id()
-        );
-        Unload { unloaded: true, view_refcount: 0, engine_dropped }
-    }
-
-    async fn view_by_key(&self, key: &ViewKey) -> Option<Arc<View>> {
-        self.views.read().await.values().find(|view| &view.key == key).cloned()
-    }
-
-    /// Handle ids in load order. The load log is a std lock: it is read and
-    /// released before the map is awaited.
-    async fn ordered_views(&self) -> Vec<Arc<View>> {
-        let log = self.loaded_at.lock().map(|log| log.clone()).unwrap_or_default();
-        let views = self.views.read().await;
-        let mut ordered: Vec<(SystemTime, Arc<View>)> = log
-            .iter()
-            .filter_map(|(handle_id, at)| views.get(handle_id).map(|view| (*at, Arc::clone(view))))
-            .collect();
-        ordered.sort_by_key(|(at, _)| *at);
-        ordered.into_iter().map(|(_, view)| view).collect()
     }
 
     /// Resolve a request off the async threads: the registry row, the landed
@@ -713,12 +912,16 @@ impl Pool {
         }
     }
 
-    /// The engine for *resolved*, opening it on first use. Opening runs under a
-    /// per-key mutex so a concurrent request for the same key waits for the one
-    /// session rather than opening a second.
-    async fn engine(&self, resolved: &Resolved) -> Result<Arc<Engine>, PoolError> {
-        if let Some(engine) = self.engines.read().await.get(&resolved.engine) {
-            return Ok(Arc::clone(engine));
+    /// Make sure the pool holds a session for *resolved*, opening it on first
+    /// use. Opening runs under a per-key mutex so a concurrent request for the
+    /// same key waits for the one session rather than opening a second.
+    ///
+    /// No `Arc<Engine>` escapes: the caller re-reads the map in the critical
+    /// section that counts its view, which is what keeps a session that is
+    /// already being dropped from gaining a view.
+    async fn open_engine(&self, resolved: &Resolved) -> Result<(), PoolError> {
+        if self.state().engines.contains_key(&resolved.engine) {
+            return Ok(());
         }
         let gate = {
             let mut opening = self.opening.lock().await;
@@ -729,8 +932,8 @@ impl Pool {
             )
         };
         let _held = gate.lock().await;
-        if let Some(engine) = self.engines.read().await.get(&resolved.engine) {
-            return Ok(Arc::clone(engine));
+        if self.state().engines.contains_key(&resolved.engine) {
+            return Ok(());
         }
         let spec = OpenSpec {
             model_id: resolved.engine.model_id.clone(),
@@ -756,8 +959,31 @@ impl Pool {
             PoolError::Internal(format!("{}: load task failed: {err}", resolved.engine.model_id))
         })?;
         let engine = opened?;
-        self.engines.write().await.insert(resolved.engine.clone(), Arc::clone(&engine));
-        Ok(engine)
+        let displaced = {
+            let mut loaded = self.state();
+            // The gate keeps one open per key in flight, but a session another
+            // request inserted before this one took the gate is the one the
+            // pool keeps: replacing it would leave its views pointing at a
+            // session no lookup can find.
+            match loaded.engines.entry(resolved.engine.clone()) {
+                Entry::Occupied(_) => Some(engine),
+                Entry::Vacant(slot) => {
+                    slot.insert(engine);
+                    None
+                }
+            }
+        };
+        drop_engine(displaced).await;
+        Ok(())
+    }
+}
+
+/// Drop a released session off the async threads: releasing an ONNX session
+/// tears down runtime state, and it must never happen while the pool's maps are
+/// locked.
+async fn drop_engine(engine: Option<Arc<Engine>>) {
+    if let Some(engine) = engine {
+        let _ = tokio::task::spawn_blocking(move || drop(engine)).await;
     }
 }
 
@@ -931,6 +1157,66 @@ mod tests {
             );
         }
         assert_eq!(handles, vec!["view-1", "view-2", "view-3", "view-4"], "the handle scheme");
+    }
+
+    /// The interleaving the pool has to make impossible: a pin that has found
+    /// its view but has not counted it yet, while a sweep decides the same view
+    /// is idle and unpinned.
+    ///
+    /// The seam parks the load where the pool decides what a load means. In a
+    /// pool whose lookup-and-count is one critical section the sweep is still
+    /// waiting there when the seam gives up — that is the property asserted
+    /// here, and the reason the seam waits with a timeout rather than for a
+    /// completion it would never see. Before the fix the sweep ran to the end
+    /// inside the seam and retired the view under the load: the handle was
+    /// orphaned, and the next request for that width opened a second ONNX
+    /// session.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sweep_cannot_orphan_the_view_a_pin_is_counting() {
+        let (pool, opens) = stub_pool(host());
+        let pool = Arc::new(pool);
+        let ad_hoc = pool.view_for(at(EMBED, Some(256), Need::Text)).await.expect("ad-hoc 256");
+        assert_eq!(ad_hoc.refcount(), 0, "an ad-hoc view holds no lease");
+        assert_eq!(opens.load(Ordering::SeqCst), 1);
+
+        let (at_seam_tx, at_seam_rx) = std::sync::mpsc::channel::<()>();
+        let (swept_tx, swept_rx) = std::sync::mpsc::channel::<()>();
+        // `mpsc::Receiver` is not `Sync`; the seam itself only runs once.
+        let swept_rx = Mutex::new(swept_rx);
+        let stale = Arc::clone(&ad_hoc);
+        pool.set_seam(Arc::new(move || {
+            // The load found this view and touched it; from the sweep's point of
+            // view it is still an hour old and holding nothing, which is the
+            // only question a sweep may ask.
+            stale.last_used.store(0, Ordering::Relaxed);
+            let _ = at_seam_tx.send(());
+            let waited = swept_rx.lock().expect("the seam channel").recv_timeout(Duration::from_secs(1));
+            let _ = waited;
+        }));
+        let sweeper = {
+            let pool = Arc::clone(&pool);
+            tokio::spawn(async move {
+                at_seam_rx.recv_timeout(Duration::from_secs(30)).expect("the pin reached the seam");
+                let released = pool.sweep(Duration::from_secs(60)).await;
+                let _ = swept_tx.send(());
+                released
+            })
+        };
+        let pinned = pool.pin(at(EMBED, Some(256), Need::Text)).await.expect("pin 256");
+        let released = sweeper.await.expect("the sweep task");
+
+        assert!(released.is_empty(), "a sweep retired the view a pin was counting: {released:?}");
+        assert_eq!(pinned.refcount(), 1);
+        assert!(
+            pool.view(&pinned.handle_id).await.is_some(),
+            "{} was answered to /admin/load but is not served",
+            pinned.handle_id
+        );
+        // One key, one handle, one session: the load must not have left a
+        // second view (or a second ONNX session) behind.
+        let same = pool.view_for(at(EMBED, Some(256), Need::Text)).await.expect("the same width again");
+        assert_eq!(same.handle_id, pinned.handle_id, "one key is one handle");
+        assert_eq!(opens.load(Ordering::SeqCst), 1, "one ONNX session for one key");
     }
 
     #[tokio::test]
