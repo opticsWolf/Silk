@@ -177,6 +177,30 @@ impl RuntimeConfig {
         Arc::new(silk_sandbox::open_grant_store_at(self.grants_file.clone()))
     }
 
+    /// Silk's own state, as paths: the root and the runs directory, plus every
+    /// state file a caller configured *outside* them, with the advisory lock a
+    /// grant store keeps beside its file.
+    ///
+    /// This is what a sandbox refuses whatever its rules say (D34): a
+    /// `grants.json` beside a database is as much "the record that says always
+    /// allow `write_file`" as the one in `~/.weave/silk`, and an agent that can
+    /// write it has authorized itself.
+    pub fn state_paths(&self) -> Vec<PathBuf> {
+        let mut paths = vec![self.root.clone(), self.runs_dir.clone()];
+        let files = [self.secrets_file.as_ref(), Some(&self.pins_file), Some(&self.grants_file)];
+        for file in files.into_iter().flatten() {
+            // Under the root, which is already refused as a whole.
+            if silk_sandbox::path::under(file, &self.root) {
+                continue;
+            }
+            paths.push(file.clone());
+        }
+        if !silk_sandbox::path::under(&self.grants_file, &self.root) {
+            paths.push(self.grants_file.with_file_name(silk_sandbox::grant_store::LOCK_FILE));
+        }
+        paths
+    }
+
     /// T7/D85: the redacted event log, under `runs_dir`.
     pub fn sink(&self) -> RunSink {
         RunSink::new(self.runs_dir.clone())

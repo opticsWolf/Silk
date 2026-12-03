@@ -312,13 +312,19 @@ impl SilkRuntime {
         Ok(self.tools.toolbox(sandbox, approval, self.grants.clone()).with_project(project))
     }
 
-    /// `sandbox`, with this runtime's own state directory refused. A sandbox
-    /// that already protects it is handed back untouched.
+    /// `sandbox`, with this runtime's own state refused — §4.1's root and
+    /// [`RuntimeConfig::state_paths`], so a state file the config puts outside
+    /// the root is as untouchable as one under `~/.weave/silk` (D34). A
+    /// sandbox that already protects one of them keeps it.
     fn protected(&self, sandbox: Arc<Sandbox>) -> Arc<Sandbox> {
-        if sandbox.is_protected(&self.config.root) {
-            return sandbox;
+        let mut sandbox = sandbox;
+        for path in self.config.state_paths() {
+            if sandbox.is_protected(&path) {
+                continue;
+            }
+            sandbox = Arc::new(sandbox.as_ref().clone().with_protected_dir(path));
         }
-        Arc::new(sandbox.as_ref().clone().with_protected_dir(self.config.root.clone()))
+        sandbox
     }
 
     /// §17.3 `silk.runtime.status`: a snapshot of every manager, taken without
@@ -792,5 +798,54 @@ impl RuntimeBuilder {
             weave: self.weave,
             report: AsyncMutex::new(None),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use silk_sandbox::Access;
+
+    /// M6: the sandbox refuses Silk's own state whatever the grants say (D34),
+    /// and "its own state" is wherever the config says it is. A deployment that
+    /// keeps `grants.json` beside its database, or a test that points
+    /// `secrets_file` somewhere it owns, must be as untouchable as the default
+    /// `~/.weave/silk` layout — otherwise the record that says "always allow
+    /// `write_file`" is a file the agent can author.
+    #[test]
+    fn state_files_outside_the_root_are_refused_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("silk");
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let mut config = crate::config::RuntimeConfig::at(&root).environment_only();
+        config.grants_file = elsewhere.join("grants.json");
+        config.pins_file = elsewhere.join("suite_pins.json");
+        config.secrets_file = Some(elsewhere.join("secrets.json"));
+        let rt = SilkRuntime::builder().config(config).build().expect("the runtime builds");
+
+        // The sandbox a run gets, over a project that holds the state files.
+        let sandbox = Arc::new(Sandbox::open(tmp.path()).expect("a sandbox over the project"));
+        let sandbox = rt.protected(sandbox);
+
+        for rel in [
+            "elsewhere/grants.json",
+            "elsewhere/grants.json.lock",
+            "elsewhere/suite_pins.json",
+            "elsewhere/secrets.json",
+        ] {
+            for access in [Access::Read, Access::Write] {
+                let err = sandbox.resolve(rel, access).expect_err("Silk's own state, wherever it lives");
+                assert!(err.contains("Silk's own state"), "{rel} {access:?}: {err}");
+            }
+        }
+
+        // The project beside them is still a project.
+        std::fs::write(tmp.path().join("notes.md"), b"# notes").unwrap();
+        assert!(sandbox.resolve("notes.md", Access::Read).is_ok(), "an ordinary file is still readable");
+        assert!(
+            !sandbox.is_protected(&silk_sandbox::path::canonical(&tmp.path().join("notes.md")).unwrap()),
+            "and it is not Silk's state"
+        );
     }
 }
