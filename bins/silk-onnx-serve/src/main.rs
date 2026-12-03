@@ -86,7 +86,7 @@ ROUTES:
     POST /v1/systemone            embroider decide / decide-laya / decide-2b
     POST /tokenize                {tokens, count} from the model's tokenizer
     POST /v1/convert              bobine: PDF/DOCX/PPTX/XLSX/HTML -> Markdown (NDJSON)
-    GET  /views/{handle_id}/v1/models      that view's own identity row first
+    GET  /views/{handle_id}/v1/models      that view's own identity row, only
     POST /views/{handle_id}/v1/embeddings  the same wire, pinned to one view
     POST /views/{handle_id}/v1/{images/embeddings,rerank,systemone}
     POST /views/{handle_id}/tokenize
