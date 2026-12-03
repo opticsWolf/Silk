@@ -153,6 +153,38 @@ const PARITY_EXCEPTIONS: &[(&str, &str, &str)] = &[
         "control:dim",
         "Python rebuilt the Width row from the chosen model's Matryoshka ladder (`_sync_choices`); the one row lists every ladder's steps and `opened_width()` still opens a model at a width it has",
     ),
+    (
+        "silk.chat_display",
+        "controls",
+        "V6 built the Clear button as a raw QPushButton and never registered it, so its probe could \
+         not record a control; the declaration carries it as an `action`, which is what a Lace form \
+         (form D, §16) can render",
+    ),
+    (
+        "silk.hook_monitor",
+        "control:btn_clear",
+        "V6 registered its Clear button as a `widget` whose value was the `SyncButton`'s label \
+         (`widget_data: {btn_clear: \"Clear\"}`); a form-D kind's button is an `action`, and the text \
+         belongs to the declaration",
+    ),
+    (
+        "silk.plan_viewer",
+        "control:btn_refresh",
+        "V6 registered its Refresh button as a `widget` (a `SyncButton`); a form-D kind's button is \
+         an `action`",
+    ),
+    (
+        "silk.task_hub",
+        "control:btn_rescan",
+        "V6 registered its Rescan button as a `widget` (a `SyncButton`); a form-D kind's button is \
+         an `action`",
+    ),
+    (
+        "silk.worker",
+        "control:description",
+        "V6 registered the speciality as a `widget` (a MarkdownWidget in editor mode); the schema's \
+         own `markdown` control is what a form-D kind renders",
+    ),
 ];
 
 fn waived(kind: &str, what: &str) -> bool {

@@ -1,0 +1,95 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.plan_viewer",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Plan Viewer",
+    "class": "Silk AI",
+    "subclass": "Display",
+    "description": "Displays the agent's task plan (goal, task tree, course corrections) and emits it as json / markdown / html for a Write node.",
+    "tags": [
+      "silk",
+      "agent",
+      "plan",
+      "tasks",
+      "viewer",
+      "display"
+    ],
+    "icon": "list-numbers",
+    "title": "Plan Viewer",
+    "version": 1,
+    "supersedes": [
+      "SilkPlanViewerNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "root",
+      "datatype": "string",
+      "description": "A working directory whose plan to show, when nothing names one."
+    },
+    {
+      "name": "plan_ref",
+      "datatype": "silk_plan",
+      "description": "The plan named outright, from a Silk Plan node."
+    },
+    {
+      "name": "plan",
+      "datatype": "dict",
+      "description": "A plan snapshot to show as it is."
+    },
+    {
+      "name": "event",
+      "datatype": "dict",
+      "description": "An agent's events: a plan.summary re-renders the view."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "plan_json",
+      "datatype": "dict",
+      "description": "The plan as a snapshot."
+    },
+    {
+      "name": "plan_text",
+      "datatype": "string",
+      "description": "The plan as markdown."
+    },
+    {
+      "name": "plan_html",
+      "datatype": "string",
+      "description": "The plan as rendered HTML; absent until a renderer is linked."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "display",
+      "name": "view",
+      "role": "DISPLAY",
+      "datatype": "string",
+      "persisted": false,
+      "default": "",
+      "format": "markdown"
+    },
+    {
+      "kind": "action",
+      "name": "btn_refresh",
+      "role": "ACTION",
+      "text": "Refresh"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.plan_viewer",
+  "state": {
+    "api": 1
+  }
+}

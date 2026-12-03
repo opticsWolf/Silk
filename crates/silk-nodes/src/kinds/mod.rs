@@ -21,7 +21,9 @@
 
 use serde_json::Value;
 
+pub mod chat_display;
 pub mod classifier_loader;
+pub mod clock;
 pub mod controls;
 pub mod converter_settings;
 pub mod converters;
@@ -34,19 +36,26 @@ pub mod gguf_loader;
 pub mod gguf_pool;
 pub mod hf_cache;
 pub mod hf_download;
+pub mod hook_monitor;
 pub mod inference_settings;
 pub mod jev_loader;
 pub mod knowledge_graph;
+pub mod mcp_server;
 pub mod model_endpoint;
 pub mod model_fallback;
 pub mod model_wire;
 pub mod onnx_loader;
 pub mod onnx_roles;
 pub mod opencode;
+pub mod plan_store;
+pub mod plan_viewer;
 pub mod pool_monitor;
 pub mod remote_model;
 pub mod reranker_loader;
 pub mod task;
+pub mod task_hub;
+pub mod wire_value;
+pub mod worker;
 
 pub use endpoint::EndpointKernel;
 pub use gguf_loader::GGUFLoaderKernel;

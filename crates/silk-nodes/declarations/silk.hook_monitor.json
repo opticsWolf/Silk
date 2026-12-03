@@ -1,0 +1,78 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.hook_monitor",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Hook Monitor",
+    "class": "Silk AI",
+    "subclass": "Display",
+    "description": "Displays an agent's events stream: rolling event log with per-type and per-tool counters.",
+    "tags": [
+      "silk",
+      "agent",
+      "hooks",
+      "events",
+      "monitor",
+      "display"
+    ],
+    "icon": "device-desktop-analytics",
+    "title": "Hook Monitor",
+    "version": 1,
+    "supersedes": [
+      "SilkHookMonitorNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "event",
+      "datatype": "dict",
+      "description": "An agent's events: every type is logged except a chat turn."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "counts",
+      "datatype": "dict",
+      "description": "Per-type and per-tool counts."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "display",
+      "name": "log",
+      "role": "DISPLAY",
+      "datatype": "string",
+      "persisted": false,
+      "default": "",
+      "format": "markdown"
+    },
+    {
+      "kind": "display",
+      "name": "summary",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "No events yet."
+    },
+    {
+      "kind": "action",
+      "name": "btn_clear",
+      "role": "ACTION",
+      "text": "Clear"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.hook_monitor",
+  "state": {
+    "api": 1
+  }
+}

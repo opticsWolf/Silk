@@ -1,0 +1,113 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.worker",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk Worker",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "Describes a named worker (model + toolset + role) for a Silk Orchestrator to delegate to. Does not run on its own: chain these and wire the last one's 'workers' output into an Orchestrator.",
+    "tags": [
+      "silk",
+      "agent",
+      "orchestration",
+      "worker",
+      "llm"
+    ],
+    "icon": "robot",
+    "title": "Silk Worker",
+    "version": 2,
+    "supersedes": [
+      "SilkWorkerNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "model_obj",
+      "datatype": "model_handle",
+      "description": "The model this worker generates with."
+    },
+    {
+      "name": "toolset",
+      "datatype": "silk_toolset",
+      "description": "The tools it may use; unwired is pure chat."
+    },
+    {
+      "name": "role",
+      "datatype": "silk_role",
+      "description": "Its role; unwired is the unrestricted default role."
+    },
+    {
+      "name": "description",
+      "datatype": "string",
+      "description": "Its speciality, as the orchestrator's model reads it."
+    },
+    {
+      "name": "budget",
+      "datatype": "string",
+      "description": "Its own caps, e.g. requests=5, output=8k."
+    },
+    {
+      "name": "workers_in",
+      "datatype": "silk_workers",
+      "description": "The chain so far."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "workers",
+      "datatype": "silk_workers",
+      "description": "The chain plus this worker; wire the last one into the Orchestrator."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "text",
+      "name": "worker_name",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "e.g. researcher"
+    },
+    {
+      "kind": "markdown",
+      "name": "description",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": ""
+    },
+    {
+      "kind": "text",
+      "name": "budget",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "empty = only the orchestrator's cap, e.g. requests=5"
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "No model connected."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.worker",
+  "state": {
+    "api": 1
+  }
+}

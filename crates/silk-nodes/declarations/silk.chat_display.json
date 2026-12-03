@@ -1,0 +1,62 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.chat_display",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Chat Log Display",
+    "class": "Silk AI",
+    "subclass": "Display",
+    "description": "Accumulates and renders a running markdown chat log.",
+    "tags": [
+      "markdown",
+      "chat",
+      "display",
+      "log"
+    ],
+    "icon": "markdown",
+    "title": "Chat Log Display",
+    "version": 1,
+    "supersedes": [
+      "ChatDisplayNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "event",
+      "datatype": "dict",
+      "description": "An agent's events: the chat turns are kept, the rest is ignored."
+    }
+  ],
+  "outputs": [],
+  "controls": [
+    {
+      "kind": "display",
+      "name": "display",
+      "role": "DISPLAY",
+      "datatype": "string",
+      "persisted": false,
+      "default": "",
+      "format": "markdown"
+    },
+    {
+      "kind": "action",
+      "name": "btn_clear",
+      "role": "ACTION",
+      "text": "Clear Chat Log"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.chat_display",
+  "state": {
+    "api": 1
+  }
+}

@@ -5659,6 +5659,9 @@ version = "0.2.0-dev"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
+ "silk-core",
+ "silk-ledger",
+ "silk-mcp",
  "silk-models",
  "silk-runtime",
  "silk-wire",

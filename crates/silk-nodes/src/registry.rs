@@ -97,6 +97,12 @@ pub const KINDS: &[KindEntry] = &[
     crate::kinds::knowledge_graph::ENTRY,
     crate::kinds::onnx_loader::ENTRY,
     crate::kinds::reranker_loader::ENTRY,
+    crate::kinds::chat_display::ENTRY,
+    crate::kinds::hook_monitor::ENTRY,
+    crate::kinds::mcp_server::ENTRY,
+    crate::kinds::plan_viewer::ENTRY,
+    crate::kinds::task_hub::ENTRY,
+    crate::kinds::worker::ENTRY,
 ];
 
 /// §15.1's whole inventory: the 40 V6 classes and the 38 kinds they become.

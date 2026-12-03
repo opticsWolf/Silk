@@ -38,21 +38,15 @@ use silk_nodes::{declaration, kind, kind_for_class, migrated_violations, port_vi
 /// from here fails the harness, and this list must shrink as they are written:
 /// the next worker takes its class off it.
 const PENDING: &[&str] = &[
-    "ChatDisplayNode",
     "SilkAgentNode",
     "SilkClassifierNode",
-    "SilkHookMonitorNode",
     "SilkMCPAggregatorNode",
-    "SilkMCPServerNode",
     "SilkModelNode",
     "SilkOrchestratorNode",
-    "SilkPlanViewerNode",
     "SilkPromptNode",
     "SilkRoleNode",
-    "SilkTaskHubNode",
     "SilkToolBoxNode",
     "SilkToolSetNode",
-    "SilkWorkerNode",
     "ToolchainNode",
 ];
 
