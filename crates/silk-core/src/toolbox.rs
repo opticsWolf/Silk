@@ -541,10 +541,7 @@ impl Drop for RunGrantGuard {
 
 impl std::fmt::Debug for RunGrantGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RunGrantGuard")
-            .field("run_id", &self.run_id)
-            .field("armed", &self.armed)
-            .finish()
+        f.debug_struct("RunGrantGuard").field("run_id", &self.run_id).field("armed", &self.armed).finish()
     }
 }
 

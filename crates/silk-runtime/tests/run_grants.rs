@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use silk_core::decision::Decision;
 use silk_core::toolbox::{Floor, GrantStore};
 use silk_core::{AgentLoop, RunControl, RunInput};
-use silk_wire::RunId;
 use silk_runtime::runs::{RunRegistry, RunSpec};
+use silk_wire::RunId;
 
 const PROJECT: &str = r"C:\work\garden";
 
@@ -95,9 +95,6 @@ async fn a_late_drop_of_an_ended_run_keeps_its_successors_run_grants() {
     // And the successor's own drop still takes its grants with it.
     drop(second);
     assert!(registry.is_empty());
-    assert!(
-        !covered(&grants, "edit_file"),
-        "a run's AllowRun grants die with it, however the id is spelled"
-    );
+    assert!(!covered(&grants, "edit_file"), "a run's AllowRun grants die with it, however the id is spelled");
     assert_eq!(grants.active_run_count(), 0);
 }
