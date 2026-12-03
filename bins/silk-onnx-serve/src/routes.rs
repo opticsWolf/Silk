@@ -405,13 +405,17 @@ async fn models_list(
     Ok(Json(json!({"object": "list", "data": data})))
 }
 
-/// `GET /views/{handle_id}/v1/models`: that handle's own row first.
+/// `GET /views/{handle_id}/v1/models`: that handle's own row, and nothing else.
 ///
-/// okfgraph 0.18.1's `ExternalEmbedder::open` reads this list and inspects only
-/// the first `embroider` row, so the row has to be the view that was asked for —
-/// its width, ceiling, precision, revision and `space`, never another view's.
-/// A vision view whose fusion space matches is appended second, which is how
-/// the image lane runs on the same prefix.
+/// Both clients that read this list take the *first* row whose `engine` is
+/// `"embroider"`: okfgraph 0.18.1's `ExternalEmbedder::open` refuses a host
+/// whose first row is not `kind == "embed"` at the graph's width, and
+/// `ExternalVision::open` refuses one whose first row is not `kind == "vision"`
+/// with a `text_partner`. Neither ever looks at a second row. So a handle lists
+/// exactly the model it serves: the image lane gets its own vision handle (its
+/// own `/admin/load` lease, and `image_endpoint_url = <host>/views/<handle>/v1`)
+/// rather than a partner row appended under the text handle, which the image
+/// client could not find there anyway.
 async fn view_models(
     State(app): State<Arc<App>>,
     Path(handle_id): Path<String>,
@@ -421,35 +425,13 @@ async fn view_models(
         .view(&handle_id)
         .await
         .ok_or_else(|| ApiError::NotFound(format!("no view '{handle_id}' on this host")))?;
-    let views = app.pool.views().await;
-    let data = blocking(move || Ok(scoped_models(&view, &views))).await?;
+    let data = blocking(move || Ok(scoped_models(&view))).await?;
     Ok(Json(json!({"object": "list", "data": data})))
 }
 
-fn scoped_models(view: &View, views: &[Arc<View>]) -> Vec<Value> {
+fn scoped_models(view: &View) -> Vec<Value> {
     let host = view.host();
-    let own = identity::describe(view.model_id(), view.row(), &host, view.facts());
-    let space = own["space"].clone();
-    let mut data = vec![own];
-    if view.dim == 0 {
-        return data;
-    }
-    for other in views {
-        if other.handle_id == view.handle_id
-            || other.row().kind != "vision"
-            || other.dim != view.dim
-            || other.model_id() == view.model_id()
-        {
-            continue;
-        }
-        let other_host = other.host();
-        let row = identity::describe(other.model_id(), other.row(), &other_host, other.facts());
-        if row.get("text_partner_space") == Some(&space) {
-            data.push(row);
-            break;
-        }
-    }
-    data
+    vec![identity::describe(view.model_id(), view.row(), &host, view.facts())]
 }
 
 // ---------------------------------------------------------------------------
@@ -1586,25 +1568,47 @@ mod tests {
         assert!(health["pins"][EMBED].is_string(), "a pin per served model: {health}");
     }
 
+    /// Each handle is one model, and its scoped list says so.
+    ///
+    /// okfgraph's `ExternalVision::open` reads `{base}/models` where `base` is
+    /// the *vision* handle's endpoint, and takes the first row whose `engine`
+    /// is `"embroider"`: it must be `kind == "vision"` with a `text_partner`.
+    /// `ExternalEmbedder::open` takes the first such row too and refuses a host
+    /// that serves anything but `kind == "embed"` at `embedding_dim`. Neither
+    /// client ever looks at a second row, so a vision row listed under a text
+    /// handle is invisible to the image lane and noise to the text one.
     #[tokio::test]
-    async fn a_scoped_view_publishes_its_vision_partner_second() {
+    async fn a_scoped_models_route_publishes_exactly_its_own_model() {
         let host = TestHost::start(None).await;
         let text = host.post("/admin/load", &load(EMBED, Some(512))).await.json();
         let image = host.post("/admin/load", &load(VISION, Some(512))).await.json();
         assert_eq!(image["dim"], 512);
+
+        // The text handle names the text model, alone, even though a vision
+        // view with the same width and fusion space is loaded.
         let data =
             host.get(&format!("/views/{}/v1/models", text["handle_id"].as_str().unwrap())).await.json();
         let rows = data["data"].as_array().expect("data[]");
-        assert_eq!(rows.len(), 2, "the text row first, its vision partner second: {data}");
+        assert_eq!(rows.len(), 1, "a text handle lists one model: {data}");
+        assert_eq!(rows[0]["id"], EMBED);
         assert_eq!(rows[0]["kind"], "embed");
-        assert_eq!(rows[1]["kind"], "vision");
-        assert_eq!(rows[1]["text_partner"], EMBED);
-        assert_eq!(rows[1]["text_partner_space"], rows[0]["space"], "the image lane runs on the text prefix");
+        assert_eq!(rows[0]["space"], text["space"]);
 
-        // A vision handle publishes its own row first (never the text one).
+        // The vision handle is the one `ExternalVision` is pointed at: its own
+        // row first and only, naming the text model whose space its vectors
+        // share.
         let vision_data =
             host.get(&format!("/views/{}/v1/models", image["handle_id"].as_str().unwrap())).await.json();
-        assert_eq!(vision_data["data"][0]["kind"], "vision");
+        let vision_rows = vision_data["data"].as_array().expect("data[]");
+        assert_eq!(vision_rows.len(), 1, "a vision handle lists one model: {vision_data}");
+        assert_eq!(vision_rows[0]["kind"], "vision");
+        assert_eq!(vision_rows[0]["id"], VISION);
+        assert_eq!(vision_rows[0]["dim"], 512);
+        assert_eq!(vision_rows[0]["text_partner"], EMBED, "the image lane names its text model");
+        assert_eq!(
+            vision_rows[0]["text_partner_space"], rows[0]["space"],
+            "the image lane runs on the text prefix: {vision_data}"
+        );
     }
 
     #[tokio::test]

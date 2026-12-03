@@ -29,7 +29,7 @@ gracefully, and so does `POST /admin/shutdown`.
 | `POST /v1/systemone` (and `/systemone`) | `decide`, `decide-laya`, `decide-2b` | llama.cpp's typed decisions |
 | `POST /tokenize` | every text model | `{tokens:[...], count}` |
 | `POST /v1/convert` | bobine | NDJSON: `{"page","total"}` lines, then the result (or `{"error","path"}`) |
-| `GET /views/{handle_id}/v1/models` (and `/models`) | one view | `{"object":"list","data":[…]}` — that view's own identity row first |
+| `GET /views/{handle_id}/v1/models` (and `/models`) | one view | `{"object":"list","data":[…]}` — exactly one row: that view's own identity |
 | `POST /views/{handle_id}/v1/embeddings`, `/v1/images/embeddings`, `/v1/rerank`, `/v1/systemone` | one view | the same wire as the unscoped routes, pinned to one loaded (model, revision, precision, width, max_length) |
 | `POST /views/{handle_id}/tokenize` | one view | `{tokens, count}` from that view's tokenizer |
 | `POST /admin/load` | — | `{model_id, revision?, precision?, dim?, max_length?}` → `{ok, handle_id, model_id, kind, dim, max_length, precision, revision, device, space, refcount, engine_refcount, endpoint}` |
@@ -48,6 +48,17 @@ the `endpoint_url` okfgraph's lane B takes: a graph pins raw integers from a
 host without a second runtime in the process. `/admin/unload` drops one pin;
 the last pin on a view closes it, and the last view on an engine closes the
 session.
+
+One handle is one model, and `GET /views/<handle_id>/v1/models` answers with
+that one row. okfgraph's `ExternalEmbedder` and `ExternalVision` both take the
+first `engine = "embroider"` row of the list they are pointed at, and each
+refuses a host whose first row serves the other kind — a vision row appended
+under a text handle is invisible to `ExternalVision::open`, and a text row
+under a vision handle breaks it. So the image lane takes its **own**
+`/admin/load` lease on the vision model and points `image_endpoint_url` at
+`.../views/<vision_handle>/v1`; the vision row names the text model it shares
+a vector space with (`text_partner`, `text_partner_space`), which is what the
+image client checks against the graph's text space.
 
 The `space` string in an identity is the vector-space pin
 (`embroider/<model>@<revision>:<precision>:<dim>:<max_length>:<tuning>:v1`).
@@ -113,9 +124,9 @@ expose it to something that could call `/v1/convert` anyway.
   one kind (`--kind`); this host takes `--model` repeatedly and resolves each
   model's kind from embroider's registry. `/v1/models` lists the declared models
   in order, then anything else a request opened; `?model=`/`?kind=` narrow it.
-  okfgraph reads the *first* `engine = "embroider"` row, so a host that must
-  serve an image lane declares the vision model first (or runs its own
-  process).
+  A scoped list is never a mixture: each handle publishes its own row only, so
+  the text lane and the image lane each point a client at their own handle
+  instead of agreeing on which row comes first.
 - **Identity needs no session.** Python opens the model at startup because
   `describe()` reads the session; here the registry, the hub cache and the
   device policy answer the same fields, and a live test asserts the two agree.

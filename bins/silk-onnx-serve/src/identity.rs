@@ -203,7 +203,14 @@ pub fn describe(model_id: &str, row: &RegistryRow, host: &Host, facts: Facts) ->
         // its fusion space stays empty rather than invented.
         if !partner.is_empty() && model_id.starts_with("google/embeddinggemma-2-vision") {
             let partner_row = registry_row(&partner).unwrap_or_default();
-            let partner_rev = resolved_revision(&partner, &partner_row, host, facts.precision);
+            // The partner is another repository with its own snapshots: the
+            // vision slot's revision (a request's or `--revision`'s 40-hex
+            // commit) says nothing about it, so it resolves from its own cache
+            // and tier pin. Stamping the vision commit on the text partner
+            // named a space no text host could serve, which is exactly what
+            // `ExternalVision` compares its image vectors against.
+            let partner_host = Host { revision: None, ..host.clone() };
+            let partner_rev = resolved_revision(&partner, &partner_row, &partner_host, facts.precision);
             identity.insert(
                 "text_partner_space".into(),
                 json!(space_id(
@@ -277,4 +284,46 @@ pub fn resolved_revision(model_id: &str, row: &RegistryRow, host: &Host, precisi
 
 fn is_sha(text: &str) -> bool {
     text.len() == 40 && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = "google/embeddinggemma-2";
+    const VISION: &str = "google/embeddinggemma-2-vision";
+
+    /// A vision slot's `text_partner_space` is the text model's own space.
+    ///
+    /// The two repositories are pinned separately, so the vision slot's
+    /// revision (a request's or `--revision`'s 40-hex commit) says nothing
+    /// about the text model: stamping it on the partner names a space no text
+    /// host can ever serve, which is what `ExternalVision` compares its image
+    /// vectors against.
+    #[test]
+    fn a_vision_partner_space_does_not_take_the_vision_revision() {
+        let vision = registry_row(VISION).expect("the vision slot is in embroider's registry");
+        assert_eq!(vision.text_partner.as_deref(), Some(TEXT));
+        let facts = Facts { used_cuda: false, precision: Precision::Fp32, dim: 512, max_length: 0 };
+        let host = Host {
+            device: DeviceReq::Cpu,
+            precision: Precision::Fp32,
+            cache_dir: None,
+            // A 40-hex commit: the vision repository's own snapshot.
+            revision: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
+            dim: 512,
+            max_length: None,
+        };
+        let row = describe(VISION, &vision, &host, facts);
+        let partner_space = row["text_partner_space"].as_str().expect("a partner space");
+        assert!(
+            !partner_space.contains("0123456789abcdef0123456789abcdef01234567"),
+            "the vision revision was stamped on the text partner: {partner_space}"
+        );
+        // It is the partner's own revision: its cache snapshot, or the tier's
+        // pin when nothing is cached.
+        let text = registry_row(TEXT).expect("the text model is in embroider's registry");
+        let own = resolved_revision(TEXT, &text, &Host { revision: None, ..host }, Precision::Fp32);
+        assert_eq!(partner_space, space_id(TEXT, &own, Precision::Fp32, 512, text.max_tokens, "text_embed"));
+    }
 }
