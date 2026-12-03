@@ -425,6 +425,7 @@ async fn view_models(
         .view(&handle_id)
         .await
         .ok_or_else(|| ApiError::NotFound(format!("no view '{handle_id}' on this host")))?;
+    view.touch();
     let data = blocking(move || Ok(scoped_models(&view))).await?;
     Ok(Json(json!({"object": "list", "data": data})))
 }
@@ -462,6 +463,9 @@ async fn ad_hoc_view(
 }
 
 /// The view a scoped route names, refused when it serves another kind.
+///
+/// A scoped call is a use: it resets the view's idle timer, so a handle a
+/// caller is working through cannot be swept between two of its requests.
 async fn scoped_view(app: &App, handle_id: &str, need: Need) -> Result<Arc<View>, ApiError> {
     let view = app
         .pool
@@ -475,6 +479,7 @@ async fn scoped_view(app: &App, handle_id: &str, need: Need) -> Result<Arc<View>
             need.describe()
         )));
     }
+    view.touch();
     Ok(view)
 }
 
@@ -548,6 +553,9 @@ async fn embeddings_of(
         }
     })
     .await?;
+    // The run is the use: a long one must not age the view out from under the
+    // client that is waiting for it.
+    view.touch();
     let vectors = vectors.into_iter().map(|vector| view.project(vector)).collect::<Vec<_>>();
     Ok(Json(embedding_list(&model_id, &vectors, used)))
 }
@@ -604,6 +612,7 @@ async fn embed_images(view: Arc<View>, images: Vec<Vec<u8>>) -> Result<Json<Valu
         }
     })
     .await?;
+    view.touch();
     let vectors = vectors.into_iter().map(|vector| view.project(vector)).collect::<Vec<_>>();
     Ok(Json(embedding_list(&model_id, &vectors, 0)))
 }
@@ -685,6 +694,7 @@ async fn rank_of(
         }
     })
     .await?;
+    view.touch();
     let mut results: Vec<Value> = scores
         .iter()
         .enumerate()
@@ -766,6 +776,7 @@ async fn answer_of(
         }
     })
     .await?;
+    view.touch();
     Ok(Json(json!({
         "answers": answers,
         "usage": {"input_tokens": used, "output_tokens": 0},
@@ -798,9 +809,37 @@ async fn view_tokenize(
     tokenize_of(view, content).await
 }
 
+/// `{tokens, count}` from the view's tokenizer, capped at its ceiling.
+///
+/// The tokenizer handle is an object of its own, so this answers while an
+/// inference holds the session — the lock is taken only when the model has no
+/// tokenizer that opens by id, and then the session's own counter is the only
+/// thing that can answer.
 async fn tokenize_of(view: Arc<View>, content: String) -> Result<Json<Value>, ApiError> {
+    // A kind that tokenizes no text is a 501 before anything opens (a vision
+    // slot tokenizes images).
+    if !Need::AnyText.accepts(&view.row().kind) {
+        return Err(ApiError::Unsupported(format!(
+            "{} is a {} model: this route tokenizes text",
+            view.model_id(),
+            view.row().kind
+        )));
+    }
     let engine = Arc::clone(&view.engine);
+    let max_length = view.max_length;
     let (count, ids) = blocking(move || {
+        if let Some(ids) = engine.tokenize(&content) {
+            // The ceiling is part of the answer: a view cannot take more tokens
+            // than `max_length`, so the ids (and their count) stop there.
+            let ids: Vec<u32> = match max_length {
+                0 => ids,
+                max_length => ids.into_iter().take(max_length).collect(),
+            };
+            let count = ids.len();
+            return Ok((count, Some(ids)));
+        }
+        // No tokenizer by id: the session's counter, under the lock inference
+        // holds.
         let mut guard = engine.lock().map_err(ApiError::Internal)?;
         let count = match &mut *guard {
             Session::Embed(model) => model.count_tokens(&content),
@@ -811,13 +850,14 @@ async fn tokenize_of(view: Arc<View>, content: String) -> Result<Json<Value>, Ap
             _ => return Err(ApiError::Unsupported("this model has no text tokenizer".to_string())),
         }
         .map_err(|err| ApiError::Internal(format!("{err:#}")))?;
-        drop(guard);
-        // The tokenizer handle is cached on the engine and encodes without the
-        // session lock, so a native `/tokenize` never waits on an inference.
-        let ids = engine.tokenize(&content);
-        Ok((count, ids))
+        let count = match max_length {
+            0 => count,
+            max_length => count.min(max_length),
+        };
+        Ok((count, None))
     })
     .await?;
+    view.touch();
     let tokens: Vec<u32> = ids.unwrap_or_else(|| vec![0; count]);
     Ok(Json(json!({"tokens": tokens, "count": count})))
 }
@@ -1125,6 +1165,9 @@ mod tests {
     /// stub sessions, so the tests speak HTTP without weights on disk.
     struct TestHost {
         url: String,
+        /// The state behind the router, for the few assertions a response
+        /// cannot carry (a view's `last_used`, its session lock).
+        app: Arc<App>,
         task: tokio::task::JoinHandle<()>,
     }
 
@@ -1176,7 +1219,7 @@ mod tests {
                     })
                     .await;
             });
-            TestHost { url: format!("http://{address}"), task }
+            TestHost { url: format!("http://{address}"), app, task }
         }
 
         fn address(&self) -> String {
@@ -1609,6 +1652,85 @@ mod tests {
             vision_rows[0]["text_partner_space"], rows[0]["space"],
             "the image lane runs on the text prefix: {vision_data}"
         );
+    }
+
+    /// A scoped call is a use: it must reset the view's idle timer, or a slow
+    /// client can have its handle swept between two calls it is making.
+    #[tokio::test]
+    async fn a_scoped_call_touches_its_view() {
+        let host = TestHost::start(None).await;
+        let loaded = host.post("/admin/load", &load(EMBED, Some(512))).await.json();
+        let handle = loaded["handle_id"].as_str().expect("handle_id").to_string();
+        let view = host.app.pool.view(&handle).await.expect("the loaded view");
+        // No tokenizer file is read: this test is about the idle timer.
+        view.engine.stub_tokenizer(|text| vec![1; text.chars().count()]);
+
+        // An hour unused, as `--idle` would see it.
+        view.age(3600);
+        assert!(view.idle_for() >= Duration::from_secs(3600), "the view looks stale: {:?}", view.idle_for());
+        let rows = host.get(&format!("/views/{handle}/v1/models")).await;
+        assert_eq!(rows.status, 200, "{}", rows.body);
+        assert!(
+            view.idle_for() < Duration::from_secs(1),
+            "a scoped call must touch its view: idle {:?}",
+            view.idle_for()
+        );
+
+        // `/tokenize` is a scoped call too (it answers from the tokenizer, not
+        // the session: see `tokenize_answers_while_the_session_is_busy`).
+        view.age(3600);
+        let counted = host.post(&format!("/views/{handle}/tokenize"), r#"{"content": "hi"}"#).await;
+        assert_ne!(counted.status, 404, "{}", counted.body);
+        assert!(
+            view.idle_for() < Duration::from_secs(1),
+            "a scoped /tokenize must touch its view: idle {:?}",
+            view.idle_for()
+        );
+    }
+
+    /// `/tokenize` answers from the engine's own tokenizer handle, so it must
+    /// not wait for the session lock an inference holds — and its answer is
+    /// capped at the view's ceiling, because that is how many tokens the view
+    /// can actually take.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tokenize_answers_while_the_session_is_busy() {
+        let host = TestHost::start(None).await;
+        let loaded = host
+            .post("/admin/load", &format!(r#"{{"model_id": "{EMBED}", "dim": 512, "max_length": 4}}"#))
+            .await
+            .json();
+        assert_eq!(loaded["max_length"], 4, "{loaded}");
+        let handle = loaded["handle_id"].as_str().expect("handle_id").to_string();
+        let view = host.app.pool.view(&handle).await.expect("the loaded view");
+        assert_eq!(view.max_length, 4);
+        // A tokenizer that answers one id per character: a real one needs the
+        // model's `tokenizer.json` on disk.
+        view.engine.stub_tokenizer(|text| vec![7; text.chars().count()]);
+
+        // Hold the session lock the way an inference does, on its own thread.
+        let engine = Arc::clone(&view.engine);
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let guard = engine.lock().expect("the session lock");
+            held_tx.send(()).expect("signal");
+            let _ = release_rx.recv_timeout(Duration::from_secs(60));
+            drop(guard);
+        });
+        held_rx.recv_timeout(Duration::from_secs(30)).expect("the session lock was taken");
+
+        let asked = tokio::time::timeout(
+            Duration::from_secs(5),
+            host.post(&format!("/views/{handle}/tokenize"), r#"{"content": "hello world"}"#),
+        )
+        .await;
+        release_tx.send(()).expect("release the session");
+        holder.join().expect("the lock holder");
+        let answer = asked.expect("/tokenize waited for the session lock");
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let body = answer.json();
+        assert_eq!(body["count"], 4, "the answer is capped at the view's ceiling: {body}");
+        assert_eq!(body["tokens"], json!([7, 7, 7, 7]), "{body}");
     }
 
     #[tokio::test]

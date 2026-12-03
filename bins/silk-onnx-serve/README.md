@@ -27,11 +27,11 @@ gracefully, and so does `POST /admin/shutdown`.
 | `POST /v1/images/embeddings` | `vision` | base64 images, one embedding each |
 | `POST /v1/rerank` (and `/rerank`) | `rerank` | `{model, object, results:[{index, relevance_score}], usage}` — standard and TEI request dialects |
 | `POST /v1/systemone` (and `/systemone`) | `decide`, `decide-laya`, `decide-2b` | llama.cpp's typed decisions |
-| `POST /tokenize` | every text model | `{tokens:[...], count}` |
+| `POST /tokenize` | every text model | `{tokens:[...], count}`, capped at the ceiling; answered from the tokenizer, never behind the session lock an inference holds |
 | `POST /v1/convert` | bobine | NDJSON: `{"page","total"}` lines, then the result (or `{"error","path"}`) |
 | `GET /views/{handle_id}/v1/models` (and `/models`) | one view | `{"object":"list","data":[…]}` — exactly one row: that view's own identity |
 | `POST /views/{handle_id}/v1/embeddings`, `/v1/images/embeddings`, `/v1/rerank`, `/v1/systemone` | one view | the same wire as the unscoped routes, pinned to one loaded (model, revision, precision, width, max_length) |
-| `POST /views/{handle_id}/tokenize` | one view | `{tokens, count}` from that view's tokenizer |
+| `POST /views/{handle_id}/tokenize` | one view | `{tokens, count}` from that view's tokenizer, capped at the view's ceiling |
 | `POST /admin/load` | — | `{model_id, revision?, precision?, dim?, max_length?}` → `{ok, handle_id, model_id, kind, dim, max_length, precision, revision, device, space, refcount, engine_refcount, endpoint}` |
 | `POST /admin/unload` | — | `{handle_id}` (or the `{model_id, …}` the load took) → `{ok, unloaded, view_refcount, engine_dropped}` |
 | `POST /admin/shutdown` | — | `{ok, shutting_down: true}`; the server stops after answering |
@@ -82,7 +82,9 @@ against okfgraph's in-process lane (lane A) at `abs = 0` over a 42-row bundle.
 | `-V`, `--version` | — | `silk-onnx-serve <crate> (embroider 0.16.1)`: the manager greps both halves before it spawns a host |
 
 Models open lazily on the first request that names them (or `/admin/load`) and
-stay warm until the idle sweep; a converter follows the same rule. `/v1/models`
+stay warm until the idle sweep; every scoped `/views/*` call (and the end of an
+inference) resets a view's idle timer, so a handle a caller is working through
+is never swept between two of its requests. A converter follows the same rule. `/v1/models`
 answers identities without opening a session: the precision tier, revision,
 width and ceiling are the ones `open()` would resolve, and a test pins that the
 pre-load row equals the loaded one.

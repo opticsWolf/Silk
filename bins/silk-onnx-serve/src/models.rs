@@ -177,6 +177,10 @@ pub struct Engine {
     session: Mutex<Session>,
     /// `None` until asked; `Some(None)` when the tokenizer cannot open by id.
     tokenizer: Mutex<Option<Option<TokenizerHandle>>>,
+    /// Test-only tokenizer, so the `/tokenize` lock discipline and the ceiling
+    /// can be tested without weights on disk (see [`Engine::stub_tokenizer`]).
+    #[cfg(test)]
+    fake_tokenizer: Mutex<Option<Arc<FakeTokenizer>>>,
     /// Unix seconds of the last use, for the idle sweep.
     last_used: AtomicU64,
     /// How many views point here (a view is what a caller holds, so the engine
@@ -194,6 +198,8 @@ impl Engine {
             facts,
             session: Mutex::new(session),
             tokenizer: Mutex::new(None),
+            #[cfg(test)]
+            fake_tokenizer: Mutex::new(None),
             last_used: AtomicU64::new(now_secs()),
             refcount: AtomicUsize::new(0),
         })
@@ -217,7 +223,14 @@ impl Engine {
 
     /// Token ids for *text*, or `None` when the model's tokenizer will not open
     /// by id (Python's `[0] * count` placeholder then applies).
+    ///
+    /// Never takes the session lock: the tokenizer is its own object, so a
+    /// `/tokenize` does not wait behind a minute-long inference.
     pub fn tokenize(&self, text: &str) -> Option<Vec<u32>> {
+        #[cfg(test)]
+        if let Some(fake) = self.fake_tokenizer.lock().ok().and_then(|slot| slot.clone()) {
+            return Some(fake(text));
+        }
         let mut slot = self.tokenizer.lock().ok()?;
         if slot.is_none() {
             *slot = Some(
@@ -230,6 +243,15 @@ impl Engine {
             );
         }
         slot.as_ref()?.as_ref()?.encode_ids(text).ok()
+    }
+
+    /// Answer [`Engine::tokenize`] from *ids* instead of a real tokenizer file.
+    /// Test-only: a real one needs the model's `tokenizer.json` on disk.
+    #[cfg(test)]
+    pub fn stub_tokenizer(&self, ids: impl Fn(&str) -> Vec<u32> + Send + Sync + 'static) {
+        if let Ok(mut slot) = self.fake_tokenizer.lock() {
+            *slot = Some(Arc::new(ids));
+        }
     }
 
     /// The number of views pointing here. It changes only under the pool's
@@ -313,6 +335,13 @@ impl View {
 
     pub fn idle_for(&self) -> Duration {
         Duration::from_secs(now_secs().saturating_sub(self.last_used.load(Ordering::Relaxed)))
+    }
+
+    /// Make this view look *secs* seconds older than it is, for tests that need
+    /// a stale view without sleeping. Test-only.
+    #[cfg(test)]
+    pub fn age(&self, secs: u64) {
+        self.last_used.store(now_secs().saturating_sub(secs), Ordering::Relaxed);
     }
 
     /// The engine's facts at this view's width and ceiling: what `describe()`
@@ -518,6 +547,10 @@ struct Resolved {
 /// production scheduling would only hit by chance.
 #[cfg(test)]
 type Seam = Arc<dyn Fn() + Send + Sync>;
+
+/// Test-only tokenizer: text in, the ids a real tokenizer would answer.
+#[cfg(test)]
+type FakeTokenizer = dyn Fn(&str) -> Vec<u32> + Send + Sync;
 
 /// The pool's maps and the refcounts that have to move with them, under one
 /// lock.
