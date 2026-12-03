@@ -109,7 +109,7 @@ mod tests {
     fn every_saved_name_is_a_control_of_the_declaration() {
         use crate::kernel::SilkKernel;
 
-        let declaration = crate::kinds::inference_settings::InferenceSettingsKernel::declaration();
+        let declaration = crate::kinds::InferenceSettingsKernel::declaration();
         for (saved, control) in TABLE {
             let found = crate::declaration::control(&declaration, control)
                 .unwrap_or_else(|| panic!("{saved} → {control}: not a control"));

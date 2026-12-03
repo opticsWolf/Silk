@@ -326,7 +326,7 @@ impl Handle {
 }
 
 /// `4096` → `4,096`: Python's `f"{value:,}"`, which the capability line uses.
-fn thousands(value: i64) -> String {
+pub(crate) fn thousands(value: i64) -> String {
     let digits = value.unsigned_abs().to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {

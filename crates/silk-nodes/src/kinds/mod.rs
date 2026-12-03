@@ -13,14 +13,29 @@
 //!
 //! `silk.task` is the worked example (§15.1 row 10): a pure declaration whose
 //! kernel makes one port value from two text inputs and reads one directory.
+//!
+//! Three modules here are not kinds: [`controls`] reads a control off an input
+//! port, [`model_wire`] is a `model_handle` as one wire value and the chain
+//! rules D87/D89 state, and [`remote_model`] is what the three endpoint kinds
+//! share. One home each, named in M-S9a's report.
 
 use serde_json::Value;
 
 pub mod controls;
 pub mod endpoint;
 pub mod inference_settings;
+pub mod model_endpoint;
+pub mod model_fallback;
 pub mod model_wire;
+pub mod opencode;
+pub mod remote_model;
 pub mod task;
+
+pub use endpoint::EndpointKernel;
+pub use inference_settings::InferenceSettingsKernel;
+pub use model_endpoint::ModelEndpointKernel;
+pub use model_fallback::ModelFallbackKernel;
+pub use opencode::{OpenCodeGoKernel, OpenCodeZenKernel};
 
 /// Parse a kind's declaration text.
 ///

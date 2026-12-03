@@ -69,7 +69,7 @@
   ],
   "structure": {
     "keys": [],
-    "dynamic": false
+    "dynamic": true
   },
   "capabilities": [],
   "examples": [],

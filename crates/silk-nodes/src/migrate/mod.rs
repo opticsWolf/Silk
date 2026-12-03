@@ -28,6 +28,9 @@ use serde_json::{Map, Value};
 
 pub mod endpoint;
 pub mod inference_settings;
+pub mod model_endpoint;
+pub mod model_fallback;
+pub mod opencode;
 pub mod task;
 
 /// One kind's V6 `widget_data` table: `(saved name, control name)`.
