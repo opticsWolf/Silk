@@ -160,23 +160,25 @@ impl Keeper {
         }
         let Some(current) = self.lease.lock().ok().and_then(|slot| slot.clone()) else { return };
         match self.client.renew_lease(&current).await {
-            Ok(fresh) => self.store(fresh),
+            // A refused renewal answer is the lease `release()` already gave
+            // back under the same id: dropping it is right, releasing it twice
+            // is not.
+            Ok(fresh) => drop(self.store(fresh)),
             // The owner forgot the lease (it restarted, or the ttl ran out while
             // the process was stopped): take a new one rather than sit on a
             // daemon that no longer counts us.
             Err(err) if err.category() == ErrorCategory::InvalidParams => {
                 let name = retake_name(&current);
                 if let Ok(fresh) = self.client.take_lease(&name).await {
-                    // The retake can land after `release()` set `stop`: the
-                    // slot `store` writes to is closed by then, and a lease
-                    // dropped on the floor keeps the daemon's `--idle-exit`
-                    // away for a whole ttl. Give this one back now -- it is
-                    // the one lease nobody is attached to.
-                    if self.stop.load(Ordering::SeqCst) {
-                        let _ = self.client.release_lease(&fresh).await;
-                        return;
+                    // The retake can land after `release()` set `stop`. Then
+                    // `store` refuses it, and a lease dropped on the floor
+                    // keeps the daemon's `--idle-exit` away for a whole ttl,
+                    // so give it back now: nobody is attached to it. If
+                    // `store` keeps it instead, `release()` has not taken the
+                    // slot yet and gives it back itself (see `store`).
+                    if let Some(refused) = self.store(fresh) {
+                        let _ = self.client.release_lease(&refused).await;
                     }
-                    self.store(fresh);
                 }
             }
             // Any other failure is a daemon on its way out, or a transient
@@ -198,13 +200,19 @@ impl Keeper {
     /// Keep a renewal's answer, unless the lease was released while the
     /// renewal was in flight: `release` took the lease out of the slot, and a
     /// late answer must not put it back on a daemon nobody is attached to.
-    fn store(&self, lease: Lease) {
+    /// Returns the lease it refused, for the caller to dispose of.
+    ///
+    /// `stop` is read **under the slot lock**. `release()` sets `stop` before
+    /// it takes the slot, so either this store runs first (and `release()`
+    /// then takes, and gives back, what it wrote) or it sees `stop` and
+    /// refuses. No interleaving leaves a lease in a slot nobody will empty.
+    fn store(&self, lease: Lease) -> Option<Lease> {
+        let Ok(mut slot) = self.lease.lock() else { return Some(lease) };
         if self.stop.load(Ordering::SeqCst) {
-            return;
+            return Some(lease);
         }
-        if let Ok(mut slot) = self.lease.lock() {
-            *slot = Some(lease);
-        }
+        *slot = Some(lease);
+        None
     }
 }
 
