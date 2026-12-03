@@ -104,6 +104,46 @@
         {
           "label": "jinaai/jina-embeddings-v5-text-nano-retrieval",
           "value": "jinaai/jina-embeddings-v5-text-nano-retrieval"
+        },
+        {
+          "label": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
+          "value": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+        },
+        {
+          "label": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+          "value": "cross-encoder/ms-marco-MiniLM-L-6-v2"
+        },
+        {
+          "label": "google/embeddinggemma-2-vision",
+          "value": "google/embeddinggemma-2-vision"
+        },
+        {
+          "label": "jina-v5-omni-nano-retrieval-vision",
+          "value": "jina-v5-omni-nano-retrieval-vision"
+        },
+        {
+          "label": "convaiinnovations/laya",
+          "value": "convaiinnovations/laya"
+        },
+        {
+          "label": "convaiinnovations/laya-multilingual",
+          "value": "convaiinnovations/laya-multilingual"
+        },
+        {
+          "label": "convaiinnovations/laya-typed-decisions",
+          "value": "convaiinnovations/laya-typed-decisions"
+        },
+        {
+          "label": "knowledgator/gliclass-v4-edge",
+          "value": "knowledgator/gliclass-v4-edge"
+        },
+        {
+          "label": "knowledgator/gliclass-small-v1.0",
+          "value": "knowledgator/gliclass-small-v1.0"
+        },
+        {
+          "label": "Mapika/decider-2b",
+          "value": "Mapika/decider-2b"
         }
       ]
     },
@@ -152,6 +192,10 @@
         {
           "label": "int8",
           "value": "int8"
+        },
+        {
+          "label": "q8",
+          "value": "q8"
         }
       ]
     },
@@ -168,6 +212,14 @@
           "value": "native"
         },
         {
+          "label": "32",
+          "value": "32"
+        },
+        {
+          "label": "64",
+          "value": "64"
+        },
+        {
           "label": "128",
           "value": "128"
         },
@@ -182,6 +234,10 @@
         {
           "label": "768",
           "value": "768"
+        },
+        {
+          "label": "1024",
+          "value": "1024"
         }
       ]
     },

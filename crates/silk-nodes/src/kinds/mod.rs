@@ -20,6 +20,8 @@ pub mod classifier_loader;
 pub mod embedder_loader;
 pub mod file_path;
 pub mod gguf_pool;
+pub mod onnx_loader;
+pub mod onnx_roles;
 pub mod reranker_loader;
 pub mod task;
 

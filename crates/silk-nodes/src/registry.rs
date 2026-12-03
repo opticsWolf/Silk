@@ -77,6 +77,7 @@ pub struct ClassKind {
 pub const KINDS: &[KindEntry] = &[
     crate::kinds::classifier_loader::ENTRY,
     crate::kinds::embedder_loader::ENTRY,
+    crate::kinds::onnx_loader::ENTRY,
     crate::kinds::reranker_loader::ENTRY,
     crate::kinds::task::ENTRY,
 ];
@@ -265,13 +266,13 @@ mod tests {
 
     #[test]
     fn an_alias_role_is_set_after_the_kinds_own_migration() {
-        // `silk.onnx_loader` is not written yet, so the state comes back as it
-        // went in, plus the role the class pinned.
+        // `silk.onnx_loader` is written, so the alias's widget_data lands on the
+        // loader's controls first, and the role the class pinned is set on top.
         let (_found, state) =
             migrate_for_class("SilkOnnxEmbedderNode", 3, json!({"widget_data": {"model_id": "bge-m3"}}))
                 .unwrap();
         assert_eq!(state["role"], "embedding");
-        assert_eq!(state["widget_data"]["model_id"], "bge-m3");
+        assert_eq!(state["model_id"], "bge-m3");
         // A written kind runs its own migration first.
         let (_found, state) = migrate_for_class(
             "SilkTaskNode",
