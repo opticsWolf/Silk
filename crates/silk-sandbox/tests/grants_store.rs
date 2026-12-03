@@ -381,6 +381,93 @@ fn an_external_grant_and_a_deleted_file_are_both_seen() {
 
 // ------------------------------------------ Edge Case 5a: a corrupt file
 
+/// The backups the store leaves beside a file it could not read.
+fn backups(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("grants.json.corrupt."))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_grants_value_that_is_not_a_list_is_corrupt_not_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    // A shape neither Silk writes: not the list of grants, not an absent key.
+    // Read as "no grants" it would be replaced by the next write without
+    // anyone seeing the bytes that were there, which is the one thing rule 4
+    // forbids.
+    let odd = r#"{"version": 1, "grants": {"write_file": {"tool_name": "write_file", "project": "p"}}}"#;
+    std::fs::write(dir.path().join(GRANT_FILE), odd).unwrap();
+
+    let store = at(dir.path());
+    assert!(!store.allows("p", "write_file"), "nothing is granted from a shape we cannot read");
+    store.grant(grant("edit_file", "p", 1.0)).unwrap();
+    let kept = backups(dir.path());
+    assert_eq!(kept.len(), 1, "the unreadable bytes are beside the new file: {kept:?}");
+    assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), odd);
+}
+
+#[test]
+fn a_version_that_is_not_an_integer_is_corrupt_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let row =
+        r#"{"tool_name": "write_file", "project": "p", "granted_at": 1.0, "granted_by": "", "note": ""}"#;
+    let odd = format!(r#"{{"version": "2", "grants": [{row}]}}"#);
+    std::fs::write(dir.path().join(GRANT_FILE), &odd).unwrap();
+
+    let store = at(dir.path());
+    // Version 0 (what an unreadable field used to fall back to) is a schema
+    // this Silk would read *and* write over: a newer store downgraded.
+    assert!(!store.allows("p", "write_file"), "a version we cannot read is not a version 1 store");
+    assert!(store.all().is_empty());
+    store.grant(grant("edit_file", "p", 2.0)).unwrap();
+    let kept = backups(dir.path());
+    assert_eq!(kept.len(), 1, "the bytes are kept before anything replaces them: {kept:?}");
+    assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), odd);
+    assert!(store.allows("p", "edit_file"), "the store is usable again once the bytes are kept");
+}
+
+#[test]
+fn a_mutation_that_writes_nothing_leaves_no_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let unreadable = "{not json at all";
+    std::fs::write(dir.path().join(GRANT_FILE), unreadable).unwrap();
+    let store = at(dir.path());
+
+    assert!(!store.revoke("p", "write_file").unwrap(), "there was nothing to revoke");
+    assert_eq!(store.revoke_project("p").unwrap(), 0);
+    assert!(
+        backups(dir.path()).is_empty(),
+        "no write happened, so there was nothing to back up: {:?}",
+        backups(dir.path())
+    );
+    assert_eq!(raw(dir.path()), unreadable, "and the bytes are still where they were");
+}
+
+#[test]
+fn two_unreadable_states_in_one_second_keep_two_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = at(dir.path());
+    let mut written = Vec::new();
+    for round in 0..4 {
+        let bytes = format!("{{not json, round {round}");
+        std::fs::write(dir.path().join(GRANT_FILE), &bytes).unwrap();
+        store.grant(grant("write_file", "p", round as f64)).unwrap();
+        written.push(bytes);
+    }
+    let kept = backups(dir.path());
+    assert_eq!(kept.len(), written.len(), "one backup per unreadable file: {kept:?}");
+    let contents: Vec<String> = kept.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect::<Vec<_>>();
+    for bytes in &written {
+        assert!(contents.contains(bytes), "{bytes:?} was not kept: {contents:?}");
+    }
+}
+
 #[test]
 fn a_read_that_failed_is_not_remembered_as_the_files_state() {
     let dir = tempfile::tempdir().unwrap();

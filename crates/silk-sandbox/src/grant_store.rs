@@ -32,13 +32,15 @@
 //!    would otherwise go unseen, and a revoked grant would still cover.
 //! 3. **Multi-process writes.** Writes take an advisory exclusive lock on
 //!    `grants.json.lock` (`LockFileEx` / `flock`; not `File::lock`, which
-//!    needs Rust 1.89 and this workspace is 1.88), re-read inside it, then
-//!    write a same-directory temp file and rename it over the original.
-//!    Two Agents granting at once lose neither grant.
+//!    needs Rust 1.89 and this workspace is 1.88), retrying `EINTR`, re-read
+//!    inside it, then write a same-directory temp file and rename it over the
+//!    original. Two Agents granting at once lose neither grant.
 //! 4. **A newer format is never downgraded.** `version > 1` reads as empty
-//!    and refuses to write, and a corrupt file is copied to
-//!    `grants.json.corrupt.<unix_secs>` before being replaced, so data a
-//!    person cannot see is never silently destroyed.
+//!    and refuses to write; a `version` that is not an integer, or `grants`
+//!    that is not a list, is a schema we cannot read at all. A file we cannot
+//!    read is copied to `grants.json.corrupt.<unix_secs>-<seq>` — but only
+//!    when a write is actually about to replace it — so data a person cannot
+//!    see is never silently destroyed.
 //! 5. **Failures ask.** A missing, corrupt or unreadable store grants
 //!    nothing: allow-only means every failure path leads to more prompting,
 //!    never less.
@@ -171,7 +173,17 @@ fn parse(text: &str, path: &Path) -> Loaded {
     let Some(object) = value.as_object() else {
         return Loaded::Corrupt("the top level is not a JSON object".into());
     };
-    let version = object.get("version").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    // A `version` that is not an integer is not version 0. Falling back to 0
+    // made a store from a newer Silk readable *and* writable — a downgrade,
+    // which is the one thing rule 4 forbids. A schema we cannot read is a
+    // file we cannot read.
+    let version = match object.get("version") {
+        None | Some(serde_json::Value::Null) => 0,
+        Some(value) => match value.as_u64() {
+            Some(version) => version,
+            None => return Loaded::Corrupt(format!("'version' is not an integer ({value})")),
+        },
+    };
     if version > u64::from(FORMAT_VERSION) {
         return Loaded::Newer(version);
     }
@@ -189,9 +201,10 @@ fn parse(text: &str, path: &Path) -> Loaded {
                 }
             }
         }
-        Some(other) => {
-            eprintln!("Silk: 'grants' in '{}' is not a list ({other}); no grants are read.", path.display())
-        }
+        // Neither the list of grants nor an absent key: a shape no Silk
+        // writes, so its bytes are kept before anything replaces them, like
+        // any other file this build cannot read.
+        Some(other) => return Loaded::Corrupt(format!("'grants' is not a list ({other})")),
     }
     Loaded::Grants(grants, version as u32)
 }
@@ -358,7 +371,7 @@ impl FileGrantStore {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("cannot make the grant directory '{}': {e}", dir.display()))?;
         let _locked = FileLock::acquire(&self.lock_path())?;
-        let mut grants = match load(&self.path) {
+        let (mut grants, corrupt) = match load(&self.path) {
             // A schema from a newer Silk is not ours to rewrite.
             Loaded::Newer(version) => {
                 return Err(format!(
@@ -366,16 +379,19 @@ impl FileGrantStore {
                     self.path.display()
                 ))
             }
-            // Unreadable bytes a person may still want: keep them first.
-            Loaded::Corrupt(why) => {
-                self.backup_corrupt(dir, &why)?;
-                Map::new()
-            }
-            Loaded::Missing => Map::new(),
-            Loaded::Grants(grants, _) => grants,
+            Loaded::Corrupt(why) => (Map::new(), Some(why)),
+            Loaded::Missing => (Map::new(), None),
+            Loaded::Grants(grants, _) => (grants, None),
         };
         if !change(&mut grants) {
             return Ok(false);
+        }
+        // Unreadable bytes a person may still want are kept first -- but only
+        // now that there is something to replace them with. A mutation that
+        // changes nothing (a revoke of a grant that is not there) writes
+        // nothing, and must not leave a backup of a file it never touched.
+        if let Some(why) = corrupt {
+            self.backup_corrupt(dir, &why)?;
         }
         self.write(dir, &grants)?;
         let mut cache = self.cache();
@@ -387,9 +403,15 @@ impl FileGrantStore {
     }
 
     /// Copy bytes we could not parse out of the way before replacing them.
+    ///
+    /// The name carries the second *and* a counter: two unreadable files in
+    /// the same second (a crash and the restart's rewrite) are two things a
+    /// person may want, and a timestamp alone has the second copy land on the
+    /// first.
     fn backup_corrupt(&self, dir: &Path, why: &str) -> Result<(), String> {
         let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let backup = dir.join(format!("{GRANT_FILE}.corrupt.{secs}"));
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let backup = dir.join(format!("{GRANT_FILE}.corrupt.{secs}-{seq}"));
         eprintln!(
             "Silk: grant store '{}' is unreadable ({why}); copying it to '{}' before rewriting it.",
             self.path.display(),
@@ -580,12 +602,20 @@ impl FileLock {
     fn acquire(path: &Path) -> Result<FileLock, String> {
         use std::os::unix::io::AsRawFd;
         let file = open_lock_file(path)?;
-        // SAFETY: `file` keeps the descriptor open for the life of the lock.
-        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if locked != 0 {
-            return Err(format!("cannot lock '{}': {}", path.display(), std::io::Error::last_os_error()));
+        loop {
+            // SAFETY: `file` keeps the descriptor open for the life of the lock.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return Ok(FileLock { file });
+            }
+            let err = std::io::Error::last_os_error();
+            // `flock` is restartable: a signal that arrives while it waits
+            // makes it return `EINTR` (`man 2 flock`), which is not a failure
+            // to take the lock -- giving up there would let a write go
+            // ahead unlocked.
+            if err.kind() != std::io::ErrorKind::Interrupted {
+                return Err(format!("cannot lock '{}': {err}", path.display()));
+            }
         }
-        Ok(FileLock { file })
     }
 
     #[cfg(not(any(windows, unix)))]
