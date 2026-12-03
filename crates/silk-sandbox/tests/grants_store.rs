@@ -196,9 +196,13 @@ fn the_project_key_is_python_resolve_without_a_verbatim_prefix() {
     let gone = dir.path().join("deleted-scratch");
     assert_eq!(project_key(Some(&gone)), gone.to_string_lossy());
 
-    // A verbatim spelling loses its prefix even when nothing is there.
-    let verbatim = PathBuf::from(format!(r"\\?\{}", gone.display()));
-    assert_eq!(project_key(Some(&verbatim)), gone.to_string_lossy());
+    // A verbatim spelling loses its prefix even when nothing is there. Windows
+    // only: elsewhere `\\?\` is not a prefix but four characters of a relative
+    // name, which resolves against the working directory as Python's would.
+    if cfg!(windows) {
+        let verbatim = PathBuf::from(format!(r"\\?\{}", gone.display()));
+        assert_eq!(project_key(Some(&verbatim)), gone.to_string_lossy());
+    }
 }
 
 #[test]
