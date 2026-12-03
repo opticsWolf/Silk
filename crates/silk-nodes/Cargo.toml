@@ -16,6 +16,10 @@ silk-wire.workspace = true
 # §15.2's `SilkCx` holds the process's one runtime; a kernel that needs no
 # resource takes a `SilkCx` without it (`SilkCx::detached`).
 silk-runtime.workspace = true
+# The GGUF header a loader reads to name a model's family and width
+# (`silk_models::gguf`, §10.4) — a crate `silk-runtime` already depends on, so
+# this adds no reach (§15.2).
+silk-models.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

@@ -40,12 +40,10 @@ use silk_nodes::{declaration, kind, kind_for_class, migrated_violations, port_vi
 const PENDING: &[&str] = &[
     "AgentInferenceSettingsNode",
     "ChatDisplayNode",
-    "ClassifierLoaderNode",
     "GGUFLNode",
     "JevLoaderNode",
     "OnnxLoaderNode",
     "PoolMonitorNode",
-    "RerankerLoaderNode",
     "SilkAgentNode",
     "SilkClassifierNode",
     "SilkConverterSettingsNode",

@@ -101,9 +101,8 @@ mod tests {
 
     #[test]
     fn the_table_is_every_control_that_holds_state() {
-        let declaration = crate::kinds::parse_declaration(
-            include_str!("../../declarations/silk.embedder_loader.json"),
-        );
+        let declaration =
+            crate::kinds::parse_declaration(include_str!("../../declarations/silk.embedder_loader.json"));
         let controls: Vec<String> = crate::declaration::controls(&declaration)
             .iter()
             .filter(|control| control.persisted)

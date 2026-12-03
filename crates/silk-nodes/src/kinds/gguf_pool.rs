@@ -121,10 +121,9 @@ impl Settings {
 /// An int row, or *default* when nothing (or nothing numeric) is wired.
 fn integer(inputs: &PortValues, port: &str, default: i64) -> i64 {
     match inputs.get(port) {
-        Some(Value::Number(number)) => number
-            .as_i64()
-            .or_else(|| number.as_f64().map(|value| value as i64))
-            .unwrap_or(default),
+        Some(Value::Number(number)) => {
+            number.as_i64().or_else(|| number.as_f64().map(|value| value as i64)).unwrap_or(default)
+        }
         Some(Value::String(text)) => text.trim().parse().unwrap_or(default),
         _ => default,
     }
@@ -194,8 +193,7 @@ mod tests {
     fn a_missing_or_unreadable_model_path_is_the_python_message() {
         let error = model_file(&PortValues::new()).unwrap_err();
         assert_eq!(error.message, "No model path provided.");
-        let error = model_file(&PortValues::new().with("model_path", "/nowhere/x.gguf"))
-            .unwrap_err();
+        let error = model_file(&PortValues::new().with("model_path", "/nowhere/x.gguf")).unwrap_err();
         assert_eq!(error.message, "Invalid path: /nowhere/x.gguf");
         let error = model_file(&PortValues::new().with("model_path", 3)).unwrap_err();
         assert_eq!(error.message, "'model_path' needs text, got an integer");
@@ -211,11 +209,11 @@ mod tests {
     #[test]
     fn the_rows_keep_the_forms_defaults_and_auto_is_no_threads() {
         let settings = Settings::with_batch(&PortValues::new());
-        assert_eq!(settings, Settings { n_ctx: 2048, n_threads: Some(8), n_batch: Some(512), use_mmap: true });
-        let inputs = PortValues::new()
-            .with("n_ctx", 4096)
-            .with("n_threads", -1)
-            .with("use_mmap", false);
+        assert_eq!(
+            settings,
+            Settings { n_ctx: 2048, n_threads: Some(8), n_batch: Some(512), use_mmap: true }
+        );
+        let inputs = PortValues::new().with("n_ctx", 4096).with("n_threads", -1).with("use_mmap", false);
         let settings = Settings::with_batch(&inputs);
         assert_eq!(settings.n_ctx, 4096);
         assert_eq!(settings.n_threads, None, "-1 is llama.cpp's Auto");

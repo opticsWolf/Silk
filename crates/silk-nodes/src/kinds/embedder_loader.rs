@@ -114,7 +114,10 @@ impl SilkKernel for EmbedderLoaderKernel {
             read => read,
         };
         let settings = Settings::with_batch(inputs);
-        cx.display("status", json!(gguf_pool::status(&path, device, "loads when a downstream node uses it.")));
+        cx.display(
+            "status",
+            json!(gguf_pool::status(&path, device, "loads when a downstream node uses it.")),
+        );
         Ok(Outputs::new()
             .with("model_obj", handle(&path, settings, device, &prefixes))
             .with("pool_info", gguf_pool::lazy_pool_info(&path)))
