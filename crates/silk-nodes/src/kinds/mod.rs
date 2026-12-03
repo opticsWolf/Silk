@@ -6,8 +6,8 @@
 //! A kind module has four things:
 //!
 //! * `DECLARATION` — its `declarations/<kind>.json`, `include_str!`ed;
-//! * `ENTRY` — the [`KindEntry`] the registry lists;
-//! * the kernel — a `Send` struct implementing [`SilkKernel`];
+//! * `ENTRY` — the [`KindEntry`](crate::registry::KindEntry) the registry lists;
+//! * the kernel — a `Send` struct implementing [`SilkKernel`](crate::kernel::SilkKernel);
 //! * its migration — a `migrate_state` in `migrate/<kind>.rs`, re-exported by
 //!   the entry.
 //!
