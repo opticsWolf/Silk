@@ -24,6 +24,8 @@ use serde_json::Value;
 pub mod controls;
 pub mod endpoint;
 pub mod gguf_loader;
+pub mod hf_cache;
+pub mod hf_download;
 pub mod inference_settings;
 pub mod model_endpoint;
 pub mod model_fallback;
@@ -35,6 +37,8 @@ pub mod task;
 
 pub use endpoint::EndpointKernel;
 pub use gguf_loader::GGUFLoaderKernel;
+pub use hf_cache::HFCacheKernel;
+pub use hf_download::HFDownloadKernel;
 pub use inference_settings::InferenceSettingsKernel;
 pub use model_endpoint::ModelEndpointKernel;
 pub use model_fallback::ModelFallbackKernel;

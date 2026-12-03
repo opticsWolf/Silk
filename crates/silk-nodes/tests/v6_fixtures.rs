@@ -50,8 +50,6 @@ const PENDING: &[&str] = &[
     "SilkDocumentConverterNode",
     "SilkEnsembleNode",
     "SilkExcelConverterNode",
-    "SilkHFCacheNode",
-    "SilkHFDownloadNode",
     "SilkHookMonitorNode",
     "SilkJatsConverterNode",
     "SilkKnowledgeGraphNode",

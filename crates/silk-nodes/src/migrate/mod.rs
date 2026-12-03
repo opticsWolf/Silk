@@ -28,6 +28,8 @@ use serde_json::{Map, Value};
 
 pub mod endpoint;
 pub mod gguf_loader;
+pub mod hf_cache;
+pub mod hf_download;
 pub mod inference_settings;
 pub mod model_endpoint;
 pub mod model_fallback;
