@@ -1,0 +1,113 @@
+{
+ "id": "b696628c-16ca-5c59-9ccc-825b7190061b",
+ "class": "SilkClassifierNode",
+ "suite": "weave.plugins.silk.nodes.classifier",
+ "version": 1,
+ "state_api": 5,
+ "state": {
+  "id": "b696628c-16ca-5c59-9ccc-825b7190061b",
+  "title": "Silk Classifier",
+  "width": 494.0,
+  "height": 127.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [
+   {
+    "name": "classifier_model",
+    "datatype": "classifier_model",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "judge_model",
+    "datatype": "model_handle",
+    "is_output": false,
+    "description": ""
+   }
+  ],
+  "outputs": [
+   {
+    "name": "classifier",
+    "datatype": "silk_classifier",
+    "is_output": true,
+    "description": ""
+   },
+   {
+    "name": "stats",
+    "datatype": "dict",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 1,
+  "widget_data": {
+   "preset": "",
+   "mode": "shadow",
+   "egress_allowed": false,
+   "tool_calls_per_run": 100,
+   "bands": {}
+  },
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  }
+ },
+ "document": {
+  "uid": "b696628c-16ca-5c59-9ccc-825b7190061b",
+  "class": "SilkClassifierNode",
+  "title": "Silk Classifier",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    494.0,
+    127.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [
+   [
+    "classifier_model",
+    "classifier_model"
+   ],
+   [
+    "judge_model",
+    "model_handle"
+   ]
+  ],
+  "outputs": [
+   [
+    "classifier",
+    "silk_classifier"
+   ],
+   [
+    "stats",
+    "Dict"
+   ]
+  ],
+  "params": {
+   "preset": "",
+   "mode": "shadow",
+   "egress_allowed": false,
+   "tool_calls_per_run": 100,
+   "bands": {}
+  }
+ }
+}

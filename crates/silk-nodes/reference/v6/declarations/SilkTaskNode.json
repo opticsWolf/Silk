@@ -1,0 +1,109 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "SilkTaskNode",
+ "module": "weave.plugins.silk.nodes.task",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "Silk Plan",
+  "class": "Silk AI",
+  "subclass": "Agents",
+  "description": "Names the plan agents work on — the plan file and its id — so the store never has to guess which plan a root means.",
+  "tags": [
+   "silk",
+   "agent",
+   "task",
+   "plan",
+   "llm"
+  ],
+  "icon": "list-numbers",
+  "title": "Silk Plan",
+  "version": 1,
+  "supersedes": []
+ },
+ "execution": "active",
+ "inputs": [
+  {
+   "name": "root",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "root_paths",
+   "datatype": "dirpath_list",
+   "description": ""
+  },
+  {
+   "name": "plan_choice",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "plan_name",
+   "datatype": "string",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "plan",
+   "datatype": "silk_plan",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "choice",
+   "name": "plan_choice",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "(new plan)",
+   "options": [
+    {
+     "label": "(new plan)",
+     "value": "(new plan)"
+    },
+    {
+     "label": "(newest under root)",
+     "value": "(newest under root)"
+    }
+   ]
+  },
+  {
+   "kind": "text",
+   "name": "plan_name",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "",
+   "placeholder": "refactor-parser  (names a new plan file)"
+  },
+  {
+   "kind": "display",
+   "name": "status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "Connect a root to name a plan."
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 1,
+  "signature": "sha256:d751ba660bd1dd975fd09c5e79d2cdc62ac53836f5ede7e9bd0596e5c84ac3cf"
+ }
+}

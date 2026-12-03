@@ -1,0 +1,110 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "SilkJatsConverterNode",
+ "module": "weave.plugins.silk.nodes.document_nodes",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "JATS Converter",
+  "class": "Silk AI",
+  "subclass": "Documents",
+  "description": "Reads a JATS XML article (PubMed Central, arXiv, publisher XML) with bobine: Markdown with LaTeX math, title, figure/table counts.",
+  "tags": [
+   "silk",
+   "bobine",
+   "jats",
+   "xml",
+   "paper"
+  ],
+  "icon": "article",
+  "title": "JATS Converter",
+  "version": 1,
+  "supersedes": []
+ },
+ "execution": "threaded",
+ "inputs": [
+  {
+   "name": "source",
+   "datatype": "filepath",
+   "description": ""
+  },
+  {
+   "name": "settings",
+   "datatype": "bobine_settings",
+   "description": ""
+  },
+  {
+   "name": "out_dir",
+   "datatype": "dirpath",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "markdown",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "md_path",
+   "datatype": "filepath",
+   "description": ""
+  },
+  {
+   "name": "title",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "info",
+   "datatype": "dict",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "widget",
+   "name": "source",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "filepath",
+   "persisted": true,
+   "default": "",
+   "widget_class": "PathHistoryPicker"
+  },
+  {
+   "kind": "widget",
+   "name": "out_dir",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "dirpath",
+   "persisted": true,
+   "default": "",
+   "widget_class": "PathHistoryPicker"
+  },
+  {
+   "kind": "display",
+   "name": "status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "Pick a file."
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 1,
+  "signature": "sha256:3839832189243bf9c9c881bbab93e8fd5058bc4754636f3230bea7e43fec7a9d"
+ }
+}

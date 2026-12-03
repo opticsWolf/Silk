@@ -1,0 +1,294 @@
+{
+ "id": "6ceb9037-32d3-5c01-93fe-0f5e1a991afc",
+ "class": "SilkToolBoxNode",
+ "suite": "weave.plugins.silk.nodes.toolbox",
+ "version": 6,
+ "state_api": 7,
+ "state": {
+  "id": "6ceb9037-32d3-5c01-93fe-0f5e1a991afc",
+  "title": "Silk ToolBox",
+  "width": 422.0,
+  "height": 263.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [
+   {
+    "name": "sandbox_roots",
+    "datatype": "dirpath_list",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "toolchains",
+    "datatype": "toolchains",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "mcp",
+    "datatype": "mcp_servers",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "plan",
+    "datatype": "silk_plan",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "embedding_model",
+    "datatype": "model_handle",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "knowledge",
+    "datatype": "okf_graph",
+    "is_output": false,
+    "description": ""
+   }
+  ],
+  "outputs": [
+   {
+    "name": "toolbox",
+    "datatype": "silk_toolbox",
+    "is_output": true,
+    "description": ""
+   },
+   {
+    "name": "root_paths",
+    "datatype": "dirpath_list",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 0,
+  "widget_data": {
+   "max_read_kib": 512,
+   "placeable_nodes": [],
+   "knowledge_level": "write",
+   "node_dev_promote_root": "",
+   "context_ingest_before": "ask",
+   "hooks_config": {
+    "names": [
+     "auto_compact",
+     "classify_ingest",
+     "findings_gate",
+     "log_tool_calls",
+     "prose_question",
+     "redact_secrets",
+     "remember",
+     "spill",
+     "task_drift",
+     "timing",
+     "usage_meter"
+    ],
+    "configs": {}
+   },
+   "category_filter": "All categories",
+   "enabled_tools": [
+    "directory_tree",
+    "file_info",
+    "find_files",
+    "list_directory",
+    "okf_delete",
+    "okf_ingest",
+    "okf_read",
+    "okf_search",
+    "okf_supersede",
+    "okf_traverse",
+    "okf_update",
+    "read_file",
+    "ripgrep_search",
+    "search_files",
+    "view_file"
+   ]
+  },
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  },
+  "splitter_sizes": [
+   0,
+   0,
+   0
+  ],
+  "seen_tools": [
+   "append_file",
+   "check_sources",
+   "compact_context",
+   "connect",
+   "convert_document",
+   "copy_file",
+   "create_directory",
+   "delete_file",
+   "describe_graph",
+   "diff_files",
+   "directory_tree",
+   "disconnect",
+   "edit_file",
+   "evaluate_graph",
+   "extract_document",
+   "file_info",
+   "find_files",
+   "goal_revise",
+   "insert_text",
+   "inspect_html_page",
+   "list_directory",
+   "list_node_settings",
+   "list_placeable_nodes",
+   "list_suites",
+   "load_suite",
+   "move_file",
+   "node_dev_bench",
+   "node_dev_build",
+   "node_dev_declare",
+   "node_dev_load",
+   "node_dev_promote",
+   "node_dev_prove",
+   "node_dev_reference",
+   "node_dev_scaffold",
+   "node_dev_status",
+   "node_dev_write_kernel",
+   "okf_delete",
+   "okf_ingest",
+   "okf_read",
+   "okf_search",
+   "okf_supersede",
+   "okf_traverse",
+   "okf_update",
+   "place_node",
+   "plan_history",
+   "plan_start",
+   "plan_view",
+   "read_file",
+   "read_output",
+   "recall",
+   "reload_suite",
+   "remove_node",
+   "request_relaunch",
+   "research_by_category",
+   "ripgrep_search",
+   "search_files",
+   "set_node_value",
+   "task_add",
+   "task_claim",
+   "task_complete",
+   "task_rescope",
+   "task_update",
+   "view_file",
+   "web_download",
+   "web_search",
+   "write_file"
+  ]
+ },
+ "document": {
+  "uid": "6ceb9037-32d3-5c01-93fe-0f5e1a991afc",
+  "class": "SilkToolBoxNode",
+  "title": "Silk ToolBox",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    422.0,
+    263.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [
+   [
+    "sandbox_roots",
+    "dirpath_list"
+   ],
+   [
+    "toolchains",
+    "toolchains"
+   ],
+   [
+    "mcp",
+    "mcp_servers"
+   ],
+   [
+    "plan",
+    "silk_plan"
+   ],
+   [
+    "embedding_model",
+    "model_handle"
+   ],
+   [
+    "knowledge",
+    "okf_graph"
+   ]
+  ],
+  "outputs": [
+   [
+    "toolbox",
+    "silk_toolbox"
+   ],
+   [
+    "root_paths",
+    "dirpath_list"
+   ]
+  ],
+  "params": {
+   "max_read_kib": 512,
+   "placeable_nodes": [],
+   "knowledge_level": "write",
+   "node_dev_promote_root": "",
+   "context_ingest_before": "ask",
+   "hooks_config": {
+    "names": [
+     "auto_compact",
+     "classify_ingest",
+     "findings_gate",
+     "log_tool_calls",
+     "prose_question",
+     "redact_secrets",
+     "remember",
+     "spill",
+     "task_drift",
+     "timing",
+     "usage_meter"
+    ],
+    "configs": {}
+   },
+   "category_filter": "All categories",
+   "enabled_tools": [
+    "directory_tree",
+    "file_info",
+    "find_files",
+    "list_directory",
+    "okf_delete",
+    "okf_ingest",
+    "okf_read",
+    "okf_search",
+    "okf_supersede",
+    "okf_traverse",
+    "okf_update",
+    "read_file",
+    "ripgrep_search",
+    "search_files",
+    "view_file"
+   ]
+  }
+ }
+}

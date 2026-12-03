@@ -1,0 +1,228 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "SilkOnnxEmbedderNode",
+ "module": "weave.plugins.silk.nodes.onnx_loader",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "Silk KG Embedder (ONNX, deprecated)",
+  "class": "Silk AI",
+  "subclass": "Knowledge",
+  "description": "Deprecated: wire the ONNX Loader (Embedding role) to the Knowledge Graph's embedder instead, or leave embedder unwired and okf embeds in-process with the graph's pin. Kept so saved scenes keep loading; it still works for one release.",
+  "tags": [
+   "silk",
+   "onnx",
+   "embedding",
+   "embroider",
+   "okfgraph",
+   "knowledge"
+  ],
+  "icon": "vector",
+  "title": "Silk KG Embedder (ONNX, deprecated)",
+  "version": 1,
+  "supersedes": []
+ },
+ "execution": "active",
+ "inputs": [
+  {
+   "name": "model_id",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "device",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "precision",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "cache_dir",
+   "datatype": "dirpath",
+   "description": ""
+  },
+  {
+   "name": "image_model_id",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "image_precision",
+   "datatype": "string",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "embedder_spec",
+   "datatype": "onnx_embedder",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "choice",
+   "name": "model_id",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "google/embeddinggemma-2",
+   "options": [
+    {
+     "label": "google/embeddinggemma-2",
+     "value": "google/embeddinggemma-2"
+    },
+    {
+     "label": "jinaai/jina-embeddings-v5-text-small-retrieval",
+     "value": "jinaai/jina-embeddings-v5-text-small-retrieval"
+    },
+    {
+     "label": "jinaai/jina-embeddings-v5-text-nano-retrieval",
+     "value": "jinaai/jina-embeddings-v5-text-nano-retrieval"
+    }
+   ]
+  },
+  {
+   "kind": "choice",
+   "name": "device",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "auto",
+   "options": [
+    {
+     "label": "auto",
+     "value": "auto"
+    },
+    {
+     "label": "cpu",
+     "value": "cpu"
+    },
+    {
+     "label": "cuda",
+     "value": "cuda"
+    }
+   ]
+  },
+  {
+   "kind": "choice",
+   "name": "precision",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "auto",
+   "options": [
+    {
+     "label": "auto",
+     "value": "auto"
+    },
+    {
+     "label": "fp32",
+     "value": "fp32"
+    },
+    {
+     "label": "fp16",
+     "value": "fp16"
+    },
+    {
+     "label": "int8",
+     "value": "int8"
+    }
+   ]
+  },
+  {
+   "kind": "widget",
+   "name": "cache_dir",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "dirpath",
+   "persisted": true,
+   "default": "",
+   "widget_class": "PathHistoryPicker"
+  },
+  {
+   "kind": "choice",
+   "name": "image_model_id",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "auto",
+   "options": [
+    {
+     "label": "auto",
+     "value": "auto"
+    },
+    {
+     "label": "google/embeddinggemma-2-vision",
+     "value": "google/embeddinggemma-2-vision"
+    },
+    {
+     "label": "jina-v5-omni-nano-retrieval-vision",
+     "value": "jina-v5-omni-nano-retrieval-vision"
+    }
+   ]
+  },
+  {
+   "kind": "choice",
+   "name": "image_precision",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "auto",
+   "options": [
+    {
+     "label": "auto",
+     "value": "auto"
+    },
+    {
+     "label": "fp32",
+     "value": "fp32"
+    },
+    {
+     "label": "fp16",
+     "value": "fp16"
+    },
+    {
+     "label": "int8",
+     "value": "int8"
+    }
+   ]
+  },
+  {
+   "kind": "display",
+   "name": "status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "Loaded by okf serve (embroider), in its own process."
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 3,
+  "signature": "sha256:79acb4914e8fd2c133221796e61a9141bac415b8de17f72667f92af613a9b80d"
+ }
+}

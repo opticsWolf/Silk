@@ -1,0 +1,457 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "GGUFLNode",
+ "module": "weave.plugins.silk.nodes.gguf_loader",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "GGUF Loader",
+  "class": "Silk AI",
+  "subclass": "Loaders",
+  "description": "Loads GGUF models via llama.cpp into an isolated KV pool.",
+  "tags": [
+   "llama",
+   "llm",
+   "gguf",
+   "inference",
+   "pool"
+  ],
+  "icon": "package",
+  "title": "GGUF Loader",
+  "version": 1,
+  "supersedes": []
+ },
+ "execution": "threaded_manual",
+ "inputs": [
+  {
+   "name": "model_path",
+   "datatype": "filepath",
+   "description": ""
+  },
+  {
+   "name": "prompt_cache",
+   "datatype": "filepath",
+   "description": ""
+  },
+  {
+   "name": "inference_settings",
+   "datatype": "dict",
+   "description": ""
+  },
+  {
+   "name": "mmproj_path",
+   "datatype": "filepath",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "model_obj",
+   "datatype": "model_handle",
+   "description": ""
+  },
+  {
+   "name": "pool_info",
+   "datatype": "dict",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "widget",
+   "name": "model_path",
+   "label": null,
+   "description": "",
+   "role": "BIDIRECTIONAL",
+   "datatype": "filepath",
+   "persisted": true,
+   "default": "",
+   "widget_class": "PathPickerWidget"
+  },
+  {
+   "kind": "choice",
+   "name": "mode",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "str",
+   "persisted": true,
+   "default": "simple",
+   "options": [
+    {
+     "label": "Simple",
+     "value": "simple"
+    },
+    {
+     "label": "Advanced",
+     "value": "advanced"
+    }
+   ]
+  },
+  {
+   "kind": "widget",
+   "name": "gpu_layers_slider",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": 256,
+   "widget_class": "QSlider"
+  },
+  {
+   "kind": "int",
+   "name": "gpu_layers",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": -1,
+   "minimum": -1,
+   "maximum": 256,
+   "step": 1,
+   "suffix": ""
+  },
+  {
+   "kind": "widget",
+   "name": "n_ctx_slider",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": 4096,
+   "widget_class": "QSlider"
+  },
+  {
+   "kind": "int",
+   "name": "n_ctx",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": 4096,
+   "minimum": 512,
+   "maximum": 1048576,
+   "step": 1,
+   "suffix": ""
+  },
+  {
+   "kind": "int",
+   "name": "pool_size",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": 2,
+   "minimum": 1,
+   "maximum": 16,
+   "step": 1,
+   "suffix": ""
+  },
+  {
+   "kind": "widget",
+   "name": "n_threads_slider",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": 32,
+   "widget_class": "QSlider"
+  },
+  {
+   "kind": "int",
+   "name": "n_threads",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": -1,
+   "minimum": -1,
+   "maximum": 128,
+   "step": 1,
+   "suffix": ""
+  },
+  {
+   "kind": "int",
+   "name": "seed",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": -1,
+   "minimum": -1,
+   "maximum": 2147483647,
+   "step": 1,
+   "suffix": ""
+  },
+  {
+   "kind": "int",
+   "name": "n_batch",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": 512,
+   "minimum": 1,
+   "maximum": 8192,
+   "step": 1,
+   "suffix": ""
+  },
+  {
+   "kind": "bool",
+   "name": "embedding",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "bool",
+   "persisted": true,
+   "default": false,
+   "text": ""
+  },
+  {
+   "kind": "bool",
+   "name": "enable_mmproj",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "bool",
+   "persisted": true,
+   "default": false,
+   "text": ""
+  },
+  {
+   "kind": "widget",
+   "name": "mmproj_path",
+   "label": null,
+   "description": "",
+   "role": "BIDIRECTIONAL",
+   "datatype": "filepath",
+   "persisted": true,
+   "default": "",
+   "widget_class": "PathPickerWidget"
+  },
+  {
+   "kind": "bool",
+   "name": "enable_mtp",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "bool",
+   "persisted": true,
+   "default": false,
+   "text": ""
+  },
+  {
+   "kind": "int",
+   "name": "mtp_draft_tokens",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": 2,
+   "minimum": 1,
+   "maximum": 8,
+   "step": 1,
+   "suffix": ""
+  },
+  {
+   "kind": "bool",
+   "name": "flash_attn",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "bool",
+   "persisted": true,
+   "default": false,
+   "text": ""
+  },
+  {
+   "kind": "bool",
+   "name": "use_mmap",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "bool",
+   "persisted": true,
+   "default": true,
+   "text": ""
+  },
+  {
+   "kind": "choice",
+   "name": "type_k",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "str",
+   "persisted": true,
+   "default": "f16",
+   "options": [
+    {
+     "label": "f16",
+     "value": "f16"
+    },
+    {
+     "label": "bf16",
+     "value": "bf16"
+    },
+    {
+     "label": "q8_0",
+     "value": "q8_0"
+    },
+    {
+     "label": "q4_0",
+     "value": "q4_0"
+    }
+   ]
+  },
+  {
+   "kind": "choice",
+   "name": "type_v",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "str",
+   "persisted": true,
+   "default": "f16",
+   "options": [
+    {
+     "label": "f16",
+     "value": "f16"
+    },
+    {
+     "label": "bf16",
+     "value": "bf16"
+    },
+    {
+     "label": "q8_0",
+     "value": "q8_0"
+    },
+    {
+     "label": "q4_0",
+     "value": "q4_0"
+    }
+   ]
+  },
+  {
+   "kind": "widget",
+   "name": "prompt_cache",
+   "label": null,
+   "description": "",
+   "role": "BIDIRECTIONAL",
+   "datatype": "filepath",
+   "persisted": true,
+   "default": "",
+   "widget_class": "PathPickerWidget"
+  },
+  {
+   "kind": "bool",
+   "name": "prompt_cache_all",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "bool",
+   "persisted": true,
+   "default": false,
+   "text": ""
+  },
+  {
+   "kind": "bool",
+   "name": "prompt_cache_ro",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "bool",
+   "persisted": true,
+   "default": false,
+   "text": ""
+  },
+  {
+   "kind": "bool",
+   "name": "clear_on_return",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "bool",
+   "persisted": true,
+   "default": true,
+   "text": ""
+  },
+  {
+   "kind": "bool",
+   "name": "session_affinity",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "bool",
+   "persisted": true,
+   "default": true,
+   "text": ""
+  },
+  {
+   "kind": "int",
+   "name": "cram",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": 0,
+   "minimum": 0,
+   "maximum": 131072,
+   "step": 1,
+   "suffix": ""
+  },
+  {
+   "kind": "display",
+   "name": "status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "Select a model to estimate VRAM."
+  },
+  {
+   "kind": "progress",
+   "name": "kv_progress",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "int",
+   "persisted": false,
+   "default": null
+  },
+  {
+   "kind": "widget",
+   "name": "btn_load",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "str",
+   "persisted": true,
+   "default": null,
+   "widget_class": "SyncButton"
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 5,
+  "signature": "sha256:607dc0eb94813c5e103be2e66373999f7d4e5d0e2cda87b890c03a6376284422"
+ }
+}

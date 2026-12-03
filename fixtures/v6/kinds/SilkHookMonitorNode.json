@@ -1,0 +1,85 @@
+{
+ "id": "9481a712-f9dc-5497-aec8-2854f5a0c0d1",
+ "class": "SilkHookMonitorNode",
+ "suite": "weave.plugins.silk.nodes.hook_monitor",
+ "version": 1,
+ "state_api": 1,
+ "state": {
+  "id": "9481a712-f9dc-5497-aec8-2854f5a0c0d1",
+  "title": "Hook Monitor",
+  "width": 263.1333333333333,
+  "height": 93.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [
+   {
+    "name": "event",
+    "datatype": "dict",
+    "is_output": false,
+    "description": ""
+   }
+  ],
+  "outputs": [
+   {
+    "name": "counts",
+    "datatype": "dict",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 0,
+  "widget_data": {
+   "btn_clear": "Clear"
+  },
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  }
+ },
+ "document": {
+  "uid": "9481a712-f9dc-5497-aec8-2854f5a0c0d1",
+  "class": "SilkHookMonitorNode",
+  "title": "Hook Monitor",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    263.1333333333333,
+    93.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [
+   [
+    "event",
+    "Dict"
+   ]
+  ],
+  "outputs": [
+   [
+    "counts",
+    "Dict"
+   ]
+  ],
+  "params": {
+   "btn_clear": null
+  }
+ }
+}

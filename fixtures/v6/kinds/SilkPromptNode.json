@@ -1,0 +1,92 @@
+{
+ "id": "fbb56776-574d-5c4c-bd32-5c53bcb63a8e",
+ "class": "SilkPromptNode",
+ "suite": "weave.plugins.silk.nodes.prompt",
+ "version": 2,
+ "state_api": 2,
+ "state": {
+  "id": "fbb56776-574d-5c4c-bd32-5c53bcb63a8e",
+  "title": "Silk Prompt",
+  "width": 250.13333333333333,
+  "height": 127.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "prompt",
+    "datatype": "string",
+    "is_output": true,
+    "description": ""
+   },
+   {
+    "name": "chat",
+    "datatype": "exec",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 0,
+  "widget_data": {
+   "btn_send": "Send",
+   "btn_stop": "Stop",
+   "btn_new": "New"
+  },
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  },
+  "silk_prompt": {
+   "sent": "",
+   "history": [],
+   "draft": ""
+  }
+ },
+ "document": {
+  "uid": "fbb56776-574d-5c4c-bd32-5c53bcb63a8e",
+  "class": "SilkPromptNode",
+  "title": "Silk Prompt",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    250.13333333333333,
+    127.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [],
+  "outputs": [
+   [
+    "prompt",
+    "String"
+   ],
+   [
+    "chat",
+    "Exec"
+   ]
+  ],
+  "params": {
+   "btn_send": null,
+   "btn_stop": null,
+   "btn_new": null
+  }
+ }
+}

@@ -1,0 +1,95 @@
+{
+ "id": "65f7f72e-c271-5f31-8108-e75c7e4e80ef",
+ "class": "JevLoaderNode",
+ "suite": "weave.plugins.silk.nodes.jev_loader",
+ "version": 1,
+ "state_api": 2,
+ "state": {
+  "id": "65f7f72e-c271-5f31-8108-e75c7e4e80ef",
+  "title": "Jev Loader",
+  "width": 410.0,
+  "height": 127.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [
+   {
+    "name": "endpoint",
+    "datatype": "endpoint",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "model",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   }
+  ],
+  "outputs": [
+   {
+    "name": "model_obj",
+    "datatype": "classifier_model",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 1,
+  "widget_data": {
+   "model": "jev/jev-1.13.0"
+  },
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  }
+ },
+ "document": {
+  "uid": "65f7f72e-c271-5f31-8108-e75c7e4e80ef",
+  "class": "JevLoaderNode",
+  "title": "Jev Loader",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    410.0,
+    127.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [
+   [
+    "endpoint",
+    "endpoint"
+   ],
+   [
+    "model",
+    "String"
+   ]
+  ],
+  "outputs": [
+   [
+    "model_obj",
+    "classifier_model"
+   ]
+  ],
+  "params": {
+   "model": "jev/jev-1.13.0"
+  }
+ }
+}

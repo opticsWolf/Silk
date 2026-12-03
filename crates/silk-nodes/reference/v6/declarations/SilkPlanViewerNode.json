@@ -1,0 +1,101 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "SilkPlanViewerNode",
+ "module": "weave.plugins.silk.nodes.plan_viewer",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "Plan Viewer",
+  "class": "Silk AI",
+  "subclass": "Display",
+  "description": "Displays the agent's task plan (goal, task tree, course corrections) and emits it as json / markdown / html for a Write node.",
+  "tags": [
+   "silk",
+   "agent",
+   "plan",
+   "tasks",
+   "viewer",
+   "display"
+  ],
+  "icon": "list-numbers",
+  "title": "Plan Viewer",
+  "version": 1,
+  "supersedes": []
+ },
+ "execution": "threaded",
+ "inputs": [
+  {
+   "name": "root",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "plan_ref",
+   "datatype": "silk_plan",
+   "description": ""
+  },
+  {
+   "name": "plan",
+   "datatype": "dict",
+   "description": ""
+  },
+  {
+   "name": "event",
+   "datatype": "dict",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "plan_json",
+   "datatype": "dict",
+   "description": ""
+  },
+  {
+   "name": "plan_text",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "plan_html",
+   "datatype": "string",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "display",
+   "name": "view",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "string",
+   "persisted": false,
+   "default": "",
+   "format": "markdown"
+  },
+  {
+   "kind": "widget",
+   "name": "btn_refresh",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "str",
+   "persisted": true,
+   "default": null,
+   "widget_class": "SyncButton"
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 1,
+  "signature": "sha256:82c8c289dec0dca5b554cddd19d01a691e4b07e7787042d486f7559e4afc4487"
+ }
+}

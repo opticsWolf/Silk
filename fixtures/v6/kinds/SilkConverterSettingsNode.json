@@ -1,0 +1,160 @@
+{
+ "id": "982e2a8e-948a-52bc-a768-d087056577ae",
+ "class": "SilkConverterSettingsNode",
+ "suite": "weave.plugins.silk.nodes.document_nodes",
+ "version": 2,
+ "state_api": 2,
+ "state": {
+  "id": "982e2a8e-948a-52bc-a768-d087056577ae",
+  "title": "Converter Settings",
+  "width": 434.0,
+  "height": 263.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [
+   {
+    "name": "routing",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "device",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "precision",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "table_backend",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "image_mode",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "cache_dir",
+    "datatype": "dirpath",
+    "is_output": false,
+    "description": ""
+   }
+  ],
+  "outputs": [
+   {
+    "name": "settings",
+    "datatype": "bobine_settings",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 1,
+  "widget_data": {
+   "routing": "never",
+   "device": "auto",
+   "precision": "auto",
+   "table_backend": "slanet",
+   "image_mode": "link",
+   "extract_images": true,
+   "detect_headings": true,
+   "formula_dpi": 200,
+   "render_dpi": 300,
+   "ocr_lang": "en",
+   "cache_dir": "",
+   "btn_check": "Check models"
+  },
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  },
+  "path_history": {
+   "cache_dir": []
+  }
+ },
+ "document": {
+  "uid": "982e2a8e-948a-52bc-a768-d087056577ae",
+  "class": "SilkConverterSettingsNode",
+  "title": "Converter Settings",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    434.0,
+    263.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [
+   [
+    "routing",
+    "String"
+   ],
+   [
+    "device",
+    "String"
+   ],
+   [
+    "precision",
+    "String"
+   ],
+   [
+    "table_backend",
+    "String"
+   ],
+   [
+    "image_mode",
+    "String"
+   ],
+   [
+    "cache_dir",
+    "DirPath"
+   ]
+  ],
+  "outputs": [
+   [
+    "settings",
+    "bobine_settings"
+   ]
+  ],
+  "params": {
+   "routing": "auto",
+   "device": "auto",
+   "precision": "auto",
+   "table_backend": "slanet",
+   "image_mode": "link",
+   "extract_images": true,
+   "detect_headings": true,
+   "formula_dpi": 200,
+   "render_dpi": 300,
+   "ocr_lang": "en",
+   "cache_dir": "",
+   "btn_check": null
+  }
+ }
+}

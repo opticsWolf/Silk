@@ -54,8 +54,9 @@ Version and `state_api` are per class; both files agree.
 | `PoolMonitorNode` | `weave.plugins.silk.nodes.pool_monitor` | 1 | 1 | – | 1 |
 | `StringInputNode` | `weave.library.basic` | 1 | 1 | – | 1 |
 
-`FolderPathInputNode`, `GenericDisplayNode`, `ChatDisplayNode` and `StringInputNode` are
-Weave library classes, not Silk ones. The two deprecated ONNX loader classes are absent,
+`FolderPathInputNode`, `GenericDisplayNode` and `StringInputNode` are Weave library
+classes, not Silk ones; `ChatDisplayNode` is Silk's (§15.1 row 5), and
+`tests/v6_fixtures.rs` checks it with the rest of Silk's. The two deprecated ONNX loader classes are absent,
 so the `supersedes` → `silk.onnx_loader` path in §18 is not exercised by these fixtures.
 
 ## Port types
@@ -183,3 +184,28 @@ files is byte-identical to the source.
 - Both files are CRLF. `contracts/**` is `-text` in `.gitattributes`; JSON here is not
   pinned, so a byte-exactness test should hash the bytes as checked in, or normalise
   line endings before comparing.
+
+## One fixture per kind (`kinds/`)
+
+`kinds/<Class>.json` is plan §18's "one fixture per kind, generated from Python
+Silk by a one-off script": a V6 node document of a freshly created instance with
+its default state, in the same shape as the nodes above (`id`, `class`, `suite`,
+`version`, `state_api`, `state`, `document`). All 40 classes of Appendix B have
+one. They are written by `crates/silk-nodes/export_v6.py` (run from the Weave
+checkout root with `.venv-dev`), committed, and regenerated deliberately — see
+that script's docstring and `crates/silk-nodes/README.md`.
+
+Differences from the two hand-copied sessions, all expected:
+
+- a fresh instance's `uid` is `uuid5` of the class name, so a regeneration is a
+  diff only where something changed, and its geometry is what a new node has;
+- `state.widget_data` is the *default* value of every widget, not what a user had
+  typed (V6 saved `"Cancel Run"` mid-run; a fresh agent says `"Start"`);
+- `document.params` is every persisted control's default, with an `action`
+  control's text as its value (a button's saved value is its label);
+- the files are LF, one node each, not a session.
+
+They are scrubbed like the sessions above: the Weave checkout became
+`/fixtures/project` and the home directory `/fixtures/home`. No secret values
+were found — the only credential-shaped values are credential *names*
+(`HF_TOKEN`, `OPENCODE_API_KEY`), which stay by design.

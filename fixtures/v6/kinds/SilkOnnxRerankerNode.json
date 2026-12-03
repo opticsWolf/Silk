@@ -1,0 +1,122 @@
+{
+ "id": "17b8262c-d34d-58f5-a412-cd324ebf1f1e",
+ "class": "SilkOnnxRerankerNode",
+ "suite": "weave.plugins.silk.nodes.onnx_loader",
+ "version": 1,
+ "state_api": 2,
+ "state": {
+  "id": "17b8262c-d34d-58f5-a412-cd324ebf1f1e",
+  "title": "Silk KG Reranker (ONNX)",
+  "width": 406.1333333333333,
+  "height": 195.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [
+   {
+    "name": "model_id",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "device",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "precision",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "cache_dir",
+    "datatype": "dirpath",
+    "is_output": false,
+    "description": ""
+   }
+  ],
+  "outputs": [
+   {
+    "name": "reranker_spec",
+    "datatype": "reranker_model",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 1,
+  "widget_data": {
+   "model_id": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
+   "device": "auto",
+   "precision": "auto",
+   "cache_dir": ""
+  },
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  },
+  "cache_history": []
+ },
+ "document": {
+  "uid": "17b8262c-d34d-58f5-a412-cd324ebf1f1e",
+  "class": "SilkOnnxRerankerNode",
+  "title": "Silk KG Reranker (ONNX)",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    406.1333333333333,
+    195.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [
+   [
+    "model_id",
+    "String"
+   ],
+   [
+    "device",
+    "String"
+   ],
+   [
+    "precision",
+    "String"
+   ],
+   [
+    "cache_dir",
+    "DirPath"
+   ]
+  ],
+  "outputs": [
+   [
+    "reranker_spec",
+    "reranker_model"
+   ]
+  ],
+  "params": {
+   "model_id": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
+   "device": "auto",
+   "precision": "auto",
+   "cache_dir": ""
+  }
+ }
+}

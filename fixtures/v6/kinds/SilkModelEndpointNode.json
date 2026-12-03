@@ -1,0 +1,157 @@
+{
+ "id": "5a9f6fda-2c46-5317-971e-b2cdbc00a7cb",
+ "class": "SilkModelEndpointNode",
+ "suite": "weave.plugins.silk.nodes.model_endpoint",
+ "version": 2,
+ "state_api": 2,
+ "state": {
+  "id": "5a9f6fda-2c46-5317-971e-b2cdbc00a7cb",
+  "title": "Model Endpoint",
+  "width": 410.0,
+  "height": 297.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [
+   {
+    "name": "provider",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "base_url",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "credential",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "model",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "context_max",
+    "datatype": "int",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "context_length",
+    "datatype": "int",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "supports_tools",
+    "datatype": "bool",
+    "is_output": false,
+    "description": ""
+   }
+  ],
+  "outputs": [
+   {
+    "name": "model_obj",
+    "datatype": "model_handle",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 1,
+  "widget_data": {
+   "provider": "custom",
+   "base_url": "",
+   "credential": "",
+   "model": "",
+   "context_max": 0,
+   "context_length": 0,
+   "supports_tools": false
+  },
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  }
+ },
+ "document": {
+  "uid": "5a9f6fda-2c46-5317-971e-b2cdbc00a7cb",
+  "class": "SilkModelEndpointNode",
+  "title": "Model Endpoint",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    410.0,
+    297.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [
+   [
+    "provider",
+    "String"
+   ],
+   [
+    "base_url",
+    "String"
+   ],
+   [
+    "credential",
+    "String"
+   ],
+   [
+    "model",
+    "String"
+   ],
+   [
+    "context_max",
+    "Int"
+   ],
+   [
+    "context_length",
+    "Int"
+   ],
+   [
+    "supports_tools",
+    "Bool"
+   ]
+  ],
+  "outputs": [
+   [
+    "model_obj",
+    "model_handle"
+   ]
+  ],
+  "params": {
+   "provider": "custom",
+   "base_url": "",
+   "credential": "",
+   "model": null,
+   "context_max": 0,
+   "context_length": 0,
+   "supports_tools": false
+  }
+ }
+}

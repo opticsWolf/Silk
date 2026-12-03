@@ -1,0 +1,115 @@
+{
+ "id": "71e6df5c-295d-5f01-9773-908ce366dd36",
+ "class": "SilkTaskHubNode",
+ "suite": "weave.plugins.silk.nodes.task_hub",
+ "version": 1,
+ "state_api": 1,
+ "state": {
+  "id": "71e6df5c-295d-5f01-9773-908ce366dd36",
+  "title": "Task Hub",
+  "width": 362.0,
+  "height": 161.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [
+   {
+    "name": "roots",
+    "datatype": "dirpath_list",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "event",
+    "datatype": "dict",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "refresh",
+    "datatype": "exec",
+    "is_output": false,
+    "description": ""
+   }
+  ],
+  "outputs": [
+   {
+    "name": "plans_json",
+    "datatype": "dict",
+    "is_output": true,
+    "description": ""
+   },
+   {
+    "name": "pending",
+    "datatype": "int",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 0,
+  "widget_data": {
+   "btn_rescan": "Rescan"
+  },
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  }
+ },
+ "document": {
+  "uid": "71e6df5c-295d-5f01-9773-908ce366dd36",
+  "class": "SilkTaskHubNode",
+  "title": "Task Hub",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    362.0,
+    161.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [
+   [
+    "roots",
+    "dirpath_list"
+   ],
+   [
+    "event",
+    "Dict"
+   ],
+   [
+    "refresh",
+    "Exec"
+   ]
+  ],
+  "outputs": [
+   [
+    "plans_json",
+    "Dict"
+   ],
+   [
+    "pending",
+    "Int"
+   ]
+  ],
+  "params": {
+   "btn_rescan": null
+  }
+ }
+}

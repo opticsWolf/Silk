@@ -1,0 +1,103 @@
+{
+ "id": "42175fae-d1a4-5cc5-9fa9-5915e5fb4efa",
+ "class": "AgentInferenceSettingsNode",
+ "suite": "weave.plugins.silk.nodes.inference_settings",
+ "version": 1,
+ "state_api": 2,
+ "state": {
+  "id": "42175fae-d1a4-5cc5-9fa9-5915e5fb4efa",
+  "title": "Inference Settings",
+  "width": 341.1333333333333,
+  "height": 93.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "gen_params",
+    "datatype": "dict",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 1,
+  "widget_data": {
+   "preset": "",
+   "temperature": 0.7,
+   "use_max_tokens": false,
+   "max_tokens": 1024,
+   "stop_strings": "",
+   "top_k": 40,
+   "use_top_p": true,
+   "top_p": 0.95,
+   "use_min_p": false,
+   "min_p": 0.0,
+   "use_repeat_penalty": false,
+   "repeat_penalty": 1.0,
+   "use_presence_penalty": false,
+   "presence_penalty": 0.0,
+   "use_frequency_penalty": false,
+   "frequency_penalty": 0.0
+  },
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  }
+ },
+ "document": {
+  "uid": "42175fae-d1a4-5cc5-9fa9-5915e5fb4efa",
+  "class": "AgentInferenceSettingsNode",
+  "title": "Inference Settings",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    341.1333333333333,
+    93.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [],
+  "outputs": [
+   [
+    "gen_params",
+    "Dict"
+   ]
+  ],
+  "params": {
+   "preset": "",
+   "temperature": 0.7,
+   "use_max_tokens": false,
+   "max_tokens": 1024,
+   "stop_strings": "",
+   "top_k": 40,
+   "use_top_p": true,
+   "top_p": 0.95,
+   "use_min_p": false,
+   "min_p": 0.0,
+   "use_repeat_penalty": false,
+   "repeat_penalty": 1.0,
+   "use_presence_penalty": false,
+   "presence_penalty": 0.0,
+   "use_frequency_penalty": false,
+   "frequency_penalty": 0.0
+  }
+ }
+}

@@ -1,0 +1,91 @@
+{
+ "id": "8183fb29-5450-5f4e-8c95-001918e16290",
+ "class": "SilkModelFallbackNode",
+ "suite": "weave.plugins.silk.nodes.model_fallback",
+ "version": 1,
+ "state_api": 1,
+ "state": {
+  "id": "8183fb29-5450-5f4e-8c95-001918e16290",
+  "title": "Model Fallback",
+  "width": 410.0,
+  "height": 127.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [
+   {
+    "name": "primary",
+    "datatype": "model_handle",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "fallback",
+    "datatype": "model_handle",
+    "is_output": false,
+    "description": ""
+   }
+  ],
+  "outputs": [
+   {
+    "name": "model_obj",
+    "datatype": "model_handle",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 1,
+  "widget_data": {},
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  }
+ },
+ "document": {
+  "uid": "8183fb29-5450-5f4e-8c95-001918e16290",
+  "class": "SilkModelFallbackNode",
+  "title": "Model Fallback",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    410.0,
+    127.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [
+   [
+    "primary",
+    "model_handle"
+   ],
+   [
+    "fallback",
+    "model_handle"
+   ]
+  ],
+  "outputs": [
+   [
+    "model_obj",
+    "model_handle"
+   ]
+  ],
+  "params": {}
+ }
+}

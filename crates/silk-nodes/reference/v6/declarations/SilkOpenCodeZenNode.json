@@ -1,0 +1,292 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "SilkOpenCodeZenNode",
+ "module": "weave.plugins.silk.nodes.opencode_endpoint",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "OpenCode Zen",
+  "class": "Silk AI",
+  "subclass": "Loaders",
+  "description": "OpenCode Zen's curated models, picked from a cached list with their context windows filled in.",
+  "tags": [
+   "silk",
+   "llm",
+   "opencode",
+   "zen",
+   "remote",
+   "inference"
+  ],
+  "icon": "sparkles",
+  "title": "OpenCode Zen",
+  "version": 2,
+  "supersedes": []
+ },
+ "execution": "active",
+ "inputs": [
+  {
+   "name": "model",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "context_length",
+   "datatype": "int",
+   "description": ""
+  },
+  {
+   "name": "credential",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "supports_tools",
+   "datatype": "bool",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "model_obj",
+   "datatype": "model_handle",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "choice",
+   "name": "model",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "beam-free",
+   "options": [
+    {
+     "label": "beam-free",
+     "value": "beam-free"
+    },
+    {
+     "label": "big-pickle",
+     "value": "big-pickle"
+    },
+    {
+     "label": "claude-haiku-5-5",
+     "value": "claude-haiku-5-5"
+    },
+    {
+     "label": "claude-opus-5-5",
+     "value": "claude-opus-5-5"
+    },
+    {
+     "label": "claude-sonnet-5-5",
+     "value": "claude-sonnet-5-5"
+    },
+    {
+     "label": "crouton-alpha-free",
+     "value": "crouton-alpha-free"
+    },
+    {
+     "label": "deepseek-v4-pro",
+     "value": "deepseek-v4-pro"
+    },
+    {
+     "label": "deepseek-v4.1-flash",
+     "value": "deepseek-v4.1-flash"
+    },
+    {
+     "label": "deepseek-v4.1-flash-free",
+     "value": "deepseek-v4.1-flash-free"
+    },
+    {
+     "label": "flint-40b-free",
+     "value": "flint-40b-free"
+    },
+    {
+     "label": "gemini-3.8-flash",
+     "value": "gemini-3.8-flash"
+    },
+    {
+     "label": "gemini-4-argon",
+     "value": "gemini-4-argon"
+    },
+    {
+     "label": "glm-5.3",
+     "value": "glm-5.3"
+    },
+    {
+     "label": "glm-5.3-flash",
+     "value": "glm-5.3-flash"
+    },
+    {
+     "label": "glm-5.3-flash-free",
+     "value": "glm-5.3-flash-free"
+    },
+    {
+     "label": "gpt-5.3-codex",
+     "value": "gpt-5.3-codex"
+    },
+    {
+     "label": "gpt-5.3-codex-spark",
+     "value": "gpt-5.3-codex-spark"
+    },
+    {
+     "label": "gpt-5.5",
+     "value": "gpt-5.5"
+    },
+    {
+     "label": "gpt-6-astra",
+     "value": "gpt-6-astra"
+    },
+    {
+     "label": "gpt-6-luna",
+     "value": "gpt-6-luna"
+    },
+    {
+     "label": "gpt-6-sol",
+     "value": "gpt-6-sol"
+    },
+    {
+     "label": "gpt-6.1-sol",
+     "value": "gpt-6.1-sol"
+    },
+    {
+     "label": "grok-4.7",
+     "value": "grok-4.7"
+    },
+    {
+     "label": "grok-build-0.1",
+     "value": "grok-build-0.1"
+    },
+    {
+     "label": "kimi-k2.7-code",
+     "value": "kimi-k2.7-code"
+    },
+    {
+     "label": "kimi-k3",
+     "value": "kimi-k3"
+    },
+    {
+     "label": "mimo-v2.6-flash-free",
+     "value": "mimo-v2.6-flash-free"
+    },
+    {
+     "label": "minimax-m3",
+     "value": "minimax-m3"
+    },
+    {
+     "label": "mistral-large-4",
+     "value": "mistral-large-4"
+    },
+    {
+     "label": "muse-spark-1.3",
+     "value": "muse-spark-1.3"
+    },
+    {
+     "label": "muse-wonder-1.0",
+     "value": "muse-wonder-1.0"
+    },
+    {
+     "label": "nemotron-3.5-lightning-free",
+     "value": "nemotron-3.5-lightning-free"
+    },
+    {
+     "label": "nemotron-3.5-super-vl-free",
+     "value": "nemotron-3.5-super-vl-free"
+    },
+    {
+     "label": "pulse-alpha-free",
+     "value": "pulse-alpha-free"
+    },
+    {
+     "label": "qwen3.6-plus",
+     "value": "qwen3.6-plus"
+    },
+    {
+     "label": "qwen3.8-flash",
+     "value": "qwen3.8-flash"
+    },
+    {
+     "label": "qwen3.8-max",
+     "value": "qwen3.8-max"
+    }
+   ]
+  },
+  {
+   "kind": "widget",
+   "name": "context_length",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "int",
+   "persisted": true,
+   "default": 0,
+   "widget_class": "QSlider"
+  },
+  {
+   "kind": "display",
+   "name": "context_label",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "1M (max)"
+  },
+  {
+   "kind": "text",
+   "name": "credential",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "OPENCODE_API_KEY",
+   "placeholder": "OPENCODE_API_KEY (a name, never a value)"
+  },
+  {
+   "kind": "bool",
+   "name": "supports_tools",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "bool",
+   "persisted": true,
+   "default": false,
+   "text": "Native tool calling"
+  },
+  {
+   "kind": "display",
+   "name": "catalog_status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "37 models · refreshed 29 days ago · endpoint + models.dev"
+  },
+  {
+   "kind": "display",
+   "name": "status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "Not connected."
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 2,
+  "signature": "sha256:64f91c7b209d7c62e8459f17973a8df171b82852e14783c83b860857d20e328c"
+ }
+}

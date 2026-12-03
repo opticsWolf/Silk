@@ -1,0 +1,169 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "SilkDocumentConverterNode",
+ "module": "weave.plugins.silk.nodes.document_nodes",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "Document Converter",
+  "class": "Silk AI",
+  "subclass": "Documents",
+  "description": "Converts a PDF, Office, JATS or text file -- or a folder of them -- to Markdown with bobine, with page progress and Cancel.",
+  "tags": [
+   "silk",
+   "bobine",
+   "pdf",
+   "markdown",
+   "convert"
+  ],
+  "icon": "markdown",
+  "title": "Document Converter",
+  "version": 1,
+  "supersedes": []
+ },
+ "execution": "threaded_manual",
+ "inputs": [
+  {
+   "name": "settings",
+   "datatype": "bobine_settings",
+   "description": ""
+  },
+  {
+   "name": "source",
+   "datatype": "filepath",
+   "description": ""
+  },
+  {
+   "name": "folder",
+   "datatype": "dirpath",
+   "description": ""
+  },
+  {
+   "name": "out_dir",
+   "datatype": "dirpath",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "markdown",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "md_path",
+   "datatype": "filepath",
+   "description": ""
+  },
+  {
+   "name": "output_dir",
+   "datatype": "dirpath",
+   "description": ""
+  },
+  {
+   "name": "report",
+   "datatype": "dict",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "widget",
+   "name": "source",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "filepath",
+   "persisted": true,
+   "default": "",
+   "widget_class": "PathHistoryPicker"
+  },
+  {
+   "kind": "widget",
+   "name": "folder",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "dirpath",
+   "persisted": true,
+   "default": "",
+   "widget_class": "PathHistoryPicker"
+  },
+  {
+   "kind": "bool",
+   "name": "recursive",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "bool",
+   "persisted": true,
+   "default": false,
+   "text": "Include subfolders"
+  },
+  {
+   "kind": "widget",
+   "name": "out_dir",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "dirpath",
+   "persisted": true,
+   "default": "",
+   "widget_class": "PathHistoryPicker"
+  },
+  {
+   "kind": "progress",
+   "name": "progress",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "float",
+   "persisted": false,
+   "default": null
+  },
+  {
+   "kind": "widget",
+   "name": "btn_run",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "str",
+   "persisted": true,
+   "default": null,
+   "widget_class": "SyncButton"
+  },
+  {
+   "kind": "widget",
+   "name": "btn_cancel",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "str",
+   "persisted": true,
+   "default": null,
+   "widget_class": "SyncButton"
+  },
+  {
+   "kind": "display",
+   "name": "status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "Pick a file or folder."
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 1,
+  "signature": "sha256:68afb048dbb0dc0a2a7c7867b2ff9c11fd5f2c06aef0aa3b658d0ac59557aeac"
+ }
+}

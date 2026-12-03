@@ -1,0 +1,144 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "RerankerLoaderNode",
+ "module": "weave.plugins.silk.nodes.reranker_loader",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "Reranker Loader",
+  "class": "Silk AI",
+  "subclass": "Loaders",
+  "description": "A GGUF reranker (bge-reranker, Qwen3-Reranker) served on /v1/rerank for the Knowledge Graph; loaded on first use.",
+  "tags": [
+   "silk",
+   "llama",
+   "rerank",
+   "gguf",
+   "knowledge"
+  ],
+  "icon": "list-numbers",
+  "title": "Reranker Loader",
+  "version": 1,
+  "supersedes": []
+ },
+ "execution": "threaded",
+ "inputs": [
+  {
+   "name": "model_path",
+   "datatype": "filepath",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "reranker",
+   "datatype": "reranker_model",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "widget",
+   "name": "model_path",
+   "label": null,
+   "description": "",
+   "role": "BIDIRECTIONAL",
+   "datatype": "filepath",
+   "persisted": true,
+   "default": "",
+   "widget_class": "PathPickerWidget"
+  },
+  {
+   "kind": "choice",
+   "name": "device",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "str",
+   "persisted": true,
+   "default": "cpu",
+   "options": [
+    {
+     "label": "CPU",
+     "value": "cpu"
+    },
+    {
+     "label": "GPU",
+     "value": "gpu"
+    }
+   ]
+  },
+  {
+   "kind": "int",
+   "name": "n_ctx",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": 2048,
+   "minimum": 256,
+   "maximum": 32768,
+   "step": 1,
+   "suffix": ""
+  },
+  {
+   "kind": "int",
+   "name": "n_threads",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "int",
+   "persisted": true,
+   "default": 8,
+   "minimum": -1,
+   "maximum": 128,
+   "step": 1,
+   "suffix": ""
+  },
+  {
+   "kind": "bool",
+   "name": "use_mmap",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "bool",
+   "persisted": true,
+   "default": true,
+   "text": ""
+  },
+  {
+   "kind": "display",
+   "name": "status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "Select a reranker model."
+  },
+  {
+   "kind": "widget",
+   "name": "btn_unload",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "str",
+   "persisted": true,
+   "default": null,
+   "widget_class": "SyncButton"
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 1,
+  "signature": "sha256:70569dc8983b81512d61a53f9e949be98c9f25e2be6a38a81c7dad67e5cf2c84"
+ }
+}

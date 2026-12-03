@@ -1,0 +1,235 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "SilkModelEndpointNode",
+ "module": "weave.plugins.silk.nodes.model_endpoint",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "Model Endpoint",
+  "class": "Silk AI",
+  "subclass": "Loaders",
+  "description": "Uses a remote OpenAI-compatible model (OpenRouter, LM Studio, vLLM, a LiteLLM proxy) wherever the GGUF Loader would go. Remembers the URL, key name, model and context per provider.",
+  "tags": [
+   "silk",
+   "llm",
+   "openai",
+   "openrouter",
+   "lmstudio",
+   "litellm",
+   "vllm",
+   "ollama",
+   "remote",
+   "inference"
+  ],
+  "icon": "plug",
+  "title": "Model Endpoint",
+  "version": 2,
+  "supersedes": []
+ },
+ "execution": "active",
+ "inputs": [
+  {
+   "name": "provider",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "base_url",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "credential",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "model",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "context_max",
+   "datatype": "int",
+   "description": ""
+  },
+  {
+   "name": "context_length",
+   "datatype": "int",
+   "description": ""
+  },
+  {
+   "name": "supports_tools",
+   "datatype": "bool",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "model_obj",
+   "datatype": "model_handle",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "choice",
+   "name": "provider",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "custom",
+   "options": [
+    {
+     "label": "Custom (any OpenAI-compatible URL)",
+     "value": "custom"
+    },
+    {
+     "label": "LM Studio",
+     "value": "lmstudio"
+    },
+    {
+     "label": "llama.cpp server",
+     "value": "llamacpp"
+    },
+    {
+     "label": "Ollama",
+     "value": "ollama"
+    },
+    {
+     "label": "vLLM",
+     "value": "vllm"
+    },
+    {
+     "label": "LiteLLM proxy",
+     "value": "litellm"
+    },
+    {
+     "label": "OpenRouter",
+     "value": "openrouter"
+    },
+    {
+     "label": "OpenCode Zen",
+     "value": "opencode"
+    },
+    {
+     "label": "OpenCode Go",
+     "value": "opencode-go"
+    }
+   ]
+  },
+  {
+   "kind": "text",
+   "name": "base_url",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "",
+   "placeholder": "http://localhost:1234/v1"
+  },
+  {
+   "kind": "text",
+   "name": "credential",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "",
+   "placeholder": "OPENROUTER_API_KEY (a name, never a value)"
+  },
+  {
+   "kind": "choice",
+   "name": "model",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": null,
+   "options": []
+  },
+  {
+   "kind": "int",
+   "name": "context_max",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "int",
+   "persisted": true,
+   "default": 0,
+   "minimum": 0,
+   "maximum": 16000000,
+   "step": 1024,
+   "suffix": ""
+  },
+  {
+   "kind": "widget",
+   "name": "context_length",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "int",
+   "persisted": true,
+   "default": 0,
+   "widget_class": "QSlider"
+  },
+  {
+   "kind": "display",
+   "name": "context_label",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "unknown"
+  },
+  {
+   "kind": "bool",
+   "name": "supports_tools",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "bool",
+   "persisted": true,
+   "default": false,
+   "text": "Native tool calling"
+  },
+  {
+   "kind": "display",
+   "name": "models_status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "No listing yet: press Refresh."
+  },
+  {
+   "kind": "display",
+   "name": "status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "Anything that serves /v1/chat/completions -- a hosted gateway, a colleague's box, your own proxy."
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 2,
+  "signature": "sha256:e586aec4652e62c3a9521ac8748ec21c699a03c696ad17da5371b4eb70168897"
+ }
+}

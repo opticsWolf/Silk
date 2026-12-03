@@ -1,0 +1,109 @@
+{
+ "id": "e76d5d1d-99d1-5c6f-8113-ca1f10cdb966",
+ "class": "SilkEndpointNode",
+ "suite": "weave.plugins.silk.nodes.endpoint",
+ "version": 1,
+ "state_api": 1,
+ "state": {
+  "id": "e76d5d1d-99d1-5c6f-8113-ca1f10cdb966",
+  "title": "Endpoint",
+  "width": 314.0,
+  "height": 161.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [
+   {
+    "name": "provider",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "base_url",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   },
+   {
+    "name": "credential",
+    "datatype": "string",
+    "is_output": false,
+    "description": ""
+   }
+  ],
+  "outputs": [
+   {
+    "name": "endpoint",
+    "datatype": "endpoint",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 1,
+  "widget_data": {
+   "provider": "custom",
+   "base_url": "",
+   "credential": ""
+  },
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  }
+ },
+ "document": {
+  "uid": "e76d5d1d-99d1-5c6f-8113-ca1f10cdb966",
+  "class": "SilkEndpointNode",
+  "title": "Endpoint",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    314.0,
+    161.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [
+   [
+    "provider",
+    "String"
+   ],
+   [
+    "base_url",
+    "String"
+   ],
+   [
+    "credential",
+    "String"
+   ]
+  ],
+  "outputs": [
+   [
+    "endpoint",
+    "endpoint"
+   ]
+  ],
+  "params": {
+   "provider": "custom",
+   "base_url": "",
+   "credential": ""
+  }
+ }
+}

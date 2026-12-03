@@ -1,0 +1,95 @@
+{
+ "id": "0016cf8b-16fa-595a-ba5a-ecbcf4bbec94",
+ "class": "RerankerLoaderNode",
+ "suite": "weave.plugins.silk.nodes.reranker_loader",
+ "version": 1,
+ "state_api": 1,
+ "state": {
+  "id": "0016cf8b-16fa-595a-ba5a-ecbcf4bbec94",
+  "title": "Reranker Loader",
+  "width": 386.0,
+  "height": 93.0,
+  "pos": [
+   0.0,
+   0.0
+  ],
+  "colors": {
+   "header_bg": null,
+   "header_color_index": null,
+   "body_bg": null,
+   "header_outline": null,
+   "body_outline": null
+  },
+  "inputs": [
+   {
+    "name": "model_path",
+    "datatype": "filepath",
+    "is_output": false,
+    "description": ""
+   }
+  ],
+  "outputs": [
+   {
+    "name": "reranker",
+    "datatype": "reranker_model",
+    "is_output": true,
+    "description": ""
+   }
+  ],
+  "minimized": false,
+  "node_state": 0,
+  "vertical_size_policy": 1,
+  "widget_data": {
+   "model_path": "",
+   "device": "cpu",
+   "n_ctx": 2048,
+   "n_threads": 8,
+   "use_mmap": true,
+   "btn_unload": "Unload Reranker"
+  },
+  "dataflow": {
+   "manual_mode": false,
+   "disabled_behavior": "USE_NONE",
+   "port_defaults": {}
+  }
+ },
+ "document": {
+  "uid": "0016cf8b-16fa-595a-ba5a-ecbcf4bbec94",
+  "class": "RerankerLoaderNode",
+  "title": "Reranker Loader",
+  "state": "NORMAL",
+  "recorded": true,
+  "meta": {
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "size": [
+    386.0,
+    93.0
+   ],
+   "minimized": false,
+   "color": null
+  },
+  "inputs": [
+   [
+    "model_path",
+    "FilePath"
+   ]
+  ],
+  "outputs": [
+   [
+    "reranker",
+    "reranker_model"
+   ]
+  ],
+  "params": {
+   "model_path": "",
+   "device": "cpu",
+   "n_ctx": 2048,
+   "n_threads": 8,
+   "use_mmap": true,
+   "btn_unload": null
+  }
+ }
+}

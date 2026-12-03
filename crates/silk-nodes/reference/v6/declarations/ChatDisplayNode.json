@@ -1,0 +1,57 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "ChatDisplayNode",
+ "module": "weave.plugins.silk.nodes.chat_display",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "Chat Log Display",
+  "class": "Silk AI",
+  "subclass": "Display",
+  "description": "Accumulates and renders a running markdown chat log.",
+  "tags": [
+   "markdown",
+   "chat",
+   "display",
+   "log"
+  ],
+  "icon": "markdown",
+  "title": "Chat Log Display",
+  "version": 1,
+  "supersedes": []
+ },
+ "execution": "threaded",
+ "inputs": [
+  {
+   "name": "event",
+   "datatype": "dict",
+   "description": ""
+  }
+ ],
+ "outputs": [],
+ "controls": [
+  {
+   "kind": "display",
+   "name": "display",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "string",
+   "persisted": false,
+   "default": "",
+   "format": "markdown"
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 1,
+  "signature": "sha256:4b67d33462ac1d36100c3abe9ddcc3d2b2a963dcf3324934111c6f67c8777504"
+ }
+}

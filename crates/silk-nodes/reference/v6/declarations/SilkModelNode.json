@@ -1,0 +1,151 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "SilkModelNode",
+ "module": "weave.plugins.silk.nodes.endpoint",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "Model",
+  "class": "Silk AI",
+  "subclass": "Loaders",
+  "description": "A model on an Endpoint node's provider: dropdown, max spinner and reduce slider, connected through the wired endpoint. The pure model half of the Endpoint/Model split.",
+  "tags": [
+   "silk",
+   "llm",
+   "model",
+   "openai",
+   "remote",
+   "inference"
+  ],
+  "icon": "cloud",
+  "title": "Model",
+  "version": 1,
+  "supersedes": []
+ },
+ "execution": "active",
+ "inputs": [
+  {
+   "name": "endpoint",
+   "datatype": "endpoint",
+   "description": ""
+  },
+  {
+   "name": "model",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "context_max",
+   "datatype": "int",
+   "description": ""
+  },
+  {
+   "name": "context_length",
+   "datatype": "int",
+   "description": ""
+  },
+  {
+   "name": "supports_tools",
+   "datatype": "bool",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "model_obj",
+   "datatype": "model_handle",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "choice",
+   "name": "model",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": null,
+   "options": []
+  },
+  {
+   "kind": "int",
+   "name": "context_max",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "int",
+   "persisted": true,
+   "default": 0,
+   "minimum": 0,
+   "maximum": 16000000,
+   "step": 1024,
+   "suffix": ""
+  },
+  {
+   "kind": "widget",
+   "name": "context_length",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "int",
+   "persisted": true,
+   "default": 0,
+   "widget_class": "QSlider"
+  },
+  {
+   "kind": "display",
+   "name": "context_label",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "unknown"
+  },
+  {
+   "kind": "bool",
+   "name": "supports_tools",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "bool",
+   "persisted": true,
+   "default": false,
+   "text": "Native tool calling"
+  },
+  {
+   "kind": "display",
+   "name": "models_status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "No URL yet.\nNo listing yet: press Refresh."
+  },
+  {
+   "kind": "display",
+   "name": "status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "Not connected."
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 1,
+  "signature": "sha256:6340f21c455e1e63d168c5ca8fb6b7f8ae2f06890f85b944a9ee9d11bf53ce80"
+ }
+}

@@ -1,0 +1,203 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "SilkEnsembleNode",
+ "module": "weave.plugins.silk.nodes.ensemble",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "Classifier Ensemble",
+  "class": "Silk AI",
+  "subclass": "Agents",
+  "description": "Asks up to three wired classifier models as one verdict -- first answer wins, consensus of everybody, or cascade that stops when confident -- with a judge fallback when none answered. Combined answers need their own bands row to skip.",
+  "tags": [
+   "silk",
+   "classifier",
+   "ensemble",
+   "triage",
+   "consensus",
+   "cascade"
+  ],
+  "icon": "a-b",
+  "title": "Classifier Ensemble",
+  "version": 1,
+  "supersedes": []
+ },
+ "execution": "active",
+ "inputs": [
+  {
+   "name": "classifier_a",
+   "datatype": "classifier_model",
+   "description": ""
+  },
+  {
+   "name": "classifier_b",
+   "datatype": "classifier_model",
+   "description": ""
+  },
+  {
+   "name": "classifier_c",
+   "datatype": "classifier_model",
+   "description": ""
+  },
+  {
+   "name": "judge_model",
+   "datatype": "model_handle",
+   "description": ""
+  },
+  {
+   "name": "policy",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "agreement",
+   "datatype": "float",
+   "description": ""
+  },
+  {
+   "name": "mode",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "tool_calls_per_run",
+   "datatype": "int",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "classifier",
+   "datatype": "silk_classifier",
+   "description": ""
+  },
+  {
+   "name": "stats",
+   "datatype": "dict",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "widget",
+   "name": "preset",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "str",
+   "persisted": true,
+   "default": "",
+   "widget_class": "PresetBarWidget"
+  },
+  {
+   "kind": "choice",
+   "name": "policy",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "cascade",
+   "options": [
+    {
+     "label": "First answer wins (backups)",
+     "value": "first"
+    },
+    {
+     "label": "Consensus - combine everybody",
+     "value": "consensus"
+    },
+    {
+     "label": "Cascade - stop when confident",
+     "value": "cascade"
+    }
+   ]
+  },
+  {
+   "kind": "float",
+   "name": "agreement",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "float",
+   "persisted": true,
+   "default": 0.7,
+   "minimum": 0.0,
+   "maximum": 1.0,
+   "step": 0.05,
+   "decimals": 2,
+   "suffix": ""
+  },
+  {
+   "kind": "choice",
+   "name": "mode",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "shadow",
+   "options": [
+    {
+     "label": "Off - you decide everything",
+     "value": "off"
+    },
+    {
+     "label": "Shadow - score and record, never skip",
+     "value": "shadow"
+    },
+    {
+     "label": "Live - may skip triage-level questions",
+     "value": "live"
+    }
+   ]
+  },
+  {
+   "kind": "int",
+   "name": "tool_calls_per_run",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "int",
+   "persisted": true,
+   "default": 100,
+   "minimum": 0,
+   "maximum": 1000,
+   "step": 1,
+   "suffix": ""
+  },
+  {
+   "kind": "widget",
+   "name": "bands",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "dict",
+   "persisted": true,
+   "default": {},
+   "widget_class": "BandsTableWidget"
+  },
+  {
+   "kind": "display",
+   "name": "status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "No members wired."
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 2,
+  "signature": "sha256:799afef3e11d4cc3a2c9595c0f3fb0b7e579e3df82562bf53a08bbec8d850d5b"
+ }
+}

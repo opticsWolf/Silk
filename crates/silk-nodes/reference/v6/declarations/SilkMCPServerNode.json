@@ -1,0 +1,172 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "SilkMCPServerNode",
+ "module": "weave.plugins.silk.nodes.mcp_server",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "Silk MCP Server",
+  "class": "Silk AI",
+  "subclass": "Agents",
+  "description": "Connects to one MCP server and shares the live session with every downstream agent — one handshake per server, not per agent.",
+  "tags": [
+   "silk",
+   "agent",
+   "tools",
+   "mcp",
+   "llm"
+  ],
+  "icon": "tool",
+  "title": "Silk MCP Server",
+  "version": 1,
+  "supersedes": []
+ },
+ "execution": "active",
+ "inputs": [
+  {
+   "name": "mcp_in",
+   "datatype": "mcp_servers",
+   "description": ""
+  },
+  {
+   "name": "server_id",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "transport",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "command",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "args",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "url",
+   "datatype": "string",
+   "description": ""
+  },
+  {
+   "name": "credential",
+   "datatype": "string",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "mcp",
+   "datatype": "mcp_servers",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "text",
+   "name": "server_id",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "mcp",
+   "placeholder": ""
+  },
+  {
+   "kind": "choice",
+   "name": "transport",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "stdio",
+   "options": [
+    {
+     "label": "stdio",
+     "value": "stdio"
+    },
+    {
+     "label": "http",
+     "value": "http"
+    },
+    {
+     "label": "sse",
+     "value": "sse"
+    }
+   ]
+  },
+  {
+   "kind": "text",
+   "name": "command",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "",
+   "placeholder": "python  (stdio only)"
+  },
+  {
+   "kind": "text",
+   "name": "args",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "",
+   "placeholder": "-m my_server --flag"
+  },
+  {
+   "kind": "text",
+   "name": "url",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "",
+   "placeholder": "http://localhost:8000/mcp"
+  },
+  {
+   "kind": "text",
+   "name": "credential",
+   "label": null,
+   "description": "",
+   "role": "INPUT",
+   "datatype": "string",
+   "persisted": true,
+   "default": "",
+   "placeholder": "MY_SERVER_TOKEN (a name, never a value)"
+  },
+  {
+   "kind": "display",
+   "name": "status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "Not connected."
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 1,
+  "signature": "sha256:05dee78234a4571a1a0a772dc82f9a6b4723c4a329ae089d834d679c77b641a7"
+ }
+}

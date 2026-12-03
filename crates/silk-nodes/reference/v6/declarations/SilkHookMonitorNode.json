@@ -1,0 +1,86 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "SilkHookMonitorNode",
+ "module": "weave.plugins.silk.nodes.hook_monitor",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "Hook Monitor",
+  "class": "Silk AI",
+  "subclass": "Display",
+  "description": "Displays an agent's events stream: rolling event log with per-type and per-tool counters.",
+  "tags": [
+   "silk",
+   "agent",
+   "hooks",
+   "events",
+   "monitor",
+   "display"
+  ],
+  "icon": "device-desktop-analytics",
+  "title": "Hook Monitor",
+  "version": 1,
+  "supersedes": []
+ },
+ "execution": "threaded",
+ "inputs": [
+  {
+   "name": "event",
+   "datatype": "dict",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "counts",
+   "datatype": "dict",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "display",
+   "name": "log",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "string",
+   "persisted": false,
+   "default": "",
+   "format": "markdown"
+  },
+  {
+   "kind": "display",
+   "name": "summary",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "No events yet."
+  },
+  {
+   "kind": "widget",
+   "name": "btn_clear",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "str",
+   "persisted": true,
+   "default": null,
+   "widget_class": "SyncButton"
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 1,
+  "signature": "sha256:7a6ff48e3f169fd8a0db973ae7816bb1994e8913e16f54d789e1c3bff892a5ec"
+ }
+}

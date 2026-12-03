@@ -1,0 +1,85 @@
+{
+ "format": "weave-declaration-1",
+ "kind": "SilkMCPAggregatorNode",
+ "module": "weave.plugins.silk.nodes.mcp_aggregator",
+ "language": "python",
+ "provider": "python",
+ "source": "probe",
+ "meta": {
+  "name": "Silk MCP Aggregator",
+  "class": "Silk AI",
+  "subclass": "Agents",
+  "description": "Combines several MCP servers onto one wire and enables or disables individual servers and tools.",
+  "tags": [
+   "silk",
+   "agent",
+   "tools",
+   "mcp",
+   "llm"
+  ],
+  "icon": "arrows-join",
+  "title": "Silk MCP Aggregator",
+  "version": 2,
+  "supersedes": []
+ },
+ "execution": "active",
+ "inputs": [
+  {
+   "name": "mcp_in",
+   "datatype": "mcp_servers",
+   "description": ""
+  }
+ ],
+ "outputs": [
+  {
+   "name": "mcp",
+   "datatype": "mcp_servers",
+   "description": ""
+  }
+ ],
+ "controls": [
+  {
+   "kind": "widget",
+   "name": "checked_tools",
+   "label": null,
+   "description": "",
+   "role": "INTERNAL",
+   "datatype": "list",
+   "persisted": true,
+   "default": [],
+   "widget_class": "ToolTreeWidget"
+  },
+  {
+   "kind": "widget",
+   "name": "tool_detail",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": null,
+   "widget_class": "ToolDetailWidget"
+  },
+  {
+   "kind": "display",
+   "name": "status",
+   "label": null,
+   "description": "",
+   "role": "DISPLAY",
+   "datatype": "str",
+   "persisted": false,
+   "default": "No MCP servers connected."
+  }
+ ],
+ "structure": {
+  "keys": [],
+  "dynamic": false
+ },
+ "capabilities": [],
+ "examples": [],
+ "native_kernel": null,
+ "state": {
+  "api": 1,
+  "signature": "sha256:080b2ffd04ee10f6361995024cc88ae50162e24495c75cb20fd01836692cbca4"
+ }
+}
