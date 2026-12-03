@@ -39,7 +39,6 @@ use silk_nodes::{declaration, kind, kind_for_class, migrated_violations, port_vi
 /// the next worker takes its class off it.
 const PENDING: &[&str] = &[
     "AgentInferenceSettingsNode",
-    "ChatDisplayNode",
     "ClassifierLoaderNode",
     "EmbedderLoaderNode",
     "GGUFLNode",
@@ -56,7 +55,6 @@ const PENDING: &[&str] = &[
     "SilkExcelConverterNode",
     "SilkHFCacheNode",
     "SilkHFDownloadNode",
-    "SilkHookMonitorNode",
     "SilkJatsConverterNode",
     "SilkKnowledgeGraphNode",
     "SilkMCPAggregatorNode",
@@ -69,13 +67,10 @@ const PENDING: &[&str] = &[
     "SilkOpenCodeGoNode",
     "SilkOpenCodeZenNode",
     "SilkOrchestratorNode",
-    "SilkPlanViewerNode",
     "SilkPromptNode",
     "SilkRoleNode",
-    "SilkTaskHubNode",
     "SilkToolBoxNode",
     "SilkToolSetNode",
-    "SilkWorkerNode",
     "ToolchainNode",
 ];
 

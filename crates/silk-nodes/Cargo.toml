@@ -16,6 +16,13 @@ silk-wire.workspace = true
 # §15.2's `SilkCx` holds the process's one runtime; a kernel that needs no
 # resource takes a `SilkCx` without it (`SilkCx::detached`).
 silk-runtime.workspace = true
+# §5's descriptors, in the crates that own them rather than copied here: a
+# worker's caps are `silk-core::Caps`, a plan is `silk-ledger::Plan`, and an
+# MCP server is `silk-mcp::McpServerSpec`. All three are crates `silk-runtime`
+# already depends on, so this adds no reach (§15.1, the shared group rules).
+silk-core.workspace = true
+silk-ledger.workspace = true
+silk-mcp.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

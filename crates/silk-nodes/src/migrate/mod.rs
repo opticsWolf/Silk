@@ -26,7 +26,12 @@
 
 use serde_json::{Map, Value};
 
+pub mod chat_display;
+pub mod hook_monitor;
+pub mod plan_viewer;
 pub mod task;
+pub mod task_hub;
+pub mod worker;
 
 /// One kind's V6 `widget_data` table: `(saved name, control name)`.
 ///

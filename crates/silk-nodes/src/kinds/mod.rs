@@ -16,7 +16,14 @@
 
 use serde_json::Value;
 
+pub mod chat_display;
+pub mod clock;
+pub mod hook_monitor;
+pub mod plan_store;
+pub mod plan_viewer;
 pub mod task;
+pub mod task_hub;
+pub mod worker;
 
 /// Parse a kind's declaration text.
 ///

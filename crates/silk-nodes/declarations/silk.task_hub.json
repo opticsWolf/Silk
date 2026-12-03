@@ -1,0 +1,94 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.task_hub",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Task Hub",
+    "class": "Silk AI",
+    "subclass": "Display",
+    "description": "Shows every plan under the graph's sandbox roots as lanes, with the agent that claimed each task, and counts agents waiting on a decision.",
+    "tags": [
+      "silk",
+      "agent",
+      "task",
+      "plan",
+      "kanban",
+      "monitor",
+      "display"
+    ],
+    "icon": "table",
+    "title": "Task Hub",
+    "version": 1,
+    "supersedes": [
+      "SilkTaskHubNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "roots",
+      "datatype": "dirpath_list",
+      "description": "The sandbox roots whose plans the board shows \u2014 wire the folder list the ToolBox reads."
+    },
+    {
+      "name": "event",
+      "datatype": "dict",
+      "description": "An agent's events: decision requests are counted, never answered."
+    },
+    {
+      "name": "refresh",
+      "datatype": "exec",
+      "description": "Re-read the plans; they change because agents write, not because inputs do."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "plans_json",
+      "datatype": "dict",
+      "description": "Every plan, its lanes and its actors, as plain data."
+    },
+    {
+      "name": "pending",
+      "datatype": "int",
+      "description": "How many agents are waiting on a decision."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "display",
+      "name": "board",
+      "role": "DISPLAY",
+      "datatype": "string",
+      "persisted": false,
+      "default": "",
+      "format": "markdown"
+    },
+    {
+      "kind": "display",
+      "name": "summary",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "No plans scanned yet."
+    },
+    {
+      "kind": "action",
+      "name": "btn_rescan",
+      "role": "ACTION",
+      "text": "Rescan"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.task_hub",
+  "state": {
+    "api": 1
+  }
+}
