@@ -1,0 +1,225 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.onnx_loader",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "ONNX Loader",
+    "class": "Silk AI",
+    "subclass": "Loaders",
+    "description": "An ONNX model (embroider) in its own process: an embedder on /v1/embeddings for ToolSets, memory and your own nodes, a cross-encoder on /v1/rerank for the Knowledge Graph, an image model on /v1/images/embeddings, or a typed decision model on /systemone. Loaded on first use.",
+    "tags": [
+      "silk",
+      "onnx",
+      "embedding",
+      "rerank",
+      "vision",
+      "classifier",
+      "embroider",
+      "loader",
+      "knowledge"
+    ],
+    "icon": "vector",
+    "title": "ONNX Loader",
+    "version": 1,
+    "supersedes": [
+      "OnnxLoaderNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "model_id",
+      "datatype": "string",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "model_obj",
+      "datatype": "model_handle",
+      "description": ""
+    },
+    {
+      "name": "reranker",
+      "datatype": "reranker_model",
+      "description": ""
+    },
+    {
+      "name": "image_model",
+      "datatype": "image_model",
+      "description": ""
+    },
+    {
+      "name": "classifier",
+      "datatype": "classifier_model",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "choice",
+      "name": "role",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "embedding",
+      "options": [
+        {
+          "label": "Embedding",
+          "value": "embedding"
+        },
+        {
+          "label": "Reranker",
+          "value": "reranker"
+        },
+        {
+          "label": "Vision",
+          "value": "vision"
+        },
+        {
+          "label": "Decision",
+          "value": "decider"
+        }
+      ]
+    },
+    {
+      "kind": "choice",
+      "name": "model_id",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "google/embeddinggemma-2",
+      "options": [
+        {
+          "label": "google/embeddinggemma-2",
+          "value": "google/embeddinggemma-2"
+        },
+        {
+          "label": "jinaai/jina-embeddings-v5-text-small-retrieval",
+          "value": "jinaai/jina-embeddings-v5-text-small-retrieval"
+        },
+        {
+          "label": "jinaai/jina-embeddings-v5-text-nano-retrieval",
+          "value": "jinaai/jina-embeddings-v5-text-nano-retrieval"
+        }
+      ]
+    },
+    {
+      "kind": "choice",
+      "name": "device",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "cpu",
+      "options": [
+        {
+          "label": "auto",
+          "value": "auto"
+        },
+        {
+          "label": "cpu",
+          "value": "cpu"
+        },
+        {
+          "label": "cuda",
+          "value": "cuda"
+        }
+      ]
+    },
+    {
+      "kind": "choice",
+      "name": "precision",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "auto",
+      "options": [
+        {
+          "label": "auto",
+          "value": "auto"
+        },
+        {
+          "label": "fp32",
+          "value": "fp32"
+        },
+        {
+          "label": "fp16",
+          "value": "fp16"
+        },
+        {
+          "label": "int8",
+          "value": "int8"
+        }
+      ]
+    },
+    {
+      "kind": "choice",
+      "name": "dim",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "native",
+      "options": [
+        {
+          "label": "native",
+          "value": "native"
+        },
+        {
+          "label": "128",
+          "value": "128"
+        },
+        {
+          "label": "256",
+          "value": "256"
+        },
+        {
+          "label": "512",
+          "value": "512"
+        },
+        {
+          "label": "768",
+          "value": "768"
+        }
+      ]
+    },
+    {
+      "kind": "widget",
+      "name": "cache_dir",
+      "role": "INTERNAL",
+      "datatype": "dirpath",
+      "persisted": true,
+      "default": "",
+      "widget_class": "PathHistoryPicker"
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Runs in its own process; starts when a node uses the model."
+    },
+    {
+      "kind": "widget",
+      "name": "btn_unload",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": null,
+      "widget_class": "SyncButton"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.onnx_loader",
+  "state": {
+    "api": 1
+  }
+}

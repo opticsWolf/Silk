@@ -1,0 +1,131 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.reranker_loader",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Reranker Loader",
+    "class": "Silk AI",
+    "subclass": "Loaders",
+    "description": "A GGUF reranker (bge-reranker, Qwen3-Reranker) served on /v1/rerank for the Knowledge Graph; loaded on first use.",
+    "tags": [
+      "silk",
+      "llama",
+      "rerank",
+      "gguf",
+      "knowledge"
+    ],
+    "icon": "list-numbers",
+    "title": "Reranker Loader",
+    "version": 1,
+    "supersedes": [
+      "RerankerLoaderNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "model_path",
+      "datatype": "filepath",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "reranker",
+      "datatype": "reranker_model",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "widget",
+      "name": "model_path",
+      "role": "BIDIRECTIONAL",
+      "datatype": "filepath",
+      "persisted": true,
+      "default": "",
+      "widget_class": "PathPickerWidget"
+    },
+    {
+      "kind": "choice",
+      "name": "device",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "cpu",
+      "options": [
+        {
+          "label": "CPU",
+          "value": "cpu"
+        },
+        {
+          "label": "GPU",
+          "value": "gpu"
+        }
+      ]
+    },
+    {
+      "kind": "int",
+      "name": "n_ctx",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 2048,
+      "minimum": 256,
+      "maximum": 32768,
+      "step": 1,
+      "suffix": ""
+    },
+    {
+      "kind": "int",
+      "name": "n_threads",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 8,
+      "minimum": -1,
+      "maximum": 128,
+      "step": 1,
+      "suffix": ""
+    },
+    {
+      "kind": "bool",
+      "name": "use_mmap",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": true,
+      "text": ""
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Select a reranker model."
+    },
+    {
+      "kind": "widget",
+      "name": "btn_unload",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": null,
+      "widget_class": "SyncButton"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.reranker_loader",
+  "state": {
+    "api": 1
+  }
+}

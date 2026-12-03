@@ -41,7 +41,6 @@ const PENDING: &[&str] = &[
     "AgentInferenceSettingsNode",
     "ChatDisplayNode",
     "ClassifierLoaderNode",
-    "EmbedderLoaderNode",
     "GGUFLNode",
     "JevLoaderNode",
     "OnnxLoaderNode",

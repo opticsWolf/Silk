@@ -26,6 +26,7 @@
 
 use serde_json::{Map, Value};
 
+pub mod embedder_loader;
 pub mod task;
 
 /// One kind's V6 `widget_data` table: `(saved name, control name)`.

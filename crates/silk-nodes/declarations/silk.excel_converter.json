@@ -1,0 +1,86 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.excel_converter",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Excel Converter",
+    "class": "Silk AI",
+    "subclass": "Documents",
+    "description": "Reads a workbook (xlsx, xls, xlsb, ods) with bobine: Markdown tables, sheet names, a CSV per sheet and the cell JSON.",
+    "tags": [
+      "silk",
+      "bobine",
+      "excel",
+      "csv",
+      "markdown"
+    ],
+    "icon": "table",
+    "title": "Excel Converter",
+    "version": 1,
+    "supersedes": [
+      "SilkExcelConverterNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "source",
+      "datatype": "filepath",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "markdown",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "sheets",
+      "datatype": "list",
+      "description": ""
+    },
+    {
+      "name": "csv_by_sheet",
+      "datatype": "dict",
+      "description": ""
+    },
+    {
+      "name": "json",
+      "datatype": "string",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "widget",
+      "name": "source",
+      "role": "BIDIRECTIONAL",
+      "datatype": "filepath",
+      "persisted": true,
+      "default": "",
+      "widget_class": "PathHistoryPicker"
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Pick a file."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.excel_converter",
+  "state": {
+    "api": 1
+  }
+}

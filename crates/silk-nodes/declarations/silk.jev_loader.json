@@ -1,0 +1,77 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.jev_loader",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Jev Loader",
+    "class": "Silk AI",
+    "subclass": "Loaders",
+    "description": "A hosted decision model (Jev) on a wired Endpoint: same typed questions, same answers as a local Classifier Loader; metered, with egress.",
+    "tags": [
+      "silk",
+      "jev",
+      "decision",
+      "systemone",
+      "triage",
+      "hosted"
+    ],
+    "icon": "gavel",
+    "title": "Jev Loader",
+    "version": 1,
+    "supersedes": [
+      "JevLoaderNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "endpoint",
+      "datatype": "endpoint",
+      "description": ""
+    },
+    {
+      "name": "model",
+      "datatype": "string",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "model_obj",
+      "datatype": "classifier_model",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "text",
+      "name": "model",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "jev/jev-1.13.0",
+      "placeholder": ""
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Not configured."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.jev_loader",
+  "state": {
+    "api": 2
+  }
+}

@@ -16,6 +16,9 @@
 
 use serde_json::Value;
 
+pub mod embedder_loader;
+pub mod file_path;
+pub mod gguf_pool;
 pub mod task;
 
 /// Parse a kind's declaration text.

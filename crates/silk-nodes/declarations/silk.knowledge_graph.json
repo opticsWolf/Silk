@@ -1,0 +1,191 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.knowledge_graph",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk Knowledge Graph",
+    "class": "Silk AI",
+    "subclass": "Knowledge",
+    "description": "Serves one OKFgraph knowledge graph (okf serve) to downstream ToolBoxes: search, read, traverse and ingest, on CPU or GPU.",
+    "tags": [
+      "silk",
+      "agent",
+      "tools",
+      "knowledge",
+      "okfgraph",
+      "memory"
+    ],
+    "icon": "binary-tree-2",
+    "title": "Silk Knowledge Graph",
+    "version": 6,
+    "supersedes": [
+      "SilkKnowledgeGraphNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "roots",
+      "datatype": "dirpath_list",
+      "description": ""
+    },
+    {
+      "name": "embedder",
+      "datatype": "model_handle",
+      "description": ""
+    },
+    {
+      "name": "onnx_embedder",
+      "datatype": "onnx_embedder",
+      "description": ""
+    },
+    {
+      "name": "reranker",
+      "datatype": "reranker_model",
+      "description": ""
+    },
+    {
+      "name": "image_model",
+      "datatype": "image_model",
+      "description": ""
+    },
+    {
+      "name": "db_path",
+      "datatype": "filepath",
+      "description": ""
+    },
+    {
+      "name": "bundle_root",
+      "datatype": "dirpath",
+      "description": ""
+    },
+    {
+      "name": "embed_source",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "embedding_dim",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "executable",
+      "datatype": "string",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "knowledge",
+      "datatype": "okf_graph",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "widget",
+      "name": "db_path",
+      "role": "BIDIRECTIONAL",
+      "datatype": "filepath",
+      "persisted": true,
+      "default": "",
+      "widget_class": "PathHistoryPicker"
+    },
+    {
+      "kind": "widget",
+      "name": "bundle_root",
+      "role": "BIDIRECTIONAL",
+      "datatype": "dirpath",
+      "persisted": true,
+      "default": "",
+      "widget_class": "PathHistoryPicker"
+    },
+    {
+      "kind": "choice",
+      "name": "embed_source",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "onnx",
+      "options": [
+        {
+          "label": "onnx",
+          "value": "onnx"
+        },
+        {
+          "label": "gguf",
+          "value": "gguf"
+        }
+      ]
+    },
+    {
+      "kind": "choice",
+      "name": "embedding_dim",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "512",
+      "options": [
+        {
+          "label": "32",
+          "value": "32"
+        },
+        {
+          "label": "64",
+          "value": "64"
+        },
+        {
+          "label": "128",
+          "value": "128"
+        },
+        {
+          "label": "256",
+          "value": "256"
+        },
+        {
+          "label": "512",
+          "value": "512"
+        },
+        {
+          "label": "768",
+          "value": "768"
+        },
+        {
+          "label": "1024",
+          "value": "1024"
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "name": "executable",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "/fixtures/project\\.venv-dev\\Scripts\\okf.exe"
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Not running."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.knowledge_graph",
+  "state": {
+    "api": 7
+  }
+}
