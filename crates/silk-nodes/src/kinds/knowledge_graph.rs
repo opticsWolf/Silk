@@ -65,9 +65,6 @@ pub const MISSING_SERVICE: &str =
     "serving this graph needs silk-okf's `okf serve` daemon (OkfDaemonManager::ensure, which is \
      async); a kernel cannot start it";
 
-/// The status a fresh node shows (Python's label default).
-pub const IDLE_STATUS: &str = "Not running.";
-
 /// The model a graph is embedded with when nothing is wired: Silk's default, not
 /// okf's (okf's is the jina small model).
 pub const DEFAULT_EMBED_MODEL: &str = "google/embeddinggemma-2";
@@ -730,9 +727,10 @@ mod tests {
         let mut sink = RecordingSink::new();
         let (outputs, result) = {
             let mut cx = SilkCx::detached("uid-kg", &mut sink);
-            let result = KnowledgeGraphKernel.compute(&inputs, &mut cx);
-            let outputs = result.as_ref().map(|outputs| outputs.clone()).unwrap_or_default();
-            (outputs, result.map(|_| ()).map_err(|error| error))
+            match KnowledgeGraphKernel.compute(&inputs, &mut cx) {
+                Ok(outputs) => (outputs, Ok(())),
+                Err(error) => (Outputs::new(), Err(error)),
+            }
         };
         let status = sink.last_display("status").and_then(Value::as_str).unwrap_or("").to_string();
         (outputs, result, status)
@@ -897,7 +895,7 @@ mod tests {
         // An existing database in the roots wins over the default path.
         std::fs::create_dir_all(root.path().join(GRAPH_DIR)).unwrap();
         std::fs::write(root.path().join(GRAPH_DIR).join("project.db"), b"").unwrap();
-        let found = find_databases(&[root_text.clone()]);
+        let found = find_databases(std::slice::from_ref(&root_text));
         assert_eq!(found, vec![root.path().join(GRAPH_DIR).join("project.db")], "the first root first");
         let (db_path, _bundle) = resolve_paths(&inputs).unwrap();
         assert!(db_path.ends_with("project.db"), "{db_path:?}");

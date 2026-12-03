@@ -39,9 +39,6 @@ use crate::migrate::classifier_loader as migrate;
 /// The kind's declaration (`declarations/silk.classifier_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.classifier_loader.json");
 
-/// The status a loader shows when nothing is chosen (Python's label default).
-pub const IDLE_STATUS: &str = "Select a decision model.";
-
 /// The families worth naming on the status line (Python's `KNOWN_FAMILIES`).
 ///
 /// A hint, not a constraint: any file loads the same way, and this only decides

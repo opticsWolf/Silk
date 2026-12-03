@@ -46,9 +46,6 @@ use crate::migrate::onnx_loader as migrate;
 /// The kind's declaration (`declarations/silk.onnx_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.onnx_loader.json");
 
-/// The status a fresh loader shows (Python's label default).
-pub const IDLE_STATUS: &str = "Runs in its own process; starts when a node uses the model.";
-
 /// The output port each role fills.
 ///
 /// Python's `output = {"embedding": "model_obj", "reranker": "reranker",

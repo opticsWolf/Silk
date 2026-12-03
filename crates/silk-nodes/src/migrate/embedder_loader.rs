@@ -96,7 +96,7 @@ mod tests {
     fn a_node_that_was_never_recorded_migrates_to_nothing() {
         assert_eq!(migrate_state(2, &json!({"id": "x"})), json!({}));
         assert_eq!(migrate_state(2, &Value::Null), json!({}));
-        assert!(was_manual(&Value::Null) == false);
+        assert!(!was_manual(&Value::Null));
     }
 
     #[test]

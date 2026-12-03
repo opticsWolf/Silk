@@ -50,9 +50,6 @@ use crate::migrate::ensemble as migrate;
 /// The kind's declaration (`declarations/silk.ensemble.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.ensemble.json");
 
-/// The status a fresh node shows (Python's label default).
-pub const IDLE_STATUS: &str = "No members wired.";
-
 /// The member slots, in the order they are asked (`MEMBER_PORTS`).
 pub const MEMBER_PORTS: &[(&str, &str)] =
     &[("a", "classifier_a"), ("b", "classifier_b"), ("c", "classifier_c")];

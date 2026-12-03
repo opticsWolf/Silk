@@ -39,9 +39,6 @@ use crate::migrate::reranker_loader as migrate;
 /// The kind's declaration (`declarations/silk.reranker_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.reranker_loader.json");
 
-/// The status a loader shows when nothing is chosen (Python's label default).
-pub const IDLE_STATUS: &str = "Select a reranker model.";
-
 /// `silk.reranker_loader`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry {
     id: "silk.reranker_loader",

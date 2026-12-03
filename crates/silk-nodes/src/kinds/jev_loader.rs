@@ -46,9 +46,6 @@ pub const DECLARATION: &str = include_str!("../../declarations/silk.jev_loader.j
 /// The model a fresh node names: a pinned version, because bands are per model.
 pub const DEFAULT_MODEL: &str = "jev/jev-1.13.0";
 
-/// The status a fresh node shows (Python's label default).
-pub const IDLE_STATUS: &str = "Not configured.";
-
 /// What the status says when no endpoint is wired.
 pub const NO_ENDPOINT: &str = "Wire an Endpoint. The provider, URL and credential arrive on the endpoint \
                                input; this node only names the hosted model.";

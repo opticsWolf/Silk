@@ -43,9 +43,6 @@ pub const EXCEL_DECLARATION: &str = include_str!("../../declarations/silk.excel_
 /// `silk.jats_converter`'s declaration.
 pub const JATS_DECLARATION: &str = include_str!("../../declarations/silk.jats_converter.json");
 
-/// The status a document converter shows before anything is picked.
-pub const DOCUMENT_IDLE: &str = "Pick a file or folder.";
-
 /// `silk.document_converter`'s registry entry.
 pub const DOCUMENT_ENTRY: KindEntry = KindEntry {
     id: "silk.document_converter",

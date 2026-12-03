@@ -49,9 +49,6 @@ use crate::migrate::embedder_loader as migrate;
 /// The kind's declaration (`declarations/silk.embedder_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.embedder_loader.json");
 
-/// The status a loader shows when nothing is chosen (Python's label default).
-pub const IDLE_STATUS: &str = "Select an embedding model.";
-
 /// `silk.embedder_loader`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry {
     id: "silk.embedder_loader",
