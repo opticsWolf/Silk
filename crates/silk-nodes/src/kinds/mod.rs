@@ -22,6 +22,7 @@ pub mod ensemble;
 pub mod file_path;
 pub mod gguf_pool;
 pub mod jev_loader;
+pub mod knowledge_graph;
 pub mod onnx_loader;
 pub mod onnx_roles;
 pub mod reranker_loader;

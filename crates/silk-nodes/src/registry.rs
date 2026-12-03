@@ -79,6 +79,7 @@ pub const KINDS: &[KindEntry] = &[
     crate::kinds::embedder_loader::ENTRY,
     crate::kinds::ensemble::ENTRY,
     crate::kinds::jev_loader::ENTRY,
+    crate::kinds::knowledge_graph::ENTRY,
     crate::kinds::onnx_loader::ENTRY,
     crate::kinds::reranker_loader::ENTRY,
     crate::kinds::task::ENTRY,

@@ -30,6 +30,7 @@ pub mod classifier_loader;
 pub mod embedder_loader;
 pub mod ensemble;
 pub mod jev_loader;
+pub mod knowledge_graph;
 pub mod onnx_loader;
 pub mod reranker_loader;
 pub mod task;
