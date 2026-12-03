@@ -1,0 +1,25 @@
+[package]
+name = "silk-nodes"
+description = "Silk's node kinds: the kernel seam, the port validators, the `weave-declaration-1` declarations and the V6 migration tables (SILK_RUST_PLAN §5.3, §15, §18)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Silk's nodes, and deliberately not Weave's: no `weave-core`, no `weave-lint`,
+# no `weave-gpui`. What crosses the boundary is JSON (§15.2), and `weave-silk`
+# adapts this crate to `weave_core::Kernel` (R3).
+[dependencies]
+silk-wire.workspace = true
+# §15.2's `SilkCx` holds the process's one runtime; a kernel that needs no
+# resource takes a `SilkCx` without it (`SilkCx::detached`).
+silk-runtime.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The contract digests (as `silk-wire`'s own contract test does) and the
+# temporary root a port-validator test needs for a plan scan.
+sha2.workspace = true
+tempfile.workspace = true

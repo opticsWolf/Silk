@@ -5654,6 +5654,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "silk-nodes"
+version = "0.2.0-dev"
+dependencies = [
+ "serde_json",
+ "sha2 0.10.9",
+ "silk-runtime",
+ "silk-wire",
+ "tempfile",
+]
+
+[[package]]
 name = "silk-okf"
 version = "0.2.0-dev"
 dependencies = [

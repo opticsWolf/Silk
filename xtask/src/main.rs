@@ -66,10 +66,17 @@ const EDGE_CUTS: [(&str, &str, &str); 1] = [(
     "silk-okf links okfgraph's client build, which takes embroider's registry feature only (OKF-2)",
 )];
 
-/// §3.3 invariant 2's crate: `cargo tree -p silk-runtime -e normal` shows none
-/// of [`RUNTIME_BANNED`]. It is checked only when the lock carries it, so a
-/// branch before M-S9 is not a failure.
-const RUNTIME: &str = "silk-runtime";
+/// §3.3 invariant 2's crates: `cargo tree -p <crate> -e normal` shows none of
+/// [`RUNTIME_BANNED`] for any of them. Each is checked only when the lock
+/// carries it, so a branch before its milestone is not a failure.
+///
+/// `silk-runtime` is the process's one `Arc<SilkRuntime>`; `silk-nodes` (M-S9a)
+/// is the one crate that *computes* on a graph, and the plan says the same of
+/// it: "silk-nodes must not reach `ort`, `lbug`, `pyo3` or Qt". It depends on
+/// `silk-runtime`, so today the two walks agree — but a node that reached a
+/// sidecar's crate directly would be caught here, which is exactly the mistake
+/// worth catching.
+const RUNTIMES: [&str; 2] = ["silk-runtime", "silk-nodes"];
 
 /// What the runtime may not reach: ONNX Runtime and LadybugDB (sidecars),
 /// PyO3 and Qt (gone with the Python app), a second SQLite (R5), and any
@@ -416,26 +423,29 @@ fn pins(weave: Option<String>, okfgraph: Option<String>) -> Result<Vec<String>, 
         ));
     }
     // §3.3 invariant 2, in the shape the plan writes it: the runtime's own
-    // normal tree has no `ort`, `lbug`, `pyo3`, `qt*` or `llama*`. Armed only
-    // when the crate exists, so this branch of the check can land before M-S9.
-    if silk.contains_key(RUNTIME) {
-        let reached = reaches_from(&packages, RUNTIME);
+    // normal tree has no `ort`, `lbug`, `pyo3`, `qt*` or `llama*`, and neither
+    // has the node crate's. Armed per crate, only when the lock carries it.
+    for crate_name in RUNTIMES {
+        if !silk.contains_key(crate_name) {
+            println!("pins: no {crate_name} in the lock yet; §3.3 invariant 2 not checked for it");
+            continue;
+        }
+        let reached = reaches_from(&packages, crate_name);
         let offenders: Vec<&str> =
             reached.iter().map(String::as_str).filter(|name| banned_for_runtime(name)).collect();
         if offenders.is_empty() {
             println!(
-                "pins: {RUNTIME} reaches none of {} or qt*/llama*: §3.3 invariant 2 holds",
+                "pins: {crate_name} reaches none of {} or qt*/llama*: §3.3 invariant 2 holds",
                 RUNTIME_BANNED.join(", ")
             );
         } else {
             problems.push(format!(
-                "{RUNTIME} reaches {} — §3.3 invariant 2 keeps ONNX Runtime, LadybugDB, PyO3, Qt \
-                 and llama.cpp bindings out of the runtime; silk-onnx-serve is the process boundary",
+                "{crate_name} reaches {} — §3.3 invariant 2 keeps ONNX Runtime, LadybugDB, PyO3, \
+                 Qt and llama.cpp bindings out of the runtime and its nodes; silk-onnx-serve is \
+                 the process boundary",
                 offenders.join(", ")
             ));
         }
-    } else {
-        println!("pins: no {RUNTIME} in the lock yet; §3.3 invariant 2 not checked");
     }
     match weave_lock(weave) {
         None => println!(
@@ -725,7 +735,7 @@ version = "1.53.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 "#;
         let packages = lock(RUNTIME_LOCK);
-        let reached = reaches_from(&packages, RUNTIME);
+        let reached = reaches_from(&packages, RUNTIMES[0]);
         assert!(reached.contains("silk-okf") && reached.contains("rmcp"), "{reached:?}");
         // okfgraph -> embroider is the one cut edge, so `ort` is not reached…
         assert!(!reached.contains("embroider") && !reached.contains("ort"), "{reached:?}");
@@ -736,7 +746,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             .replace(" \"silk-okf\",\n \"tokio\",\n]", " \"silk-okf\",\n \"tokio\",\n \"ort\",\n]");
         assert!(leaky.contains("\"ort\",\n]"), "the replacement missed");
         let packages = lock(&leaky);
-        let reached = reaches_from(&packages, RUNTIME);
+        let reached = reaches_from(&packages, RUNTIMES[0]);
         assert!(reached.iter().any(|name| banned_for_runtime(name)), "{reached:?}");
         // The `qt*` and `llama*` families are banned by prefix, not by name.
         assert!(banned_for_runtime("qt_core") && banned_for_runtime("qt_gui"));

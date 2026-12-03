@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "weave-declaration 1.0-draft",
+  "title": "weave-declaration-1",
+  "description": "A node declaration: what a node is, as data. Its ports and their types, its control schema (kinds, order, layout rows, defaults, ranges, choices, visibility rules), its execution mode, what decides a dynamic shape, its metadata, the capabilities it asks for, its examples and its saved-state version. Emitted by Python NodeDefs, by probes of hand-written nodes, by native kernels (weave_core::declaration::Declaration) and by Silk's node kinds. A reader fills an absent field with its default.",
+  "type": "object",
+  "required": ["format", "kind"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "weave-declaration-1" },
+    "kind": { "description": "The node kind: the class name graph files save.", "type": "string", "minLength": 1 },
+    "module": { "description": "Where it comes from (a Python module, a native catalog kind).", "type": "string" },
+    "language": { "description": "The language its kernel is written in (python, rust, ...).", "type": "string" },
+    "provider": { "description": "The provider that runs it (python, native, wasm, process).", "type": "string" },
+    "source": { "description": "How this declaration was made.", "enum": ["", "definition", "probe", "native"] },
+    "meta": { "$ref": "#/$defs/meta" },
+    "execution": {
+      "enum": ["", "active", "manual", "threaded", "threaded_manual", "process", "process_manual", "native"]
+    },
+    "resident": { "description": "The node's instance lives on between computes (weave-node 1.2). Written only when true.", "type": "boolean" },
+    "inputs": { "type": "array", "items": { "$ref": "#/$defs/port" } },
+    "outputs": { "type": "array", "items": { "$ref": "#/$defs/port" } },
+    "controls": { "description": "The control schema, in form order.", "type": "array", "items": { "$ref": "#/$defs/control" } },
+    "structure": { "$ref": "#/$defs/structure" },
+    "capabilities": { "description": "What the node asks the host for (fs, net, secrets, ...).", "type": "array", "items": { "type": "string" } },
+    "examples": {
+      "description": "{\"inputs\", \"params\", \"outputs\"} cases a conformance run checks.",
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "native_kernel": { "description": "A native kernel standing in for the node's compute, if any.", "type": ["string", "null"] },
+    "state": { "$ref": "#/$defs/state" }
+  },
+  "$defs": {
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": ["string", "null"] },
+        "class": { "type": ["string", "null"] },
+        "subclass": { "type": ["string", "null"] },
+        "description": { "type": ["string", "null"] },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "icon": { "type": ["string", "null"] },
+        "title": { "description": "The title a fresh node gets.", "type": ["string", "null"] },
+        "version": { "description": "Any JSON value." },
+        "supersedes": { "description": "Class names this kind replaces (old saves load as it).", "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "port": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "datatype": { "type": "string" },
+        "description": { "type": "string" }
+      }
+    },
+    "control_kind": {
+      "anyOf": [
+        {
+          "enum": [
+            "float", "int", "bool", "choice", "text", "path", "markdown", "code", "tree", "table", "list",
+            "permission_tree", "display", "progress", "action", "separator", "heading", "dynamic", "widget"
+          ]
+        },
+        { "description": "A vendor extension kind, x-<vendor>.<kind>.", "type": "string", "pattern": "^x-[a-z][a-z0-9_-]*\\.[a-z][a-z0-9_-]*$" }
+      ]
+    },
+    "option": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": { "type": "string" },
+        "value": { "description": "Any JSON value." },
+        "children": { "description": "A tree item's children.", "type": "array", "items": { "$ref": "#/$defs/option" } }
+      }
+    },
+    "control": {
+      "description": "One row of the control schema. kind says which fields apply.",
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "$ref": "#/$defs/control_kind" },
+        "name": { "description": "Absent for a layout row.", "type": "string" },
+        "label": { "type": "string" },
+        "description": { "type": "string" },
+        "role": { "enum": ["BIDIRECTIONAL", "INTERNAL", "DISPLAY", "ACTION"] },
+        "datatype": { "type": "string" },
+        "persisted": { "description": "Saved with the node and handed to compute.", "type": "boolean" },
+        "default": { "description": "Any JSON value." },
+        "show_when": {
+          "description": "Show the control only while `control` holds one of `values`.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "control": { "type": "string" },
+            "values": { "type": "array" }
+          }
+        },
+        "minimum": { "type": "number" },
+        "maximum": { "type": "number" },
+        "step": { "type": "number" },
+        "decimals": { "type": "integer" },
+        "suffix": { "type": "string" },
+        "text": { "description": "A checkbox's text, a heading's text.", "type": "string" },
+        "options": { "type": "array", "items": { "$ref": "#/$defs/option" } },
+        "option_pairs": {
+          "description": "Per option: stored as its value (true) or shown and stored as its label text (false).",
+          "type": "array",
+          "items": { "type": "boolean" }
+        },
+        "placeholder": { "type": "string" },
+        "multiline": { "type": "boolean" },
+        "mode": { "description": "A path control's mode, or the dialog a list adds items through.", "enum": ["file", "folder", "save_file"] },
+        "filters": { "type": "array", "items": { "type": "string" } },
+        "history": { "type": "integer", "minimum": 0 },
+        "debounce_ms": { "type": "integer", "minimum": 0 },
+        "muted": { "type": "boolean" },
+        "format": { "description": "A display's format; absent is plain.", "enum": ["plain", "markdown", "code", "diff", "table", "plot"] },
+        "language": { "type": "string" },
+        "columns": { "type": "array", "items": { "type": "string" } },
+        "editable": { "type": "boolean" },
+        "checkable": { "type": "boolean" },
+        "on_click": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "widget_class": { "description": "A probed control's widget class, when its kind is widget.", "type": "string" }
+      }
+    },
+    "structure": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keys": { "description": "The inputs and controls whose values decide the node's shape.", "type": "array", "items": { "type": "string" } },
+        "dynamic": { "type": "boolean" }
+      }
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "api": { "description": "node_state_api: bumped when what the node saves changes shape.", "type": "integer" },
+        "signature": { "description": "sha256:<hex> of the canonical state shape.", "type": "string" }
+      }
+    }
+  }
+}

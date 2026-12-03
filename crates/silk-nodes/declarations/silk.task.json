@@ -1,0 +1,104 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.task",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk Plan",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "Names the plan agents work on \u2014 the plan file and its id \u2014 so the store never has to guess which plan a root means.",
+    "tags": [
+      "silk",
+      "agent",
+      "task",
+      "plan",
+      "llm"
+    ],
+    "icon": "list-numbers",
+    "title": "Silk Plan",
+    "version": 1,
+    "supersedes": [
+      "SilkTaskNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "root",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "root_paths",
+      "datatype": "dirpath_list",
+      "description": ""
+    },
+    {
+      "name": "plan_choice",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "plan_name",
+      "datatype": "string",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "plan",
+      "datatype": "silk_plan",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "choice",
+      "name": "plan_choice",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "(new plan)",
+      "options": [
+        {
+          "label": "(new plan)",
+          "value": "(new plan)"
+        },
+        {
+          "label": "(newest under root)",
+          "value": "(newest under root)"
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "name": "plan_name",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "refactor-parser  (names a new plan file)"
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Connect a root to name a plan."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.task",
+  "state": {
+    "api": 1
+  }
+}
