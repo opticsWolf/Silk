@@ -33,6 +33,10 @@ silk-mcp.workspace = true
 # already depends on, so this adds nothing to the lock (§15.1).
 silk-okf.workspace = true
 serde_json.workspace = true
+# §15.1's dynamic shapes: `SilkShape` is the JSON-hop form of
+# `weave_core::node::Shape`, so the two types map one for one (`PortShape` is a
+# port, and a control is already JSON).
+serde.workspace = true
 # §15.2's one sync→async bridge: `SilkCx::wait` spawns on the process's runtime
 # and waits under `block_in_place` only when the calling thread belongs to a
 # multi-thread runtime. The same `tokio` `silk-runtime` already links.

@@ -22,14 +22,25 @@
 //!
 //! **What the node hands over:** the lane's settings. `ensure` would serve on
 //! okfgraph's defaults — its own model, its own bundle root — which for a graph
-//! embedded at Silk's width or model is a re-embed to undo, so lane A is served
-//! through `OkfDaemonManager::ensure_with` with the plan's model, width, device,
-//! precision and bundle root ([`lane_config`]). What is still the run layer's is
-//! every **address** (M-S9b): a lane B or C host ([`LANE_HANDOVER`]), a wired
-//! reranker ([`RERANK_HANDOVER`]) or image model ([`IMAGE_HANDOVER`]), and a
-//! custom `executable` ([`EXECUTABLE_HANDOVER`]) are each refused with their own
-//! sentence before the runtime is asked, rather than served without the thing
-//! the wiring asked for. The lane still travels on the `okf_graph` wire.
+//! embedded at Silk's width or model is a re-embed to undo, so the graph is
+//! served through `OkfDaemonManager::ensure_with` with a lane this node builds:
+//!
+//! * lane A — the plan's model, width, device, precision and bundle root
+//!   ([`lane_config`]);
+//! * lane B — a lease on the wired `silk-onnx-serve` host, and the scoped
+//!   endpoint it answered ([`lane_b`], `Runtime::onnx`);
+//! * lane C — a lease on the wired `llama-server` (`LlamaPoolManager::ensure`),
+//!   plus the family, pooling and prefixes only the file knows ([`lane_c`]);
+//! * the rerank and image halves, each a host of its own ([`rerank_half`],
+//!   [`image_half`]).
+//!
+//! Every one of those is a **pin**: an `OnnxModelLease` releases on drop, so the
+//! kernel holds the leases it took ([`KnowledgeGraphKernel`]'s `pins`) and
+//! replaces them only when the wiring that asked for them changes. What is left
+//! of the run layer is one thing — a custom `executable`
+//! ([`EXECUTABLE_HANDOVER`]), whose override lives on `DaemonOptions::exe` —
+//! and it is refused before the runtime is asked rather than served without the
+//! binary the wiring named. The lane still travels on the `okf_graph` wire.
 //!
 //! ## The three lanes (§12.3), as this node picks them
 //!
@@ -85,30 +96,36 @@ pub const SERVING: &str = "serving this graph";
 /// cold database.
 pub const SERVE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Why a lane B or C graph is not served yet: the half of `LaneConfig` that
-/// names the host is an `External` whose `endpoint_url` and identity only the
-/// run layer knows, and an address is not a descriptor's to invent (§5.1).
-pub const LANE_HANDOVER: &str = "serving a lane B or C graph needs the wired host's address, which \
-     the run layer does not supply yet (M-S9b); okfgraph's defaults would embed with the wrong \
-     model";
+/// What [`SilkCx::wait`] names for a wired ONNX host's lease, in both of its
+/// errors: lane B and the rerank/image halves all take one.
+pub const LEASING: &str = "leasing the wired silk-onnx-serve host";
 
-/// Why a lane A graph with a wired reranker is not served yet: the rerank half
-/// of `LaneConfig` is a host address too, so serving now would search without
-/// reranking — the wired reranker, silently ignored.
-pub const RERANK_HANDOVER: &str = "a wired reranker needs its host's address, which the run layer \
-     does not supply yet (M-S9b); serving now would search without reranking";
+/// How long a lease gets. A cold host starts (its own 60 s), probes its binary
+/// and then `POST /admin/load`s a model that may be downloaded: the lease's own
+/// bound is `LOAD_TIMEOUT` (600 s), so this only catches a manager that stopped
+/// answering.
+pub const LEASE_TIMEOUT: Duration = Duration::from_secs(660);
 
-/// Why a lane A graph with a wired image model is not served yet: the image half
-/// of `LaneConfig` is a host address too, so serving now would search images by
-/// their captions instead of by their vectors.
-pub const IMAGE_HANDOVER: &str = "a wired image model needs its host's address, which the run \
-     layer does not supply yet (M-S9b); serving now would search images by their captions";
+/// What [`SilkCx::wait`] names for a wired GGUF embedder's pool.
+pub const POOLING: &str = "starting the wired llama-server pool";
+
+/// How long the pool gets: `LlamaPoolManager::ensure` waits for readiness (180 s
+/// by default) plus its own reserve, and a cold 30 GB model off a slow disk is
+/// minutes rather than seconds.
+pub const POOL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Why a lane C graph with a *GGUF* reranker is not served: the handle names a
+/// pool by id, and only a started pool has an address — so a reranker whose
+/// loader has not run yet is a wiring to finish, not an address to invent.
+pub const RERANK_POOL_MISSING: &str = "the wired GGUF reranker's pool is not running yet: evaluate \
+     its loader first (a pool's address comes from the server it started), or wire the ONNX \
+     Loader's rerank handle instead";
 
 /// Why a graph with its own `okf` binary is not served yet: the override lives
 /// on `DaemonOptions::exe`, which is the manager's, not the lane's.
-pub const EXECUTABLE_HANDOVER: &str = "a custom `executable` is not handed to OkfDaemonManager yet \
-     (`DaemonOptions::exe` is the manager's, not the lane's), so serving would use the discovered \
-     `okf` binary instead; unwire it until M-S9b";
+pub const EXECUTABLE_HANDOVER: &str = "a custom `executable` is not handed to OkfDaemonManager \
+     yet (`DaemonOptions::exe` is the manager's, not the lane's), so serving would use the \
+     discovered `okf` binary instead; unwire it";
 
 /// The model a graph is embedded with when nothing is wired: Silk's own default
 /// embedder — the Model row's first entry — so a blank description names what
@@ -152,7 +169,7 @@ pub const ENTRY: KindEntry = KindEntry {
 
 /// A new `silk.knowledge_graph` kernel.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
-    Box::new(KnowledgeGraphKernel)
+    Box::new(KnowledgeGraphKernel::new())
 }
 
 /// §18's V6 migration for this kind, in `migrate::knowledge_graph`.
@@ -687,47 +704,434 @@ pub fn plan(inputs: &PortValues) -> Result<Plan, NodeError> {
     })
 }
 
-/// The lane settings a lane A plan hands to `OkfDaemonManager::ensure_with`, or
-/// the sentence naming what cannot be handed over yet.
+/// The lane settings a lane A plan hands to `OkfDaemonManager::ensure_with`.
 ///
 /// The plan's own half is the model (Silk's default when the row is blank, not
 /// okf's), the width, the device, the precision and the bundle root: exactly
 /// what okfgraph's defaults would otherwise decide, which for this node's graph
-/// would embed into another space. The other half is the run layer's, and each
-/// case has its own refusal ([`LANE_HANDOVER`], [`RERANK_HANDOVER`],
-/// [`IMAGE_HANDOVER`], [`EXECUTABLE_HANDOVER`]) rather than a server started on
-/// a wiring nobody handed over (§5.1).
+/// would embed into another space. Lanes B and C are [`lane_b`] and [`lane_c`],
+/// which also need the address their lease answered; the rerank and image
+/// halves are attached afterwards by [`attach_halves`].
 pub fn lane_config(plan: &Plan) -> Result<LaneConfig, NodeError> {
     let (device, precision) = match &plan.lane {
         Lane::Unwired { device, precision, .. } => (device.clone(), precision.clone()),
-        Lane::SharedOnnx { .. } | Lane::Gguf { .. } => return Err(NodeError::new(LANE_HANDOVER)),
+        Lane::SharedOnnx { .. } | Lane::Gguf { .. } => {
+            return Err(NodeError::new(
+                "a lane B or C graph is served from its wired host's address, which only a lease \
+                 answers (lane_config is the lane A half)",
+            ))
+        }
     };
-    if plan.reranker.is_some() {
-        return Err(NodeError::new(RERANK_HANDOVER));
-    }
-    if plan.image.is_some() {
-        return Err(NodeError::new(IMAGE_HANDOVER));
-    }
     if !plan.executable.is_empty() {
         return Err(NodeError::new(EXECUTABLE_HANDOVER));
     }
-    let dim = u32::try_from(plan.dim).map_err(|_| {
-        NodeError::new(format!(
-            "A vector width of {} dims is not one okf stores ({} to {}).",
-            plan.dim, DIM_RANGE.0, DIM_RANGE.1
-        ))
-    })?;
     Ok(LaneConfig::unwired()
         .with_bundle_root(plan.bundle_root.clone())
-        .with_embedding_dim(dim)
+        .with_embedding_dim(lane_dim(plan)?)
         .with_model(plan.lane.model_id())
         .with_device(device)
         .with_precision(precision))
 }
 
-/// The `silk.knowledge_graph` kernel.
+/// Lane B: the wired host's scoped endpoint, and nothing else.
+///
+/// Identity is `auto` (the `LaneConfig::shared_onnx` constructor's own choice):
+/// okf asks the host `GET {endpoint}/v1/models` and pins the space it names,
+/// which is what makes a lane B graph pin exactly what a lane A one would. The
+/// model, device and precision are the *host's* then, so they are not written
+/// into the settings — `LaneConfig::settings` only emits them for lane A's own
+/// loader.
+pub fn lane_b(plan: &Plan, endpoint: &str) -> Result<LaneConfig, NodeError> {
+    let Lane::SharedOnnx { .. } = plan.lane else {
+        return Err(NodeError::new("lane_b needs a plan whose lane is B (a wired ONNX host)"));
+    };
+    Ok(LaneConfig::shared_onnx(endpoint)
+        .with_bundle_root(plan.bundle_root.clone())
+        .with_embedding_dim(lane_dim(plan)?))
+}
+
+/// Lane C: the wired `llama-server`'s `/v1`, declared family, server counting.
+///
+/// `LaneConfig::gguf` is the constructor — it is the one that sets
+/// `Identity::Declared` (a GGUF host answers any model name with the model it
+/// loaded, so okf trusts this config instead of asking) and
+/// `Counter::ServerTokenize` (the file's vocabulary is the server's, so its own
+/// `POST /tokenize` is the only exact count). The plan then overrides what only
+/// the *file* knows: okf's family label, the pooling the GGUF header asked for,
+/// the prefixes row, and the pin label `gguf/<stem>`.
+pub fn lane_c(plan: &Plan, endpoint: &str, gguf: &Path) -> Result<LaneConfig, NodeError> {
+    let Lane::Gguf { model_id, family, pooling, prefixes, .. } = &plan.lane else {
+        return Err(NodeError::new("lane_c needs a plan whose lane is C (a wired GGUF embedder)"));
+    };
+    let mut config = LaneConfig::gguf(endpoint, gguf)
+        .with_bundle_root(plan.bundle_root.clone())
+        .with_embedding_dim(lane_dim(plan)?);
+    if let silk_okf::Lane::Gguf(host) = &mut config.lane {
+        host.model_id = Some(model_id.clone());
+        host.family = Some(family.clone());
+        host.pooling = Some(pooling.clone());
+        if !prefixes.is_empty() {
+            host.prefixes = Some(prefixes.clone());
+        }
+    }
+    Ok(config)
+}
+
+/// The rerank half: a host at `endpoint`, told which family and how many tokens
+/// it may take.
+///
+/// The rerank keys are `rerank_*` (`silk_okf::LaneConfig::settings`), and okf
+/// reads the *first* model the endpoint lists — so the address has to be the
+/// scoped one (`/views/<handle>/v1`), exactly as lane B's is.
+pub fn rerank_half(handle: &Value, endpoint: &str) -> silk_okf::External {
+    let mut host = silk_okf::External::at(endpoint)
+        .count(silk_okf::Counter::ServerTokenize)
+        .model(handle_text(handle, "model_id"));
+    let family = handle_text(handle, "family");
+    if !family.is_empty() {
+        host = host.family(family);
+    }
+    if let Some(max_tokens) = handle.get("max_tokens").and_then(Value::as_u64) {
+        if let Ok(max_tokens) = u32::try_from(max_tokens) {
+            host = host.max_tokens(max_tokens);
+        }
+    }
+    host
+}
+
+/// The image half: a vision host at `endpoint`, named by the model it serves.
+pub fn image_half(image: &Value, endpoint: &str) -> silk_okf::External {
+    silk_okf::External::at(endpoint).model(handle_text(image, "model_id"))
+}
+
+/// Attach the wired halves to a lane.
+pub fn attach_halves(
+    config: LaneConfig,
+    rerank: Option<silk_okf::External>,
+    image: Option<silk_okf::External>,
+) -> LaneConfig {
+    let config = match rerank {
+        Some(rerank) => config.with_rerank(rerank),
+        None => config,
+    };
+    match image {
+        Some(image) => config.with_image(image),
+        None => config,
+    }
+}
+
+/// The graph's width, as okf counts vectors.
+fn lane_dim(plan: &Plan) -> Result<u32, NodeError> {
+    u32::try_from(plan.dim).map_err(|_| {
+        NodeError::new(format!(
+            "A vector width of {} dims is not one okf stores ({} to {}).",
+            plan.dim, DIM_RANGE.0, DIM_RANGE.1
+        ))
+    })
+}
+
+/// The lease a wired ONNX handle asks for: everything its `pool` map decided.
+///
+/// The handle is a *description* (§5.1): `pool` is
+/// `{runtime, model_id, kind, device, precision, cache_dir, dim}` as the ONNX
+/// Loader wrote it, and the top level carries the opened `model_id`, `device`,
+/// `precision` and `dim`. Both are read, the map first, so a handle from a
+/// hand-written graph works as long as it names a model.
+pub fn onnx_request(handle: &Value) -> Result<silk_runtime::OnnxModelRequest, NodeError> {
+    let lease = handle.get("pool").filter(|pool| pool.is_object());
+    let field = |name: &str| -> String {
+        lease
+            .and_then(|pool| pool.get(name))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| handle_text(handle, name))
+    };
+    let model_id = field("model_id");
+    if model_id.is_empty() {
+        return Err(NodeError::new(
+            "the wired ONNX handle names no model: wire the ONNX Loader's model_obj, whose `pool` \
+             map carries the model the host must serve",
+        ));
+    }
+    let mut request = silk_runtime::OnnxModelRequest::new(model_id);
+    let device = field("device");
+    request = request.device(
+        silk_runtime::OnnxDevicePolicy::parse(&device).unwrap_or(silk_runtime::OnnxDevicePolicy::Auto),
+    );
+    let precision = field("precision");
+    if !precision.is_empty() {
+        request = request.precision(precision);
+    }
+    let dim = lease
+        .and_then(|pool| pool.get("dim"))
+        .or_else(|| handle.get("dim"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if dim > 0 {
+        request = request.dim(dim as usize);
+    }
+    Ok(request)
+}
+
+/// The pool a wired GGUF handle asks for: its file and the rows it was saved
+/// with (`LlamaSpec`'s own arguments, not a second description).
+pub fn gguf_spec(handle: &Value) -> Result<silk_models::llama_pool::LlamaSpec, NodeError> {
+    let path = handle_text(handle, "model_path");
+    if path.is_empty() {
+        return Err(NodeError::new(
+            "the wired GGUF handle names no model file: wire the Embedder Loader's model_obj",
+        ));
+    }
+    let mut spec = silk_models::llama_pool::LlamaSpec::new(&path).embedding(true);
+    let settings = handle.get("settings");
+    if let Some(context) = settings.and_then(|settings| settings.get("n_ctx")).and_then(Value::as_u64) {
+        spec = spec.with_context(context);
+    }
+    // The Device row as the handle carries it: a GGUF on the GPU offloads every
+    // layer, a CPU one none (`gguf_pool::gpu_layers`).
+    spec.gpu_layers = Some(if handle_text(handle, "device").eq_ignore_ascii_case("gpu") { -1 } else { 0 });
+    Ok(spec)
+}
+
+/// What an ONNX lease is held for: the wiring it pins.
+///
+/// A re-compute with the same wiring must **not** re-lease — a released lease
+/// unloads the view the graph is about to use, so leasing on every evaluation
+/// would unload and reload a model per run. A different wiring must, or the
+/// graph would keep a pin nobody serves any more.
+#[derive(Debug)]
+struct Pinned {
+    key: String,
+    lease: silk_runtime::OnnxModelLease,
+}
+
+impl Pinned {
+    fn endpoint(&self) -> &str {
+        &self.lease.endpoint
+    }
+}
+
+/// The ONNX views one graph holds open, by role.
 #[derive(Debug, Default)]
-pub struct KnowledgeGraphKernel;
+struct OnnxPins {
+    embed: Option<Pinned>,
+    rerank: Option<Pinned>,
+    image: Option<Pinned>,
+}
+
+impl OnnxPins {
+    fn slot(&mut self, role: Role) -> &mut Option<Pinned> {
+        match role {
+            Role::Embed => &mut self.embed,
+            Role::Rerank => &mut self.rerank,
+            Role::Image => &mut self.image,
+        }
+    }
+
+    /// The endpoint already pinned for `role`, when it is still the one `key`
+    /// describes.
+    fn endpoint(&self, role: Role, key: &str) -> Option<String> {
+        let pinned = match role {
+            Role::Embed => self.embed.as_ref(),
+            Role::Rerank => self.rerank.as_ref(),
+            Role::Image => self.image.as_ref(),
+        }?;
+        (pinned.key == key).then(|| pinned.endpoint().to_string())
+    }
+
+    fn hold(&mut self, role: Role, key: String, lease: silk_runtime::OnnxModelLease) {
+        // The pin this replaces is dropped here, which releases it — so an old
+        // view unloads as the new one arrives, and never both.
+        *self.slot(role) = Some(Pinned { key, lease });
+    }
+}
+
+/// The three hosts a graph can pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Embed,
+    Rerank,
+    Image,
+}
+
+impl Role {
+    fn name(self) -> &'static str {
+        match self {
+            Role::Embed => "embed",
+            Role::Rerank => "rerank",
+            Role::Image => "image",
+        }
+    }
+}
+
+/// One handle as the key its lease is held under: a change of model, width,
+/// device or precision is a different view and a different pin.
+fn lease_key(role: Role, handle: &Value) -> String {
+    let lease = handle.get("pool").filter(|pool| pool.is_object());
+    let field = |name: &str| -> String {
+        lease
+            .and_then(|pool| pool.get(name))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| handle_text(handle, name))
+    };
+    let dim = lease
+        .and_then(|pool| pool.get("dim"))
+        .or_else(|| handle.get("dim"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    format!(
+        "{}:{}:{}:{}:{}:{dim}",
+        role.name(),
+        field("model_id"),
+        field("device"),
+        field("precision"),
+        field("kind")
+    )
+}
+
+/// A JSON string field, or the empty string.
+fn handle_text(handle: &Value, name: &str) -> String {
+    handle.get(name).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+/// The `silk.knowledge_graph` kernel.
+///
+/// The one field is the pins: an [`silk_runtime::OnnxModelLease`] releases on
+/// drop, so a lane B graph has to **hold** the lease that answers its endpoint
+/// for as long as it serves — a lease dropped at the end of `compute` would
+/// unload the view the graph was just handed.
+#[derive(Debug, Default)]
+pub struct KnowledgeGraphKernel {
+    pins: OnnxPins,
+}
+
+impl KnowledgeGraphKernel {
+    /// A fresh kernel with nothing pinned.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The endpoint a role is pinned at, leasing it when the wiring is new.
+    ///
+    /// One `cx.wait` per lease: the manager starts a host, `POST /admin/load`s
+    /// the model (which may download weights) and hands back the scoped
+    /// endpoint, and none of that belongs on the compute thread.
+    fn endpoint(&mut self, role: Role, handle: &Value, cx: &mut SilkCx<'_>) -> Result<String, NodeError> {
+        let key = lease_key(role, handle);
+        if let Some(endpoint) = self.pins.endpoint(role, &key) {
+            return Ok(endpoint);
+        }
+        let request = onnx_request(handle)?;
+        let Some(manager) = cx.runtime().map(|runtime| runtime.onnx.clone()) else {
+            return Err(detached_error(LEASING));
+        };
+        let leased = cx.wait(LEASING, LEASE_TIMEOUT, async move { manager.ensure_model(request).await });
+        let lease = match leased {
+            Ok(Ok(lease)) => lease,
+            Ok(Err(error)) => {
+                cx.display("status", json!(format!("{LEASING} failed: {error}")));
+                return Err(NodeError::new(format!("{LEASING} failed: {error}")));
+            }
+            Err(error) => return Err(error),
+        };
+        let endpoint = lease.endpoint.clone();
+        self.pins.hold(role, key, lease);
+        Ok(endpoint)
+    }
+
+    /// The `/v1` address of a wired GGUF embedder's pool, started when it is not
+    /// up.
+    fn gguf_endpoint(&self, handle: &Value, cx: &mut SilkCx<'_>) -> Result<String, NodeError> {
+        let spec = gguf_spec(handle)?;
+        let Some(pools) = cx.runtime().and_then(|runtime| runtime.models.pools().cloned()) else {
+            return Err(detached_error(POOLING));
+        };
+        match cx.wait(POOLING, POOL_TIMEOUT, async move { pools.ensure(spec).await }) {
+            Ok(Ok(pool)) => Ok(pool.base_url.clone()),
+            Ok(Err(error)) => {
+                cx.display("status", json!(format!("{POOLING} failed: {error}")));
+                Err(NodeError::new(format!("{POOLING} failed: {error}")))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The lane's settings, with every wired half attached: the plan's own half
+    /// (lane A's rows, or lane B's and C's leases) and then rerank and image.
+    fn settings_for(
+        &mut self,
+        plan: &Plan,
+        inputs: &PortValues,
+        cx: &mut SilkCx<'_>,
+    ) -> Result<LaneConfig, NodeError> {
+        if !plan.executable.is_empty() {
+            return Err(NodeError::new(EXECUTABLE_HANDOVER));
+        }
+        let config = match &plan.lane {
+            Lane::Unwired { .. } => lane_config(plan)?,
+            Lane::SharedOnnx { .. } => {
+                let handle = inputs.get("embedder").cloned().unwrap_or(Value::Null);
+                let endpoint = self.endpoint(Role::Embed, &handle, cx)?;
+                lane_b(plan, &endpoint)?
+            }
+            Lane::Gguf { .. } => {
+                let handle = inputs.get("embedder").cloned().unwrap_or(Value::Null);
+                let endpoint = self.gguf_endpoint(&handle, cx)?;
+                let path = PathBuf::from(handle_text(&handle, "model_path"));
+                lane_c(plan, &endpoint, &path)?
+            }
+        };
+        let rerank = match plan.reranker.clone() {
+            Some(handle) => Some(self.rerank_half(&handle, cx)?),
+            None => None,
+        };
+        let image = match plan.image.clone() {
+            Some(handle) => {
+                let endpoint = self.endpoint(Role::Image, &handle, cx)?;
+                Some(image_half(&handle, &endpoint))
+            }
+            None => None,
+        };
+        Ok(attach_halves(config, rerank, image))
+    }
+
+    /// The rerank half of a plan: an ONNX handle is leased, a GGUF one is the
+    /// pool its loader started.
+    fn rerank_half(&mut self, handle: &Value, cx: &mut SilkCx<'_>) -> Result<silk_okf::External, NodeError> {
+        let pool = handle.get("pool");
+        let backend = handle_text(handle, "backend");
+        let is_gguf = backend == "gguf"
+            || pool.is_some_and(|pool| pool.as_str().is_some_and(|pool| pool.starts_with("gguf:")));
+        if !is_gguf {
+            let endpoint = self.endpoint(Role::Rerank, handle, cx)?;
+            return Ok(rerank_half(handle, &endpoint));
+        }
+        let id = match pool.and_then(Value::as_str) {
+            Some(id) if !id.is_empty() => id.to_string(),
+            _ => {
+                let path = handle_text(handle, "model_path");
+                if path.is_empty() {
+                    return Err(NodeError::new(RERANK_POOL_MISSING));
+                }
+                silk_models::llama_pool::LlamaSpec::new(&path).id
+            }
+        };
+        let Some(pools) = cx.runtime().and_then(|runtime| runtime.models.pools().cloned()) else {
+            return Err(detached_error(RERANK_POOL_MISSING));
+        };
+        let looked = cx.wait(RERANK_POOL_MISSING, POOL_TIMEOUT, async move { pools.url(&id).await });
+        match looked {
+            Ok(Some(url)) => Ok(rerank_half(handle, &url)),
+            Ok(None) => {
+                cx.display("status", json!(RERANK_POOL_MISSING));
+                Err(NodeError::new(RERANK_POOL_MISSING))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
 
 impl SilkKernel for KnowledgeGraphKernel {
     fn declaration() -> Value {
@@ -744,20 +1148,29 @@ impl SilkKernel for KnowledgeGraphKernel {
                 return Ok(Outputs::new().with("knowledge", Value::Null));
             }
         };
-        cx.display("status", json!(plan.status().join("\n")));
-        // The lane's settings are the plan's: the model, the width, the device,
-        // the precision, the bundle root. `ensure` would serve on okfgraph's
-        // defaults instead, which for this graph is another vector space — a
-        // re-embed to undo. What the plan cannot answer (a wired host's
-        // address, a custom binary — M-S9b's run layer) is refused here, before
-        // the runtime is touched, so nothing starts on half a wiring.
-        let lane = match lane_config(&plan) {
+        cx.display(
+            "status",
+            json!(plan.status().join(
+                "
+"
+            )),
+        );
+        // The lane's settings: the plan's own half — lane A's rows, or the host
+        // a lane B/C lease answered — plus the wired rerank and image halves.
+        let lane = match self.settings_for(&plan, inputs, cx) {
             Ok(lane) => lane,
             Err(refusal) => {
                 cx.display("status", json!(refusal.message));
                 return Err(refusal);
             }
         };
+        // okf's own validator, before a daemon is started: a settings file it
+        // would refuse is this node's failure, not a server to boot into it.
+        if let Err(refusal) = lane.validate() {
+            let message = format!("{SERVING} would refuse this lane: {refusal}");
+            cx.display("status", json!(message));
+            return Err(NodeError::new(message));
+        }
         // Everything decidable is decided; serving is the runtime's call, and
         // `OkfDaemonManager::ensure_with` is `async` — so [`SilkCx::wait`] is
         // the seam's one answer, and a context with no runtime gets its
@@ -844,7 +1257,7 @@ mod tests {
         let mut sink = RecordingSink::new();
         let (outputs, result) = {
             let mut cx = SilkCx::detached("uid-kg", &mut sink);
-            match KnowledgeGraphKernel.compute(&inputs, &mut cx) {
+            match KnowledgeGraphKernel::default().compute(&inputs, &mut cx) {
                 Ok(outputs) => (outputs, Ok(())),
                 Err(error) => (Outputs::new(), Err(error)),
             }
@@ -921,16 +1334,165 @@ mod tests {
         assert_eq!(plan.handle()["lane"], "C");
         ports::validate("okf_graph", &plan.handle()).expect("an okf_graph");
 
-        // The lane's host is the run layer's, so it is refused before the
-        // runtime is asked, with or without one.
-        assert_eq!(lane_config(&plan).unwrap_err().message, LANE_HANDOVER);
+        // The lane's host is a lease: without a runtime the node names the
+        // call it needs, before any address is invented.
         let mut sink = RecordingSink::new();
         let error = {
             let mut cx = SilkCx::detached("uid-kg", &mut sink);
-            KnowledgeGraphKernel.compute(&inputs, &mut cx).unwrap_err()
+            KnowledgeGraphKernel::default().compute(&inputs, &mut cx).unwrap_err()
         };
-        assert_eq!(error.message, LANE_HANDOVER);
-        assert_eq!(sink.last_display("status"), Some(&json!(LANE_HANDOVER)));
+        assert_eq!(error.message, detached_error(POOLING).message);
+    }
+
+    /// Lane B's settings: the wired host's scoped endpoint and `identity auto`.
+    ///
+    /// Nothing about the *model* is written for lane B — the host owns it, and
+    /// `embed_identity = auto` is what makes okf ask (`GET /v1/models` on that
+    /// endpoint answers exactly the view). `device` and `precision` are lane A's
+    /// own loader, so they must not leak into a lane B settings file.
+    #[test]
+    fn a_lane_b_plan_builds_the_shared_onnx_lane() {
+        let inputs = form()
+            .with("embedding_dim", "768")
+            .with("embedder", onnx_embedder("google/embeddinggemma-2", 768, "auto"));
+        let plan = plan(&inputs).expect("a wired host");
+        let endpoint = "http://127.0.0.1:8931/views/view-1/v1";
+        let lane = lane_b(&plan, endpoint).expect("a lane B plan is handed over");
+        lane.validate().expect("okf accepts the lane this node builds");
+        assert_eq!(lane.lane, silk_okf::Lane::SharedOnnx(silk_okf::External::at(endpoint)));
+        assert_eq!(lane.embedding_dim, Some(768));
+        assert_eq!(lane.bundle_root.as_deref(), Some(plan.bundle_root.as_path()));
+        assert!(lane.rerank.is_none() && lane.image.is_none());
+        let settings = lane.settings();
+        assert_eq!(settings["backend"], "external");
+        assert_eq!(settings["endpoint_url"], endpoint);
+        assert_eq!(settings["embed_identity"], "auto", "lane B asks the host what it serves");
+        assert!(settings.get("model_id").is_none(), "the host's model is the host's");
+        assert!(settings.get("device").is_none(), "a device row is lane A's own loader");
+        assert!(settings.get("precision").is_none());
+        // A lane A plan is not a lane B one: the builder refuses rather than
+        // inventing a host.
+        assert!(lane_b(&super::plan(&form()).expect("lane A"), endpoint).is_err());
+    }
+
+    /// Lane C's settings: the declared family and pooling from the file, the
+    /// server's own tokenizer for counting, and the GGUF as provenance.
+    #[test]
+    fn a_lane_c_plan_builds_the_gguf_lane() {
+        let file = nomic();
+        let inputs = form().with("embed_source", "gguf").with("embedder", embedder(Some(file.path())));
+        let plan = plan(&inputs).expect("lane C");
+        let endpoint = "http://127.0.0.1:8080/v1";
+        let lane = lane_c(&plan, endpoint, file.path()).expect("a lane C plan is handed over");
+        lane.validate().expect("okf accepts the lane this node builds");
+        let silk_okf::Lane::Gguf(host) = &lane.lane else { panic!("lane C is a GGUF host") };
+        assert_eq!(host.endpoint_url, endpoint);
+        assert_eq!(host.model_id.as_deref(), Some(format!("gguf/{}", file_path::stem(file.path())).as_str()));
+        assert_eq!(host.family.as_deref(), Some("nomic-v1.5"));
+        assert_eq!(host.pooling.as_deref(), Some("mean"));
+        assert_eq!(host.prefixes.as_deref(), Some("auto"), "the loader's Prefixes row");
+        assert_eq!(
+            host.counter,
+            silk_okf::Counter::ServerTokenize,
+            "the server's own count is the exact one"
+        );
+        assert_eq!(host.gguf.as_deref(), Some(file.path()));
+        assert_eq!(lane.embedding_dim, Some(512));
+        let settings = lane.settings();
+        assert_eq!(settings["embed_identity"], "declared", "a GGUF host answers any name with its model");
+        assert_eq!(settings["embed_counter"], "server-tokenize");
+        assert_eq!(settings["embed_family"], "nomic-v1.5");
+        assert_eq!(settings["embed_pooling"], "mean");
+        assert_eq!(settings["embed_prefixes"], "auto");
+        assert_eq!(
+            settings["embed_counter_gguf"],
+            json!(file.path().display().to_string()),
+            "the file stays as provenance"
+        );
+        assert!(lane_c(&super::plan(&form()).expect("lane A"), endpoint, file.path()).is_err());
+    }
+
+    /// The rerank and image halves are hosts too, and they attach to whichever
+    /// lane the graph runs on.
+    #[test]
+    fn a_wired_reranker_and_image_model_attach_to_the_lane() {
+        let plan = plan(&form().with("embedding_dim", "768")).expect("lane A");
+        let reranker = json!({
+            "role": "rerank", "runtime": "onnx", "pool": {"runtime": "silk-onnx-serve"},
+            "model_id": "onnx/cross-encoder/x", "family": "cross-encoder", "max_tokens": 512
+        });
+        let rerank = rerank_half(&reranker, "http://127.0.0.1:8931/views/view-2/v1");
+        assert_eq!(rerank.endpoint_url, "http://127.0.0.1:8931/views/view-2/v1");
+        assert_eq!(rerank.model_id.as_deref(), Some("onnx/cross-encoder/x"));
+        assert_eq!(rerank.max_tokens, Some(512));
+        assert_eq!(rerank.counter, silk_okf::Counter::ServerTokenize);
+        let image = json!({
+            "role": "vision", "model_id": "google/embeddinggemma-2-vision",
+            "text_partner": "google/embeddinggemma-2", "pool": {"runtime": "silk-onnx-serve"}
+        });
+        let image = image_half(&image, "http://127.0.0.1:8931/views/view-3/v1");
+        assert_eq!(image.model_id.as_deref(), Some("google/embeddinggemma-2-vision"));
+        let lane = attach_halves(lane_config(&plan).expect("lane A"), Some(rerank), Some(image));
+        lane.validate().expect("okf accepts a lane with both halves wired");
+        let settings = lane.settings();
+        assert_eq!(settings["rerank_backend"], "external");
+        assert_eq!(settings["rerank_endpoint_url"], "http://127.0.0.1:8931/views/view-2/v1");
+        assert_eq!(settings["rerank_max_tokens"], json!(512));
+        assert_eq!(settings["image_backend"], "external");
+        assert_eq!(settings["image_endpoint_url"], "http://127.0.0.1:8931/views/view-3/v1");
+        assert_eq!(settings["image_model_id"], "google/embeddinggemma-2-vision");
+    }
+
+    /// A handle is a description, and its lease is read out of it: `pool` first
+    /// (what the ONNX Loader wrote), the top level after.
+    #[test]
+    fn an_onnx_handle_is_the_lease_it_asks_for() {
+        let handle = onnx_embedder("google/embeddinggemma-2", 768, "fp16");
+        let request = onnx_request(&handle).expect("a model to lease");
+        assert_eq!(request.model_id, "google/embeddinggemma-2");
+        assert_eq!(request.device, silk_runtime::OnnxDevicePolicy::Cpu);
+        assert_eq!(request.precision.as_deref(), Some("fp16"));
+        assert_eq!(request.dim, Some(768));
+        // A hand-written handle with no `pool` map still names its model.
+        let bare = json!({"model_id": "jinaai/jina-embeddings-v5-text-small-retrieval", "device": "cuda"});
+        let request = onnx_request(&bare).expect("a model to lease");
+        assert_eq!(request.model_id, "jinaai/jina-embeddings-v5-text-small-retrieval");
+        assert_eq!(request.device, silk_runtime::OnnxDevicePolicy::Cuda);
+        assert_eq!(request.dim, None, "no width is not width zero");
+        // Nothing names a model: the sentence says which wire to fix.
+        let error = onnx_request(&json!({"backend": "onnx"})).unwrap_err();
+        assert!(error.message.contains("names no model"), "{}", error.message);
+    }
+
+    /// A GGUF handle is the pool it asks for: its file and the rows it was
+    /// saved with, never a second description of the server.
+    #[test]
+    fn a_gguf_handle_is_the_pool_it_asks_for() {
+        let file = nomic();
+        let spec = gguf_spec(&embedder(Some(file.path()))).expect("a pool to start");
+        assert_eq!(spec.model_path, file.path());
+        assert!(spec.embedding, "an embedder serves /v1/embeddings");
+        assert_eq!(spec.context_length, Some(2048), "the loader's n_ctx");
+        assert_eq!(spec.gpu_layers, Some(0), "a CPU row offloads nothing");
+        let gpu = json!({"backend": "gguf", "role": "embedding", "pool": "gguf:x",
+                         "model_path": file.path().display().to_string(), "device": "gpu"});
+        assert_eq!(gguf_spec(&gpu).unwrap().gpu_layers, Some(-1));
+        assert!(gguf_spec(&json!({"backend": "gguf"})).is_err(), "no file is no pool");
+    }
+
+    /// The pin's key: a change of model, width, device, precision or kind is a
+    /// different view, and a re-compute with the same wiring must not re-lease.
+    #[test]
+    fn a_pin_is_held_for_the_wiring_that_asked_for_it() {
+        let first = onnx_embedder("google/embeddinggemma-2", 768, "auto");
+        let pins = OnnxPins::default();
+        assert_eq!(pins.endpoint(Role::Embed, &lease_key(Role::Embed, &first)), None);
+        // A pin nobody could lease is not a pin: the key alone answers nothing.
+        let key = lease_key(Role::Embed, &first);
+        assert_ne!(key, lease_key(Role::Embed, &onnx_embedder("google/embeddinggemma-2", 512, "auto")));
+        assert_ne!(key, lease_key(Role::Rerank, &first), "one host per role");
+        // The map is per role, so a reranker never displaces an embedder.
+        assert!(pins.endpoint(Role::Rerank, &key).is_none());
     }
 
     /// Lane A hands its own model, width, device, precision and bundle root to
@@ -980,35 +1542,36 @@ mod tests {
         lane.validate().expect("okf accepts cuda at fp16");
     }
 
+    /// A custom `okf` binary is still the one thing the plan cannot hand over:
+    /// it lives on `DaemonOptions::exe`, which is the manager's. It is refused
+    /// before any runtime is asked, so nothing starts on half a wiring.
     #[test]
-    fn a_wired_host_or_a_custom_binary_is_refused_before_the_runtime() {
-        // Lane B.
-        let host = form()
-            .with("embedding_dim", "768")
-            .with("embedder", onnx_embedder("google/embeddinggemma-2", 768, "auto"));
-        assert_eq!(refusal(&host), LANE_HANDOVER);
-        // Lane C.
-        let file = nomic();
-        let gguf = form().with("embed_source", "gguf").with("embedder", embedder(Some(file.path())));
-        assert_eq!(refusal(&gguf), LANE_HANDOVER);
-        // A wired reranker on lane A.
-        let reranked = form().with(
-            "reranker",
-            json!({"role": "rerank", "runtime": "onnx", "model_id": "onnx/cross-encoder/x",
-                   "pool": {"runtime": "silk-onnx-serve"}, "max_tokens": 512}),
-        );
-        assert_eq!(refusal(&reranked), RERANK_HANDOVER);
-        // A wired image model on lane A.
-        let imaged = form().with("embedding_dim", "768").with(
-            "image_model",
-            json!({"role": "vision", "model_id": "google/embeddinggemma-2-vision",
-                   "text_partner": "google/embeddinggemma-2", "pool": {"runtime": "silk-onnx-serve"},
-                   "dim": 768, "device": "cpu", "precision": "auto"}),
-        );
-        assert_eq!(refusal(&imaged), IMAGE_HANDOVER);
-        // A custom `okf` binary: `DaemonOptions::exe`, not `LaneConfig`.
+    fn a_custom_binary_is_refused_before_the_runtime() {
         let custom = form().with("executable", "D:/tools/okf.exe");
         assert_eq!(refusal(&custom), EXECUTABLE_HANDOVER);
+        // Lane B and lane C too: the refusal is the plan's, not the lane's.
+        let host = form()
+            .with("embedding_dim", "768")
+            .with("executable", "D:/tools/okf.exe")
+            .with("embedder", onnx_embedder("google/embeddinggemma-2", 768, "auto"));
+        assert_eq!(refusal(&host), EXECUTABLE_HANDOVER);
+    }
+
+    /// A GGUF reranker whose loader never ran has no address: the node says
+    /// which wiring to finish rather than inventing one.
+    #[test]
+    fn a_gguf_reranker_without_a_running_pool_names_the_loader() {
+        let inputs = form().with(
+            "reranker",
+            json!({"role": "rerank", "runtime": "gguf", "model_id": "gguf/bge-reranker",
+                   "pool": "gguf:bge-reranker", "max_tokens": 512}),
+        );
+        let plan = plan(&inputs).expect("a wired reranker");
+        let mut sink = RecordingSink::new();
+        let mut kernel = KnowledgeGraphKernel::default();
+        let mut cx = SilkCx::detached("uid-kg", &mut sink);
+        let error = kernel.settings_for(&plan, &inputs, &mut cx).unwrap_err();
+        assert_eq!(error.message, detached_error(RERANK_POOL_MISSING).message);
     }
 
     #[test]
@@ -1195,23 +1758,22 @@ mod tests {
         plan(inputs).expect_err("a refused wiring").message
     }
 
-    /// The sentence a *serveable* plan is refused with, read twice: from
-    /// [`lane_config`], and from a compute with **no runtime at all**. Equal
-    /// messages prove the refusal comes before the runtime is asked — a
-    /// detached context would otherwise answer with its own sentence.
+    /// The sentence a *serveable* plan is refused with, read from a compute with
+    /// **no runtime at all**: a detached context answering with the plan's own
+    /// refusal is the proof that it comes before the runtime is asked.
+    ///
+    /// Lane A only, because lanes B and C *are* served through the runtime: the
+    /// plan they refuse for is the executable, which `plan` cannot see.
     fn refusal(inputs: &PortValues) -> String {
-        let plan = plan(inputs).expect("a refused serve, not a refused wiring");
-        let from_lane = lane_config(&plan).expect_err("a wiring that cannot be handed over").message;
         let mut sink = RecordingSink::new();
         let from_compute = {
             let mut cx = SilkCx::detached("uid-kg", &mut sink);
-            KnowledgeGraphKernel
+            KnowledgeGraphKernel::default()
                 .compute(inputs, &mut cx)
                 .expect_err("a wiring that cannot be handed over is not served")
                 .message
         };
-        assert_eq!(from_compute, from_lane, "the plan and the node refuse with one sentence");
-        assert_eq!(sink.last_display("status"), Some(&json!(from_lane)));
-        from_lane
+        assert_eq!(sink.last_display("status"), Some(&json!(from_compute)));
+        from_compute
     }
 }

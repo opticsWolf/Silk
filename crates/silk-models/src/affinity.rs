@@ -26,6 +26,8 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
+
 /// How long a quiet conversation keeps its slot. Five minutes: long enough
 /// for a person to read an answer and type again, short enough that an
 /// abandoned graph does not own the card.
@@ -167,7 +169,11 @@ fn stable_slot(conversation: &str, slots: u32) -> u32 {
 }
 
 /// What the pool monitor shows (D47).
-#[derive(Clone, Debug, Default, PartialEq)]
+///
+/// `Serialize` because it is published: `PoolStatus` is the `pool_info` wire,
+/// and a person reading that map has to see the same numbers the monitor's
+/// status lines are built from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct AffinityReport {
     pub slots: u32,
     pub bound: u32,

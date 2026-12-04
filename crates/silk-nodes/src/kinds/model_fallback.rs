@@ -22,10 +22,24 @@
 //! saved V6 graph wires exactly those two, and `#15.1`'s note "dynamic inputs"
 //! is about growing past them). So the declaration declares the two — the
 //! harness holds a kind to its V6 document's ports, and a graph saved yesterday
-//! must keep loading — `structure.dynamic` is `true`, and [`SilkKernel::facts`]
-//! says what the third and later ports are. `compute` reads *every* `model_*`
+//! must keep loading — `structure.dynamic` is `true`, and [`facts`] +
+//! [`shape`] are what the engine applies (R6). `compute` reads *every* `model_*`
 //! port that carries a handle, in name order, so a node grown to four members
 //! needs no kernel change.
+//!
+//! ## The shape, and why it is stable
+//!
+//! The two hops are `weave_core::Hooks::facts` and `Hooks::shape`, one for one:
+//!
+//! * [`facts`] counts the **wired** grown members — the `model_*` ports that
+//!   carry a handle — and says `{"extra": n}`;
+//! * [`shape`] answers `primary`, `fallback` and `model_1`..`model_{n+1}`: the
+//!   members this node has, plus **one open slot** for the next one.
+//!
+//! That pair is a fixed point, which is the whole point: the extra empty slot
+//! carries no handle, so it does not count, so the next evaluation asks for the
+//! same shape. A shape that counted its own trailing slot would add a port on
+//! every check, and an engine that reshapes on a change would never stop.
 //!
 //! ## What the status line promises
 //!
@@ -40,7 +54,7 @@
 use serde_json::{json, Value};
 use silk_models::ModelHandle;
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel, SilkShape};
 use crate::migrate::model_fallback as migrate;
 use crate::registry::KindEntry;
 
@@ -119,22 +133,62 @@ impl SilkKernel for ModelFallbackKernel {
         Ok(Outputs::new().with("model_obj", model_wire::to_value(&handle)))
     }
 
-    /// §15.1 row 22's `×N` inputs: every port that carries a model handle.
+    /// §15.1 row 22's `×N` inputs, as the count the shape is built from.
     ///
-    /// The declaration names the two a V6 graph wires; this says the shape
-    /// grows. A renderer draws one more input per entry, and a node whose ports
-    /// were grown by hand reads them all because `compute` walks the map.
-    fn facts(&self, _inputs: &PortValues) -> Option<Value> {
-        Some(json!({
-            "inputs": [{
-                "name": GROWTH_PREFIX,
-                "datatype": "model_handle",
-                "description": "one more model to fall back to, tried after the ones before it",
-                "repeat": true,
-            }],
-            "outputs": [{"name": "model_obj", "datatype": "model_handle", "description": ""}],
-        }))
+    /// `{"extra": n}` where *n* is how many grown `model_*` ports carry a
+    /// handle: a wiring change is a shape change, and nothing else is. The two
+    /// V6 names (`primary`, `fallback`) are the declaration's, so they are not
+    /// part of the count.
+    fn facts(&self, inputs: &PortValues) -> Option<Value> {
+        Some(json!({ FACTS_KEY: grown(inputs).len() }))
     }
+
+    /// The whole shape for `facts`: the two V6 members, the grown ones, and one
+    /// open slot for the next ([`shape_for`]).
+    fn shape(&self, facts: &Value) -> Option<SilkShape> {
+        let extra = facts.get(FACTS_KEY).and_then(Value::as_u64).unwrap_or(0) as usize;
+        Some(shape_for(extra))
+    }
+}
+
+/// The key [`ModelFallbackKernel::facts`] answers under: the count of grown
+/// members.
+pub const FACTS_KEY: &str = "extra";
+
+/// The ways a member can be wired: the port type every member has.
+pub const MEMBER_TYPE: &str = "model_handle";
+
+/// The grown ports that carry a handle, in name order.
+pub fn grown(inputs: &PortValues) -> Vec<String> {
+    let mut ports: Vec<String> = inputs
+        .iter()
+        .filter(|(port, value)| is_grown_port(port) && model_wire::from_value(value).is_some())
+        .map(|(port, _)| port.to_string())
+        .collect();
+    ports.sort();
+    ports
+}
+
+/// The shape a node with *extra* wired grown members reports.
+///
+/// `primary` and `fallback` first — V6's names, and every saved graph wires
+/// them — then `model_1`..`model_{extra+1}`: the members this node has plus the
+/// one open slot that is how it grows. The controls are the declaration's own,
+/// unchanged: this node's parameters do not depend on its facts.
+pub fn shape_for(extra: usize) -> SilkShape {
+    let declaration = ModelFallbackKernel::declaration();
+    let mut shape = SilkShape::from_declaration(&declaration);
+    // The declaration's two members are this shape's first two, and the grown
+    // ones are added here: a reader must not have to know which is which.
+    shape.inputs.retain(|port| port.name == PRIMARY || port.name == FALLBACK);
+    for index in 1..=extra + 1 {
+        shape.inputs.push(crate::kernel::PortShape::new(format!("{GROWTH_PREFIX}_{index}"), MEMBER_TYPE));
+    }
+    shape.outputs.retain(|port| port.name == "model_obj");
+    if shape.outputs.is_empty() {
+        shape.outputs.push(crate::kernel::PortShape::new("model_obj", MEMBER_TYPE));
+    }
+    shape
 }
 
 /// Every member this node was wired with, in the order they are tried.
@@ -304,13 +358,89 @@ mod tests {
         assert!(!is_grown_port("primary"));
     }
 
+    /// The facts are the count of *wired* grown members, and nothing else: a
+    /// node nobody grew says zero, and the two V6 names are the declaration's.
     #[test]
-    fn facts_describe_the_dynamic_inputs_and_nothing_else() {
-        let facts = ModelFallbackKernel.facts(&PortValues::new()).expect("this kind is dynamic");
-        assert_eq!(facts["inputs"][0]["name"], "model");
-        assert_eq!(facts["inputs"][0]["datatype"], "model_handle");
-        assert_eq!(facts["outputs"][0]["name"], "model_obj");
+    fn facts_are_the_count_of_wired_grown_members() {
+        let kernel = ModelFallbackKernel;
+        assert_eq!(kernel.facts(&PortValues::new()).expect("this kind is dynamic"), json!({"extra": 0}));
+        // The two V6 members are not grown ones.
+        let v6 = PortValues::new().with(PRIMARY, remote("a")).with(FALLBACK, remote("b"));
+        assert_eq!(kernel.facts(&v6).unwrap(), json!({"extra": 0}));
+        // A grown port counts when it carries a handle…
+        let one = v6.with("model_1", remote("c"));
+        assert_eq!(kernel.facts(&one).unwrap(), json!({"extra": 1}));
+        let two = one.with("model_2", local("d"));
+        assert_eq!(kernel.facts(&two).unwrap(), json!({"extra": 2}));
+        // …and an empty one does not, which is what keeps the shape stable.
+        let open = two.with("model_3", Value::Null);
+        assert_eq!(kernel.facts(&open).unwrap(), json!({"extra": 2}));
+        assert_eq!(grown(&open), vec!["model_1".to_string(), "model_2".to_string()]);
         assert_eq!(ModelFallbackKernel::declaration()["structure"]["dynamic"], true);
+    }
+
+    /// The shape: V6's two members, then one port per wired member, then one
+    /// open slot. It is the declaration's ports and controls otherwise.
+    #[test]
+    fn the_shape_is_the_members_plus_one_open_slot() {
+        let kernel = ModelFallbackKernel;
+        let shape = kernel.shape(&json!({"extra": 0})).expect("this kind has a shape");
+        assert_eq!(shape.input_names(), vec![PRIMARY, FALLBACK, "model_1"]);
+        assert!(shape.inputs.iter().all(|port| port.datatype == MEMBER_TYPE));
+        assert_eq!(shape.output_names(), vec!["model_obj"]);
+        // The controls are the declaration's, unchanged.
+        let declaration = ModelFallbackKernel::declaration();
+        assert_eq!(shape.controls, declaration["controls"].as_array().cloned().unwrap_or_default());
+        assert!(!shape.controls.is_empty(), "a node with no controls is not this node");
+
+        let shape = kernel.shape(&json!({"extra": 3})).expect("a grown node's shape");
+        assert_eq!(shape.input_names(), vec![PRIMARY, FALLBACK, "model_1", "model_2", "model_3", "model_4"]);
+        // Facts with no key at all are the two V6 members and one slot: a node
+        // whose facts are `null` must not be a node with no ports.
+        assert_eq!(kernel.shape(&Value::Null).expect("a shape").input_names().len(), 3);
+    }
+
+    /// The pair is a fixed point: applying a shape adds an *empty* slot, so the
+    /// facts it produces are the ones it was built from. A shape that counted
+    /// its own trailing slot would grow for ever.
+    #[test]
+    fn the_shape_and_the_facts_are_a_fixed_point() {
+        for extra in 0..4 {
+            let facts = json!({ FACTS_KEY: extra });
+            let shape = ModelFallbackKernel.shape(&facts).expect("a shape");
+            // The engine applies the shape: its ports, with the ones the node
+            // already had left as they were and the new slot empty.
+            let mut ports = PortValues::new().with(PRIMARY, remote("a")).with(FALLBACK, remote("b"));
+            for index in 1..=extra {
+                ports.insert(format!("model_{index}"), remote("c"));
+            }
+            for port in &shape.inputs {
+                // The engine keeps what survives by name and adds what is new:
+                // the one open slot arrives empty, and nothing already wired is
+                // cleared.
+                if ports.get(&port.name).is_none() {
+                    ports.insert(port.name.clone(), Value::Null);
+                }
+            }
+            let again = ModelFallbackKernel.facts(&ports).expect("dynamic");
+            assert_eq!(again, facts, "extra={extra} reshaped itself");
+        }
+    }
+
+    /// The shape is the JSON a graph blob or a test carries, both ways.
+    #[test]
+    fn a_shape_round_trips_through_json() {
+        let shape = shape_for(2);
+        let value = shape.to_value();
+        assert_eq!(value["inputs"][0]["name"], PRIMARY);
+        assert_eq!(value["outputs"][0]["name"], "model_obj");
+        assert_eq!(value["controls"], json!(ModelFallbackKernel::declaration()["controls"]));
+        let read: SilkShape = serde_json::from_value(value).expect("a shape reads back");
+        assert_eq!(read, shape);
+        // And a static declaration builds one too, ports in its order.
+        let declared = SilkShape::from_declaration(&ModelFallbackKernel::declaration());
+        assert_eq!(declared.input_names(), vec![PRIMARY, FALLBACK]);
+        assert_eq!(declared.output_names(), vec!["model_obj"]);
     }
 
     #[test]

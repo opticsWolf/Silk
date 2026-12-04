@@ -97,6 +97,9 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long `/health` gets on a snapshot (§17.3 must not wait on a host).
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long one `/v1/convert` gets: converting a scanned book is minutes, and a
+/// bound that is too short turns a conversion into a failure.
+pub const CONVERT_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// `CREATE_NO_WINDOW`: a sidecar is a server, never a window on somebody's
 /// desktop. Windows only: everywhere else this would be a constant no code
@@ -358,7 +361,7 @@ pub enum OnnxError {
     VersionMismatch { exe: String, expected: String, found: String },
     /// It started but never announced or died on the way up (the stderr tail).
     Start { exe: String, detail: String },
-    /// An admin or health call answered with a failure.
+    /// An admin, health or converter call answered with a failure.
     Admin { call: String, status: Option<u16>, detail: String },
     /// The manager is shutting down and takes nothing new.
     ShuttingDown,
@@ -420,12 +423,68 @@ pub struct OnnxModelLease {
 
 /// A converter lease: bobine's `/v1/convert` needs no `/admin/load`, so this
 /// holds a host warm and nothing else.
+///
+/// The lease carries the HTTP client as well as the routes, because a caller
+/// holding it is the caller that converts: [`convert`](Self::convert) and
+/// [`list_models`](Self::list_models) are the two calls bobine's wire answers,
+/// and neither needs a model loaded first.
 pub struct OnnxConverterLease {
     /// `http://127.0.0.1:<port>`.
     pub base_url: String,
     /// `{base_url}/v1/convert`.
     pub convert_url: String,
+    client: reqwest::Client,
     release: Option<Release>,
+}
+
+/// What `POST /v1/convert` is asked for.
+///
+/// The host's body, verbatim: `path` and `output_dir` are read and written on
+/// the host's machine, and `settings` is bobine's `ConverterConfig` overrides —
+/// it drops every key it does not serve, so a caller may pass the node's whole
+/// settings map.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConvertRequest {
+    pub path: PathBuf,
+    pub output_dir: PathBuf,
+    /// bobine's settings, as the node's rows spell them.
+    pub settings: Value,
+}
+
+impl ConvertRequest {
+    /// One file into `output_dir`, with bobine's defaults.
+    pub fn new(path: impl Into<PathBuf>, output_dir: impl Into<PathBuf>) -> Self {
+        ConvertRequest { path: path.into(), output_dir: output_dir.into(), settings: json!({}) }
+    }
+
+    /// The settings over bobine's defaults.
+    #[must_use]
+    pub fn settings(mut self, settings: Value) -> Self {
+        self.settings = settings;
+        self
+    }
+}
+
+/// What one conversion answered: the last NDJSON line, as the host writes it.
+///
+/// `md_path` is where the Markdown landed, `data_files` are the siblings bobine
+/// writes for a workbook (one `.csv` per non-empty sheet, plus the workbook
+/// dump), and `describe` is the host's own account of the device and precision
+/// each pass landed on.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ConvertResponse {
+    #[serde(default)]
+    pub md_path: PathBuf,
+    #[serde(default)]
+    pub image_dir: PathBuf,
+    #[serde(default)]
+    pub page_count: usize,
+    #[serde(default)]
+    pub image_count: usize,
+    #[serde(default)]
+    pub data_files: Vec<PathBuf>,
+    #[serde(default)]
+    pub describe: Value,
 }
 
 impl std::fmt::Debug for OnnxModelLease {
@@ -464,6 +523,89 @@ impl OnnxConverterLease {
         if let Some(release) = self.release.take() {
             release.unload().await;
         }
+    }
+
+    /// Convert one document: `POST {convert_url}`, and the final NDJSON line.
+    ///
+    /// The answer is a stream — one `{page, total}` line per page as bobine
+    /// works, then the result or an `{error, path}` — so it is read whole and
+    /// its lines are told apart here. A progress line is not a result, an
+    /// `error` line is the host's refusal in its own words, and the last line
+    /// that is neither is the document.
+    pub async fn convert(&self, req: &ConvertRequest) -> Result<ConvertResponse, OnnxError> {
+        let call = format!("POST {}", self.convert_url);
+        let answer =
+            self.client.post(&self.convert_url).json(req).timeout(CONVERT_TIMEOUT).send().await.map_err(
+                |err| OnnxError::Admin { call: call.clone(), status: None, detail: err.to_string() },
+            )?;
+        let status = answer.status();
+        let body = answer.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(OnnxError::Admin {
+                call,
+                status: Some(status.as_u16()),
+                detail: first_answer_line(&body),
+            });
+        }
+        let mut converted: Option<ConvertResponse> = None;
+        for line in body.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            let Ok(value) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if let Some(error) = value.get("error").and_then(Value::as_str) {
+                return Err(OnnxError::Admin {
+                    call,
+                    status: Some(status.as_u16()),
+                    detail: error.to_string(),
+                });
+            }
+            // `{page, total}` is progress, not an answer.
+            if value.get("page").is_some() {
+                continue;
+            }
+            match serde_json::from_value::<ConvertResponse>(value) {
+                Ok(parsed) => converted = Some(parsed),
+                Err(err) => {
+                    return Err(OnnxError::Admin {
+                        call,
+                        status: Some(status.as_u16()),
+                        detail: format!("the answer is not a conversion: {err}"),
+                    })
+                }
+            }
+        }
+        converted.ok_or_else(|| OnnxError::Admin {
+            call,
+            status: Some(status.as_u16()),
+            detail: format!("the answer carried no document: {}", first_answer_line(&body)),
+        })
+    }
+
+    /// The models this host can serve: `GET {base_url}/v1/models`.
+    ///
+    /// What a *Check* button reports: `silk-onnx-serve` lists what it was
+    /// started with and what a request has opened since, so an empty list means
+    /// no model is cached or loaded — the answer a converter's Check needs,
+    /// without asking the host to open one.
+    pub async fn list_models(&self) -> Result<Vec<Value>, OnnxError> {
+        let call = format!("GET {}/v1/models", self.base_url);
+        let answer = self
+            .client
+            .get(format!("{}/v1/models", self.base_url))
+            .timeout(HEALTH_TIMEOUT)
+            .send()
+            .await
+            .map_err(|err| OnnxError::Admin { call: call.clone(), status: None, detail: err.to_string() })?;
+        let status = answer.status();
+        let body: Value = answer.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            return Err(OnnxError::Admin {
+                call,
+                status: Some(status.as_u16()),
+                detail: error_detail(&body),
+            });
+        }
+        Ok(body.get("data").and_then(Value::as_array).cloned().unwrap_or_default())
     }
 }
 
@@ -820,6 +962,7 @@ impl OnnxSidecarManager {
         Ok(OnnxConverterLease {
             convert_url: format!("{}/v1/convert", sidecar.base_url),
             base_url: sidecar.base_url.clone(),
+            client: self.inner.client.clone(),
             release: Some(Release { manager: self.clone(), sidecar, handle_id: None }),
         })
     }
@@ -1754,6 +1897,14 @@ fn number(body: &Value, field: &str) -> usize {
     body.get(field).and_then(Value::as_u64).unwrap_or(0) as usize
 }
 
+/// The first meaningful line of a raw answer, for an error message.
+///
+/// A conversion answers NDJSON, so a failed one may carry progress lines before
+/// the refusal; the first non-empty line is what a person can read.
+fn first_answer_line(body: &str) -> String {
+    body.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("<empty answer>").to_string()
+}
+
 /// The reason an answer carries, for an error message.
 fn error_detail(body: &Value) -> String {
     match body.get("error").and_then(Value::as_str) {
@@ -1912,5 +2063,166 @@ mod tests {
         );
         let _ = child.start_kill();
         let _ = child.wait().await;
+    }
+
+    // -- the converter wire, against a local host --------------------------
+
+    /// A loopback host that answers every request with one body and records
+    /// what it was asked: enough to prove `convert` and `list_models` speak the
+    /// routes `silk-onnx-serve` serves, with no weights and no ONNX Runtime.
+    struct FakeHost {
+        base: String,
+        asked: Arc<std::sync::Mutex<Vec<String>>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for FakeHost {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    impl FakeHost {
+        async fn start(body: &'static str) -> FakeHost {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+            let port = listener.local_addr().expect("the bound address").port();
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let recorded = Arc::clone(&asked);
+            let task = tokio::spawn(async move {
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else { return };
+                    let recorded = Arc::clone(&recorded);
+                    tokio::spawn(async move {
+                        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                        let mut raw = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        let head_end = loop {
+                            let Ok(read) = stream.read(&mut chunk).await else { return };
+                            if read == 0 {
+                                return;
+                            }
+                            raw.extend_from_slice(&chunk[..read]);
+                            if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break at;
+                            }
+                        };
+                        let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+                        // Read the rest of the body the request declared.
+                        let length: usize = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse().ok())?
+                            })
+                            .unwrap_or(0);
+                        while raw.len() < head_end + 4 + length {
+                            let Ok(read) = stream.read(&mut chunk).await else { return };
+                            if read == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&chunk[..read]);
+                        }
+                        let body_text = String::from_utf8_lossy(&raw[head_end + 4..]).into_owned();
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(format!("{head}\n\n{body_text}"));
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\n\
+                             Connection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(answer.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    });
+                }
+            });
+            FakeHost { base: format!("http://127.0.0.1:{port}"), asked, task }
+        }
+
+        fn lease(&self) -> OnnxConverterLease {
+            OnnxConverterLease {
+                convert_url: format!("{}/v1/convert", self.base),
+                base_url: self.base.clone(),
+                client: reqwest::Client::new(),
+                release: None,
+            }
+        }
+
+        fn asked(&self, index: usize) -> String {
+            self.asked.lock().unwrap_or_else(|e| e.into_inner()).get(index).cloned().unwrap_or_default()
+        }
+    }
+
+    /// What `POST /v1/convert` answers for one page: a progress line, then the
+    /// result line `silk-onnx-serve` writes (`convert::result_line`).
+    const CONVERTED: &str = "{\"page\":1,\"total\":2}\n{\"page\":2,\"total\":2}\n\
+         {\"md_path\":\"/out/paper.md\",\"image_dir\":\"/out/_assets\",\"page_count\":2,\
+         \"image_count\":3,\"data_files\":[\"/out/paper.json\"],\"document\":true,\
+         \"describe\":{\"device_requested\":\"auto\"}}\n";
+
+    #[tokio::test]
+    async fn a_conversion_is_the_document_the_last_line_names() {
+        let host = FakeHost::start(CONVERTED).await;
+        let lease = host.lease();
+        let request = ConvertRequest::new("/in/paper.pdf", "/out")
+            .settings(serde_json::json!({ "routing_mode": "never", "render_dpi": 150 }));
+        let converted = lease.convert(&request).await.expect("a converted document");
+
+        assert_eq!(converted.md_path, PathBuf::from("/out/paper.md"));
+        assert_eq!(converted.image_dir, PathBuf::from("/out/_assets"));
+        assert_eq!(converted.page_count, 2);
+        assert_eq!(converted.image_count, 3);
+        assert_eq!(converted.data_files, vec![PathBuf::from("/out/paper.json")]);
+        assert_eq!(converted.describe["device_requested"], "auto");
+
+        let asked = host.asked(0);
+        assert!(asked.starts_with("POST /v1/convert HTTP/1.1"), "{asked}");
+        assert!(asked.contains("\"path\":\"/in/paper.pdf\""), "{asked}");
+        assert!(asked.contains("\"output_dir\":\"/out\""), "{asked}");
+        assert!(asked.contains("\"routing_mode\":\"never\""), "the settings travel: {asked}");
+    }
+
+    #[tokio::test]
+    async fn a_conversion_the_host_refuses_is_the_hosts_sentence() {
+        let host = FakeHost::start(
+            "{\"page\":1,\"total\":1}\n\
+             {\"error\":\"bad settings: routing_mode\",\"path\":\"/in/paper.pdf\"}\n",
+        )
+        .await;
+        let error = host.lease().convert(&ConvertRequest::new("/in/paper.pdf", "/out")).await.unwrap_err();
+        match error {
+            OnnxError::Admin { call, detail, .. } => {
+                assert!(call.ends_with("/v1/convert"), "{call}");
+                assert!(call.starts_with("POST http://127.0.0.1:"), "the route it called: {call}");
+                assert_eq!(detail, "bad settings: routing_mode", "the host's words, not ours");
+            }
+            other => panic!("expected the host's refusal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_conversion_with_no_document_says_what_came_back() {
+        let host = FakeHost::start("{\"page\":1,\"total\":4}\n").await;
+        let error = host.lease().convert(&ConvertRequest::new("/in/paper.pdf", "/out")).await.unwrap_err();
+        let OnnxError::Admin { detail, .. } = error else { panic!("expected an admin error") };
+        assert!(detail.contains("carried no document"), "{detail}");
+        assert!(detail.contains("\"page\":1"), "the answer is quoted for the reader: {detail}");
+    }
+
+    #[tokio::test]
+    async fn a_model_list_is_what_the_host_can_serve() {
+        let host = FakeHost::start(
+            "{\"object\":\"list\",\"data\":[{\"id\":\"google/embeddinggemma-2\",\"kind\":\"embed\"}]}",
+        )
+        .await;
+        let models = host.lease().list_models().await.expect("a model list");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0]["id"], "google/embeddinggemma-2");
+        assert!(host.asked(0).starts_with("GET /v1/models HTTP/1.1"), "{}", host.asked(0));
+        // A host that answers no `data` is an empty list, not a failure.
+        let empty = FakeHost::start("{}").await;
+        assert!(empty.lease().list_models().await.expect("an empty list").is_empty());
     }
 }

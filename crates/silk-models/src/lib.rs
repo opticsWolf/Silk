@@ -69,7 +69,10 @@ pub use ensemble::{combine, EnsembleVerdict};
 pub use errors::{backoff_delay, ErrorKind, ModelFailure};
 pub use gguf::{read_embedding_meta, read_gguf_meta, GgufError, GgufMeta};
 pub use handle::{build_chain, ModelHandle, ModelRoute, PoolId};
-pub use hf::{download, parse_ref, scan_cache, CachedRepo, DownloadError, HubRef};
+pub use hf::{
+    describe_size, download, list_repo_files, parse_ref, scan_cache, search_repos, CachedRepo, DownloadError,
+    HubHit, HubRef, RepoFile, RepoListing, HUB_BASE,
+};
 pub use llama_pool::{
     find_llama_server, LlamaPool, LlamaPoolManager, LlamaSpec, LlamaVersion, PoolState, PoolStatus,
 };

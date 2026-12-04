@@ -69,8 +69,8 @@ pub mod tools;
 pub use config::{Limits, RuntimeConfig, BLOCKING_THREADS, MAX_WORKERS, ONNX_IDLE};
 pub use decisions::{DecisionRegistry, DecisionTicket};
 pub use onnx::{
-    OnnxConfig, OnnxConverterLease, OnnxDevice, OnnxDevicePolicy, OnnxError, OnnxModelLease,
-    OnnxModelRequest, OnnxSidecarManager, OnnxSidecarStatus, EXPECTED_EMBROIDER_VERSION,
+    ConvertRequest, ConvertResponse, OnnxConfig, OnnxConverterLease, OnnxDevice, OnnxDevicePolicy, OnnxError,
+    OnnxModelLease, OnnxModelRequest, OnnxSidecarManager, OnnxSidecarStatus, EXPECTED_EMBROIDER_VERSION,
 };
 pub use runs::{RunError, RunHandle, RunRegistration, RunRegistry, RunSnapshot, RunSpec, RunTask};
 pub use runtime::{

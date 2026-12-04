@@ -40,7 +40,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use silk_models::llama_pool::PoolStatus;
 
 use crate::kernel::{detached_error, NodeError, PortValues, SilkCx};
@@ -205,41 +205,19 @@ pub fn lazy_pool_info(path: &Path) -> Value {
 /// The `pool_info` wire of a pool that is running: [`lazy_pool_info`]'s keys,
 /// with what the manager reports.
 ///
-/// `PoolStatus` is not `Serialize` on purpose (`silk-models` keeps the shape
-/// private to itself), so the map is spelled here — the one place both pool
-/// kinds come for their `pool_info` (`silk.pool_monitor` for the live row,
-/// `silk.gguf_loader` for the pool it just started). Every field a person can
-/// act on is present, and no field is a live handle (§5).
+/// `PoolStatus` is `Serialize` and *is* this map (`silk-models` decides the key
+/// names, the state's word and the affinity report's shape once), so the one
+/// place both pool kinds come for their `pool_info` — `silk.pool_monitor` for
+/// the live row, `silk.gguf_loader` for the pool it just started — does not
+/// spell a second copy of that wire. Only the one fact a `PoolStatus` cannot
+/// carry is added here: it describes a pool that **has** started, while
+/// [`lazy_pool_info`] describes one that has not.
 pub fn started_info(status: &PoolStatus) -> Value {
-    let mut map = Map::new();
-    map.insert("id".into(), json!(status.id));
-    map.insert("model".into(), json!(status.model));
-    map.insert("model_path".into(), json!(status.model_path.to_string_lossy()));
-    map.insert("url".into(), json!(status.url));
-    map.insert("state".into(), json!(status.state.as_str()));
-    map.insert("slots".into(), json!(status.slots));
-    map.insert("in_flight".into(), json!(status.in_flight));
-    map.insert("restarts".into(), json!(status.restarts));
-    map.insert("backend".into(), json!(status.backend));
-    map.insert("build".into(), json!(status.build));
-    map.insert("started".into(), json!(true));
-    map.insert(
-        "session_affinity".into(),
-        json!({
-            "slots": status.affinity.slots,
-            "bound": status.affinity.bound,
-            "grouped": status.affinity.grouped,
-            "expired": status.affinity.expired,
-        }),
-    );
-    map.insert("error".into(), json!(status.error));
-    // A pool that has not failed has no tail: the key is there for the shape's
-    // sake, and null is "nothing to report", never "an empty log".
-    map.insert(
-        "log_tail".into(),
-        if status.log_tail.is_empty() { Value::Null } else { json!(status.log_tail) },
-    );
-    Value::Object(map)
+    let mut value = serde_json::to_value(status).unwrap_or(Value::Null);
+    if let Some(map) = value.as_object_mut() {
+        map.insert("started".into(), Value::Bool(true));
+    }
+    value
 }
 
 /// The status line: `"<file name> on <DEVICE>: <tail>"`.

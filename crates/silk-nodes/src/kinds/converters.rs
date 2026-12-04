@@ -16,11 +16,12 @@
 //! In `silk-onnx-serve`, not here and not in Weave's process: `import bobine`
 //! loads an ONNX Runtime, and a second one beside the host's takes the process
 //! down (§11.2 — the same reason the ONNX Loader describes a model instead of
-//! loading it). `silk-runtime`'s `OnnxConverterLease` names the host's
-//! `/v1/convert`, and `ensure_converter` is a public call a kernel can make
-//! through [`crate::kernel::SilkCx::wait`] — but the conversion itself is a `POST` no crate in
-//! this workspace can make yet, so a kernel plans the work and names the call it
-//! lacks ([`CONVERT_MISSING`]); it never shells out to a worker.
+//! loading it). So a kernel asks the runtime for a converter host
+//! (`OnnxSidecarManager::ensure_converter`) and then makes one `POST
+//! /v1/convert` through [`crate::kernel::SilkCx::wait`] — the seam's one bridge,
+//! and the reason [`convert_file`] takes a context rather than a URL. Nothing
+//! shells out to a worker: the host owns bobine, its model cache and the
+//! conversions; a node owns the plan.
 //!
 //! The *settings* themselves are plain data, so `silk.converter_settings` ports
 //! completely: a graph can be built, saved and diffed with the right settings
@@ -59,28 +60,19 @@ pub const EXCEL_SUFFIXES: &[&str] = &["xlsx", "xlsm", "xls", "xlsb", "ods"];
 /// The articles a JATS conversion reads.
 pub const JATS_SUFFIXES: &[&str] = &["xml", "nxml"];
 
-/// The remedy a person needs when no converter host is up.
-pub const INSTALL_HINT: &str = "pip install bobine (Silk's `documents` extra)";
-
 /// The status a converter shows when nothing is picked.
 pub const PICK_A_FILE: &str = "Pick a file.";
 
-/// What a converter reports: the conversion needs a *call* that does not exist.
-///
-/// Not "it is async": `OnnxSidecarManager::ensure_converter` is a public call
-/// and [`crate::kernel::SilkCx::wait`] can make it. What is missing is the conversion itself —
-/// a `POST /v1/convert` client — and naming the wrong absence would send the
-/// next reader looking for a bridge that is already there.
-pub const CONVERT_MISSING: &str =
-    "converting needs a `POST /v1/convert` to silk-onnx-serve's host, and Silk has no client for \
-     that call yet (`OnnxSidecarManager::ensure_converter` leases the host and stops there); a \
-     kernel cannot make it";
+/// What [`crate::kernel::SilkCx::wait`] names for one conversion, in both of
+/// its errors.
+pub const CONVERTING: &str = "converting a document";
 
-/// What the Check button reports: there is no call that lists bobine's cache.
-pub const CHECK_MISSING: &str =
-    "listing bobine's model cache needs a cache-listing call from silk-onnx-serve, and Silk has \
-     none yet (`OnnxSidecarManager` leases the host, it does not list the cache); a kernel cannot \
-     make it";
+/// How long one file's conversion gets through the bridge.
+///
+/// Longer than the lease's own `/v1/convert` bound (`CONVERT_TIMEOUT` in
+/// `silk-runtime`), so the host's own timeout is the one that fires and its
+/// sentence is the one a person reads.
+pub const CONVERT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1860);
 
 /// bobine's options, as a graph stores them.
 ///
@@ -179,6 +171,118 @@ pub fn settings_from(inputs: &PortValues) -> Value {
         }
     }
     clean_settings(Some(&Value::Object(given)))
+}
+
+/// bobine's settings as the host's `/v1/convert` body spells them.
+///
+/// The node's rows and bobine's keys are the same words for every setting but
+/// one: the route is `routing` on the wire and `routing_mode` in
+/// `ConverterConfig`, and a `routing` key would be dropped — the conversion
+/// would run on `auto` whatever the row said. The host drops every other key it
+/// does not serve, so nothing else is filtered here.
+pub fn convert_settings(settings: &Value) -> Value {
+    let mut body = settings.clone();
+    if let Some(map) = body.as_object_mut() {
+        if let Some(routing) = map.remove("routing") {
+            map.entry("routing_mode".to_string()).or_insert(routing);
+        }
+    }
+    body
+}
+
+/// The device policy a settings map asks the host for.
+///
+/// `auto` is a *policy*, never a device: the manager resolves it from the first
+/// host it starts and files that host under what it landed on, which is what
+/// keeps one sidecar per real device.
+pub fn device_policy(settings: &Value) -> silk_runtime::OnnxDevicePolicy {
+    let wanted = settings.get("device").and_then(Value::as_str).unwrap_or("auto");
+    silk_runtime::OnnxDevicePolicy::parse(wanted).unwrap_or(silk_runtime::OnnxDevicePolicy::Auto)
+}
+
+/// Convert one file on the runtime's converter host: lease, `POST /v1/convert`,
+/// release — all inside one [`crate::kernel::SilkCx::wait`].
+///
+/// One wait for the three calls rather than three for one: the lease exists
+/// only for this conversion, so it is taken and given back inside the future the
+/// bridge spawns. A context with no runtime gets the seam's own sentence
+/// ([`crate::kernel::detached_error`]); a host that will not start, or a
+/// conversion bobine refuses, is that call's message with the file named first.
+pub fn convert_file(
+    cx: &crate::kernel::SilkCx<'_>,
+    source: &Path,
+    out: &Path,
+    settings: &Value,
+) -> Result<silk_runtime::ConvertResponse, crate::kernel::NodeError> {
+    let Some(manager) = cx.runtime().map(|runtime| runtime.onnx.clone()) else {
+        return Err(crate::kernel::detached_error(CONVERTING));
+    };
+    let request = silk_runtime::ConvertRequest::new(source, out).settings(convert_settings(settings));
+    let policy = device_policy(settings);
+    let converted = cx.wait(CONVERTING, CONVERT_TIMEOUT, async move {
+        let lease = manager.ensure_converter(policy).await?;
+        let converted = lease.convert(&request).await;
+        lease.release().await;
+        converted
+    });
+    match converted {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(error)) => {
+            Err(crate::kernel::NodeError::new(format!("{}: {error}", file_path::file_name(source))))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The Markdown a conversion wrote, read back for the `markdown` port.
+///
+/// The host answers a *path* (`md_path`), because a book's Markdown is megabytes
+/// and a JSON body is no place for it; a node publishes the text, because that
+/// is what downstream nodes take. A file that cannot be read is `""`: the
+/// conversion itself succeeded, and failing here would throw away a document
+/// that is on disk.
+pub fn markdown_of(response: &silk_runtime::ConvertResponse) -> String {
+    std::fs::read_to_string(&response.md_path).unwrap_or_default()
+}
+
+/// A workbook's per-sheet CSVs, as `(sheet names, {name: path}, workbook JSON)`.
+///
+/// bobine writes `<stem>.<sheet>.csv` per non-empty sheet beside the workbook's
+/// Markdown, plus one `<stem>.json` dump
+/// (`bobine::pipeline::write_excel_siblings`), so the sheet name is the middle
+/// segment of the file name and everything that is not a CSV is the dump. Those
+/// are the only two places `sheets`/`csv_by_sheet`/`json` can come from: the
+/// host's `/v1/convert` answers a document, and the siblings are the document's
+/// own data files.
+pub fn excel_siblings(response: &silk_runtime::ConvertResponse) -> (Vec<String>, Map<String, Value>, String) {
+    let mut sheets = Vec::new();
+    let mut csv_by_sheet = Map::new();
+    let mut json = String::new();
+    for path in &response.data_files {
+        let extension = path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
+        match extension.as_deref() {
+            Some("csv") => {
+                let name = sheet_of(path);
+                if !name.is_empty() {
+                    sheets.push(name.clone());
+                    csv_by_sheet.insert(name, json!(path.display().to_string()));
+                }
+            }
+            Some("json") => json = std::fs::read_to_string(path).unwrap_or_default(),
+            _ => {}
+        }
+    }
+    (sheets, csv_by_sheet, json)
+}
+
+/// The sheet a sibling CSV is named after: `<stem>.<sheet>.csv`'s middle part,
+/// or the stem when bobine wrote a plain `<stem>.csv`.
+fn sheet_of(path: &Path) -> String {
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("");
+    match stem.split_once('.') {
+        Some((_, sheet)) if !sheet.is_empty() => sheet.to_string(),
+        _ => stem.to_string(),
+    }
 }
 
 /// One line for a status label, in the shared words (Python's `describe`).

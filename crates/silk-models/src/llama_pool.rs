@@ -36,6 +36,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
+use serde::{Deserialize, Serialize};
 use serde_json::Value as J;
 use tokio::sync::{mpsc, oneshot};
 
@@ -69,7 +70,12 @@ pub const DEFAULT_HOLD: Duration = DEFAULT_AFFINITY_HOLD;
 pub const LOG_TAIL_LINES: usize = 50;
 
 /// Where a pool is in its life.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// The serialized form is `as_str()`'s word, byte for byte: a `pool_info` wire
+/// a node published before this type was `Serialize` must read the same, so the
+/// rename is not a second vocabulary, it is the one `as_str` already had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PoolState {
     Starting,
     Ready,
@@ -95,7 +101,20 @@ impl PoolState {
 }
 
 /// What one pool is doing, for the Pool Monitor node (§5.1 `pool_info`).
-#[derive(Clone, Debug, PartialEq)]
+///
+/// `Serialize` is the `pool_info` wire itself: `silk-nodes` publishes this as
+/// JSON, so the key names, the state's word and the affinity map's shape are
+/// decided here once instead of being spelled a second time by a node (the two
+/// spellings had already drifted: `session_affinity` on the wire, `affinity`
+/// here).
+///
+/// Two decisions worth knowing when reading a wire:
+///
+/// * the affinity report goes out under `session_affinity`, the name it has had
+///   on every published `pool_info`;
+/// * an empty `log_tail` is `null`, never `""` — nothing to report is not an
+///   empty log, and a consumer that reads `log_tail` must see the difference.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PoolStatus {
     pub id: String,
     pub model: String,
@@ -108,11 +127,24 @@ pub struct PoolStatus {
     /// the binary said.
     pub backend: String,
     pub build: Option<u32>,
+    #[serde(rename = "session_affinity")]
     pub affinity: AffinityReport,
     pub in_flight: usize,
     /// The last log lines, when the pool failed.
+    #[serde(serialize_with = "serialize_tail")]
     pub log_tail: String,
     pub error: Option<String>,
+}
+
+/// A log tail that is `null` when there is nothing to report.
+fn serialize_tail<S>(tail: &str, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match tail.is_empty() {
+        true => serializer.serialize_none(),
+        false => serializer.serialize_str(tail),
+    }
 }
 
 impl PoolStatus {
@@ -958,6 +990,17 @@ impl LlamaPoolManager {
         answer.await.ok().flatten()
     }
 
+    /// The `/v1` base URL of the pool running under `id`, without starting one.
+    ///
+    /// A caller that must *attach* to a server somebody else started — the
+    /// Knowledge Graph's lane C hands okfgraph a `llama-server`'s address — asks
+    /// this, not [`ensure`](Self::ensure): a handle names a pool, and starting a
+    /// second copy on a guess is what §5.1 forbids. `None` is "nothing is
+    /// running under that id yet".
+    pub async fn url(&self, id: &str) -> Option<String> {
+        self.get(id).await.map(|pool| pool.base_url.clone())
+    }
+
     /// Stop one pool: wait for in-flight streams, then cut them (G16).
     /// The `Ok` string notes the streams that had to be cut.
     pub async fn eject(&self, id: &str) -> Result<String, String> {
@@ -1745,7 +1788,18 @@ mod tests {
 
     #[test]
     fn a_status_line_says_the_important_facts() {
-        let status = PoolStatus {
+        let status = ready_status();
+        let line = status.describe();
+        assert!(line.contains("ready"));
+        assert!(line.contains("2 slot(s)"));
+        assert!(line.contains("CUDA"));
+        assert!(line.contains("b4692"));
+        assert!(line.contains("1 restart(s)"));
+    }
+
+    /// One ready pool's row, which is what a `pool_info` publishes.
+    fn ready_status() -> PoolStatus {
+        PoolStatus {
             id: "gguf:qwen3-8b".into(),
             model: "qwen3-8b".into(),
             model_path: PathBuf::from("qwen3-8b.gguf"),
@@ -1759,13 +1813,60 @@ mod tests {
             in_flight: 1,
             log_tail: String::new(),
             error: None,
-        };
-        let line = status.describe();
-        assert!(line.contains("ready"));
-        assert!(line.contains("2 slot(s)"));
-        assert!(line.contains("CUDA"));
-        assert!(line.contains("b4692"));
-        assert!(line.contains("1 restart(s)"));
+        }
+    }
+
+    /// The serialized state is `as_str()`'s word: a `pool_info` published
+    /// before this type was `Serialize` reads the same, and a person reading the
+    /// wire sees one vocabulary rather than two.
+    #[test]
+    fn a_pool_state_serializes_as_the_word_it_reports() {
+        for state in [
+            PoolState::Starting,
+            PoolState::Ready,
+            PoolState::Restarting,
+            PoolState::Failed,
+            PoolState::Stopping,
+            PoolState::Stopped,
+        ] {
+            let json = serde_json::to_value(state).expect("a state is a string");
+            assert_eq!(json, J::String(state.as_str().to_string()), "{state:?}");
+            let read: PoolState = serde_json::from_value(json).expect("and it reads back");
+            assert_eq!(read, state);
+        }
+    }
+
+    /// The whole `pool_info` map, as `silk-nodes` publishes it: the affinity
+    /// report under the name the wire has always used, and an empty tail as
+    /// `null` rather than an empty string.
+    #[test]
+    fn a_pool_status_is_the_pool_info_wire() {
+        let json = serde_json::to_value(ready_status()).expect("a pool status is serializable");
+        assert_eq!(json["id"], "gguf:qwen3-8b");
+        assert_eq!(json["state"], "ready");
+        assert_eq!(json["build"], J::from(4692));
+        assert_eq!(json["session_affinity"]["slots"], J::from(2));
+        assert_eq!(json["session_affinity"]["grouping_rate"], J::Null, "unmeasured is null");
+        assert_eq!(json["log_tail"], J::Null, "an empty tail is nothing to report");
+        assert_eq!(json["error"], J::Null);
+        assert!(json.get("affinity").is_none(), "the wire has one name for it");
+        let failed = serde_json::to_value(PoolStatus {
+            log_tail: "port 8080 busy".into(),
+            error: Some("the server exited".into()),
+            ..ready_status()
+        })
+        .expect("serializable");
+        assert_eq!(failed["log_tail"], "port 8080 busy");
+        assert_eq!(failed["error"], "the server exited");
+    }
+
+    /// A pool that is not running has no address: `url` answers `None` rather
+    /// than starting one.
+    #[tokio::test]
+    async fn an_address_is_only_reported_for_a_pool_that_is_running() {
+        let manager = LlamaPoolManager::detached();
+        assert_eq!(manager.url("gguf:qwen3-8b").await, None);
+        assert!(manager.get("gguf:qwen3-8b").await.is_none());
     }
 
     #[test]

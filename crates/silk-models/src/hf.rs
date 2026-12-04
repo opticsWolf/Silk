@@ -245,6 +245,10 @@ fn is_hub_metadata(name: &str) -> bool {
 
 // -- the Hub ----------------------------------------------------------------
 
+/// The public Hub. A [`HubRef`] may name another one (a mirror, a test's
+/// server), which is why every URL is built from the reference's own base.
+pub const HUB_BASE: &str = "https://huggingface.co";
+
 /// `org/name:file.gguf@rev`, as a person types it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HubRef {
@@ -252,6 +256,13 @@ pub struct HubRef {
     /// The file, when the reference named one.
     pub file: Option<String>,
     pub revision: Option<String>,
+    /// Where the Hub is: [`HUB_BASE`] unless a caller says otherwise.
+    ///
+    /// Part of the reference rather than a global so a test can point at its
+    /// own loopback server, and a person at a mirror: the routes below are
+    /// built from it, and nothing here reaches the public Hub behind a caller's
+    /// back.
+    pub base: String,
 }
 
 impl HubRef {
@@ -260,18 +271,31 @@ impl HubRef {
         &self.repo
     }
 
+    /// The same reference on another Hub (`"http://127.0.0.1:8080"`).
+    #[must_use]
+    pub fn at(mut self, base: impl Into<String>) -> Self {
+        self.base = base.into().trim_end_matches('/').to_string();
+        self
+    }
+
     /// The URL of one file on the Hub, at a revision.
     pub fn file_url(&self, file: &str) -> String {
         let revision = self.revision.as_deref().unwrap_or("main");
-        format!("https://huggingface.co/{}/resolve/{}/{}", self.repo, revision, file)
+        format!("{}/{}/resolve/{}/{}", self.base, self.repo, revision, file)
     }
 
-    /// The URL of the repository's file listing.
+    /// The URL of the repository's file listing, with sizes and digests.
+    ///
+    /// `?blobs=true` is what makes `siblings[].size` and `siblings[].lfs.oid`
+    /// appear: without it a listing is names and nothing a download can verify.
+    /// The revision route also answers that revision's commit `sha`, which is
+    /// the cache's snapshot folder.
     pub fn api_url(&self) -> String {
-        match &self.revision {
-            Some(revision) => format!("https://huggingface.co/api/models/{}?revision={revision}", self.repo),
-            None => format!("https://huggingface.co/api/models/{}", self.repo),
-        }
+        let route = match &self.revision {
+            Some(revision) => format!("{}/api/models/{}/revision/{revision}", self.base, self.repo),
+            None => format!("{}/api/models/{}", self.base, self.repo),
+        };
+        format!("{route}?blobs=true")
     }
 }
 
@@ -299,7 +323,202 @@ pub fn parse_ref(text: &str) -> Result<HubRef, String> {
             "'{repo}' is not a repository id: it must be 'org/name', as in bartowski/Qwen3-8B-GGUF"
         ));
     }
-    Ok(HubRef { repo: parts.join("/"), file, revision })
+    Ok(HubRef { repo: parts.join("/"), file, revision, base: HUB_BASE.to_string() })
+}
+
+/// One file of a repository, as the Hub's listing names it.
+///
+/// `size` and `sha256` are optional because the Hub reports them only under
+/// `?blobs=true`, and a file uploaded without git-LFS has neither.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RepoFile {
+    /// The repo-relative name (`model-00001-of-00002.safetensors`).
+    pub name: String,
+    pub size: Option<u64>,
+    /// The git-LFS SHA-256, when the file is stored as a pointer.
+    pub sha256: Option<String>,
+}
+
+impl RepoFile {
+    /// Whether this is a model weight, rather than an index or a config file.
+    pub fn is_weights(&self) -> bool {
+        let low = self.name.to_ascii_lowercase();
+        WEIGHT_SUFFIXES.iter().any(|suffix| low.ends_with(suffix))
+    }
+
+    /// One shard of a split file, which is unloadable without its index.
+    pub fn is_shard(&self) -> bool {
+        is_shard_name(&self.name)
+    }
+}
+
+/// One repository's files at one revision, and the commit they are pinned to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoListing {
+    pub files: Vec<RepoFile>,
+    /// The commit a download's snapshot folder is named after.
+    pub pinned: String,
+}
+
+/// One repository in a search answer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HubHit {
+    /// `org/name`.
+    pub id: String,
+    pub downloads: u64,
+    pub likes: u64,
+    /// The Hub's pipeline tag (`text-generation`, `sentence-similarity`, …).
+    pub pipeline: String,
+}
+
+/// One repository's files at one revision: `GET {ref.api_url()}`.
+///
+/// The listing is what a download *chooses* from, so it is also what reports a
+/// gated repository, a wrong id or a revision that does not exist — as a
+/// sentence naming the URL, because that is the thing to change. `pinned` is the
+/// commit the listing answers with: the hub cache names its snapshot folder
+/// after it, so a `main` that moves does not silently change what a graph loads.
+pub async fn list_repo_files(
+    client: &reqwest::Client,
+    r: &HubRef,
+    token: Option<&str>,
+) -> Result<RepoListing, DownloadError> {
+    let url = r.api_url();
+    let answer = get_json(client, &url, token).await?;
+    let Some(siblings) = answer.get("siblings").and_then(serde_json::Value::as_array) else {
+        return Err(DownloadError::Http(format!(
+            "{url} answered no `siblings` list: that is not a repository's file listing"
+        )));
+    };
+    let mut files = Vec::with_capacity(siblings.len());
+    for sibling in siblings {
+        let Some(name) = sibling.get("rfilename").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let lfs = sibling.get("lfs");
+        let size = sibling
+            .get("size")
+            .and_then(serde_json::Value::as_u64)
+            .or_else(|| lfs.and_then(|lfs| lfs.get("size")).and_then(serde_json::Value::as_u64));
+        let sha256 = lfs
+            .and_then(|lfs| lfs.get("oid"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|oid| oid.len() == 64 && oid.chars().all(|c| c.is_ascii_hexdigit()))
+            .map(str::to_ascii_lowercase);
+        files.push(RepoFile { name: name.to_string(), size, sha256 });
+    }
+    files.sort_by(|left, right| left.name.cmp(&right.name));
+    let pinned = answer
+        .get("sha")
+        .and_then(serde_json::Value::as_str)
+        .filter(|sha| !sha.is_empty())
+        .map(str::to_string)
+        .or_else(|| r.revision.clone())
+        .unwrap_or_else(|| "main".to_string());
+    Ok(RepoListing { files, pinned })
+}
+
+/// Search the Hub's public index: `GET {base}/api/models?search=…&limit=…`.
+///
+/// The index answers `[{id, downloads, likes, pipeline_tag}]` in its own order.
+/// `limit` is the page size, so a search button asks for what it can show
+/// rather than paging through the Hub's whole index.
+pub async fn search_repos(
+    client: &reqwest::Client,
+    base: &str,
+    query: &str,
+    limit: usize,
+    token: Option<&str>,
+) -> Result<Vec<HubHit>, DownloadError> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err(DownloadError::Http(
+            "a search needs words: the Hub's index matches on the repository's name".into(),
+        ));
+    }
+    let url = format!(
+        "{}/api/models?search={}&limit={}",
+        base.trim_end_matches('/'),
+        percent_encode(query),
+        limit.max(1)
+    );
+    let answer = get_json(client, &url, token).await?;
+    let rows = answer.as_array().cloned().unwrap_or_default();
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            Some(HubHit {
+                id: row.get("id").and_then(serde_json::Value::as_str)?.to_string(),
+                downloads: row.get("downloads").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                likes: row.get("likes").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                pipeline: row
+                    .get("pipeline_tag")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            })
+        })
+        .collect())
+}
+
+/// One `GET`, with the token when there is one and the Hub's refusal as a
+/// sentence about the URL a person can check.
+async fn get_json(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+) -> Result<serde_json::Value, DownloadError> {
+    let mut request = client.get(url);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let response =
+        request.send().await.map_err(|e| DownloadError::Http(format!("could not reach {url}: {e}")))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(DownloadError::Http(match status.as_u16() {
+            401 | 403 => format!(
+                "{url} refused the request ({}). If this repository is gated, set the token that \
+                 holds it and try again.",
+                status.as_u16()
+            ),
+            404 => format!("{url} does not exist: check the repository id and the revision."),
+            other => format!("{url} answered {other}"),
+        }));
+    }
+    response.json().await.map_err(|e| DownloadError::Http(format!("{url} did not answer JSON: {e}")))
+}
+
+/// Percent-encode a search query, keeping the characters a repository name has.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(byte as char)
+            }
+            b' ' => out.push('+'),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// `4212345678` → `"3.9 GB"`, the file picker's way of saying a size.
+pub fn describe_size(size: u64) -> String {
+    let mut value = size as f64;
+    let mut unit = "B";
+    for next in ["B", "KB", "MB", "GB", "TB"] {
+        unit = next;
+        if value < 1024.0 || next == "TB" {
+            break;
+        }
+        value /= 1024.0;
+    }
+    match unit {
+        "B" => format!("{size} B"),
+        other => format!("{value:.1} {other}"),
+    }
 }
 
 /// The SHA-256 a git-LFS pointer names, or `None` when the text is not one.
@@ -544,10 +763,49 @@ mod tests {
         assert_eq!(parsed.repo, "bartowski/Qwen3-8B-GGUF");
         assert_eq!(parsed.file.as_deref(), Some("Q4_K_M.gguf"));
         assert_eq!(parsed.revision.as_deref(), Some("main"));
+        assert_eq!(parsed.base, HUB_BASE, "a typed reference is the public Hub");
         assert_eq!(
             parsed.file_url("Q4_K_M.gguf"),
             "https://huggingface.co/bartowski/Qwen3-8B-GGUF/resolve/main/Q4_K_M.gguf"
         );
+        // The listing asks for sizes and digests, on the revision's own route.
+        assert_eq!(
+            parsed.api_url(),
+            "https://huggingface.co/api/models/bartowski/Qwen3-8B-GGUF/revision/main?blobs=true"
+        );
+        assert_eq!(
+            parse_ref("org/name").unwrap().api_url(),
+            "https://huggingface.co/api/models/org/name?blobs=true"
+        );
+    }
+
+    #[test]
+    fn a_ref_can_point_at_another_hub_and_its_urls_follow() {
+        let local = parse_ref("org/name:model.gguf@abc").unwrap().at("http://127.0.0.1:8080/");
+        assert_eq!(local.base, "http://127.0.0.1:8080", "a trailing slash is not part of a base");
+        assert_eq!(local.file_url("model.gguf"), "http://127.0.0.1:8080/org/name/resolve/abc/model.gguf");
+        assert_eq!(local.api_url(), "http://127.0.0.1:8080/api/models/org/name/revision/abc?blobs=true");
+    }
+
+    /// A Hub file, as the listing names it: a weight, a shard and a companion.
+    #[test]
+    fn a_listed_file_is_read_as_a_weight_or_a_shard() {
+        let weight = RepoFile { name: "Q4_K_M.gguf".into(), ..RepoFile::default() };
+        assert!(weight.is_weights());
+        assert!(!weight.is_shard());
+        let shard = RepoFile { name: "model-00001-of-00002.safetensors".into(), ..RepoFile::default() };
+        assert!(shard.is_weights());
+        assert!(shard.is_shard());
+        let config = RepoFile { name: "config.json".into(), ..RepoFile::default() };
+        assert!(!config.is_weights());
+    }
+
+    #[test]
+    fn a_size_is_said_the_way_a_person_reads_it() {
+        assert_eq!(describe_size(0), "0 B");
+        assert_eq!(describe_size(999), "999 B");
+        assert_eq!(describe_size(1024), "1.0 KB");
+        assert_eq!(describe_size(4212345678), "3.9 GB");
     }
 
     #[test]
@@ -991,5 +1249,151 @@ size 12345\n";
         assert_eq!(server.ranges(), vec![Some(format!("bytes={split}-"))]);
         assert!(!destination.exists(), "the stale prefix must not be adopted");
         assert!(!partial.exists(), "the stale partial is removed on mismatch");
+    }
+
+    // -- the listing and the search, against a local server ----------------
+
+    /// A one-answer JSON server: it answers `status` and `body` to whatever is
+    /// asked, and records the request targets so a test can hold the route to
+    /// what the Hub documents.
+    struct JsonServer {
+        base: String,
+        asked: Arc<Mutex<Vec<String>>>,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for JsonServer {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
+
+    impl JsonServer {
+        async fn start(status: u16, body: &str) -> JsonServer {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let recorded = asked.clone();
+            let answer = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else { return };
+                    let asked = recorded.clone();
+                    let answer = answer.clone();
+                    tokio::spawn(async move {
+                        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                        let mut buffer = Vec::new();
+                        let mut chunk = [0u8; 2048];
+                        while let Ok(read) = stream.read(&mut chunk).await {
+                            if read == 0 {
+                                return;
+                            }
+                            buffer.extend_from_slice(&chunk[..read]);
+                            if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        let head = String::from_utf8_lossy(&buffer).into_owned();
+                        let target = head
+                            .lines()
+                            .next()
+                            .and_then(|line| line.split_whitespace().nth(1))
+                            .unwrap_or_default()
+                            .to_string();
+                        asked.lock().unwrap_or_else(|e| e.into_inner()).push(target);
+                        let _ = stream.write_all(&answer).await;
+                        let _ = stream.shutdown().await;
+                    });
+                }
+            });
+            JsonServer { base: format!("http://127.0.0.1:{port}"), asked, handle }
+        }
+
+        fn asked(&self, index: usize) -> String {
+            self.asked.lock().unwrap_or_else(|e| e.into_inner()).get(index).cloned().unwrap_or_default()
+        }
+    }
+
+    /// The Hub's answer, in its own shape: siblings with LFS digests, the commit
+    /// `sha`, and a file with no LFS entry at all.
+    const LISTING: &str = r#"{
+        "sha": "0f1e2d3c",
+        "siblings": [
+            {"rfilename": "Q4_K_M.gguf", "size": 42, "lfs": {"oid": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "size": 42}},
+            {"rfilename": "config.json"},
+            {"rfilename": "README.md", "lfs": {"oid": "not-a-digest"}}
+        ]
+    }"#;
+
+    #[tokio::test]
+    async fn a_listing_names_every_file_with_its_size_and_digest() {
+        let server = JsonServer::start(200, LISTING).await;
+        let reference = parse_ref("org/name@main").unwrap().at(&server.base);
+        let listing = list_repo_files(&reqwest::Client::new(), &reference, None).await.unwrap();
+
+        assert_eq!(server.asked(0), "/api/models/org/name/revision/main?blobs=true");
+        assert_eq!(listing.pinned, "0f1e2d3c", "the commit the snapshot folder is named after");
+        assert_eq!(listing.files.len(), 3);
+        let gguf = &listing.files[0];
+        assert_eq!(gguf.name, "Q4_K_M.gguf", "the listing is in name order, as a picker shows it");
+        assert_eq!(gguf.size, Some(42));
+        assert!(gguf.is_weights());
+        assert_eq!(
+            gguf.sha256.as_deref(),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        );
+        // A file with no LFS entry has no size or digest, and is not a failure.
+        let config = &listing.files[2];
+        assert_eq!(config.name, "config.json");
+        assert_eq!(config.size, None);
+        assert_eq!(config.sha256, None);
+        // A short or malformed `oid` is not a digest either.
+        assert_eq!(listing.files[1].name, "README.md");
+        assert_eq!(listing.files[1].sha256, None);
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_is_not_one_says_which_url() {
+        let server = JsonServer::start(200, r#"{"siblings": "nope"}"#).await;
+        let reference = parse_ref("org/name").unwrap().at(&server.base);
+        let error = list_repo_files(&reqwest::Client::new(), &reference, None).await.unwrap_err();
+        let DownloadError::Http(message) = error else { panic!("expected an HTTP error") };
+        assert!(message.contains("no `siblings` list"), "{message}");
+        assert!(message.contains("/api/models/org/name?blobs=true"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_repository_names_the_url_and_the_id() {
+        let server = JsonServer::start(404, "{}").await;
+        let reference = parse_ref("org/nothing").unwrap().at(&server.base);
+        let error = list_repo_files(&reqwest::Client::new(), &reference, None).await.unwrap_err();
+        let DownloadError::Http(message) = error else { panic!("expected an HTTP error") };
+        assert!(message.contains("does not exist"), "{message}");
+        assert!(message.contains("repository id"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_search_answers_the_hubs_rows() {
+        let body = r#"[
+            {"id": "bartowski/Qwen3-8B-GGUF", "downloads": 1200, "likes": 8, "pipeline_tag": "text-generation"},
+            {"id": "org/other", "downloads": 3}
+        ]"#;
+        let server = JsonServer::start(200, body).await;
+        let hits = search_repos(&reqwest::Client::new(), &server.base, "qwen3 8b", 5, None).await.unwrap();
+        assert_eq!(server.asked(0), "/api/models?search=qwen3+8b&limit=5");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].id, "bartowski/Qwen3-8B-GGUF");
+        assert_eq!(hits[0].downloads, 1200);
+        assert_eq!(hits[0].pipeline, "text-generation");
+        assert_eq!(hits[1].likes, 0, "a row that says nothing says zero");
+        // An empty query is refused before a request is made.
+        let error = search_repos(&reqwest::Client::new(), &server.base, "   ", 5, None).await.unwrap_err();
+        assert!(matches!(error, DownloadError::Http(_)));
+        assert_eq!(server.asked(1), "");
     }
 }

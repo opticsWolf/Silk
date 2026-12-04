@@ -40,6 +40,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use silk_runtime::SilkRuntime;
 
@@ -89,8 +90,116 @@ pub trait SilkKernel: Send {
 
     /// What decides a dynamic node's shape (§15.1 row 22: the fallback node's
     /// `×N` inputs), or `None` for a static one.
+    ///
+    /// The JSON hop for `weave_core::node::Hooks::facts`: small, JSON-able, and
+    /// compared on every check, so a change — and only a change — reshapes the
+    /// node.
     fn facts(&self, _inputs: &PortValues) -> Option<Value> {
         None
+    }
+
+    /// The node's whole shape for *facts*, or `None` for a static one.
+    ///
+    /// The JSON hop for `weave_core::node::Hooks::shape`: a pure function of the
+    /// facts (never of the ports, or a shape that adds a port would change the
+    /// facts that produced it and reshape for ever), applied by the engine.
+    fn shape(&self, _facts: &Value) -> Option<SilkShape> {
+        None
+    }
+}
+
+/// One port of a dynamic shape: what `weave_core::node::PortSpec` carries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortShape {
+    /// The port's name, as a wire and a saved graph spell it.
+    pub name: String,
+    /// The port type name (`model_handle`, `filepath`, `any`).
+    pub datatype: String,
+}
+
+impl PortShape {
+    /// One port.
+    pub fn new(name: impl Into<String>, datatype: impl Into<String>) -> Self {
+        PortShape { name: name.into(), datatype: datatype.into() }
+    }
+}
+
+/// A dynamic node's whole shape for one set of facts (§15.1 row 22, R6).
+///
+/// The JSON-hop form of `weave_core::node::Shape`: `inputs` and `outputs` are
+/// ports ([`PortShape`]), and `controls` are the declaration's own parameter
+/// maps — a control is already JSON on this side of the boundary, so it is
+/// carried as it is. `weave-silk` turns this into a `Shape` one for one; nothing
+/// here knows what a `NodeSpec` is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SilkShape {
+    pub inputs: Vec<PortShape>,
+    pub outputs: Vec<PortShape>,
+    /// The parameters, as the declaration spells them (`kind`, `name`, `role`,
+    /// `default`).
+    pub controls: Vec<Value>,
+}
+
+impl SilkShape {
+    /// A shape with no ports and no controls.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// This shape plus one input port.
+    #[must_use]
+    pub fn input(mut self, name: impl Into<String>, datatype: impl Into<String>) -> Self {
+        self.inputs.push(PortShape::new(name, datatype));
+        self
+    }
+
+    /// This shape plus one output port.
+    #[must_use]
+    pub fn output(mut self, name: impl Into<String>, datatype: impl Into<String>) -> Self {
+        self.outputs.push(PortShape::new(name, datatype));
+        self
+    }
+
+    /// A shape whose inputs, outputs and controls are a declaration's, in its
+    /// order: what a kind that never reshapes would report, and the base a
+    /// dynamic kind grows from.
+    pub fn from_declaration(declaration: &Value) -> Self {
+        let ports = |field: &str| -> Vec<PortShape> {
+            declaration
+                .get(field)
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            Some(PortShape::new(
+                                row.get("name").and_then(Value::as_str)?,
+                                row.get("datatype").and_then(Value::as_str).unwrap_or("any"),
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        SilkShape {
+            inputs: ports("inputs"),
+            outputs: ports("outputs"),
+            controls: declaration.get("controls").and_then(Value::as_array).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// The shape as the JSON a graph blob or a test carries.
+    pub fn to_value(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+
+    /// Every input's name, in order.
+    pub fn input_names(&self) -> Vec<&str> {
+        self.inputs.iter().map(|port| port.name.as_str()).collect()
+    }
+
+    /// Every output's name, in order.
+    pub fn output_names(&self) -> Vec<&str> {
+        self.outputs.iter().map(|port| port.name.as_str()).collect()
     }
 }
 
