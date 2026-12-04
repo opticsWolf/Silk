@@ -71,22 +71,28 @@
   ],
   "controls": [
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "source",
       "role": "BIDIRECTIONAL",
       "datatype": "filepath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathHistoryPicker"
+      "mode": "file",
+      "filters": [
+        "Documents (*.pdf *.docx *.doc *.xlsx *.xls *.pptx *.ppt *.xml *.nxml *.txt *.md *.html)",
+        "All Files (*)"
+      ],
+      "history": 10
     },
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "folder",
       "role": "BIDIRECTIONAL",
       "datatype": "dirpath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathHistoryPicker"
+      "mode": "folder",
+      "history": 10
     },
     {
       "kind": "bool",
@@ -98,13 +104,14 @@
       "text": "Include subfolders"
     },
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "out_dir",
       "role": "BIDIRECTIONAL",
       "datatype": "dirpath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathHistoryPicker"
+      "mode": "folder",
+      "history": 10
     },
     {
       "kind": "progress",
@@ -115,22 +122,16 @@
       "default": null
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_run",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Convert"
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_cancel",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Cancel"
     },
     {
       "kind": "display",

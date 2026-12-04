@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::gguf_pool::{self, Settings};
@@ -38,6 +38,9 @@ use crate::migrate::classifier_loader as migrate;
 
 /// The kind's declaration (`declarations/silk.classifier_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.classifier_loader.json");
+
+/// The action control that stops this loader's pool (Python's `btn_load`).
+pub const UNLOAD: &str = "btn_load";
 
 /// The families worth naming on the status line (Python's `KNOWN_FAMILIES`).
 ///
@@ -59,7 +62,7 @@ pub const ENTRY: KindEntry = KindEntry {
 
 /// A new `silk.classifier_loader` kernel.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
-    Box::new(ClassifierLoaderKernel)
+    Box::new(ClassifierLoaderKernel::default())
 }
 
 /// §18's V6 migration for this kind, in `migrate::classifier_loader`.
@@ -93,7 +96,10 @@ pub fn guess_family(file_name: &str) -> &'static str {
 
 /// The `silk.classifier_loader` kernel.
 #[derive(Debug, Default)]
-pub struct ClassifierLoaderKernel;
+pub struct ClassifierLoaderKernel {
+    /// The model the last evaluation read, if any: what the Unload button stops.
+    last: Option<PathBuf>,
+}
 
 impl SilkKernel for ClassifierLoaderKernel {
     fn declaration() -> Value {
@@ -102,6 +108,7 @@ impl SilkKernel for ClassifierLoaderKernel {
 
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
         let path: PathBuf = gguf_pool::model_file(inputs)?;
+        self.last = Some(path.clone());
         let device = gguf_pool::device(&inputs.text("device")?);
         let settings = Settings::with_batch(inputs);
         let family = guess_family(&super::file_path::file_name(&path));
@@ -115,6 +122,29 @@ impl SilkKernel for ClassifierLoaderKernel {
         Ok(Outputs::new()
             .with("model_obj", handle(&path, settings, device))
             .with("pool_info", gguf_pool::lazy_pool_info(&path)))
+    }
+
+    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
+        if action != UNLOAD {
+            return Ok(ActionOutcome::Continue);
+        }
+        // Python's `_unload_model` then `set_dirty("unloaded")`: the server stops,
+        // the handle stays, and this evaluation hands it out again — whose next
+        // use starts a fresh server.
+        let Some(path) = self.last.clone() else {
+            return Ok(ActionOutcome::Reevaluate);
+        };
+        if let Some(cut) = gguf_pool::eject(cx, &path)? {
+            let mut line = format!(
+                "Unloaded {}; it starts again when a Classifier or Ensemble asks it.",
+                super::file_path::file_name(&path)
+            );
+            if !cut.is_empty() {
+                line.push_str(&format!(" ({cut})"));
+            }
+            cx.display("status", json!(line));
+        }
+        Ok(ActionOutcome::Reevaluate)
     }
 }
 
@@ -134,7 +164,7 @@ mod tests {
         let mut sink = RecordingSink::new();
         let outputs = {
             let mut cx = SilkCx::detached("uid-classifier", &mut sink);
-            ClassifierLoaderKernel.compute(&inputs, &mut cx).expect("an existing model file")
+            ClassifierLoaderKernel::default().compute(&inputs, &mut cx).expect("an existing model file")
         };
         let status = sink.last_display("status").and_then(Value::as_str).unwrap_or("").to_string();
         (outputs, status)
@@ -183,8 +213,45 @@ mod tests {
     fn no_model_path_is_the_python_error() {
         let mut sink = RecordingSink::new();
         let mut cx = SilkCx::detached("uid-classifier", &mut sink);
-        let error = ClassifierLoaderKernel.compute(&PortValues::new(), &mut cx).unwrap_err();
+        let error = ClassifierLoaderKernel::default().compute(&PortValues::new(), &mut cx).unwrap_err();
         assert_eq!(error.message, "No model path provided.");
+    }
+
+    /// Python's Unload: the pool the last evaluation named is stopped, and the
+    /// node hands its handle out again.
+    #[test]
+    fn the_unload_button_stops_the_pool_the_last_evaluation_named() {
+        let root = model("laya-3b.gguf");
+        let path = root.path().join("laya-3b.gguf");
+        let mut kernel = ClassifierLoaderKernel::default();
+        let mut sink = RecordingSink::new();
+        {
+            let mut cx = SilkCx::detached("uid-classifier", &mut sink);
+            // Nothing evaluated yet: there is no pool to stop, and the handle is
+            // handed out again all the same.
+            assert_eq!(kernel.on_action(UNLOAD, &mut cx).unwrap(), ActionOutcome::Reevaluate);
+            // The evaluation this kind does, so the button knows the file...
+            let inputs = PortValues::new().with("model_path", path.display().to_string());
+            kernel.compute(&inputs, &mut cx).expect("an existing model file");
+            // ...and without a runtime the button names what needed one rather
+            // than claiming a stop it could not make.
+            let error = kernel.on_action(UNLOAD, &mut cx).unwrap_err();
+            assert!(error.message.starts_with("stopping a llama-server pool"), "{error}");
+            assert_eq!(kernel.on_action("nope", &mut cx).unwrap(), ActionOutcome::Continue);
+        }
+        // With a runtime and no pool running, the press is Python's
+        // `if not started: return` plus a re-evaluation, and nothing is said.
+        let state = tempfile::tempdir().unwrap();
+        let config = silk_runtime::RuntimeConfig::at(state.path().join("silk")).environment_only();
+        let runtime = silk_runtime::SilkRuntime::builder().config(config).build().unwrap();
+        let before = sink.displays("status").len();
+        {
+            let mut cx = SilkCx::new(&runtime, "uid-classifier", &mut sink);
+            assert_eq!(kernel.on_action(UNLOAD, &mut cx).unwrap(), ActionOutcome::Reevaluate);
+        }
+        assert_eq!(sink.displays("status").len(), before, "nothing was stopped, so nothing is said");
+        let report = runtime.shutdown_blocking();
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 
     #[test]

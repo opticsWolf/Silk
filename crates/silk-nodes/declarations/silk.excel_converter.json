@@ -56,13 +56,18 @@
   ],
   "controls": [
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "source",
       "role": "BIDIRECTIONAL",
       "datatype": "filepath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathHistoryPicker"
+      "mode": "file",
+      "filters": [
+        "Workbooks (*.xlsx *.xlsm *.xls *.xlsb *.ods)",
+        "All Files (*)"
+      ],
+      "history": 10
     },
     {
       "kind": "display",

@@ -87,22 +87,28 @@
   ],
   "controls": [
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "db_path",
       "role": "BIDIRECTIONAL",
       "datatype": "filepath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathHistoryPicker"
+      "mode": "save_file",
+      "filters": [
+        "Knowledge DB (*.db)",
+        "All Files (*)"
+      ],
+      "history": 10
     },
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "bundle_root",
       "role": "BIDIRECTIONAL",
       "datatype": "dirpath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathHistoryPicker"
+      "mode": "folder",
+      "history": 10
     },
     {
       "kind": "choice",

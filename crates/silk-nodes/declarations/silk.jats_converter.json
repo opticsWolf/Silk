@@ -66,22 +66,28 @@
   ],
   "controls": [
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "source",
       "role": "BIDIRECTIONAL",
       "datatype": "filepath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathHistoryPicker"
+      "mode": "file",
+      "filters": [
+        "JATS XML (*.xml *.nxml)",
+        "All Files (*)"
+      ],
+      "history": 10
     },
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "out_dir",
       "role": "BIDIRECTIONAL",
       "datatype": "dirpath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathHistoryPicker"
+      "mode": "folder",
+      "history": 10
     },
     {
       "kind": "display",

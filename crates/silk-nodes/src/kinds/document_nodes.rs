@@ -28,7 +28,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::converters;
@@ -43,6 +43,18 @@ pub const DOCUMENT_DECLARATION: &str = include_str!("../../declarations/silk.doc
 pub const EXCEL_DECLARATION: &str = include_str!("../../declarations/silk.excel_converter.json");
 /// `silk.jats_converter`'s declaration.
 pub const JATS_DECLARATION: &str = include_str!("../../declarations/silk.jats_converter.json");
+
+/// The action control that starts a conversion (Python's `btn_run`).
+pub const RUN: &str = "btn_run";
+
+/// The action control that stops one (Python's `btn_cancel`).
+pub const CANCEL: &str = "btn_cancel";
+
+/// What Cancel says: this kind plans a conversion and never runs one, so there
+/// is no worker in this process to stop.
+pub const NOTHING_TO_CANCEL: &str =
+    "Nothing is converting: a conversion runs in the host that owns bobine, and this node only \
+     plans it.";
 
 /// `silk.document_converter`'s registry entry.
 pub const DOCUMENT_ENTRY: KindEntry = KindEntry {
@@ -125,6 +137,21 @@ impl SilkKernel for DocumentConverterKernel {
         let (files, out) = converters::plan_document(inputs)?;
         cx.display("status", json!(document_status(&files, &out)));
         Err(NodeError::new(converters::CONVERT_MISSING))
+    }
+
+    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
+        match action {
+            // Python wired Convert straight to `self.execute`: the click is one
+            // more evaluation, and that evaluation is what names the host.
+            RUN => Ok(ActionOutcome::Reevaluate),
+            // Python's `cancel_compute` stopped its own worker. Nothing runs in
+            // this process, so the honest answer is the sentence, not silence.
+            CANCEL => {
+                cx.display("status", json!(NOTHING_TO_CANCEL));
+                Ok(ActionOutcome::Continue)
+            }
+            _ => Ok(ActionOutcome::Continue),
+        }
     }
 }
 
@@ -266,6 +293,21 @@ mod tests {
         assert_eq!(error, None);
         assert_eq!(outputs.expect("four null ports").len(), 4);
         assert_eq!(status, converters::PICK_A_FILE);
+    }
+
+    #[test]
+    fn the_convert_button_is_one_more_evaluation_and_cancel_says_why_not() {
+        let mut sink = RecordingSink::new();
+        {
+            let mut cx = SilkCx::detached("uid-converter", &mut sink);
+            assert_eq!(DocumentConverterKernel.on_action(RUN, &mut cx).unwrap(), ActionOutcome::Reevaluate);
+            assert_eq!(DocumentConverterKernel.on_action(CANCEL, &mut cx).unwrap(), ActionOutcome::Continue);
+        }
+        assert_eq!(sink.last_display("status"), Some(&json!(NOTHING_TO_CANCEL)));
+        // A converter that is not the document one has no buttons at all.
+        let mut cx = SilkCx::detached("uid-converter", &mut sink);
+        assert_eq!(ExcelConverterKernel.on_action(RUN, &mut cx).unwrap(), ActionOutcome::Continue);
+        assert_eq!(JatsConverterKernel.on_action(CANCEL, &mut cx).unwrap(), ActionOutcome::Continue);
     }
 
     #[test]

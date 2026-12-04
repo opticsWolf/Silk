@@ -91,14 +91,10 @@
       "default": "—"
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_refresh",
-      "description": "",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Refresh"
     }
   ],
   "structure": {

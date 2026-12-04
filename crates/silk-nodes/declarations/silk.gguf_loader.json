@@ -61,14 +61,17 @@
   ],
   "controls": [
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "model_path",
-      "description": "",
       "role": "BIDIRECTIONAL",
       "datatype": "filepath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathPickerWidget"
+      "mode": "file",
+      "filters": [
+        "GGUF Models (*.gguf)",
+        "All Files (*)"
+      ]
     },
     {
       "kind": "choice",
@@ -90,14 +93,15 @@
       ]
     },
     {
-      "kind": "widget",
+      "kind": "int",
       "name": "gpu_layers_slider",
-      "description": "",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
       "default": 256,
-      "widget_class": "QSlider"
+      "minimum": 0,
+      "maximum": 256,
+      "step": 1
     },
     {
       "kind": "int",
@@ -113,14 +117,15 @@
       "suffix": ""
     },
     {
-      "kind": "widget",
+      "kind": "int",
       "name": "n_ctx_slider",
-      "description": "",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
       "default": 4096,
-      "widget_class": "QSlider"
+      "minimum": 512,
+      "maximum": 1048576,
+      "step": 1
     },
     {
       "kind": "int",
@@ -149,14 +154,16 @@
       "suffix": ""
     },
     {
-      "kind": "widget",
+      "kind": "int",
       "name": "n_threads_slider",
-      "description": "",
+      "description": "Python took the top of this range from the machine's CPU count; a declaration cannot, so it states the ceiling `n_threads` itself holds and `compute` keeps the value inside the file's own limits.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
       "default": 32,
-      "widget_class": "QSlider"
+      "minimum": 1,
+      "maximum": 128,
+      "step": 1
     },
     {
       "kind": "int",
@@ -218,14 +225,17 @@
       "text": ""
     },
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "mmproj_path",
-      "description": "",
       "role": "BIDIRECTIONAL",
       "datatype": "filepath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathPickerWidget"
+      "mode": "file",
+      "filters": [
+        "GGUF Projectors (mmproj*.gguf)",
+        "All Files (*)"
+      ]
     },
     {
       "kind": "bool",
@@ -325,14 +335,17 @@
       ]
     },
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "prompt_cache",
-      "description": "",
       "role": "BIDIRECTIONAL",
       "datatype": "filepath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathPickerWidget"
+      "mode": "save_file",
+      "filters": [
+        "Cache Files (*.cache)",
+        "All Files (*)"
+      ]
     },
     {
       "kind": "bool",
@@ -406,14 +419,10 @@
       "default": null
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_load",
-      "description": "",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Load GGUF Pool"
     }
   ],
   "structure": {

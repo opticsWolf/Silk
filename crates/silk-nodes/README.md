@@ -169,6 +169,26 @@ Silk's own declarations are written to conform (omit a null label, use
 `BIDIRECTIONAL`); the V6 reference files keep what Python wrote, because they are
 reference material.
 
+### The standard controls
+
+A control V6 built from one of the five stock widget classes declares the
+schema's own kind for it, and not `widget`: a `PathPickerWidget` or a
+`PathHistoryPicker` is a `path` (with the picker's `mode`, its `filters`, and —
+for the picker that remembers recent paths — a `history` size), a `SyncButton` is
+an `action` (its `text` the declaration's, its click `on_action`'s), a `QSlider`
+is an `int` with that slider's range and step, and a `_SharedCombo` a `choice`.
+`git grep '"widget_class"' declarations/` is therefore exactly the three
+`PresetBarWidget`/`BandsTableWidget` controls of `silk.ensemble` and
+`silk.inference_settings`, which are M-S9b's to render.
+
+Two numbers in that mapping are the declaration's to state rather than Python's
+to hand over. A slider whose top Python read off the machine (the thread count)
+declares the ceiling its own spin box holds. A history picker's `history` is one
+size for every picker here, because `PathHistoryPicker.MAX_HISTORY` lives in
+Weave's `weave.widgets` and not in this checkout: the declaration states how many
+recent paths a picker shows, and ten is this repository's convention rather than
+a copy of a constant it cannot see.
+
 ## Not here
 
 No renderer (`silk-gpui`), no runtime manager (`silk-runtime`), no Weave types.

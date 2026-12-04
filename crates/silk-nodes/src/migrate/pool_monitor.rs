@@ -8,17 +8,18 @@
 //! name — the Refresh button's caption — beside five `display` labels V6 never
 //! persisted, because a label has nothing to restore.
 //!
-//! `btn_refresh` is kept for the same reason the GGUF Loader's button is: the
-//! declaration carries the button as a `widget` control, so the caption is a
-//! value its state can hold, and a node restored without it would draw a
-//! nameless button.
+//! Nothing in it is state here. A `display` label is a live reading (§5.1: shown
+//! through the sink, never re-evaluated), and the button is an `action`: the
+//! declaration owns its text and `on_action` answers the click. So the table is
+//! empty, as `silk.hook_monitor`'s is, and a restored node shows the same button
+//! because the text it shows was never a value.
 
 use serde_json::Value;
 
 use super::WidgetTable;
 
-/// V6 name → control name: the one persisted value, keeping its name.
-pub const TABLE: WidgetTable = &[("btn_refresh", "btn_refresh")];
+/// Nothing: V6 saved one button label, and the declaration owns that text.
+pub const TABLE: WidgetTable = &[];
 
 /// A V6 Pool Monitor node's state as this kind's state.
 pub fn migrate_state(_from_version: u32, state: &Value) -> Value {
@@ -33,11 +34,8 @@ mod tests {
     /// The fixture, `fixtures/v6/kinds/PoolMonitorNode.json`, and the copy of it
     /// in `silk_test_v02.json`: one saved name, and it is the button's caption.
     #[test]
-    fn the_fixtures_one_saved_name_becomes_the_one_control() {
-        assert_eq!(
-            migrate_state(1, &json!({"widget_data": {"btn_refresh": "Refresh"}})),
-            json!({"btn_refresh": "Refresh"})
-        );
+    fn the_fixtures_one_saved_name_is_dropped() {
+        assert_eq!(migrate_state(1, &json!({"widget_data": {"btn_refresh": "Refresh"}})), json!({}));
     }
 
     #[test]
@@ -47,7 +45,7 @@ mod tests {
             "display_model": "qwen3-8b",
             "display_usage": "1 bound · 1 idle",
         }});
-        assert_eq!(migrate_state(1, &state), json!({"btn_refresh": "Refresh"}));
+        assert_eq!(migrate_state(1, &state), json!({}));
     }
 
     #[test]
@@ -57,14 +55,13 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_name_is_the_buttons_control() {
+    fn the_table_is_empty_because_the_button_is_an_action() {
         use crate::kernel::SilkKernel;
 
         let declaration = crate::kinds::PoolMonitorKernel::declaration();
-        for (saved, control) in TABLE {
-            let found = crate::declaration::control(&declaration, control)
-                .unwrap_or_else(|| panic!("{saved} → {control}: not a control"));
-            assert!(found.persisted, "{saved} → {control}: V6 persisted it");
-        }
+        let button = crate::declaration::control(&declaration, "btn_refresh")
+            .expect("the declaration still carries the Refresh button");
+        assert_eq!(button.kind, "action");
+        assert!(TABLE.is_empty(), "an action control holds no value to migrate");
     }
 }

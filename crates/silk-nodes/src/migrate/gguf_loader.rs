@@ -17,22 +17,21 @@
 //! Its `migrate_state` is `return state` and every one of those steps is
 //! **additive**: a name a state does not have restores to its control's own
 //! default, which is exactly what a new control should do, and no saved name was
-//! ever renamed. So the table lists all twenty-seven names — the seven
-//! `*_slider` mirror ports and the `btn_load` button included, because V6 wrote
-//! them and each is a control of this kind — and `migrate_state` has no version
-//! to branch on.
+//! ever renamed. So the table lists all twenty-six names — the seven `*_slider`
+//! mirror ports included, because V6 wrote them and each is a control of this
+//! kind — and `migrate_state` has no version to branch on.
 //!
-//! Two V6 names are *not* in the table because they are not values a kind can
-//! use: `btn_load`'s saved label (`"Load GGUF Pool"`) is a button's caption, and
-//! it is here anyway — the declaration carries the button as a `widget` control,
-//! so the caption is a value it can hold, and dropping it would make a restored
-//! node show a nameless button.
+//! One V6 name is *not* in the table: `btn_load`'s saved label
+//! (`"Load GGUF Pool"`) is a button's caption, and the button is an `action`
+//! control — its text is the declaration's and its click is `on_action`'s, so
+//! there is no value to restore. `silk.plan_viewer`'s table drops its Refresh
+//! label the same way.
 
 use serde_json::Value;
 
 use super::WidgetTable;
 
-/// V6 name → control name: all twenty-seven keep their name.
+/// V6 name → control name: all twenty-six keep their name.
 pub const TABLE: WidgetTable = &[
     ("model_path", "model_path"),
     ("mode", "mode"),
@@ -60,7 +59,6 @@ pub const TABLE: WidgetTable = &[
     ("clear_on_return", "clear_on_return"),
     ("session_affinity", "session_affinity"),
     ("cram", "cram"),
-    ("btn_load", "btn_load"),
 ];
 
 /// A V6 GGUF Loader node's state as this kind's state.
@@ -117,7 +115,10 @@ mod tests {
         assert_eq!(migrated["gpu_layers"], json!(256));
         assert_eq!(migrated["n_ctx"], json!(4096));
         assert_eq!(migrated["type_k"], "f16");
-        assert_eq!(migrated["btn_load"], "Load GGUF Pool", "a button's caption is its value");
+        assert!(
+            migrated.get("btn_load").is_none(),
+            "the button is an action: its caption is the declaration's text: {migrated:?}"
+        );
     }
 
     #[test]

@@ -34,7 +34,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use silk_models::llama_pool::PoolStatus;
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::migrate::pool_monitor as migrate;
 use crate::registry::KindEntry;
 
@@ -57,6 +57,9 @@ pub const ASK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the wait names, in either of [`SilkCx::wait`]'s errors.
 pub const WHAT: &str = "reading a llama-server pool's status";
+
+/// The action control that reads the pool again (Python's `btn_refresh`).
+pub const REFRESH: &str = "btn_refresh";
 
 /// `silk.pool_monitor`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry {
@@ -121,6 +124,15 @@ impl SilkKernel for PoolMonitorKernel {
         cx.display("display_prefix", json!(prefix_note(&status)));
         cx.display("display_affinity", json!(affinity_note(&status)));
         Ok(Outputs::new().with("pool_status", gguf_pool::started_info(&status)))
+    }
+
+    fn on_action(&mut self, action: &str, _cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
+        // Python wired the button straight to `self.execute`: the click is one
+        // more evaluation, and the panels it fills are that evaluation's.
+        if action == REFRESH {
+            return Ok(ActionOutcome::Reevaluate);
+        }
+        Ok(ActionOutcome::Continue)
     }
 }
 
@@ -377,5 +389,13 @@ mod tests {
         assert_eq!(declaration["kind"], "silk.pool_monitor");
         assert_eq!(declaration["meta"]["supersedes"][0], "PoolMonitorNode");
         assert_eq!(declaration["outputs"][0]["datatype"], "dict");
+    }
+
+    #[test]
+    fn the_refresh_button_is_pythons_execute() {
+        let mut sink = RecordingSink::new();
+        let mut cx = SilkCx::detached("uid-monitor", &mut sink);
+        assert_eq!(PoolMonitorKernel.on_action(REFRESH, &mut cx).unwrap(), ActionOutcome::Reevaluate);
+        assert_eq!(PoolMonitorKernel.on_action("nope", &mut cx).unwrap(), ActionOutcome::Continue);
     }
 }

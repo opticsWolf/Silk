@@ -180,6 +180,271 @@ const PARITY_EXCEPTIONS: &[(&str, &str, &str)] = &[
          an `action`",
     ),
     (
+        "silk.classifier_loader",
+        "control:model_path",
+        "V6 registered the decision model as a `widget` (a `PathPickerWidget`); the schema's own \
+         `path` control is what a form-D kind renders, with the file mode and the GGUF filters the \
+         picker was built with",
+    ),
+    (
+        "silk.classifier_loader",
+        "control:btn_load",
+        "V6 registered its Unload button as a `widget` (a `SyncButton`); a form-D kind's button is \
+         an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.converter_settings",
+        "control:cache_dir",
+        "V6 registered bobine's cache folder as a `widget` (a `PathHistoryPicker`); the schema's \
+         own `path` control is what a form-D kind renders, with the folder mode and the \
+         recent-path list the picker kept",
+    ),
+    (
+        "silk.converter_settings",
+        "control:btn_check",
+        "V6 registered its Check models button as a `widget` (a `SyncButton`); a form-D kind's \
+         button is an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.document_converter",
+        "control:source",
+        "V6 registered the document as a `widget` (a `PathHistoryPicker`); the schema's own `path` \
+         control is what a form-D kind renders, with the file mode and the document filters the \
+         picker was built with",
+    ),
+    (
+        "silk.document_converter",
+        "control:folder",
+        "V6 registered the source folder as a `widget` (a `PathHistoryPicker`); the schema's own \
+         `path` control is what a form-D kind renders, with the folder mode and the recent-path \
+         list the picker kept",
+    ),
+    (
+        "silk.document_converter",
+        "control:out_dir",
+        "V6 registered the output folder as a `widget` (a `PathHistoryPicker`); the schema's own \
+         `path` control is what a form-D kind renders, with the folder mode and the recent-path \
+         list the picker kept",
+    ),
+    (
+        "silk.document_converter",
+        "control:btn_run",
+        "V6 registered its Convert button as a `widget` (a `SyncButton`); a form-D kind's button \
+         is an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.document_converter",
+        "control:btn_cancel",
+        "V6 registered its Cancel button as a `widget` (a `SyncButton`); a form-D kind's button is \
+         an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.embedder_loader",
+        "control:model_path",
+        "V6 registered the embedding model as a `widget` (a `PathPickerWidget`); the schema's own \
+         `path` control is what a form-D kind renders, with the file mode and the GGUF filters the \
+         picker was built with",
+    ),
+    (
+        "silk.embedder_loader",
+        "control:btn_load",
+        "V6 registered its Unload button as a `widget` (a `SyncButton`); a form-D kind's button is \
+         an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.excel_converter",
+        "control:source",
+        "V6 registered the workbook as a `widget` (a `PathHistoryPicker`); the schema's own `path` \
+         control is what a form-D kind renders, with the file mode and the workbook filters the \
+         picker was built with",
+    ),
+    (
+        "silk.gguf_loader",
+        "control:model_path",
+        "V6 registered the model file as a `widget` (a `PathPickerWidget`); the schema's own \
+         `path` control is what a form-D kind renders, with the file mode and the GGUF filters the \
+         picker was built with",
+    ),
+    (
+        "silk.gguf_loader",
+        "control:gpu_layers_slider",
+        "V6 registered the offload slider as a `widget` (a `QSlider` kept in step with the \
+         `gpu_layers` spin box beside it); the schema's own `int` control is what a form-D kind \
+         renders, with the slider's own 0..256 range",
+    ),
+    (
+        "silk.gguf_loader",
+        "control:n_ctx_slider",
+        "V6 registered the context slider as a `widget` (a `QSlider` kept in step with the `n_ctx` \
+         spin box beside it); the schema's own `int` control is what a form-D kind renders, with \
+         the slider's own 512..1048576 range",
+    ),
+    (
+        "silk.gguf_loader",
+        "control:n_threads_slider",
+        "V6 registered the thread slider as a `widget` (a `QSlider` whose top was this machine's \
+         CPU count, kept in step with the `n_threads` spin box); the schema's own `int` control is \
+         what a form-D kind renders, and it states the 1..128 range a declaration can name",
+    ),
+    (
+        "silk.gguf_loader",
+        "control:mmproj_path",
+        "V6 registered the vision projector as a `widget` (a `PathPickerWidget`); the schema's own \
+         `path` control is what a form-D kind renders, with the file mode and the projector \
+         filters the picker was built with",
+    ),
+    (
+        "silk.gguf_loader",
+        "control:prompt_cache",
+        "V6 registered the prompt cache file as a `widget` (a `PathPickerWidget` in `save_file` \
+         mode); the schema's own `path` control is what a form-D kind renders, with that mode and \
+         the cache-file filters",
+    ),
+    (
+        "silk.gguf_loader",
+        "control:btn_load",
+        "V6 registered its Load/Eject button as a `widget` (a `SyncButton`); a form-D kind's \
+         button is an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.hf_cache",
+        "control:cache_path",
+        "V6 registered the hub cache folder as a `widget` (a `PathHistoryPicker`); the schema's \
+         own `path` control is what a form-D kind renders, with the folder mode and the \
+         recent-path list the picker kept",
+    ),
+    (
+        "silk.hf_cache",
+        "control:btn_rescan",
+        "V6 registered its Rescan button as a `widget` (a `SyncButton`); a form-D kind's button is \
+         an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.hf_download",
+        "control:results",
+        "V6 registered the search hits as a `widget` (a `_SharedCombo`); the schema's own `choice` \
+         control is what a form-D kind renders, and its list is the one a search returns, not one \
+         a declaration can name",
+    ),
+    (
+        "silk.hf_download",
+        "control:target_folder",
+        "V6 registered the download folder as a `widget` (a `PathHistoryPicker`); the schema's own \
+         `path` control is what a form-D kind renders, with the folder mode and the recent-root \
+         list the picker kept",
+    ),
+    (
+        "silk.hf_download",
+        "control:btn_search",
+        "V6 registered its Search button as a `widget` (a `SyncButton`); a form-D kind's button is \
+         an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.hf_download",
+        "control:btn_open",
+        "V6 registered its Open repo button as a `widget` (a `SyncButton`); a form-D kind's button \
+         is an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.hf_download",
+        "control:btn_download",
+        "V6 registered its Download button as a `widget` (a `SyncButton`); a form-D kind's button \
+         is an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.hf_download",
+        "control:btn_resume",
+        "V6 registered its Resume button as a `widget` (a `SyncButton`); a form-D kind's button is \
+         an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.hf_download",
+        "control:btn_cancel",
+        "V6 registered its Cancel button as a `widget` (a `SyncButton`); a form-D kind's button is \
+         an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.jats_converter",
+        "control:source",
+        "V6 registered the article as a `widget` (a `PathHistoryPicker`); the schema's own `path` \
+         control is what a form-D kind renders, with the file mode and the JATS filters the picker \
+         was built with",
+    ),
+    (
+        "silk.jats_converter",
+        "control:out_dir",
+        "V6 registered the output folder as a `widget` (a `PathHistoryPicker`); the schema's own \
+         `path` control is what a form-D kind renders, with the folder mode and the recent-path \
+         list the picker kept",
+    ),
+    (
+        "silk.knowledge_graph",
+        "control:db_path",
+        "V6 registered the graph's database as a `widget` (a `PathHistoryPicker` in `save_file` \
+         mode); the schema's own `path` control is what a form-D kind renders, with that mode and \
+         the knowledge-db filters",
+    ),
+    (
+        "silk.knowledge_graph",
+        "control:bundle_root",
+        "V6 registered the bundle root as a `widget` (a `PathHistoryPicker`); the schema's own \
+         `path` control is what a form-D kind renders, with the folder mode and the recent-path \
+         list the picker kept",
+    ),
+    (
+        "silk.model_endpoint",
+        "control:context_length",
+        "V6 registered the context slider as a `widget` (a `QSlider` whose top was the widest \
+         window the catalogue knew); the schema's own `int` control is what a form-D kind renders, \
+         with the 0..262144 range and the 1024 step it was built with",
+    ),
+    (
+        "silk.onnx_loader",
+        "control:cache_dir",
+        "V6 registered embroider's cache folder as a `widget` (a `PathHistoryPicker`); the \
+         schema's own `path` control is what a form-D kind renders, with the folder mode and the \
+         recent-path list the picker kept",
+    ),
+    (
+        "silk.onnx_loader",
+        "control:btn_unload",
+        "V6 registered its Unload button as a `widget` (a `SyncButton`); a form-D kind's button is \
+         an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.opencode_go",
+        "control:context_length",
+        "V6 registered the context slider as a `widget` (a `QSlider` whose top was the widest \
+         window the catalogue knew); the schema's own `int` control is what a form-D kind renders, \
+         with the 0..262144 range and the 1024 step it was built with",
+    ),
+    (
+        "silk.opencode_zen",
+        "control:context_length",
+        "V6 registered the context slider as a `widget` (a `QSlider` whose top was the widest \
+         window the catalogue knew); the schema's own `int` control is what a form-D kind renders, \
+         with the 0..262144 range and the 1024 step it was built with",
+    ),
+    (
+        "silk.pool_monitor",
+        "control:btn_refresh",
+        "V6 registered its Refresh button as a `widget` (a `SyncButton`); a form-D kind's button \
+         is an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
+        "silk.reranker_loader",
+        "control:model_path",
+        "V6 registered the reranker file as a `widget` (a `PathPickerWidget`); the schema's own \
+         `path` control is what a form-D kind renders, with the file mode and the GGUF filters the \
+         picker was built with",
+    ),
+    (
+        "silk.reranker_loader",
+        "control:btn_unload",
+        "V6 registered its Unload button as a `widget` (a `SyncButton`); a form-D kind's button is \
+         an `action`, whose text the declaration owns and whose click `on_action` answers",
+    ),
+    (
         "silk.worker",
         "control:description",
         "V6 registered the speciality as a `widget` (a MarkdownWidget in editor mode); the schema's \

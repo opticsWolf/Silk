@@ -242,13 +242,14 @@
       ]
     },
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "cache_dir",
       "role": "INTERNAL",
       "datatype": "dirpath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathHistoryPicker"
+      "mode": "folder",
+      "history": 10
     },
     {
       "kind": "display",
@@ -259,13 +260,10 @@
       "default": "Runs in its own process; starts when a node uses the model."
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_unload",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Unload Model"
     }
   ],
   "structure": {

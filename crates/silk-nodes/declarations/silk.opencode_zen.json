@@ -216,14 +216,15 @@
       ]
     },
     {
-      "kind": "widget",
+      "kind": "int",
       "name": "context_length",
-      "description": "",
       "role": "BIDIRECTIONAL",
       "datatype": "int",
       "persisted": true,
       "default": 0,
-      "widget_class": "QSlider"
+      "minimum": 0,
+      "maximum": 262144,
+      "step": 1024
     },
     {
       "kind": "display",

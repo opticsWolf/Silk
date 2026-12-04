@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 use silk_models::hf::{default_cache_dir, parse_ref, HubRef};
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::migrate::hf_download as migrate;
 use crate::registry::KindEntry;
 
@@ -59,6 +59,36 @@ pub const DECLARATION: &str = include_str!("../../declarations/silk.hf_download.
 pub const MISSING_SERVICE: &str = "silk.hf_download needs Silk's Hub client: listing a \
      repository's files and fetching them are HTTP requests to huggingface.co, and this milestone \
      links none.";
+
+/// The action controls, by what a person sees on them.
+pub const SEARCH: &str = "btn_search";
+/// The button that would open the repo's page.
+pub const OPEN: &str = "btn_open";
+/// The button that starts the transfer.
+pub const DOWNLOAD: &str = "btn_download";
+/// The button that continues an interrupted one.
+pub const RESUME: &str = "btn_resume";
+/// The button that stops the running one.
+pub const CANCEL: &str = "btn_cancel";
+
+/// What the search button reports: the query is the same missing Hub call.
+pub const SEARCH_MISSING: &str =
+    "silk.hf_download's Search needs Silk's Hub client: a search is a request to huggingface.co's \
+     public index, and this milestone links none.";
+
+/// What Open repo says: a node has no window to open the page in.
+///
+/// Python's `_on_open_repo` handed the URL to the desktop and reported "no
+/// browser answered" when it would not. Nothing here opens a window at all, so
+/// the sentence names what a person can do instead.
+pub const OPEN_MISSING: &str =
+    "Open repo: a node has no browser -- open huggingface.co for this repository yourself; the \
+     Repo row above is the id.";
+
+/// What Cancel says: nothing is downloading here, so there is nothing to stop.
+pub const NOTHING_TO_CANCEL: &str =
+    "Nothing is downloading: the transfer is the Hub client this milestone does not link, so no \
+     request in this process is in flight.";
 
 /// `silk.hf_download`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry {
@@ -120,6 +150,31 @@ impl SilkKernel for HFDownloadKernel {
             )),
         );
         Err(NodeError::new(MISSING_SERVICE))
+    }
+
+    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
+        match action {
+            // Python's `_on_search` asked the Hub. The listing is the same
+            // missing client `compute` reports, so the button reports it too
+            // rather than leaving a click with nowhere to go.
+            SEARCH => Err(NodeError::new(SEARCH_MISSING)),
+            // Python's `_on_open_repo` handed the URL to the desktop. A node
+            // owns no window, and Python's own answer to a desktop that said no
+            // was a status line, not a failure.
+            OPEN => {
+                cx.display("status", json!(OPEN_MISSING));
+                Ok(ActionOutcome::Continue)
+            }
+            // Both start the transfer, which is one evaluation (Python wired
+            // each to `self.execute`); that evaluation names the missing client.
+            DOWNLOAD | RESUME => Ok(ActionOutcome::Reevaluate),
+            // Python's `cancel_compute` stopped its worker; nothing runs here.
+            CANCEL => {
+                cx.display("status", json!(NOTHING_TO_CANCEL));
+                Ok(ActionOutcome::Continue)
+            }
+            _ => Ok(ActionOutcome::Continue),
+        }
     }
 }
 
@@ -282,6 +337,36 @@ mod tests {
         assert_eq!(reference.repo, "bartowski/Qwen3-8B-GGUF");
         assert_eq!(reference.file.as_deref(), Some("Q4_K_M.gguf"));
         assert_eq!(reference.revision.as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn every_button_answers_with_the_missing_client_or_one_more_evaluation() {
+        let mut sink = RecordingSink::new();
+        // Search asked the Hub, and there is no Hub client: the same absence
+        // `compute` reports, said by the button that asked for it.
+        {
+            let mut cx = SilkCx::detached("uid-hf-download", &mut sink);
+            let error = HFDownloadKernel.on_action(SEARCH, &mut cx).unwrap_err();
+            assert_eq!(error.message, SEARCH_MISSING);
+        }
+        // Both halves of the transfer are one more evaluation.
+        {
+            let mut cx = SilkCx::detached("uid-hf-download", &mut sink);
+            assert_eq!(HFDownloadKernel.on_action(DOWNLOAD, &mut cx).unwrap(), ActionOutcome::Reevaluate);
+            assert_eq!(HFDownloadKernel.on_action(RESUME, &mut cx).unwrap(), ActionOutcome::Reevaluate);
+        }
+        // Open repo and Cancel say their sentence rather than doing nothing.
+        {
+            let mut cx = SilkCx::detached("uid-hf-download", &mut sink);
+            assert_eq!(HFDownloadKernel.on_action(OPEN, &mut cx).unwrap(), ActionOutcome::Continue);
+        }
+        assert_eq!(sink.last_display("status"), Some(&json!(OPEN_MISSING)));
+        {
+            let mut cx = SilkCx::detached("uid-hf-download", &mut sink);
+            assert_eq!(HFDownloadKernel.on_action(CANCEL, &mut cx).unwrap(), ActionOutcome::Continue);
+            assert!(HFDownloadKernel.on_action("nope", &mut cx).is_ok(), "not this node's");
+        }
+        assert_eq!(sink.last_display("status"), Some(&json!(NOTHING_TO_CANCEL)));
     }
 
     #[test]

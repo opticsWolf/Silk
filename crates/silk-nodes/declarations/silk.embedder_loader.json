@@ -46,13 +46,17 @@
   ],
   "controls": [
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "model_path",
       "role": "BIDIRECTIONAL",
       "datatype": "filepath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathPickerWidget"
+      "mode": "file",
+      "filters": [
+        "GGUF Models (*.gguf)",
+        "All Files (*)"
+      ]
     },
     {
       "kind": "choice",
@@ -144,13 +148,10 @@
       "default": "Select an embedding model."
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_load",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Unload Embedder"
     }
   ],
   "structure": {

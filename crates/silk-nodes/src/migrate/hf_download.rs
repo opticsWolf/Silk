@@ -22,6 +22,11 @@
 //! The rule is ported as Python wrote it, including its two guards: a state
 //! that already has `target_folder` keeps it (the new name wins), and a saved
 //! empty `target_path` copies nothing (an empty folder is not a folder).
+//!
+//! The five `btn_*` names are outside the table: V6 registered each button as a
+//! `widget` whose value was the `SyncButton`'s label, and this kind's buttons are
+//! `action` controls — the declaration owns the text and `on_action` answers the
+//! click. `silk.plan_viewer`'s table drops its one button the same way.
 
 use serde_json::{Map, Value};
 
@@ -42,11 +47,6 @@ const COMMON: WidgetTable = &[
     ("target_folder", "target_folder"),
     ("download_all", "download_all"),
     ("include_config", "include_config"),
-    ("btn_search", "btn_search"),
-    ("btn_open", "btn_open"),
-    ("btn_download", "btn_download"),
-    ("btn_resume", "btn_resume"),
-    ("btn_cancel", "btn_cancel"),
 ];
 
 /// Before api 3 the folder was saved as `target_path`.
@@ -89,12 +89,15 @@ mod tests {
     }
 
     #[test]
-    fn the_fixture_migrates_every_saved_name() {
+    fn the_fixture_migrates_every_saved_value() {
         let migrated = migrate_state(3, &fixture());
         assert_eq!(migrated.as_object().unwrap().len(), COMMON.len());
         assert_eq!(migrated["credential"], "HF_TOKEN");
         assert_eq!(migrated["target"], "hub");
-        assert_eq!(migrated["btn_download"], "Download");
+        assert!(
+            !migrated.as_object().unwrap().keys().any(|key| key.starts_with("btn_")),
+            "the five buttons are actions, so their labels are not values: {migrated:?}"
+        );
     }
 
     #[test]
