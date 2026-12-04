@@ -231,22 +231,20 @@
       "placeholder": ""
     },
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "cache_dir",
       "role": "BIDIRECTIONAL",
       "datatype": "dirpath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathHistoryPicker"
+      "mode": "folder",
+      "history": 10
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_check",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Check models"
     },
     {
       "kind": "display",

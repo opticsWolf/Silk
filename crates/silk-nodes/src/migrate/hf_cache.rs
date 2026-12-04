@@ -26,24 +26,24 @@
 //! are a renderer's history (§16), and a kind that carried them would have to
 //! invent a control to put them in — which is exactly the guessing the table
 //! exists to prevent.
+//!
+//! `btn_rescan` is outside it for the other reason: V6 registered the Rescan
+//! button as a `widget` whose value was the `SyncButton`'s label, and this kind's
+//! button is an `action` — a text the declaration owns and a click `on_action`
+//! answers, not a value a node carries. See `silk.plan_viewer`'s table.
 
 use serde_json::Value;
 
 use super::WidgetTable;
 
-/// V6 name → control name. All five kept names keep their name.
-pub const TABLE: WidgetTable = &[
-    ("cache_path", "cache_path"),
-    ("btn_rescan", "btn_rescan"),
-    ("search", "search"),
-    ("model", "model"),
-    ("file", "file"),
-];
+/// V6 name → control name. All four kept names keep their name.
+pub const TABLE: WidgetTable =
+    &[("cache_path", "cache_path"), ("search", "search"), ("model", "model"), ("file", "file")];
 
 /// A V6 HF Cache node's state as this kind's state.
 ///
-/// `_from_version` is unused on purpose: both versions saved the same five
-/// names, and the api-1 change was to a *port*.
+/// `_from_version` is unused on purpose: both versions saved the same four
+/// values, and the api-1 change was to a *port*.
 pub fn migrate_state(_from_version: u32, state: &Value) -> Value {
     Value::Object(super::migrate_widgets(state, TABLE))
 }
@@ -65,11 +65,15 @@ mod tests {
     }
 
     #[test]
-    fn the_fixture_migrates_to_the_five_controls() {
+    fn the_fixture_migrates_to_the_four_controls() {
         let migrated = migrate_state(2, &fixture());
         assert_eq!(migrated.as_object().unwrap().len(), TABLE.len());
         assert_eq!(migrated["model"], "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1");
         assert_eq!(migrated["file"], "model.safetensors");
+        assert!(
+            migrated.get("btn_rescan").is_none(),
+            "a button's label is the declaration's text, not a value: {migrated:?}"
+        );
     }
 
     #[test]

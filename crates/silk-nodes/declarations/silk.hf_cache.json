@@ -60,24 +60,20 @@
   ],
   "controls": [
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "cache_path",
-      "description": "",
       "role": "BIDIRECTIONAL",
       "datatype": "dirpath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathHistoryPicker"
+      "mode": "folder",
+      "history": 10
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_rescan",
-      "description": "",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Rescan"
     },
     {
       "kind": "text",

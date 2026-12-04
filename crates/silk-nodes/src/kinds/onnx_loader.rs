@@ -36,7 +36,7 @@
 
 use serde_json::{json, Value};
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::onnx_roles::{self, DECISION, NATIVE};
@@ -45,6 +45,20 @@ use crate::migrate::onnx_loader as migrate;
 
 /// The kind's declaration (`declarations/silk.onnx_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.onnx_loader.json");
+
+/// The action control that Python called Unload (a `SyncButton` on the form).
+pub const UNLOAD: &str = "btn_unload";
+
+/// What Unload says here: the model is not this node's to stop.
+///
+/// Python's button stopped an in-process `EmbroiderPool` — the ONNX Runtime §3.3
+/// keeps out of this process. The model now lives in `silk-onnx-serve`, loaded
+/// for the run that leases it and given back when that run ends, so there is no
+/// pool in this node to close and no handle to re-emit. Naming that is the
+/// honest answer; silence would be a button that does nothing.
+pub const UNLOAD_NOTE: &str =
+    "Nothing to unload here: silk.onnx_loader describes its model, and silk-onnx-serve loads it \
+     for the run that leases it and gives it back when that run ends.";
 
 /// The output port each role fills.
 ///
@@ -114,6 +128,17 @@ impl SilkKernel for OnnxLoaderKernel {
         let settings = onnx_roles::read(role, &model_id, inputs)?;
         cx.display("status", json!(onnx_roles::status(role, &model_id, &settings)));
         Ok(Outputs::new().with(output_port(role), onnx_roles::handle(role, &model_id, &settings)))
+    }
+
+    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
+        if action != UNLOAD {
+            return Ok(ActionOutcome::Continue);
+        }
+        // Nothing changed, so nothing is re-evaluated: Python's `set_dirty`
+        // re-emitted a handle whose pool address it had just closed, and this
+        // kind's handle carries a lease request rather than an address.
+        cx.display("status", json!(UNLOAD_NOTE));
+        Ok(ActionOutcome::Continue)
     }
 }
 
@@ -237,6 +262,22 @@ mod tests {
         let dim = controls.iter().find(|control| control.name == Some("dim")).unwrap();
         let dims: Vec<&str> = dim.options.iter().filter_map(|option| option.as_str()).collect();
         assert_eq!(dims, dim_values().iter().map(String::as_str).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_unload_button_names_where_the_model_actually_is() {
+        let mut sink = RecordingSink::new();
+        {
+            let mut cx = SilkCx::detached("uid-onnx", &mut sink);
+            assert_eq!(OnnxLoaderKernel.on_action(UNLOAD, &mut cx).unwrap(), ActionOutcome::Continue);
+        }
+        assert_eq!(sink.last_display("status"), Some(&json!(UNLOAD_NOTE)));
+        assert!(
+            UNLOAD_NOTE.contains("silk-onnx-serve"),
+            "the sentence names the process the model lives in: {UNLOAD_NOTE}"
+        );
+        let mut cx = SilkCx::detached("uid-onnx", &mut sink);
+        assert_eq!(OnnxLoaderKernel.on_action("nope", &mut cx).unwrap(), ActionOutcome::Continue);
     }
 
     #[test]

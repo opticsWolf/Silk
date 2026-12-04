@@ -121,14 +121,13 @@
       ]
     },
     {
-      "kind": "widget",
+      "kind": "choice",
       "name": "results",
-      "description": "",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": false,
       "default": "",
-      "widget_class": "_SharedCombo"
+      "options": []
     },
     {
       "kind": "text",
@@ -200,14 +199,14 @@
       ]
     },
     {
-      "kind": "widget",
+      "kind": "path",
       "name": "target_folder",
-      "description": "",
       "role": "BIDIRECTIONAL",
       "datatype": "dirpath",
       "persisted": true,
       "default": "",
-      "widget_class": "PathHistoryPicker"
+      "mode": "folder",
+      "history": 10
     },
     {
       "kind": "bool",
@@ -239,54 +238,34 @@
       "default": null
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_search",
-      "description": "",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Search"
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_open",
-      "description": "",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Open repo"
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_download",
-      "description": "",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Download"
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_resume",
-      "description": "",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Resume"
     },
     {
-      "kind": "widget",
+      "kind": "action",
       "name": "btn_cancel",
-      "description": "",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": null,
-      "widget_class": "SyncButton"
+      "role": "ACTION",
+      "text": "Cancel"
     },
     {
       "kind": "display",

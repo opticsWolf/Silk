@@ -52,7 +52,7 @@
 //! reports that in one sentence ([`MISSING_RUNTIME`]) and emits nothing, which
 //! is the boundary §5 draws.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -60,7 +60,7 @@ use silk_models::gguf::{kv_bytes_per_slot, read_gguf_meta, GgufMeta, VramEstimat
 use silk_models::llama_pool::{LlamaPoolManager, LlamaSpec};
 use silk_models::{ModelHandle, ToolSupport};
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::migrate::gguf_loader as migrate;
 use crate::registry::KindEntry;
 
@@ -105,6 +105,13 @@ pub const SNAPSHOT_WHAT: &str = "reading this model's pool status";
 /// the network sense.
 pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The action control that loads or ejects the pool (Python's `btn_load`, whose
+/// label toggles between `Load GGUF Pool` and `Eject Model`).
+pub const LOAD: &str = "btn_load";
+
+/// What the Eject half of the button says (Python's `_unload_model` log line).
+pub const EJECTED: &str = "ejected and VRAM cleared.";
+
 /// `silk.gguf_loader`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry {
     id: "silk.gguf_loader",
@@ -118,7 +125,7 @@ pub const ENTRY: KindEntry = KindEntry {
 
 /// A new `silk.gguf_loader` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
-    Box::new(GGUFLoaderKernel)
+    Box::new(GGUFLoaderKernel::default())
 }
 
 /// §18's V6 migration for this kind, in `migrate::gguf_loader`.
@@ -128,13 +135,22 @@ pub fn migrate_state(from_version: u32, state: Value) -> Value {
 
 /// The `silk.gguf_loader` kernel.
 ///
-/// Stateless: Python cached stat and header results per path so a keystroke on
-/// the canvas cost no filesystem I/O (`_probe_cache`, 16 entries). A `compute`
-/// reads the header once per evaluation, which is a single bounded scan of the
-/// KV section, and a cache here would be a second place for a file's facts to
-/// live.
+/// Stateless, save the one thing its button needs. Python cached stat and header
+/// results per path so a keystroke on the canvas cost no filesystem I/O
+/// (`_probe_cache`, 16 entries); a `compute` here reads the header once per
+/// evaluation, which is a single bounded scan of the KV section, and a cache
+/// would be a second place for a file's facts to live.
+///
+/// The path kept below is not that cache: it is what the button names, which is
+/// what Python's own `model_pool` was — the pool a click ejects. `get_state`
+/// saves nothing, so a restored node starts with the field empty and its first
+/// click loads instead of ejecting, which is what a node nothing has evaluated
+/// should do.
 #[derive(Debug, Default)]
-pub struct GGUFLoaderKernel;
+pub struct GGUFLoaderKernel {
+    /// The model the last evaluation read, if any.
+    last: Option<PathBuf>,
+}
 
 impl SilkKernel for GGUFLoaderKernel {
     fn declaration() -> Value {
@@ -143,6 +159,7 @@ impl SilkKernel for GGUFLoaderKernel {
 
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
         let path = gguf_pool::model_file(inputs)?;
+        self.last = Some(path.clone());
         let meta = header(&path, cx);
         let limits = Limits::read(inputs, meta.as_ref())?;
         cx.display("status", json!(estimate(&path, meta.as_ref(), &limits)));
@@ -170,6 +187,34 @@ impl SilkKernel for GGUFLoaderKernel {
         let info = PoolLoader::snapshot(cx, manager.clone(), &pool_id).unwrap_or(Value::Null);
         Ok(Outputs::new().with("model_obj", model_wire::to_value(&handle)).with("pool_info", info))
     }
+
+    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
+        if action != LOAD {
+            return Ok(ActionOutcome::Continue);
+        }
+        // Python's `execute`: the one button is a toggle, and a loaded model is
+        // what its second press ejects (`_unload_model`); anything else asks for
+        // the load, which is one more evaluation.
+        let Some(path) = self.last.clone() else {
+            return Ok(ActionOutcome::Reevaluate);
+        };
+        match gguf_pool::eject(cx, &path)? {
+            Some(cut) => {
+                cx.display("status", json!(ejected(&path, &cut)));
+                Ok(ActionOutcome::Continue)
+            }
+            None => Ok(ActionOutcome::Reevaluate),
+        }
+    }
+}
+
+/// What the Eject half of the button says: which model, and what the stop cut.
+fn ejected(path: &Path, cut: &str) -> String {
+    let mut text = format!("{}: {EJECTED}", file_path::file_name(path));
+    if !cut.is_empty() {
+        text.push_str(&format!(" ({cut})"));
+    }
+    text
 }
 
 /// The file's header, or `None` when it cannot be read.
@@ -457,7 +502,7 @@ mod tests {
         let mut sink = RecordingSink::new();
         let result = {
             let mut cx = SilkCx::detached("uid-gguf", &mut sink);
-            GGUFLoaderKernel.compute(&inputs, &mut cx)
+            GGUFLoaderKernel::default().compute(&inputs, &mut cx)
         };
         let shown = sink
             .displays("status")
@@ -622,5 +667,57 @@ mod tests {
         assert_eq!(declaration["kind"], "silk.gguf_loader");
         assert_eq!(declaration["meta"]["supersedes"][0], "GGUFLNode");
         assert_eq!(declaration["state"]["api"], 5);
+    }
+
+    #[test]
+    fn the_buttons_first_press_asks_for_the_load() {
+        let mut sink = RecordingSink::new();
+        let mut cx = SilkCx::detached("uid-gguf", &mut sink);
+        let mut kernel = GGUFLoaderKernel::default();
+        // Nothing evaluated yet: there is no pool to eject, so the click loads.
+        assert_eq!(kernel.on_action(LOAD, &mut cx).unwrap(), ActionOutcome::Reevaluate);
+        // And any other action is not this node's.
+        assert_eq!(kernel.on_action("nope", &mut cx).unwrap(), ActionOutcome::Continue);
+        assert!(sink.displays("status").is_empty(), "the load half says nothing itself");
+    }
+
+    #[test]
+    fn a_second_press_with_the_same_model_asked_again_is_not_the_pools() {
+        let (_dir, path) = write_gguf("m.gguf", 8192, 32, None);
+        let mut kernel = GGUFLoaderKernel::default();
+        let mut sink = RecordingSink::new();
+        // The evaluation a load would do: no runtime, so `compute` stops at the
+        // pool — the path it read is still what the button names.
+        {
+            let mut cx = SilkCx::detached("uid-gguf", &mut sink);
+            let inputs = PortValues::new().with("model_path", path.to_string_lossy());
+            assert!(kernel.compute(&inputs, &mut cx).is_err());
+            // With no runtime there is no manager to ask, and the click says so
+            // rather than pretending something was ejected.
+            let error = kernel.on_action(LOAD, &mut cx).unwrap_err();
+            assert!(error.message.starts_with("stopping a llama-server pool"), "{error}");
+        }
+        // Nothing running is Python's `not started`: the press loads again.
+        let state = tempfile::tempdir().unwrap();
+        let config = silk_runtime::RuntimeConfig::at(state.path().join("silk")).environment_only();
+        let runtime = silk_runtime::SilkRuntime::builder().config(config).build().unwrap();
+        let before = sink.displays("status").len();
+        {
+            let mut cx = SilkCx::new(&runtime, "uid-gguf", &mut sink);
+            assert_eq!(kernel.on_action(LOAD, &mut cx).unwrap(), ActionOutcome::Reevaluate);
+        }
+        assert_eq!(sink.displays("status").len(), before, "nothing was ejected, so nothing is said");
+        let report = runtime.shutdown_blocking();
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
+    }
+
+    #[test]
+    fn the_eject_line_names_the_model_and_what_the_stop_cut() {
+        let path = Path::new(r"C:/models/laya-3b.gguf");
+        assert_eq!(ejected(path, ""), "laya-3b.gguf: ejected and VRAM cleared.");
+        assert_eq!(
+            ejected(path, "ejected with 2 stream(s) cut"),
+            "laya-3b.gguf: ejected and VRAM cleared. (ejected with 2 stream(s) cut)"
+        );
     }
 }

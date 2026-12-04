@@ -45,7 +45,7 @@ use std::path::PathBuf;
 use serde_json::{json, Map, Value};
 use silk_models::hf::{default_cache_dir, CachedFile, CachedRepo};
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::migrate::hf_cache as migrate;
 use crate::registry::KindEntry;
 
@@ -55,6 +55,9 @@ use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.hf_cache.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.hf_cache.json");
+
+/// The action control that re-reads the cache dir (Python's `btn_rescan`).
+pub const RESCAN: &str = "btn_rescan";
 
 /// `silk.hf_cache`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry {
@@ -159,6 +162,16 @@ impl SilkKernel for HFCacheKernel {
                     "size": picked.size,
                 }),
             ))
+    }
+
+    fn on_action(&mut self, action: &str, _cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
+        // Python's Rescan re-read the cache dir (`refresh_cache`); a kind scans on
+        // every evaluation, so the click is one more of them — and new downloads
+        // appear without a control to hold them.
+        if action == RESCAN {
+            return Ok(ActionOutcome::Reevaluate);
+        }
+        Ok(ActionOutcome::Continue)
     }
 }
 
@@ -336,5 +349,13 @@ mod tests {
         assert_eq!(declaration["outputs"][0]["datatype"], "filepath");
         assert_eq!(declaration["outputs"][1]["datatype"], "dirpath");
         assert_eq!(declaration["state"]["api"], 2);
+    }
+
+    #[test]
+    fn the_rescan_button_is_one_more_scan() {
+        let mut sink = RecordingSink::new();
+        let mut cx = SilkCx::detached("uid-hf-cache", &mut sink);
+        assert_eq!(HFCacheKernel.on_action(RESCAN, &mut cx).unwrap(), ActionOutcome::Reevaluate);
+        assert_eq!(HFCacheKernel.on_action("nope", &mut cx).unwrap(), ActionOutcome::Continue);
     }
 }

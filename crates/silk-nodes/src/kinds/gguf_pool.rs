@@ -18,7 +18,8 @@
 //! * [`pool_id`] — `gguf:<stem>`, the id `LlamaSpec::new` gives the same file;
 //! * [`lazy_pool_info`] and [`started_info`] — the one `pool_info` wire, before
 //!   a pool starts and after;
-//! * [`status`] — the one status line the three loaders differ only in wording on.
+//! * [`status`] — the one status line the three loaders differ only in wording on;
+//! * [`eject`] — the one way an Unload button stops the pool a handle names.
 //!
 //! ## What is not here, and why
 //!
@@ -37,11 +38,12 @@
 //! downstream first needs it (§5: a wire names a resource, it never owns one).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use silk_models::llama_pool::PoolStatus;
 
-use crate::kernel::{NodeError, PortValues};
+use crate::kernel::{detached_error, NodeError, PortValues, SilkCx};
 
 use super::file_path;
 
@@ -245,6 +247,52 @@ pub fn status(path: &Path, device: &str, tail: &str) -> String {
     format!("{} on {}: {tail}", file_path::file_name(path), device.to_uppercase())
 }
 
+/// How long an unload waits for the pool manager to answer.
+///
+/// The manager answers from memory for a pool that is not running; stopping one
+/// that is waits for its in-flight streams to finish (G16) and is `async`. So the
+/// bound is the pool monitor's ask with room for a server that is mid-answer.
+pub const EJECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What an unload names in either of [`SilkCx::wait`]'s errors.
+pub const EJECT_WHAT: &str = "stopping a llama-server pool";
+
+/// Stop the pool *path*'s handle names, if one is running — Python's
+/// `_unload_model`.
+///
+/// The pool is the runtime's, not the node's: a downstream question is what
+/// started it (§5.1). So a loader's Unload button stops the pool its own handle
+/// names, and the next question starts a fresh server — which is exactly what
+/// Python's `if not started: return` then `cleanup()` did in one process.
+///
+/// `Ok(None)` is that `not started`: nothing was there, which is the ordinary
+/// case for a loader nobody has asked anything of, not an error. `Ok(Some(note))`
+/// says a pool was stopped, and *note* is what the stop had to cut (empty when
+/// nothing was mid-stream). `Err` is only a manager that could not answer.
+pub fn eject(cx: &SilkCx<'_>, path: &Path) -> Result<Option<String>, NodeError> {
+    let Some(runtime) = cx.runtime() else {
+        return Err(detached_error(EJECT_WHAT));
+    };
+    let Some(manager) = runtime.models.pools().cloned() else {
+        return Err(NodeError::new(format!(
+            "this Silk runtime has no llama-server pools, so there is none to stop for {}",
+            file_path::file_name(path)
+        )));
+    };
+    let id = pool_id(path);
+    match cx.wait(EJECT_WHAT, EJECT_TIMEOUT, async move { manager.eject(&id).await }) {
+        Ok(Ok(note)) => Ok(Some(note)),
+        // `eject` answers `no pool '<id>'` for one that is not there (or is
+        // already stopping): Python's `not started`, which is not an error.
+        Ok(Err(error)) if error.starts_with("no pool") => Ok(None),
+        Ok(Err(error)) => {
+            let file = file_path::file_name(path);
+            Err(NodeError::new(format!("{file}: the pool would not stop ({error})")))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,5 +430,32 @@ mod tests {
         });
         assert_eq!(failed["log_tail"], "port 8080 busy");
         assert_eq!(failed["error"], "the server exited");
+    }
+
+    /// Python's `if not started: return`: a pool nothing started is not a
+    /// failure to stop, and the answer comes back through the one bridge.
+    #[test]
+    fn a_pool_nothing_started_is_not_a_failure_to_stop() {
+        let state = tempfile::tempdir().unwrap();
+        let config = silk_runtime::RuntimeConfig::at(state.path().join("silk")).environment_only();
+        let runtime = silk_runtime::SilkRuntime::builder().config(config).build().unwrap();
+        let mut sink = crate::sinks::RecordingSink::new();
+        let path = Path::new("/models/laya-3b.gguf");
+        {
+            let cx = SilkCx::new(&runtime, "uid-pool", &mut sink);
+            assert_eq!(eject(&cx, path).unwrap(), None, "nothing ran, so nothing was stopped");
+        }
+        // And a context without a runtime names what needed one.
+        {
+            let cx = SilkCx::detached("uid-pool", &mut sink);
+            let error = eject(&cx, path).unwrap_err();
+            assert_eq!(
+                error.message,
+                "stopping a llama-server pool needs Silk's runtime and this node was computed \
+                 without one"
+            );
+        }
+        let report = runtime.shutdown_blocking();
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 }
