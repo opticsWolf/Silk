@@ -351,6 +351,11 @@ impl AgentKernel {
         self.shared_limits = Some(limits);
     }
 
+    /// Drop any shared budget (e.g. when an orchestrator's workers are unwired).
+    pub fn clear_shared_limits(&mut self) {
+        self.shared_limits = None;
+    }
+
     /// The limits this kernel's loop runs under, if one was shared.
     pub fn shared_limits(&self) -> Option<&Arc<UsageLimits>> {
         self.shared_limits.as_ref()

@@ -262,6 +262,8 @@ impl OrchestratorKernel {
         self.agent.set_mounts(Vec::new());
         if workers.is_empty() {
             // Python warned and ran as a plain agent: workers are opt-in.
+            self.agent.set_extra_instruction("");
+            self.agent.clear_shared_limits();
             return Ok(());
         }
         let caps = {
