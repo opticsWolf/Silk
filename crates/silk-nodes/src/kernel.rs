@@ -339,19 +339,26 @@ impl<'a> SilkCx<'a> {
     /// * **safe on any thread.** Nothing here is `block_on`, so a node worker
     ///   that happens to sit on a runtime thread cannot panic on a nested
     ///   runtime (the failure the deleted `plan_store`/`mcp_server` bridges had),
-    ///   and no runtime thread is held while the node waits;
+    ///   and no runtime thread is held while the node waits. A thread that
+    ///   belongs to a **multi-thread** runtime waits under
+    ///   [`tokio::task::block_in_place`], so the runtime keeps its other workers
+    ///   busy; a `current_thread` runtime has no worker to hand over to and
+    ///   panics if asked, so its thread waits plainly (`#[tokio::test]`'s
+    ///   default flavour is exactly that);
     /// * **bounded.** `timeout` is the wait's ceiling, not the call's: a wedged
     ///   actor becomes an error naming *what* was asked, never a hung node. The
-    ///   future itself is not cancelled — it is the runtime's actor doing its
-    ///   own work, and dropping the answer is the whole of the caller's
-    ///   participation;
+    ///   task this call started is aborted, so a wedged future cannot outlive
+    ///   the node; an actor the runtime already owns is not the caller's to
+    ///   cancel;
     /// * **one detached message.** A context with no runtime says
     ///   `<what> needs Silk's runtime and this node was computed without one`,
     ///   which is the sentence §5's boundary has always used.
     ///
     /// *what* names the call in both errors, so a person reading either one
     /// knows which of the node's services did not answer: `"a llama-server
-    /// pool"`, `"reading a plan"`.
+    /// pool"`, `"reading a plan"`. A timeout says `<what> did not answer within
+    /// <n>s`; a task that stopped without sending — it panicked, or the runtime
+    /// dropped it — says so instead, because that is not a slow answer.
     pub fn wait<F, T>(&self, what: &str, timeout: Duration, future: F) -> Result<T, NodeError>
     where
         F: Future<Output = T> + Send + 'static,
@@ -361,14 +368,32 @@ impl<'a> SilkCx<'a> {
             return Err(detached_error(what));
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        // Detached on purpose: the answer comes back over the channel, and a
-        // `JoinHandle` held here would only be a second way to observe it.
-        drop(runtime.rt.spawn(async move {
+        let handle = runtime.rt.spawn(async move {
             // A closed receiver is the timeout's doing, not an error to report.
             let _ = tx.send(future.await);
-        }));
-        rx.recv_timeout(timeout)
-            .map_err(|_| NodeError::new(format!("{what} did not answer within {}s", timeout.as_secs_f64())))
+        });
+        // `block_in_place` is what tells a multi-thread runtime to replace the
+        // worker this thread occupies; asking a `current_thread` runtime is a
+        // panic, and asking outside a runtime at all is another, so both wait
+        // the plain way.
+        let is_multi_thread = tokio::runtime::Handle::try_current()
+            .is_ok_and(|current| current.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+        let received = if is_multi_thread {
+            tokio::task::block_in_place(|| rx.recv_timeout(timeout))
+        } else {
+            rx.recv_timeout(timeout)
+        };
+        received.map_err(|error| match error {
+            std::sync::mpsc::RecvTimeoutError::Timeout => {
+                // Nothing is waiting for the answer any more, so the task that
+                // would produce it is cancelled rather than left to finish.
+                handle.abort();
+                NodeError::new(format!("{what} did not answer within {}s", timeout.as_secs_f64()))
+            }
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                NodeError::new(format!("{what} stopped before answering (runtime task aborted or panicked)"))
+            }
+        })
     }
 
     /// [`LiveSink::display`], through the context.
@@ -461,6 +486,7 @@ pub(crate) fn kind_of(value: &Value) -> &'static str {
 mod tests {
     use super::*;
     use crate::sinks::{Frame, RecordingSink};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn text_reads_a_string_and_trims_it() {
@@ -562,15 +588,90 @@ mod tests {
 
     /// The reason this bridge exists: `block_on` from a runtime thread panics,
     /// and `recv_timeout` from one does not. The call happens *inside* the
-    /// runtime, so a block-on bridge would fail here and nowhere else.
+    /// runtime, so a block-on bridge would fail here and nowhere else. Silk's
+    /// runtime is multi-thread (`new_multi_thread`), so the wait goes through
+    /// `block_in_place` — the flavour that allows it.
     #[test]
-    fn waiting_from_inside_a_runtime_thread_does_not_panic() {
+    fn waiting_from_inside_a_multi_thread_runtime_does_not_panic() {
         let (_state, runtime) = runtime();
         let mut sink = RecordingSink::new();
         let cx = SilkCx::new(&runtime, "uid-1", &mut sink);
         let answer =
             runtime.rt.block_on(async { cx.wait("a nested answer", Duration::from_secs(30), async { 7 }) });
         assert_eq!(answer.unwrap(), 7);
+        let report = runtime.shutdown_blocking();
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
+    }
+
+    /// `block_in_place` panics under a `current_thread` runtime — which is what
+    /// `#[tokio::test]` builds by default — so the bridge asks the flavour
+    /// first and waits the plain way there. The answer still arrives, because
+    /// the task is spawned on Silk's own multi-thread runtime.
+    #[test]
+    fn waiting_inside_a_current_thread_runtime_does_not_panic() {
+        let (_state, runtime) = runtime();
+        let mut sink = RecordingSink::new();
+        let cx = SilkCx::new(&runtime, "uid-1", &mut sink);
+        let current = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let answer =
+            current.block_on(async { cx.wait("a nested answer", Duration::from_secs(30), async { 7 }) });
+        assert_eq!(answer.unwrap(), 7);
+        let report = runtime.shutdown_blocking();
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
+    }
+
+    /// A timed-out wait cancels the task it started: `abort()` is what keeps a
+    /// wedged future from outliving the node that asked. The future sets the
+    /// flag when it is dropped, which only the abort can do here.
+    #[test]
+    fn a_timeout_aborts_the_task_it_started() {
+        struct Dropped(Arc<AtomicBool>);
+
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let (_state, runtime) = runtime();
+        let mut sink = RecordingSink::new();
+        let cx = SilkCx::new(&runtime, "uid-1", &mut sink);
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&dropped);
+        let error = cx
+            .wait("a wedged actor", Duration::from_millis(20), async move {
+                let _guard = Dropped(flag);
+                std::future::pending::<()>().await
+            })
+            .unwrap_err();
+        assert_eq!(error.message, "a wedged actor did not answer within 0.02s");
+        // The abort is a request: the runtime drops the future when it next
+        // polls the task, so the flag is waited for rather than assumed.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !dropped.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(dropped.load(Ordering::SeqCst), "the timed-out task was left running");
+        let report = runtime.shutdown_blocking();
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
+    }
+
+    /// A task that panics drops the sender without answering. That is a
+    /// different sentence from a timeout: nothing is slow, the work is gone.
+    #[test]
+    fn a_task_that_panics_is_stopped_not_timed_out() {
+        let (_state, runtime) = runtime();
+        let mut sink = RecordingSink::new();
+        let cx = SilkCx::new(&runtime, "uid-1", &mut sink);
+        let error = cx
+            .wait("a broken actor", Duration::from_secs(30), async {
+                panic!("the actor went away");
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.message,
+            "a broken actor stopped before answering (runtime task aborted or panicked)"
+        );
         let report = runtime.shutdown_blocking();
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }

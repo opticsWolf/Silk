@@ -10,7 +10,8 @@
 //! form and the wires** — the paths, the lane, the space, and every refusal that
 //! can be read off a handle — and then asks the runtime for the daemon:
 //!
-//! > `OkfDaemonManager::ensure` is `async`, and a `SilkKernel::compute` is not.
+//! > `OkfDaemonManager::ensure_with` is `async`, and a `SilkKernel::compute` is
+//! > not.
 //!
 //! [`SilkCx::wait`] is the seam's one answer to that, so a ready graph is served
 //! through it: the manager attaches to the owner of that database or starts one,
@@ -19,14 +20,16 @@
 //! is decided before the call. A context with no runtime is the one case that
 //! answers instead of serving, in [`SERVING`]'s own sentence.
 //!
-//! **What the node does not pass:** the lane's settings. `ensure` serves on the
-//! manager's defaults; handing over `LaneConfig` (the width, the bundle root, a
-//! wired host's address) is `ensure_with`'s job, and the hosts' addresses come
-//! from the run layer (M-S9b). Until then only a graph the defaults describe —
-//! lane A on the default bundle root ([`Plan::served_by_defaults`]) — is
-//! served; any other is refused with [`LANE_HANDOVER`] rather than started on
-//! okfgraph's own model, which would be a re-embed to undo. The lane still
-//! travels on the `okf_graph` wire.
+//! **What the node hands over:** the lane's settings. `ensure` would serve on
+//! okfgraph's defaults — its own model, its own bundle root — which for a graph
+//! embedded at Silk's width or model is a re-embed to undo, so lane A is served
+//! through `OkfDaemonManager::ensure_with` with the plan's model, width, device,
+//! precision and bundle root ([`lane_config`]). What is still the run layer's is
+//! every **address** (M-S9b): a lane B or C host ([`LANE_HANDOVER`]), a wired
+//! reranker ([`RERANK_HANDOVER`]) or image model ([`IMAGE_HANDOVER`]), and a
+//! custom `executable` ([`EXECUTABLE_HANDOVER`]) are each refused with their own
+//! sentence before the runtime is asked, rather than served without the thing
+//! the wiring asked for. The lane still travels on the `okf_graph` wire.
 //!
 //! ## The three lanes (§12.3), as this node picks them
 //!
@@ -59,6 +62,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use silk_models::gguf::read_embedding_meta;
+use silk_okf::LaneConfig;
 
 use crate::kernel::{detached_error, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
@@ -81,14 +85,35 @@ pub const SERVING: &str = "serving this graph";
 /// cold database.
 pub const SERVE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Why a lane B or C graph, or one with its own bundle root, is not served yet.
-pub const LANE_HANDOVER: &str = "serving a lane B or C graph, or one with its own bundle root, needs \
-     its lane settings handed to okf (`OkfDaemonManager::ensure_with`), which the run layer does \
-     not supply yet (M-S9b); okfgraph's defaults would embed with the wrong model";
+/// Why a lane B or C graph is not served yet: the half of `LaneConfig` that
+/// names the host is an `External` whose `endpoint_url` and identity only the
+/// run layer knows, and an address is not a descriptor's to invent (§5.1).
+pub const LANE_HANDOVER: &str = "serving a lane B or C graph needs the wired host's address, which \
+     the run layer does not supply yet (M-S9b); okfgraph's defaults would embed with the wrong \
+     model";
 
-/// The model a graph is embedded with when nothing is wired: Silk's default, not
-/// okf's (okf's is the jina small model).
-pub const DEFAULT_EMBED_MODEL: &str = "google/embeddinggemma-2";
+/// Why a lane A graph with a wired reranker is not served yet: the rerank half
+/// of `LaneConfig` is a host address too, so serving now would search without
+/// reranking — the wired reranker, silently ignored.
+pub const RERANK_HANDOVER: &str = "a wired reranker needs its host's address, which the run layer \
+     does not supply yet (M-S9b); serving now would search without reranking";
+
+/// Why a lane A graph with a wired image model is not served yet: the image half
+/// of `LaneConfig` is a host address too, so serving now would search images by
+/// their captions instead of by their vectors.
+pub const IMAGE_HANDOVER: &str = "a wired image model needs its host's address, which the run \
+     layer does not supply yet (M-S9b); serving now would search images by their captions";
+
+/// Why a graph with its own `okf` binary is not served yet: the override lives
+/// on `DaemonOptions::exe`, which is the manager's, not the lane's.
+pub const EXECUTABLE_HANDOVER: &str = "a custom `executable` is not handed to OkfDaemonManager yet \
+     (`DaemonOptions::exe` is the manager's, not the lane's), so serving would use the discovered \
+     `okf` binary instead; unwire it until M-S9b";
+
+/// The model a graph is embedded with when nothing is wired: Silk's own default
+/// embedder — the Model row's first entry — so a blank description names what
+/// the ONNX Loader would pick rather than whatever okf's table prefers.
+pub const DEFAULT_EMBED_MODEL: &str = onnx_roles::DEFAULT_EMBED_MODEL;
 
 /// The widths a graph may be built at (`LADDER_DIMS`).
 pub const LADDER_DIMS: &[i64] = &[32, 64, 128, 256, 512, 768, 1024];
@@ -248,12 +273,6 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Whether okfgraph's own defaults serve this plan: lane A and the
-    /// default bundle root, which is all `OkfDaemonManager::ensure` can start.
-    pub fn served_by_defaults(&self) -> bool {
-        matches!(self.lane, Lane::Unwired { .. }) && self.bundle_root == bundle_root_for(&self.db_path)
-    }
-
     /// The `okf_graph` value: `{db_path, space, lane, bundle_root}`.
     pub fn handle(&self) -> Value {
         json!({
@@ -668,6 +687,44 @@ pub fn plan(inputs: &PortValues) -> Result<Plan, NodeError> {
     })
 }
 
+/// The lane settings a lane A plan hands to `OkfDaemonManager::ensure_with`, or
+/// the sentence naming what cannot be handed over yet.
+///
+/// The plan's own half is the model (Silk's default when the row is blank, not
+/// okf's), the width, the device, the precision and the bundle root: exactly
+/// what okfgraph's defaults would otherwise decide, which for this node's graph
+/// would embed into another space. The other half is the run layer's, and each
+/// case has its own refusal ([`LANE_HANDOVER`], [`RERANK_HANDOVER`],
+/// [`IMAGE_HANDOVER`], [`EXECUTABLE_HANDOVER`]) rather than a server started on
+/// a wiring nobody handed over (§5.1).
+pub fn lane_config(plan: &Plan) -> Result<LaneConfig, NodeError> {
+    let (device, precision) = match &plan.lane {
+        Lane::Unwired { device, precision, .. } => (device.clone(), precision.clone()),
+        Lane::SharedOnnx { .. } | Lane::Gguf { .. } => return Err(NodeError::new(LANE_HANDOVER)),
+    };
+    if plan.reranker.is_some() {
+        return Err(NodeError::new(RERANK_HANDOVER));
+    }
+    if plan.image.is_some() {
+        return Err(NodeError::new(IMAGE_HANDOVER));
+    }
+    if !plan.executable.is_empty() {
+        return Err(NodeError::new(EXECUTABLE_HANDOVER));
+    }
+    let dim = u32::try_from(plan.dim).map_err(|_| {
+        NodeError::new(format!(
+            "A vector width of {} dims is not one okf stores ({} to {}).",
+            plan.dim, DIM_RANGE.0, DIM_RANGE.1
+        ))
+    })?;
+    Ok(LaneConfig::unwired()
+        .with_bundle_root(plan.bundle_root.clone())
+        .with_embedding_dim(dim)
+        .with_model(plan.lane.model_id())
+        .with_device(device)
+        .with_precision(precision))
+}
+
 /// The `silk.knowledge_graph` kernel.
 #[derive(Debug, Default)]
 pub struct KnowledgeGraphKernel;
@@ -688,23 +745,29 @@ impl SilkKernel for KnowledgeGraphKernel {
             }
         };
         cx.display("status", json!(plan.status().join("\n")));
-        // `ensure` serves on okfgraph's defaults: lane A and the default bundle.
-        // Anything else needs the lane handed over (`ensure_with`), which waits
-        // for M-S9b's run layer to supply the hosts' addresses. Serving such a
-        // graph on the defaults would embed with the wrong model — a re-embed
-        // to undo — so it is refused, not guessed.
-        if !plan.served_by_defaults() {
-            cx.display("status", json!(LANE_HANDOVER));
-            return Err(NodeError::new(LANE_HANDOVER));
-        }
+        // The lane's settings are the plan's: the model, the width, the device,
+        // the precision, the bundle root. `ensure` would serve on okfgraph's
+        // defaults instead, which for this graph is another vector space — a
+        // re-embed to undo. What the plan cannot answer (a wired host's
+        // address, a custom binary — M-S9b's run layer) is refused here, before
+        // the runtime is touched, so nothing starts on half a wiring.
+        let lane = match lane_config(&plan) {
+            Ok(lane) => lane,
+            Err(refusal) => {
+                cx.display("status", json!(refusal.message));
+                return Err(refusal);
+            }
+        };
         // Everything decidable is decided; serving is the runtime's call, and
-        // `OkfDaemonManager::ensure` is `async` — so [`SilkCx::wait`] is the
-        // seam's one answer, and a context with no runtime gets its sentence.
+        // `OkfDaemonManager::ensure_with` is `async` — so [`SilkCx::wait`] is
+        // the seam's one answer, and a context with no runtime gets its
+        // sentence.
         let Some(manager) = cx.runtime().map(|runtime| runtime.okf.clone()) else {
             return Err(detached_error(SERVING));
         };
         let db = plan.db_path.clone();
-        let started = cx.wait(SERVING, SERVE_TIMEOUT, async move { manager.ensure(&db).await });
+        let started =
+            cx.wait(SERVING, SERVE_TIMEOUT, async move { manager.ensure_with(&db, Some(&lane)).await });
         let daemon = match started {
             Ok(Ok(daemon)) => daemon,
             // The manager's own refusal — no `okf` binary, a database another
@@ -858,9 +921,9 @@ mod tests {
         assert_eq!(plan.handle()["lane"], "C");
         ports::validate("okf_graph", &plan.handle()).expect("an okf_graph");
 
-        // `ensure` would start it on okfgraph's own model, so it is refused
-        // before the runtime is asked, with or without one.
-        assert!(!plan.served_by_defaults());
+        // The lane's host is the run layer's, so it is refused before the
+        // runtime is asked, with or without one.
+        assert_eq!(lane_config(&plan).unwrap_err().message, LANE_HANDOVER);
         let mut sink = RecordingSink::new();
         let error = {
             let mut cx = SilkCx::detached("uid-kg", &mut sink);
@@ -870,12 +933,82 @@ mod tests {
         assert_eq!(sink.last_display("status"), Some(&json!(LANE_HANDOVER)));
     }
 
+    /// Lane A hands its own model, width, device, precision and bundle root to
+    /// `ensure_with`: okfgraph's defaults would embed the graph into another
+    /// space, which is a re-embed to undo.
     #[test]
-    fn only_lane_a_on_the_default_bundle_is_served_by_okfgraphs_defaults() {
+    fn lane_a_hands_its_model_width_and_bundle_to_the_manager() {
         let plan = plan(&form()).expect("lane A");
-        assert!(plan.served_by_defaults());
-        let plan = super::plan(&form().with("bundle_root", "D:/elsewhere/bundle")).expect("lane A");
-        assert!(!plan.served_by_defaults(), "a bundle root of its own needs ensure_with");
+        let lane = lane_config(&plan).expect("a lane A plan is handed over");
+        lane.validate().expect("okf accepts the lane this node builds");
+        assert_eq!(lane.lane, silk_okf::Lane::Unwired);
+        assert_eq!(lane.model_id.as_deref(), Some(DEFAULT_EMBED_MODEL));
+        assert_eq!(lane.embedding_dim, Some(512));
+        assert_eq!(lane.device.as_deref(), Some("cpu"));
+        assert_eq!(lane.precision.as_deref(), Some("auto"));
+        assert_eq!(lane.bundle_root.as_deref(), Some(plan.bundle_root.as_path()));
+        assert!(lane.rerank.is_none() && lane.image.is_none());
+        // A bundle root of its own is the plan's to hand over now, not the
+        // run layer's to withhold.
+        let own = super::plan(&form().with("bundle_root", "D:/elsewhere/bundle")).expect("lane A");
+        let lane = lane_config(&own).expect("a bundle root of its own is served");
+        assert_eq!(own.bundle_root, PathBuf::from("D:/elsewhere/bundle"));
+        assert_eq!(lane.bundle_root.as_deref(), Some(own.bundle_root.as_path()));
+        lane.validate().expect("a bundle root is not a lane change");
+    }
+
+    #[test]
+    fn lane_a_hands_over_any_ladder_width_and_the_forms_own_model() {
+        for dim in ["256", "768"] {
+            let plan = plan(&form().with("embedding_dim", dim)).expect("lane A");
+            let lane = lane_config(&plan).expect("a ladder width is handed over");
+            assert_eq!(lane.embedding_dim, Some(dim.parse().unwrap()), "{dim}");
+            lane.validate().expect("every ladder step is one okf stores");
+        }
+        // A described ONNX loader is lane A too, and its model, device and
+        // precision are what the daemon is asked for — not okfgraph's default.
+        let described = json!({
+            "runtime": "embroider", "role": "embedding",
+            "model_id": "jinaai/jina-embeddings-v5-text-small-retrieval",
+            "device": "cuda", "precision": "fp16"
+        });
+        let plan = plan(&form().with("onnx_embedder", described)).expect("lane A on a description");
+        let lane = lane_config(&plan).expect("a described lane A is handed over");
+        assert_eq!(lane.model_id.as_deref(), Some("jinaai/jina-embeddings-v5-text-small-retrieval"));
+        assert_eq!(lane.device.as_deref(), Some("cuda"));
+        assert_eq!(lane.precision.as_deref(), Some("fp16"));
+        lane.validate().expect("okf accepts cuda at fp16");
+    }
+
+    #[test]
+    fn a_wired_host_or_a_custom_binary_is_refused_before_the_runtime() {
+        // Lane B.
+        let host = form()
+            .with("embedding_dim", "768")
+            .with("embedder", onnx_embedder("google/embeddinggemma-2", 768, "auto"));
+        assert_eq!(refusal(&host), LANE_HANDOVER);
+        // Lane C.
+        let file = nomic();
+        let gguf = form().with("embed_source", "gguf").with("embedder", embedder(Some(file.path())));
+        assert_eq!(refusal(&gguf), LANE_HANDOVER);
+        // A wired reranker on lane A.
+        let reranked = form().with(
+            "reranker",
+            json!({"role": "rerank", "runtime": "onnx", "model_id": "onnx/cross-encoder/x",
+                   "pool": {"runtime": "silk-onnx-serve"}, "max_tokens": 512}),
+        );
+        assert_eq!(refusal(&reranked), RERANK_HANDOVER);
+        // A wired image model on lane A.
+        let imaged = form().with("embedding_dim", "768").with(
+            "image_model",
+            json!({"role": "vision", "model_id": "google/embeddinggemma-2-vision",
+                   "text_partner": "google/embeddinggemma-2", "pool": {"runtime": "silk-onnx-serve"},
+                   "dim": 768, "device": "cpu", "precision": "auto"}),
+        );
+        assert_eq!(refusal(&imaged), IMAGE_HANDOVER);
+        // A custom `okf` binary: `DaemonOptions::exe`, not `LaneConfig`.
+        let custom = form().with("executable", "D:/tools/okf.exe");
+        assert_eq!(refusal(&custom), EXECUTABLE_HANDOVER);
     }
 
     #[test]
@@ -1060,5 +1193,25 @@ mod tests {
 
     fn plan_error(inputs: &PortValues) -> String {
         plan(inputs).expect_err("a refused wiring").message
+    }
+
+    /// The sentence a *serveable* plan is refused with, read twice: from
+    /// [`lane_config`], and from a compute with **no runtime at all**. Equal
+    /// messages prove the refusal comes before the runtime is asked — a
+    /// detached context would otherwise answer with its own sentence.
+    fn refusal(inputs: &PortValues) -> String {
+        let plan = plan(inputs).expect("a refused serve, not a refused wiring");
+        let from_lane = lane_config(&plan).expect_err("a wiring that cannot be handed over").message;
+        let mut sink = RecordingSink::new();
+        let from_compute = {
+            let mut cx = SilkCx::detached("uid-kg", &mut sink);
+            KnowledgeGraphKernel
+                .compute(inputs, &mut cx)
+                .expect_err("a wiring that cannot be handed over is not served")
+                .message
+        };
+        assert_eq!(from_compute, from_lane, "the plan and the node refuse with one sentence");
+        assert_eq!(sink.last_display("status"), Some(&json!(from_lane)));
+        from_lane
     }
 }
