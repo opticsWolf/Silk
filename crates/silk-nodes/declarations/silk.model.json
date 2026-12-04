@@ -1,0 +1,147 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.model",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Model",
+    "class": "Silk AI",
+    "subclass": "Loaders",
+    "description": "A model on an Endpoint node's provider: dropdown, max spinner and reduce slider, connected through the wired endpoint. The pure model half of the Endpoint/Model split.",
+    "tags": [
+      "silk",
+      "llm",
+      "model",
+      "openai",
+      "remote",
+      "inference"
+    ],
+    "icon": "cloud",
+    "title": "Model",
+    "version": 1,
+    "supersedes": [
+      "SilkModelNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "endpoint",
+      "datatype": "endpoint",
+      "description": ""
+    },
+    {
+      "name": "model",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "context_max",
+      "datatype": "int",
+      "description": ""
+    },
+    {
+      "name": "context_length",
+      "datatype": "int",
+      "description": ""
+    },
+    {
+      "name": "supports_tools",
+      "datatype": "bool",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "model_obj",
+      "datatype": "model_handle",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "x-silk.model_picker",
+      "name": "model",
+      "description": "V6's model dropdown: the model the wired endpoint serves, with the window slider beside it.",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": null,
+      "options": []
+    },
+    {
+      "kind": "int",
+      "name": "context_max",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 0,
+      "minimum": 0,
+      "maximum": 16000000,
+      "step": 1024,
+      "suffix": ""
+    },
+    {
+      "kind": "int",
+      "name": "context_length",
+      "description": "V6's QSlider over the picked model's window; an `int` with the slider's own step, reduced to `context_max` by compute.",
+      "role": "BIDIRECTIONAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 0,
+      "minimum": 0,
+      "maximum": 262144,
+      "step": 1024
+    },
+    {
+      "kind": "display",
+      "name": "context_label",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "unknown"
+    },
+    {
+      "kind": "bool",
+      "name": "supports_tools",
+      "description": "",
+      "role": "BIDIRECTIONAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Native tool calling"
+    },
+    {
+      "kind": "display",
+      "name": "models_status",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "No URL yet.\nNo listing yet: press Refresh."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Not connected."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.model",
+  "state": {
+    "api": 1
+  }
+}

@@ -1,0 +1,282 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.toolbox",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk ToolBox",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "Registry of all agent tools; sandbox roots (wired) as hard ceiling, toolchain packs, per-tool selection and detail preview.",
+    "tags": [
+      "silk",
+      "agent",
+      "tools",
+      "sandbox",
+      "llm"
+    ],
+    "icon": "grid-dots",
+    "title": "Silk ToolBox",
+    "version": 6,
+    "supersedes": [
+      "SilkToolBoxNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "sandbox_roots",
+      "datatype": "dirpath_list",
+      "description": ""
+    },
+    {
+      "name": "toolchains",
+      "datatype": "toolchains",
+      "description": ""
+    },
+    {
+      "name": "mcp",
+      "datatype": "mcp_servers",
+      "description": ""
+    },
+    {
+      "name": "plan",
+      "datatype": "silk_plan",
+      "description": ""
+    },
+    {
+      "name": "embedding_model",
+      "datatype": "model_handle",
+      "description": ""
+    },
+    {
+      "name": "knowledge",
+      "datatype": "okf_graph",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "toolbox",
+      "datatype": "silk_toolbox",
+      "description": ""
+    },
+    {
+      "name": "root_paths",
+      "datatype": "dirpath_list",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "int",
+      "name": "max_read_kib",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 512,
+      "minimum": 1,
+      "maximum": 16384,
+      "step": 1,
+      "suffix": ""
+    },
+    {
+      "kind": "tree",
+      "name": "placeable_nodes",
+      "description": "V6's NodeWhitelistWidget: the node classes graph authoring may place. The schema's own `tree` is a checkable tree, which is what the whitelist was.",
+      "role": "INTERNAL",
+      "datatype": "list",
+      "persisted": true,
+      "default": []
+    },
+    {
+      "kind": "choice",
+      "name": "knowledge_level",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "write",
+      "options": [
+        {
+          "label": "read",
+          "value": "read"
+        },
+        {
+          "label": "write",
+          "value": "write"
+        },
+        {
+          "label": "curate",
+          "value": "curate"
+        }
+      ]
+    },
+    {
+      "kind": "path",
+      "name": "node_dev_promote_root",
+      "description": "V6's PathHistoryPicker in `folder` mode: where node-dev promotes the kinds it was signed off on. Empty is Weave's user plugin folder.",
+      "role": "INTERNAL",
+      "datatype": "dirpath",
+      "persisted": true,
+      "default": "",
+      "mode": "folder",
+      "history": 10
+    },
+    {
+      "kind": "choice",
+      "name": "context_ingest_before",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "ask",
+      "options": [
+        {
+          "label": "off",
+          "value": "off"
+        },
+        {
+          "label": "ask",
+          "value": "ask"
+        },
+        {
+          "label": "require",
+          "value": "require"
+        }
+      ]
+    },
+    {
+      "kind": "x-silk.hooks",
+      "name": "hooks_config",
+      "description": "V6's HookSelectWidget: `{names, configs}`, the infrastructure hooks every derived ToolSet re-creates from the recipe.",
+      "role": "INTERNAL",
+      "datatype": "dict",
+      "persisted": true,
+      "default": {
+        "names": [
+          "auto_compact",
+          "classify_ingest",
+          "findings_gate",
+          "log_tool_calls",
+          "prose_question",
+          "redact_secrets",
+          "remember",
+          "spill",
+          "task_drift",
+          "timing",
+          "usage_meter"
+        ],
+        "configs": {}
+      }
+    },
+    {
+      "kind": "choice",
+      "name": "category_filter",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "All categories",
+      "options": [
+        {
+          "label": "All categories",
+          "value": "All categories"
+        },
+        {
+          "label": "context",
+          "value": "context"
+        },
+        {
+          "label": "file",
+          "value": "file"
+        },
+        {
+          "label": "graph",
+          "value": "graph"
+        },
+        {
+          "label": "knowledge",
+          "value": "knowledge"
+        },
+        {
+          "label": "node-dev",
+          "value": "node-dev"
+        },
+        {
+          "label": "planning",
+          "value": "planning"
+        },
+        {
+          "label": "plugins",
+          "value": "plugins"
+        },
+        {
+          "label": "search",
+          "value": "search"
+        },
+        {
+          "label": "web",
+          "value": "web"
+        }
+      ]
+    },
+    {
+      "kind": "x-silk.tool_tree",
+      "name": "enabled_tools",
+      "description": "V6's ToolTreeWidget: the ticked tools. A group is attached because something in it is ticked, and nothing else votes.",
+      "role": "INTERNAL",
+      "datatype": "list",
+      "persisted": true,
+      "default": [
+        "directory_tree",
+        "file_info",
+        "find_files",
+        "list_directory",
+        "okf_delete",
+        "okf_ingest",
+        "okf_read",
+        "okf_search",
+        "okf_supersede",
+        "okf_traverse",
+        "okf_update",
+        "read_file",
+        "ripgrep_search",
+        "search_files",
+        "view_file"
+      ],
+      "checkable": true
+    },
+    {
+      "kind": "display",
+      "name": "tool_detail",
+      "description": "V6's ToolDetailWidget (DISPLAY role): the focused tool's preview. A `display` control is what a form-D kind renders.",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": null
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "No toolbox built yet."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.toolbox",
+  "state": {
+    "api": 7
+  }
+}

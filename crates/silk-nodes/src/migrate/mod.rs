@@ -27,6 +27,7 @@
 use serde_json::{Map, Value};
 
 pub mod chat_display;
+pub mod classifier;
 pub mod classifier_loader;
 pub mod converter_settings;
 pub mod document_converter;
@@ -42,7 +43,9 @@ pub mod inference_settings;
 pub mod jats_converter;
 pub mod jev_loader;
 pub mod knowledge_graph;
+pub mod mcp_aggregator;
 pub mod mcp_server;
+pub mod model;
 pub mod model_endpoint;
 pub mod model_fallback;
 pub mod onnx_loader;
@@ -50,8 +53,12 @@ pub mod opencode;
 pub mod plan_viewer;
 pub mod pool_monitor;
 pub mod reranker_loader;
+pub mod role;
 pub mod task;
 pub mod task_hub;
+pub mod toolbox;
+pub mod toolchain;
+pub mod toolset;
 pub mod worker;
 
 /// One kind's V6 `widget_data` table: `(saved name, control name)`.

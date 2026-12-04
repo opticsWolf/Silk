@@ -1,0 +1,181 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.role",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk Role",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "Persona instructions and a hard-enforced tool selection, downselected from the connected toolset.",
+    "tags": [
+      "silk",
+      "agent",
+      "role",
+      "persona",
+      "llm"
+    ],
+    "icon": "text-recognition",
+    "title": "Silk Role",
+    "version": 3,
+    "supersedes": [
+      "SilkRoleNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "toolset",
+      "datatype": "silk_toolset",
+      "description": ""
+    },
+    {
+      "name": "instructions",
+      "datatype": "string",
+      "description": ""
+    },
+    {
+      "name": "permissions",
+      "datatype": "file_permissions",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "role",
+      "datatype": "silk_role",
+      "description": ""
+    },
+    {
+      "name": "permissions",
+      "datatype": "file_permissions",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "x-silk.preset",
+      "name": "preset",
+      "description": "V6's PresetBarWidget: the named roles `silk_roles` stores.",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": ""
+    },
+    {
+      "kind": "text",
+      "name": "role_id",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "role",
+      "placeholder": "e.g. researcher"
+    },
+    {
+      "kind": "markdown",
+      "name": "instructions",
+      "description": "V6's MarkdownWidget: the persona text, which is also this node's `instructions` inlet.",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": ""
+    },
+    {
+      "kind": "int",
+      "name": "max_rounds",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 16,
+      "minimum": 1,
+      "maximum": 64,
+      "step": 1,
+      "suffix": ""
+    },
+    {
+      "kind": "x-silk.hooks",
+      "name": "hooks_config",
+      "description": "V6's HookSelectWidget: `{names, configs}`; the ToolBox-only hooks are reported and dropped, because a Role has no box to give them.",
+      "role": "INTERNAL",
+      "datatype": "dict",
+      "persisted": true,
+      "default": {}
+    },
+    {
+      "kind": "choice",
+      "name": "category_filter",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "All categories",
+      "options": [
+        {
+          "label": "All categories",
+          "value": "All categories"
+        }
+      ]
+    },
+    {
+      "kind": "bool",
+      "name": "allow_all",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": ""
+    },
+    {
+      "kind": "choice",
+      "name": "max_risk",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "",
+      "options": [
+        {
+          "label": "(no ceiling)",
+          "value": ""
+        },
+        {
+          "label": "low",
+          "value": "low"
+        },
+        {
+          "label": "medium",
+          "value": "medium"
+        },
+        {
+          "label": "high",
+          "value": "high"
+        }
+      ]
+    },
+    {
+      "kind": "x-silk.tool_tree",
+      "name": "checked_tools",
+      "description": "V6's ToolTreeWidget (checkable): the hard tool selection, narrowed from the wired toolset.",
+      "role": "INTERNAL",
+      "datatype": "list",
+      "persisted": true,
+      "default": [],
+      "checkable": true
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.role",
+  "state": {
+    "api": 3
+  }
+}

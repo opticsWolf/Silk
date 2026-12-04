@@ -1,0 +1,153 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.toolset",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk ToolSet",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "Selects a subset of ToolBox tools for an agent, with optional per-toolset sandbox permissions and named presets.",
+    "tags": [
+      "silk",
+      "agent",
+      "tools",
+      "toolset",
+      "llm"
+    ],
+    "icon": "slice",
+    "title": "Silk ToolSet",
+    "version": 4,
+    "supersedes": [
+      "SilkToolSetNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "toolbox",
+      "datatype": "silk_toolbox",
+      "description": ""
+    },
+    {
+      "name": "permissions",
+      "datatype": "file_permissions",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "toolset",
+      "datatype": "silk_toolset",
+      "description": ""
+    },
+    {
+      "name": "permissions",
+      "datatype": "file_permissions",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "x-silk.preset",
+      "name": "preset",
+      "description": "V6's PresetBarWidget: the named selections `silk_toolsets` stores.",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": ""
+    },
+    {
+      "kind": "choice",
+      "name": "knowledge_level",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "as ToolBox",
+      "options": [
+        {
+          "label": "as ToolBox",
+          "value": "as ToolBox"
+        },
+        {
+          "label": "read",
+          "value": "read"
+        },
+        {
+          "label": "write",
+          "value": "write"
+        },
+        {
+          "label": "curate",
+          "value": "curate"
+        }
+      ]
+    },
+    {
+      "kind": "choice",
+      "name": "category_filter",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "All categories",
+      "options": [
+        {
+          "label": "All categories",
+          "value": "All categories"
+        }
+      ]
+    },
+    {
+      "kind": "bool",
+      "name": "allow_all",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": ""
+    },
+    {
+      "kind": "x-silk.tool_tree",
+      "name": "checked_tools",
+      "description": "V6's ToolTreeWidget (checkable): only the ticked tools reach the emitted `silk_toolset`.",
+      "role": "INTERNAL",
+      "datatype": "list",
+      "persisted": true,
+      "default": [],
+      "checkable": true
+    },
+    {
+      "kind": "display",
+      "name": "tool_detail",
+      "description": "V6's ToolDetailWidget (DISPLAY role): the focused tool's preview.",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": null
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "No toolbox connected."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.toolset",
+  "state": {
+    "api": 4
+  }
+}
