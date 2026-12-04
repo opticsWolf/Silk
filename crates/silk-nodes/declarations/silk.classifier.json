@@ -19,10 +19,7 @@
     ],
     "icon": "a-b",
     "title": "Silk Classifier",
-    "version": 1,
-    "supersedes": [
-      "SilkClassifierNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

@@ -19,10 +19,7 @@
     ],
     "icon": "vector",
     "title": "Embedder Loader",
-    "version": 2,
-    "supersedes": [
-      "EmbedderLoaderNode"
-    ]
+    "version": 2
   },
   "execution": "native",
   "inputs": [

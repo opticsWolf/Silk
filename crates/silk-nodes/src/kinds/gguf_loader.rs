@@ -61,7 +61,6 @@ use silk_models::llama_pool::{LlamaPoolManager, LlamaSpec};
 use silk_models::{ModelHandle, ToolSupport};
 
 use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
-use crate::migrate::gguf_loader as migrate;
 use crate::registry::KindEntry;
 
 use super::controls;
@@ -113,24 +112,11 @@ pub const LOAD: &str = "btn_load";
 pub const EJECTED: &str = "ejected and VRAM cleared.";
 
 /// `silk.gguf_loader`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.gguf_loader",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["GGUFLNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.gguf_loader", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.gguf_loader` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(GGUFLoaderKernel::default())
-}
-
-/// §18's V6 migration for this kind, in `migrate::gguf_loader`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The `silk.gguf_loader` kernel.
@@ -665,7 +651,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = GGUFLoaderKernel::declaration();
         assert_eq!(declaration["kind"], "silk.gguf_loader");
-        assert_eq!(declaration["meta"]["supersedes"][0], "GGUFLNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "GGUFLNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 5);
     }
 

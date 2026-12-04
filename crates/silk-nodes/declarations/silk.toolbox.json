@@ -19,10 +19,7 @@
     ],
     "icon": "grid-dots",
     "title": "Silk ToolBox",
-    "version": 6,
-    "supersedes": [
-      "SilkToolBoxNode"
-    ]
+    "version": 6
   },
   "execution": "native",
   "inputs": [

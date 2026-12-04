@@ -44,7 +44,6 @@ use crate::kernel::{detached_error, NodeError, Outputs, PortValues, SilkCx, Silk
 use crate::registry::KindEntry;
 
 use super::parse_declaration;
-use crate::migrate::mcp_server as migrate;
 
 /// The kind's declaration (`declarations/silk.mcp_server.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.mcp_server.json");
@@ -71,24 +70,11 @@ pub const CONNECTING: &str = "connecting to an MCP server";
 pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// `silk.mcp_server`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.mcp_server",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkMCPServerNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.mcp_server", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.mcp_server` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(McpServerKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::mcp_server`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The server description these inputs describe (D22-safe: a credential *name*).
@@ -298,7 +284,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = McpServerKernel::declaration();
         assert_eq!(declaration["kind"], "silk.mcp_server");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkMCPServerNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkMCPServerNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 1);
     }
 }

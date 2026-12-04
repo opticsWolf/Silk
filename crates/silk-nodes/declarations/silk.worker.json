@@ -19,10 +19,7 @@
     ],
     "icon": "robot",
     "title": "Silk Worker",
-    "version": 2,
-    "supersedes": [
-      "SilkWorkerNode"
-    ]
+    "version": 2
   },
   "execution": "native",
   "inputs": [

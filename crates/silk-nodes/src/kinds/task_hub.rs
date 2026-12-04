@@ -45,7 +45,6 @@ use super::parse_declaration;
 use super::plan_store;
 use super::task;
 use super::wire_value;
-use crate::migrate::task_hub as migrate;
 
 /// The kind's declaration (`declarations/silk.task_hub.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.task_hub.json");
@@ -61,24 +60,11 @@ pub const LANES: [&str; 5] = ["blocked", "in_progress", "pending", "done", "drop
 pub const UNCLAIMED: &str = "unclaimed";
 
 /// `silk.task_hub`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.task_hub",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkTaskHubNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.task_hub", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.task_hub` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(TaskHubKernel::default())
-}
-
-/// §18's V6 migration for this kind, in `migrate::task_hub`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// A lane's heading glyph (Python's `_LANE_GLYPH`), an emoji shortcode.
@@ -651,6 +637,9 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = TaskHubKernel::declaration();
         assert_eq!(declaration["kind"], "silk.task_hub");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkTaskHubNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkTaskHubNode: a v7 declaration aliases no V6 class"
+        );
     }
 }

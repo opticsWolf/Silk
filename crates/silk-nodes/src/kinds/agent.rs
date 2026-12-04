@@ -77,8 +77,6 @@ use crate::kernel::{
 use crate::ports;
 use crate::registry::KindEntry;
 
-use crate::migrate::agent as migrate;
-
 use super::model_wire;
 use super::parse_declaration;
 use super::prompt::{self, ACTION_CLEAR, ACTION_STOP, MODE_INTERRUPT, MODE_STEER};
@@ -129,29 +127,11 @@ pub type EngineFactory =
     Arc<dyn Fn(&ModelHandle, &str, &str) -> Result<Box<dyn AgentEngine>, String> + Send + Sync>;
 
 /// `silk.agent`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.agent",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkAgentNode"],
-    // Python's `migrate_state` popped the inference-settings port: a model's
-    // sampling belongs to the model node, and an agent wired to one twice was
-    // how a run sampled at values nobody chose.
-    dropped_ports: &["inference_settings"],
-    // V6's separate Stop and Clear exec *inputs* are one `run` inlet here: a
-    // pulse's payload says which of them it is.
-    renamed_ports: &[("stop", RUN_PORT), ("clear", RUN_PORT)],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.agent", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.agent` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(AgentKernel::new())
-}
-
-/// §18's V6 migration for this kind, in `migrate::agent`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// A fresh id for a conversation, a session or a run.
@@ -876,8 +856,8 @@ impl SilkKernel for AgentKernel {
         }
         let turns = match state.get("history") {
             Some(Value::Array(turns)) => turns.clone(),
-            // V6's own blob: `state.silk_agent.history`.
-            _ => migrate::migrate_history(state),
+            // A V6 node's own blob: `state.silk_agent.history`.
+            _ => saved_history(state),
         };
         self.history = turns;
         // A restored node is idle: nothing is live and nothing waits.
@@ -886,13 +866,6 @@ impl SilkKernel for AgentKernel {
         self.run_queued = false;
         self.clear_pending = false;
     }
-
-    fn migrate_state(from_version: u32, state: Value) -> Value
-    where
-        Self: Sized,
-    {
-        migrate_state(from_version, state)
-    }
 }
 
 /// What one spawned run needs from the kernel while it builds its loop: the
@@ -900,6 +873,20 @@ impl SilkKernel for AgentKernel {
 struct RunContext<'a> {
     conv: &'a str,
     history: &'a [Value],
+}
+
+/// The conversation a V6 node saved: `state["silk_agent"]["history"]`, oldest
+/// turn first.
+///
+/// Empty when there was none — a fresh node, a node that was never recorded, or
+/// one whose `silk_agent` map is something other than a map. Each turn is carried
+/// as it came: V6 wrote `{role, content}` dicts, and this kernel's own shape is
+/// the same `silk_core::Message` JSON, so a saved turn is a run turn.
+fn saved_history(state: &Value) -> Vec<Value> {
+    match state.get("silk_agent").and_then(|saved| saved.get("history")) {
+        Some(Value::Array(turns)) => turns.clone(),
+        _ => Vec::new(),
+    }
 }
 
 /// The `Message`s a saved history turns into, ready to append to an engine.
@@ -1506,7 +1493,10 @@ mod tests {
         let declaration = AgentKernel::declaration();
         assert_eq!(declaration["kind"], "silk.agent");
         assert_eq!(declaration["execution"], "threaded_manual");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkAgentNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkAgentNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 3, "V6's node_state_api");
         let inputs: Vec<&str> = declaration["inputs"]
             .as_array()

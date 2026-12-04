@@ -49,8 +49,7 @@
 //! `weave-declaration-1` control has one option list, so the declaration carries
 //! the **union** of both and this module still holds each role to its own
 //! ([`shipped`]): the rows show a few values a particular role will refuse, and
-//! `compute` refuses them with the same sentence Python raised. `tests/contract.rs`
-//! records that as the one deliberate difference (`PARITY_EXCEPTIONS`).
+//! `compute` refuses them with the same sentence Python raised.
 
 use serde_json::{json, Map, Value};
 

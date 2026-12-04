@@ -18,10 +18,7 @@
     ],
     "icon": "database",
     "title": "HF Cache",
-    "version": 2,
-    "supersedes": [
-      "SilkHFCacheNode"
-    ]
+    "version": 2
   },
   "execution": "native",
   "inputs": [

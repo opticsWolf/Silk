@@ -36,7 +36,6 @@ use super::controls;
 use super::model_wire;
 use super::parse_declaration;
 use super::remote_model::{customise, Rows};
-use crate::migrate::model as migrate;
 
 /// The kind's declaration (`declarations/silk.model.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.model.json");
@@ -49,24 +48,11 @@ pub const NO_ENDPOINT: &str = "Wire an Endpoint. The provider, URL and credentia
 pub const NO_MODEL: &str = "Pick a model.";
 
 /// `silk.model`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.model",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkModelNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.model", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.model` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ModelKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::model`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// An `endpoint` wire as its three rows (Python's `split_endpoint`).
@@ -272,7 +258,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = ModelKernel::declaration();
         assert_eq!(declaration["kind"], "silk.model");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkModelNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkModelNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 1);
     }
 }

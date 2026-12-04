@@ -20,10 +20,7 @@
     ],
     "icon": "sparkles",
     "title": "OpenCode Zen",
-    "version": 2,
-    "supersedes": [
-      "SilkOpenCodeZenNode"
-    ]
+    "version": 2
   },
   "execution": "native",
   "inputs": [

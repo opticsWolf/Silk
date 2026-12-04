@@ -19,10 +19,7 @@
     ],
     "icon": "brackets-contain",
     "title": "Inference Settings",
-    "version": 1,
-    "supersedes": [
-      "AgentInferenceSettingsNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [],

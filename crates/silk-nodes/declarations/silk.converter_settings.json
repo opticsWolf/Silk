@@ -19,10 +19,7 @@
     ],
     "icon": "tool",
     "title": "Converter Settings",
-    "version": 2,
-    "supersedes": [
-      "SilkConverterSettingsNode"
-    ]
+    "version": 2
   },
   "execution": "native",
   "inputs": [

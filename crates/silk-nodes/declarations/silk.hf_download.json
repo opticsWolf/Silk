@@ -18,10 +18,7 @@
     ],
     "icon": "cloud-download",
     "title": "HF Download",
-    "version": 1,
-    "supersedes": [
-      "SilkHFDownloadNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

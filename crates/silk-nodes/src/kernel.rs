@@ -68,9 +68,9 @@ use crate::ports::PortError;
 /// Every method but [`compute`](SilkKernel::compute) has a default, so a pure
 /// declaration with no state of its own implements one function.
 pub trait SilkKernel: Send {
-    /// The kind's `weave-declaration-1` declaration, `supersedes` included
-    /// (§15.1, R3). An associated function rather than a method: a declaration
-    /// describes the kind, not this instance, and Weave registers it once.
+    /// The kind's `weave-declaration-1` declaration (§15.1, R3). An associated
+    /// function rather than a method: a declaration describes the kind, not this
+    /// instance, and Weave registers it once.
     fn declaration() -> Value
     where
         Self: Sized;
@@ -128,19 +128,6 @@ pub trait SilkKernel: Send {
 
     /// Restore what [`get_state`](SilkKernel::get_state) wrote.
     fn set_state(&mut self, _state: &Value) {}
-
-    /// A V6 saved state at *from_version*, as this kind's state now.
-    ///
-    /// §18: the tables live in [`crate::migrate`], one module per kind. The
-    /// registry holds the same function as a plain pointer
-    /// ([`crate::registry::KindEntry::migrate`]) because a `&dyn SilkKernel`
-    /// cannot call an associated function with `where Self: Sized`.
-    fn migrate_state(_from_version: u32, state: Value) -> Value
-    where
-        Self: Sized,
-    {
-        state
-    }
 
     /// Run a control's action (`Action` role): a button, a menu item.
     fn on_action(&mut self, _action: &str, _cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {

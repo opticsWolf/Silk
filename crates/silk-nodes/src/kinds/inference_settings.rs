@@ -37,7 +37,6 @@
 use serde_json::{json, Map, Value};
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
-use crate::migrate::inference_settings as migrate;
 use crate::registry::KindEntry;
 
 use super::controls;
@@ -47,24 +46,12 @@ use super::parse_declaration;
 pub const DECLARATION: &str = include_str!("../../declarations/silk.inference_settings.json");
 
 /// `silk.inference_settings`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.inference_settings",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["AgentInferenceSettingsNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.inference_settings", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.inference_settings` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(InferenceSettingsKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::inference_settings`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The `silk.inference_settings` kernel.
@@ -223,7 +210,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = InferenceSettingsKernel::declaration();
         assert_eq!(declaration["kind"], "silk.inference_settings");
-        assert_eq!(declaration["meta"]["supersedes"][0], "AgentInferenceSettingsNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "AgentInferenceSettingsNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 2);
     }
 }

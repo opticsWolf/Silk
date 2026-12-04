@@ -53,7 +53,6 @@ use super::controls;
 use super::ensemble;
 use super::model_wire;
 use super::parse_declaration;
-use crate::migrate::classifier as migrate;
 
 /// The kind's declaration (`declarations/silk.classifier.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.classifier.json");
@@ -74,24 +73,11 @@ pub const DEFAULT_MODE: &str = "shadow";
 pub const DEFAULT_TOOL_CALLS: i64 = 100;
 
 /// `silk.classifier`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.classifier",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkClassifierNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.classifier", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.classifier` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ClassifierKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::classifier`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The calibration rows that are rows: a model id to its thresholds.
@@ -400,7 +386,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = ClassifierKernel::declaration();
         assert_eq!(declaration["kind"], "silk.classifier");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkClassifierNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkClassifierNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 5);
     }
 }

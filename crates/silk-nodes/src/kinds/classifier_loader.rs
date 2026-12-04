@@ -34,7 +34,6 @@ use crate::registry::KindEntry;
 
 use super::gguf_pool::{self, Settings};
 use super::parse_declaration;
-use crate::migrate::classifier_loader as migrate;
 
 /// The kind's declaration (`declarations/silk.classifier_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.classifier_loader.json");
@@ -50,24 +49,12 @@ pub const KNOWN_FAMILIES: &[&str] =
     &["laya", "julia", "kev", "lev", "openjev", "nimble", "clef", "pplx-decider", "tev"];
 
 /// `silk.classifier_loader`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.classifier_loader",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["ClassifierLoaderNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.classifier_loader", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.classifier_loader` kernel.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ClassifierLoaderKernel::default())
-}
-
-/// §18's V6 migration for this kind, in `migrate::classifier_loader`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The decision-model handle for one file.
@@ -258,7 +245,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = ClassifierLoaderKernel::declaration();
         assert_eq!(declaration["kind"], "silk.classifier_loader");
-        assert_eq!(declaration["meta"]["supersedes"][0], "ClassifierLoaderNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "ClassifierLoaderNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 3);
     }
 }

@@ -19,10 +19,7 @@
     ],
     "icon": "arrows-join",
     "title": "Silk MCP Aggregator",
-    "version": 2,
-    "supersedes": [
-      "SilkMCPAggregatorNode"
-    ]
+    "version": 2
   },
   "execution": "native",
   "inputs": [

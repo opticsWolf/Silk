@@ -22,10 +22,7 @@
     ],
     "icon": "scale",
     "title": "Classifier Loader",
-    "version": 2,
-    "supersedes": [
-      "ClassifierLoaderNode"
-    ]
+    "version": 2
   },
   "execution": "native",
   "inputs": [

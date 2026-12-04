@@ -3,13 +3,11 @@
 
 //! The kinds, one module each, and the pattern the rest of them copy.
 //!
-//! A kind module has four things:
+//! A kind module has three things:
 //!
 //! * `DECLARATION` — its `declarations/<kind>.json`, `include_str!`ed;
 //! * `ENTRY` — the [`KindEntry`](crate::registry::KindEntry) the registry lists;
-//! * the kernel — a `Send` struct implementing [`SilkKernel`](crate::kernel::SilkKernel);
-//! * its migration — a `migrate_state` in `migrate/<kind>.rs`, re-exported by
-//!   the entry.
+//! * the kernel — a `Send` struct implementing [`SilkKernel`](crate::kernel::SilkKernel).
 //!
 //! `silk.task` is the worked example (§15.1 row 10): a pure declaration whose
 //! kernel makes one port value from two text inputs and reads one directory.

@@ -21,10 +21,7 @@
     ],
     "icon": "table",
     "title": "Task Hub",
-    "version": 1,
-    "supersedes": [
-      "SilkTaskHubNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

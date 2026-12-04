@@ -19,10 +19,7 @@
     ],
     "icon": "slice",
     "title": "Silk ToolSet",
-    "version": 4,
-    "supersedes": [
-      "SilkToolSetNode"
-    ]
+    "version": 4
   },
   "execution": "native",
   "inputs": [

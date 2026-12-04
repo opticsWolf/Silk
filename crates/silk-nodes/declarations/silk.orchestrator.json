@@ -20,10 +20,7 @@
     ],
     "icon": "arrows-split",
     "title": "Silk Orchestrator",
-    "version": 6,
-    "supersedes": [
-      "SilkOrchestratorNode"
-    ]
+    "version": 6
   },
   "execution": "threaded_manual",
   "inputs": [

@@ -59,7 +59,6 @@ use crate::registry::KindEntry;
 
 use super::controls;
 use super::parse_declaration;
-use crate::migrate::toolbox as migrate;
 
 /// The kind's declaration (`declarations/silk.toolbox.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.toolbox.json");
@@ -84,24 +83,11 @@ pub const NO_ROOTS: &str = "Connect a folder (or a folder list) to sandbox_roots
 pub const RECIPE: &str = "recipe";
 
 /// `silk.toolbox`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.toolbox",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkToolBoxNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.toolbox", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.toolbox` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ToolboxKernel::default())
-}
-
-/// §18's V6 migration for this kind, in `migrate::toolbox`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// A list control's names: the non-blank entries, trimmed (`str(n) for n in …`).
@@ -596,7 +582,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = ToolboxKernel::declaration();
         assert_eq!(declaration["kind"], "silk.toolbox");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkToolBoxNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkToolBoxNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 7);
     }
 }

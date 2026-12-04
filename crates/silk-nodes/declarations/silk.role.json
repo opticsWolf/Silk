@@ -19,10 +19,7 @@
     ],
     "icon": "text-recognition",
     "title": "Silk Role",
-    "version": 3,
-    "supersedes": [
-      "SilkRoleNode"
-    ]
+    "version": 3
   },
   "execution": "native",
   "inputs": [

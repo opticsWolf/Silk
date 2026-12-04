@@ -19,10 +19,7 @@
     ],
     "icon": "list-numbers",
     "title": "Reranker Loader",
-    "version": 1,
-    "supersedes": [
-      "RerankerLoaderNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

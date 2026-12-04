@@ -37,8 +37,6 @@ use crate::registry::KindEntry;
 use super::converters;
 use super::file_path;
 use super::parse_declaration;
-use crate::migrate::jats_converter as migrate_jats;
-use crate::migrate::{document_converter as migrate_document, excel_converter as migrate_excel};
 
 /// `silk.document_converter`'s declaration.
 pub const DOCUMENT_DECLARATION: &str = include_str!("../../declarations/silk.document_converter.json");
@@ -60,37 +58,16 @@ pub const NOTHING_TO_CANCEL: &str =
      it -- stopping it is the host's idle timer, not this button.";
 
 /// `silk.document_converter`'s registry entry.
-pub const DOCUMENT_ENTRY: KindEntry = KindEntry {
-    id: "silk.document_converter",
-    declaration: DOCUMENT_DECLARATION,
-    make: new_document_kernel,
-    migrate: migrate_document_state,
-    supersedes: &["SilkDocumentConverterNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const DOCUMENT_ENTRY: KindEntry =
+    KindEntry { id: "silk.document_converter", declaration: DOCUMENT_DECLARATION, make: new_document_kernel };
 
 /// `silk.excel_converter`'s registry entry.
-pub const EXCEL_ENTRY: KindEntry = KindEntry {
-    id: "silk.excel_converter",
-    declaration: EXCEL_DECLARATION,
-    make: new_excel_kernel,
-    migrate: migrate_excel_state,
-    supersedes: &["SilkExcelConverterNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const EXCEL_ENTRY: KindEntry =
+    KindEntry { id: "silk.excel_converter", declaration: EXCEL_DECLARATION, make: new_excel_kernel };
 
 /// `silk.jats_converter`'s registry entry.
-pub const JATS_ENTRY: KindEntry = KindEntry {
-    id: "silk.jats_converter",
-    declaration: JATS_DECLARATION,
-    make: new_jats_kernel,
-    migrate: migrate_jats_state,
-    supersedes: &["SilkJatsConverterNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const JATS_ENTRY: KindEntry =
+    KindEntry { id: "silk.jats_converter", declaration: JATS_DECLARATION, make: new_jats_kernel };
 
 /// A new `silk.document_converter` kernel.
 pub fn new_document_kernel() -> Box<dyn SilkKernel> {
@@ -105,21 +82,6 @@ pub fn new_excel_kernel() -> Box<dyn SilkKernel> {
 /// A new `silk.jats_converter` kernel.
 pub fn new_jats_kernel() -> Box<dyn SilkKernel> {
     Box::new(JatsConverterKernel)
-}
-
-/// §18's V6 migrations for the three converters.
-pub fn migrate_document_state(from_version: u32, state: Value) -> Value {
-    migrate_document::migrate_state(from_version, &state)
-}
-
-/// The Excel converter's migration.
-pub fn migrate_excel_state(from_version: u32, state: Value) -> Value {
-    migrate_excel::migrate_state(from_version, &state)
-}
-
-/// The JATS converter's migration.
-pub fn migrate_jats_state(from_version: u32, state: Value) -> Value {
-    migrate_jats::migrate_state(from_version, &state)
 }
 
 /// The status a document conversion shows once it knows what it would convert.
@@ -524,7 +486,10 @@ mod tests {
     fn the_declarations_are_the_ones_the_registry_publishes() {
         let declaration = DocumentConverterKernel::declaration();
         assert_eq!(declaration["kind"], "silk.document_converter");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkDocumentConverterNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkDocumentConverterNode: a v7 declaration aliases no V6 class"
+        );
         let declaration = ExcelConverterKernel::declaration();
         assert_eq!(declaration["kind"], "silk.excel_converter");
         assert_eq!(declaration["outputs"][1]["datatype"], "list");

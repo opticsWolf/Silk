@@ -1,0 +1,535 @@
+{
+  "format": "weave-document-1",
+  "nodes": [
+    {
+      "id": "a2000000-0000-4000-8000-000000000001",
+      "class": "silk.toolchain",
+      "document": {
+        "uid": "a2000000-0000-4000-8000-000000000001",
+        "class": "silk.toolchain",
+        "title": "Toolchains",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            80.0,
+            120.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "toolchains",
+            "toolchains"
+          ]
+        ],
+        "outputs": [
+          [
+            "toolchains",
+            "toolchains"
+          ]
+        ],
+        "params": {
+          "kind": "ruff",
+          "executable": "C:/Users/Main/.local/bin/ruff.exe",
+          "toolchain_entries": [
+            {
+              "kind": "ruff",
+              "executable": "C:/Users/Main/.local/bin/ruff.exe",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a2000000-0000-4000-8000-000000000002",
+      "class": "silk.mcp_server",
+      "document": {
+        "uid": "a2000000-0000-4000-8000-000000000002",
+        "class": "silk.mcp_server",
+        "title": "MCP",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            380.0,
+            120.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "mcp_in",
+            "mcp_servers"
+          ],
+          [
+            "server_id",
+            "string"
+          ],
+          [
+            "transport",
+            "string"
+          ],
+          [
+            "command",
+            "string"
+          ],
+          [
+            "args",
+            "string"
+          ],
+          [
+            "url",
+            "string"
+          ],
+          [
+            "credential",
+            "string"
+          ]
+        ],
+        "outputs": [
+          [
+            "mcp",
+            "mcp_servers"
+          ]
+        ],
+        "params": {
+          "server_id": "docs",
+          "transport": "stdio",
+          "command": "npx",
+          "args": "-y @modelcontextprotocol/server-filesystem",
+          "url": "",
+          "credential": ""
+        }
+      }
+    },
+    {
+      "id": "a2000000-0000-4000-8000-000000000003",
+      "class": "silk.toolbox",
+      "document": {
+        "uid": "a2000000-0000-4000-8000-000000000003",
+        "class": "silk.toolbox",
+        "title": "ToolBox",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            680.0,
+            120.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "sandbox_roots",
+            "dirpath_list"
+          ],
+          [
+            "toolchains",
+            "toolchains"
+          ],
+          [
+            "mcp",
+            "mcp_servers"
+          ],
+          [
+            "plan",
+            "silk_plan"
+          ],
+          [
+            "embedding_model",
+            "model_handle"
+          ],
+          [
+            "knowledge",
+            "okf_graph"
+          ]
+        ],
+        "outputs": [
+          [
+            "toolbox",
+            "silk_toolbox"
+          ],
+          [
+            "root_paths",
+            "dirpath_list"
+          ]
+        ],
+        "params": {
+          "max_read_kib": 512,
+          "knowledge_level": "read",
+          "category_filter": "context",
+          "context_ingest_before": "ask"
+        }
+      }
+    },
+    {
+      "id": "a2000000-0000-4000-8000-000000000004",
+      "class": "silk.toolset",
+      "document": {
+        "uid": "a2000000-0000-4000-8000-000000000004",
+        "class": "silk.toolset",
+        "title": "ToolSet",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            980.0,
+            120.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "toolbox",
+            "silk_toolbox"
+          ],
+          [
+            "permissions",
+            "file_permissions"
+          ]
+        ],
+        "outputs": [
+          [
+            "toolset",
+            "silk_toolset"
+          ],
+          [
+            "permissions",
+            "file_permissions"
+          ]
+        ],
+        "params": {
+          "knowledge_level": "as ToolBox",
+          "allow_all": false,
+          "category_filter": "All categories"
+        }
+      }
+    },
+    {
+      "id": "a2000000-0000-4000-8000-000000000005",
+      "class": "silk.role",
+      "document": {
+        "uid": "a2000000-0000-4000-8000-000000000005",
+        "class": "silk.role",
+        "title": "Role",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            1280.0,
+            120.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "toolset",
+            "silk_toolset"
+          ],
+          [
+            "instructions",
+            "string"
+          ],
+          [
+            "permissions",
+            "file_permissions"
+          ]
+        ],
+        "outputs": [
+          [
+            "role",
+            "silk_role"
+          ],
+          [
+            "permissions",
+            "file_permissions"
+          ]
+        ],
+        "params": {
+          "role_id": "reviewer",
+          "instructions": "Read the diff before you trust it.",
+          "max_rounds": 16,
+          "allow_all": false,
+          "max_risk": "low",
+          "category_filter": "All categories"
+        }
+      }
+    },
+    {
+      "id": "a2000000-0000-4000-8000-000000000006",
+      "class": "silk.inference_settings",
+      "document": {
+        "uid": "a2000000-0000-4000-8000-000000000006",
+        "class": "silk.inference_settings",
+        "title": "Samplers",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            80.0,
+            360.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [],
+        "outputs": [
+          [
+            "gen_params",
+            "dict"
+          ]
+        ],
+        "params": {
+          "preset": "",
+          "temperature": 0.7,
+          "use_top_p": true,
+          "top_p": 0.95,
+          "use_max_tokens": true,
+          "max_tokens": 2048
+        }
+      }
+    },
+    {
+      "id": "a2000000-0000-4000-8000-000000000007",
+      "class": "silk.agent",
+      "document": {
+        "uid": "a2000000-0000-4000-8000-000000000007",
+        "class": "silk.agent",
+        "title": "Agent",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            380.0,
+            360.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "model_obj",
+            "model_handle"
+          ],
+          [
+            "toolset",
+            "silk_toolset"
+          ],
+          [
+            "role",
+            "silk_role"
+          ],
+          [
+            "system_prompt",
+            "string"
+          ],
+          [
+            "user_prompt",
+            "string"
+          ],
+          [
+            "inbox",
+            "agent_message"
+          ],
+          [
+            "run",
+            "exec"
+          ],
+          [
+            "permissions",
+            "file_permissions"
+          ],
+          [
+            "budget",
+            "string"
+          ],
+          [
+            "classifier",
+            "silk_classifier"
+          ]
+        ],
+        "outputs": [
+          [
+            "response",
+            "string"
+          ],
+          [
+            "outbox",
+            "agent_message"
+          ],
+          [
+            "events",
+            "events"
+          ],
+          [
+            "done",
+            "exec"
+          ]
+        ],
+        "params": {
+          "budget": ""
+        }
+      }
+    },
+    {
+      "id": "a2000000-0000-4000-8000-000000000008",
+      "class": "silk.task",
+      "document": {
+        "uid": "a2000000-0000-4000-8000-000000000008",
+        "class": "silk.task",
+        "title": "Plan",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            680.0,
+            360.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "root",
+            "string"
+          ],
+          [
+            "root_paths",
+            "dirpath_list"
+          ],
+          [
+            "plan_choice",
+            "string"
+          ],
+          [
+            "plan_name",
+            "string"
+          ]
+        ],
+        "outputs": [
+          [
+            "plan",
+            "silk_plan"
+          ]
+        ],
+        "params": {
+          "plan_choice": "(new plan)",
+          "plan_name": "docs-refresh"
+        }
+      }
+    },
+    {
+      "id": "a2000000-0000-4000-8000-000000000009",
+      "class": "silk.plan_viewer",
+      "document": {
+        "uid": "a2000000-0000-4000-8000-000000000009",
+        "class": "silk.plan_viewer",
+        "title": "Plan Viewer",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            980.0,
+            360.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "root",
+            "string"
+          ],
+          [
+            "plan_ref",
+            "silk_plan"
+          ],
+          [
+            "plan",
+            "dict"
+          ],
+          [
+            "event",
+            "events"
+          ]
+        ],
+        "outputs": [
+          [
+            "plan_json",
+            "dict"
+          ],
+          [
+            "plan_text",
+            "string"
+          ],
+          [
+            "plan_html",
+            "string"
+          ]
+        ],
+        "params": {}
+      }
+    }
+  ],
+  "connections": [
+    {
+      "source_node_id": "a2000000-0000-4000-8000-000000000001",
+      "source_port_name": "toolchains",
+      "target_node_id": "a2000000-0000-4000-8000-000000000003",
+      "target_port_name": "toolchains",
+      "type": "NodeTrace"
+    },
+    {
+      "source_node_id": "a2000000-0000-4000-8000-000000000002",
+      "source_port_name": "mcp",
+      "target_node_id": "a2000000-0000-4000-8000-000000000003",
+      "target_port_name": "mcp",
+      "type": "NodeTrace"
+    },
+    {
+      "source_node_id": "a2000000-0000-4000-8000-000000000003",
+      "source_port_name": "toolbox",
+      "target_node_id": "a2000000-0000-4000-8000-000000000004",
+      "target_port_name": "toolbox",
+      "type": "NodeTrace"
+    },
+    {
+      "source_node_id": "a2000000-0000-4000-8000-000000000004",
+      "source_port_name": "toolset",
+      "target_node_id": "a2000000-0000-4000-8000-000000000005",
+      "target_port_name": "toolset",
+      "type": "NodeTrace"
+    },
+    {
+      "source_node_id": "a2000000-0000-4000-8000-000000000005",
+      "source_port_name": "role",
+      "target_node_id": "a2000000-0000-4000-8000-000000000007",
+      "target_port_name": "role",
+      "type": "NodeTrace"
+    },
+    {
+      "source_node_id": "a2000000-0000-4000-8000-000000000008",
+      "source_port_name": "plan",
+      "target_node_id": "a2000000-0000-4000-8000-000000000009",
+      "target_port_name": "plan_ref",
+      "type": "NodeTrace"
+    }
+  ],
+  "groups": []
+}

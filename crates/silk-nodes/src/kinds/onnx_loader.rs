@@ -41,7 +41,6 @@ use crate::registry::KindEntry;
 
 use super::onnx_roles::{self, DECISION, NATIVE};
 use super::parse_declaration;
-use crate::migrate::onnx_loader as migrate;
 
 /// The kind's declaration (`declarations/silk.onnx_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.onnx_loader.json");
@@ -75,32 +74,11 @@ pub fn output_port(role: &str) -> &'static str {
 }
 
 /// `silk.onnx_loader`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.onnx_loader",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["OnnxLoaderNode"],
-    dropped_ports: &[
-        "device",
-        "precision",
-        "cache_dir",
-        "image_model_id",
-        "image_precision",
-        "embedder_spec",
-        "onnx_embedder",
-    ],
-    renamed_ports: &[("reranker_spec", "reranker")],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.onnx_loader", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.onnx_loader` kernel.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(OnnxLoaderKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::onnx_loader`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The role's model id: the Model row, or the role's first model when the row
@@ -284,8 +262,8 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = OnnxLoaderKernel::declaration();
         assert_eq!(declaration["kind"], "silk.onnx_loader");
-        assert_eq!(declaration["meta"]["supersedes"], json!(["OnnxLoaderNode"]));
+        assert!(declaration["meta"].get("supersedes").is_none(), "a v7 declaration aliases no V6 class");
         assert_eq!(declaration["state"]["api"], 1);
-        assert_eq!(ENTRY.renamed_ports, &[("reranker_spec", "reranker")]);
+        assert_eq!(ENTRY.id, "silk.onnx_loader");
     }
 }

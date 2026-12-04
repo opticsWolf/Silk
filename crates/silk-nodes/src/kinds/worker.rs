@@ -50,8 +50,6 @@ use crate::kernel::{kind_of, NodeError, Outputs, PortValues, SilkCx, SilkKernel}
 use crate::ports::truthy;
 use crate::registry::KindEntry;
 
-use crate::migrate::worker as migrate;
-
 use super::model_wire;
 use super::parse_declaration;
 
@@ -59,27 +57,11 @@ use super::parse_declaration;
 pub const DECLARATION: &str = include_str!("../../declarations/silk.worker.json");
 
 /// `silk.worker`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.worker",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkWorkerNode"],
-    dropped_ports: &[],
-    // `SilkAgentSpecNode` v1 → `SilkWorkerNode` v2 (D93) renamed both ends of
-    // the chain. The widget names did not change, so this is the only half of
-    // that rename a migration can express.
-    renamed_ports: &[("agents_in", "workers_in"), ("agents", "workers")],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.worker", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.worker` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(WorkerKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::worker`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The unrestricted role a worker has when nothing is wired into `role`.
@@ -629,7 +611,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = WorkerKernel::declaration();
         assert_eq!(declaration["kind"], "silk.worker");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkWorkerNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkWorkerNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["meta"]["version"], 2, "V6's node_version");
     }
 }

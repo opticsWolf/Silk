@@ -38,7 +38,6 @@ use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::parse_declaration;
-use crate::migrate::jev_loader as migrate;
 
 /// The kind's declaration (`declarations/silk.jev_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.jev_loader.json");
@@ -51,24 +50,11 @@ pub const NO_ENDPOINT: &str = "Wire an Endpoint. The provider, URL and credentia
                                input; this node only names the hosted model.";
 
 /// `silk.jev_loader`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.jev_loader",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["JevLoaderNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.jev_loader", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.jev_loader` kernel.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(JevLoaderKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::jev_loader`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// An `endpoint` wire as `(provider, base_url, credential)`, or `None` when it
@@ -259,7 +245,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = JevLoaderKernel::declaration();
         assert_eq!(declaration["kind"], "silk.jev_loader");
-        assert_eq!(declaration["meta"]["supersedes"][0], "JevLoaderNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "JevLoaderNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 2);
     }
 }

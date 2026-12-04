@@ -26,7 +26,6 @@
 use serde_json::Value;
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
-use crate::migrate::model_endpoint as migrate;
 use crate::registry::KindEntry;
 
 use super::model_wire;
@@ -37,24 +36,12 @@ use super::remote_model::Rows;
 pub const DECLARATION: &str = include_str!("../../declarations/silk.model_endpoint.json");
 
 /// `silk.model_endpoint`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.model_endpoint",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkModelEndpointNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.model_endpoint", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.model_endpoint` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ModelEndpointKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::model_endpoint`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The `silk.model_endpoint` kernel.
@@ -193,7 +180,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = ModelEndpointKernel::declaration();
         assert_eq!(declaration["kind"], "silk.model_endpoint");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkModelEndpointNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkModelEndpointNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 2);
     }
 }

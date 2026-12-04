@@ -24,10 +24,7 @@
     ],
     "icon": "plug",
     "title": "Model Endpoint",
-    "version": 2,
-    "supersedes": [
-      "SilkModelEndpointNode"
-    ]
+    "version": 2
   },
   "execution": "native",
   "inputs": [

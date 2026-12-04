@@ -34,7 +34,6 @@ use crate::registry::KindEntry;
 
 use super::gguf_pool::{self, Settings};
 use super::parse_declaration;
-use crate::migrate::reranker_loader as migrate;
 
 /// The kind's declaration (`declarations/silk.reranker_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.reranker_loader.json");
@@ -43,24 +42,12 @@ pub const DECLARATION: &str = include_str!("../../declarations/silk.reranker_loa
 pub const UNLOAD: &str = "btn_unload";
 
 /// `silk.reranker_loader`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.reranker_loader",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["RerankerLoaderNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.reranker_loader", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.reranker_loader` kernel.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(RerankerLoaderKernel::default())
-}
-
-/// §18's V6 migration for this kind, in `migrate::reranker_loader`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The knowledge graph's family label for a reranker file.
@@ -281,7 +268,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = RerankerLoaderKernel::declaration();
         assert_eq!(declaration["kind"], "silk.reranker_loader");
-        assert_eq!(declaration["meta"]["supersedes"][0], "RerankerLoaderNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "RerankerLoaderNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 1);
     }
 }

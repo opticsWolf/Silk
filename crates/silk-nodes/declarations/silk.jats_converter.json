@@ -19,10 +19,7 @@
     ],
     "icon": "article",
     "title": "JATS Converter",
-    "version": 1,
-    "supersedes": [
-      "SilkJatsConverterNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

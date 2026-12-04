@@ -63,7 +63,6 @@ use silk_models::hf::{
 };
 
 use crate::kernel::{detached_error, ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
-use crate::migrate::hf_download as migrate;
 use crate::registry::KindEntry;
 
 use super::controls;
@@ -157,24 +156,11 @@ pub struct Target {
 }
 
 /// `silk.hf_download`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.hf_download",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkHFDownloadNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.hf_download", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.hf_download` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(HFDownloadKernel::default())
-}
-
-/// §18's V6 migration for this kind, in `migrate::hf_download`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The `silk.hf_download` kernel.
@@ -1116,7 +1102,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = HFDownloadKernel::declaration();
         assert_eq!(declaration["kind"], "silk.hf_download");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkHFDownloadNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkHFDownloadNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 3);
     }
 }

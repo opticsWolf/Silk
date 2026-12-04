@@ -20,10 +20,7 @@
     ],
     "icon": "a-b",
     "title": "Classifier Ensemble",
-    "version": 1,
-    "supersedes": [
-      "SilkEnsembleNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

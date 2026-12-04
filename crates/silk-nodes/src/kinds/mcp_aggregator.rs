@@ -50,7 +50,6 @@ use crate::registry::KindEntry;
 
 use super::parse_declaration;
 use super::toolbox;
-use crate::migrate::mcp_aggregator as migrate;
 
 /// The kind's declaration (`declarations/silk.mcp_aggregator.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.mcp_aggregator.json");
@@ -59,24 +58,12 @@ pub const DECLARATION: &str = include_str!("../../declarations/silk.mcp_aggregat
 pub const NO_SERVERS: &str = "No MCP servers connected.";
 
 /// `silk.mcp_aggregator`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.mcp_aggregator",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkMCPAggregatorNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.mcp_aggregator", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.mcp_aggregator` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(McpAggregatorKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::mcp_aggregator`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The bundle on `mcp_in`, or an empty one.
@@ -273,7 +260,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = McpAggregatorKernel::declaration();
         assert_eq!(declaration["kind"], "silk.mcp_aggregator");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkMCPAggregatorNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkMCPAggregatorNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 1);
     }
 }

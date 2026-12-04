@@ -44,7 +44,6 @@ use crate::ports;
 use crate::registry::KindEntry;
 
 use super::parse_declaration;
-use crate::migrate::toolchain as migrate;
 
 /// The kind's declaration (`declarations/silk.toolchain.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.toolchain.json");
@@ -73,24 +72,11 @@ pub const KNOWN: &[(&str, &[&str], &[&str])] = &[
 pub const WINDOWS_EXTENSIONS: &[&str] = &["", ".exe", ".cmd", ".bat", ".com"];
 
 /// `silk.toolchain`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.toolchain",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["ToolchainNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.toolchain", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.toolchain` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ToolchainKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::toolchain`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// One probed toolchain: Python's `ToolchainEnv` without the unused `env` map.
@@ -566,7 +552,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = ToolchainKernel::declaration();
         assert_eq!(declaration["kind"], "silk.toolchain");
-        assert_eq!(declaration["meta"]["supersedes"][0], "ToolchainNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "ToolchainNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 1);
     }
 }

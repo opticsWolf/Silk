@@ -19,10 +19,7 @@
     ],
     "icon": "package",
     "title": "GGUF Loader",
-    "version": 1,
-    "supersedes": [
-      "GGUFLNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

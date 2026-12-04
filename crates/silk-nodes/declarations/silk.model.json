@@ -20,10 +20,7 @@
     ],
     "icon": "cloud",
     "title": "Model",
-    "version": 1,
-    "supersedes": [
-      "SilkModelNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

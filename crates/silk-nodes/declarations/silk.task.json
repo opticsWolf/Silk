@@ -19,10 +19,7 @@
     ],
     "icon": "list-numbers",
     "title": "Silk Plan",
-    "version": 1,
-    "supersedes": [
-      "SilkTaskNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

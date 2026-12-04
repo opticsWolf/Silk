@@ -50,7 +50,6 @@ use serde_json::{json, Value};
 use silk_models::catalog::{catalog_for, default_catalog_dir, CatalogMeta, ModelCatalog};
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
-use crate::migrate::opencode as migrate;
 use crate::registry::KindEntry;
 
 use super::model_wire;
@@ -64,26 +63,12 @@ pub const ZEN_DECLARATION: &str = include_str!("../../declarations/silk.opencode
 pub const GO_DECLARATION: &str = include_str!("../../declarations/silk.opencode_go.json");
 
 /// `silk.opencode_zen`'s registry entry.
-pub const ZEN_ENTRY: KindEntry = KindEntry {
-    id: "silk.opencode_zen",
-    declaration: ZEN_DECLARATION,
-    make: new_zen,
-    migrate: zen_state,
-    supersedes: &["SilkOpenCodeZenNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ZEN_ENTRY: KindEntry =
+    KindEntry { id: "silk.opencode_zen", declaration: ZEN_DECLARATION, make: new_zen };
 
 /// `silk.opencode_go`'s registry entry.
-pub const GO_ENTRY: KindEntry = KindEntry {
-    id: "silk.opencode_go",
-    declaration: GO_DECLARATION,
-    make: new_go,
-    migrate: go_state,
-    supersedes: &["SilkOpenCodeGoNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const GO_ENTRY: KindEntry =
+    KindEntry { id: "silk.opencode_go", declaration: GO_DECLARATION, make: new_go };
 
 /// A new `silk.opencode_zen` kernel.
 pub fn new_zen() -> Box<dyn SilkKernel> {
@@ -93,16 +78,6 @@ pub fn new_zen() -> Box<dyn SilkKernel> {
 /// A new `silk.opencode_go` kernel.
 pub fn new_go() -> Box<dyn SilkKernel> {
     Box::new(OpenCodeGoKernel(OpenCodeKernel::new(&Plan::GO)))
-}
-
-/// §18's V6 migration for `silk.opencode_zen`, in `migrate::opencode`.
-pub fn zen_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(Plan::ZEN.key, from_version, &state)
-}
-
-/// §18's V6 migration for `silk.opencode_go`, in `migrate::opencode`.
-pub fn go_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(Plan::GO.key, from_version, &state)
 }
 
 /// One OpenCode plan: what the two kinds differ in.
@@ -454,9 +429,15 @@ mod tests {
         let zen = OpenCodeZenKernel::declaration();
         let go = OpenCodeGoKernel::declaration();
         assert_eq!(zen["kind"], "silk.opencode_zen");
-        assert_eq!(zen["meta"]["supersedes"][0], "SilkOpenCodeZenNode");
+        assert!(
+            zen["meta"].get("supersedes").is_none(),
+            "SilkOpenCodeZenNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(go["kind"], "silk.opencode_go");
-        assert_eq!(go["meta"]["supersedes"][0], "SilkOpenCodeGoNode");
+        assert!(
+            go["meta"].get("supersedes").is_none(),
+            "SilkOpenCodeGoNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(zen["state"]["api"], 2);
     }
 }

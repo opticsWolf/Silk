@@ -38,7 +38,6 @@ use crate::registry::KindEntry;
 use super::clock;
 use super::parse_declaration;
 use super::wire_value;
-use crate::migrate::hook_monitor as migrate;
 
 /// The kind's declaration (`declarations/silk.hook_monitor.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.hook_monitor.json");
@@ -62,24 +61,12 @@ const CLEARED: &str = "*Monitor cleared.*";
 const ARGS_DIGEST: usize = 80;
 
 /// `silk.hook_monitor`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.hook_monitor",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkHookMonitorNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.hook_monitor", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.hook_monitor` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(HookMonitorKernel::default())
-}
-
-/// §18's V6 migration for this kind, in `migrate::hook_monitor`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The dedup key: `(run_id, seq)`, when the event carries both.
@@ -551,6 +538,9 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = HookMonitorKernel::declaration();
         assert_eq!(declaration["kind"], "silk.hook_monitor");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkHookMonitorNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkHookMonitorNode: a v7 declaration aliases no V6 class"
+        );
     }
 }

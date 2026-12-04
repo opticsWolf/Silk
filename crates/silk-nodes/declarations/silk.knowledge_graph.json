@@ -20,10 +20,7 @@
     ],
     "icon": "binary-tree-2",
     "title": "Silk Knowledge Graph",
-    "version": 6,
-    "supersedes": [
-      "SilkKnowledgeGraphNode"
-    ]
+    "version": 6
   },
   "execution": "native",
   "inputs": [

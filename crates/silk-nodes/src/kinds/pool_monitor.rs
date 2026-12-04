@@ -35,7 +35,6 @@ use serde_json::{json, Value};
 use silk_models::llama_pool::PoolStatus;
 
 use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
-use crate::migrate::pool_monitor as migrate;
 use crate::registry::KindEntry;
 
 use super::gguf_pool;
@@ -62,24 +61,12 @@ pub const WHAT: &str = "reading a llama-server pool's status";
 pub const REFRESH: &str = "btn_refresh";
 
 /// `silk.pool_monitor`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.pool_monitor",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["PoolMonitorNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.pool_monitor", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.pool_monitor` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(PoolMonitorKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::pool_monitor`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The `silk.pool_monitor` kernel.
@@ -389,7 +376,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = PoolMonitorKernel::declaration();
         assert_eq!(declaration["kind"], "silk.pool_monitor");
-        assert_eq!(declaration["meta"]["supersedes"][0], "PoolMonitorNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "PoolMonitorNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["outputs"][0]["datatype"], "dict");
     }
 

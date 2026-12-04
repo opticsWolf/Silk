@@ -47,7 +47,6 @@ use crate::registry::KindEntry;
 use super::file_path;
 use super::model_wire;
 use super::parse_declaration;
-use crate::migrate::ensemble as migrate;
 
 /// The kind's declaration (`declarations/silk.ensemble.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.ensemble.json");
@@ -63,24 +62,11 @@ pub const POLICIES: &[&str] = &["first", "consensus", "cascade"];
 pub const MODES: &[&str] = &["off", "shadow", "live"];
 
 /// `silk.ensemble`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.ensemble",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkEnsembleNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.ensemble", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.ensemble` kernel.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(EnsembleKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::ensemble`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// A wired member: its bands id and the handle that travels on the chain.
@@ -423,7 +409,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = EnsembleKernel::declaration();
         assert_eq!(declaration["kind"], "silk.ensemble");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkEnsembleNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkEnsembleNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 2);
     }
 }

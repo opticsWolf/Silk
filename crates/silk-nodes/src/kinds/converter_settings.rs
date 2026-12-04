@@ -35,30 +35,17 @@ use crate::registry::KindEntry;
 
 use super::converters;
 use super::parse_declaration;
-use crate::migrate::converter_settings as migrate;
 
 /// The kind's declaration (`declarations/silk.converter_settings.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.converter_settings.json");
 
 /// `silk.converter_settings`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.converter_settings",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkConverterSettingsNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.converter_settings", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.converter_settings` kernel.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ConverterSettingsKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::converter_settings`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The action control that asks a host which models it can serve (Python's
@@ -226,7 +213,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = ConverterSettingsKernel::declaration();
         assert_eq!(declaration["kind"], "silk.converter_settings");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkConverterSettingsNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkConverterSettingsNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 2);
     }
 }

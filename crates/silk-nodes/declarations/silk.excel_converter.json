@@ -19,10 +19,7 @@
     ],
     "icon": "table",
     "title": "Excel Converter",
-    "version": 1,
-    "supersedes": [
-      "SilkExcelConverterNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

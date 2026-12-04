@@ -40,7 +40,6 @@ use crate::registry::KindEntry;
 use super::clock;
 use super::parse_declaration;
 use super::wire_value;
-use crate::migrate::chat_display as migrate;
 
 /// The kind's declaration (`declarations/silk.chat_display.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.chat_display.json");
@@ -62,24 +61,12 @@ const CLEARED: &str = "*Chat log cleared.*";
 const TOOL_RESULT_MAX: usize = 800;
 
 /// `silk.chat_display`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.chat_display",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["ChatDisplayNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.chat_display", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.chat_display` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ChatDisplayKernel::default())
-}
-
-/// §18's V6 migration for this kind, in `migrate::chat_display`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The log itself: the accumulated markdown, and the turn it last took.
@@ -471,7 +458,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = ChatDisplayKernel::declaration();
         assert_eq!(declaration["kind"], "silk.chat_display");
-        assert_eq!(declaration["meta"]["supersedes"][0], "ChatDisplayNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "ChatDisplayNode: a v7 declaration aliases no V6 class"
+        );
         assert!(declaration["outputs"].as_array().unwrap().is_empty(), "a sink has no outputs");
     }
 }

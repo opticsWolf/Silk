@@ -44,7 +44,6 @@ use crate::registry::KindEntry;
 
 use super::gguf_pool::{self, Settings};
 use super::parse_declaration;
-use crate::migrate::embedder_loader as migrate;
 
 /// The kind's declaration (`declarations/silk.embedder_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.embedder_loader.json");
@@ -53,24 +52,12 @@ pub const DECLARATION: &str = include_str!("../../declarations/silk.embedder_loa
 pub const UNLOAD: &str = "btn_load";
 
 /// `silk.embedder_loader`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.embedder_loader",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["EmbedderLoaderNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.embedder_loader", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.embedder_loader` kernel.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(EmbedderLoaderKernel::default())
-}
-
-/// §18's V6 migration for this kind, in `migrate::embedder_loader`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The embedding handle for one file.
@@ -274,7 +261,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = EmbedderLoaderKernel::declaration();
         assert_eq!(declaration["kind"], "silk.embedder_loader");
-        assert_eq!(declaration["meta"]["supersedes"][0], "EmbedderLoaderNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "EmbedderLoaderNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 2);
     }
 }

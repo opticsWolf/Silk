@@ -1,0 +1,318 @@
+{
+  "format": "weave-document-1",
+  "nodes": [
+    {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "class": "silk.endpoint",
+      "document": {
+        "uid": "a1000000-0000-4000-8000-000000000001",
+        "class": "silk.endpoint",
+        "title": "Endpoint",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            80.0,
+            120.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "provider",
+            "string"
+          ],
+          [
+            "base_url",
+            "string"
+          ],
+          [
+            "credential",
+            "string"
+          ]
+        ],
+        "outputs": [
+          [
+            "endpoint",
+            "endpoint"
+          ]
+        ],
+        "params": {
+          "provider": "lmstudio",
+          "base_url": "http://127.0.0.1:1234/v1",
+          "credential": "LMSTUDIO_API_KEY"
+        }
+      }
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "class": "silk.model",
+      "document": {
+        "uid": "a1000000-0000-4000-8000-000000000002",
+        "class": "silk.model",
+        "title": "Model",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            380.0,
+            120.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "endpoint",
+            "endpoint"
+          ],
+          [
+            "model",
+            "string"
+          ],
+          [
+            "context_max",
+            "int"
+          ],
+          [
+            "context_length",
+            "int"
+          ],
+          [
+            "supports_tools",
+            "bool"
+          ]
+        ],
+        "outputs": [
+          [
+            "model_obj",
+            "model_handle"
+          ]
+        ],
+        "params": {
+          "model": "qwen3-8b",
+          "context_max": 131072,
+          "context_length": 8192,
+          "supports_tools": true
+        }
+      }
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "class": "silk.agent",
+      "document": {
+        "uid": "a1000000-0000-4000-8000-000000000003",
+        "class": "silk.agent",
+        "title": "Agent",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            680.0,
+            120.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "model_obj",
+            "model_handle"
+          ],
+          [
+            "toolset",
+            "silk_toolset"
+          ],
+          [
+            "role",
+            "silk_role"
+          ],
+          [
+            "system_prompt",
+            "string"
+          ],
+          [
+            "user_prompt",
+            "string"
+          ],
+          [
+            "inbox",
+            "agent_message"
+          ],
+          [
+            "run",
+            "exec"
+          ],
+          [
+            "permissions",
+            "file_permissions"
+          ],
+          [
+            "budget",
+            "string"
+          ],
+          [
+            "classifier",
+            "silk_classifier"
+          ]
+        ],
+        "outputs": [
+          [
+            "response",
+            "string"
+          ],
+          [
+            "outbox",
+            "agent_message"
+          ],
+          [
+            "events",
+            "events"
+          ],
+          [
+            "done",
+            "exec"
+          ]
+        ],
+        "params": {
+          "budget": ""
+        }
+      }
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "class": "silk.prompt",
+      "document": {
+        "uid": "a1000000-0000-4000-8000-000000000004",
+        "class": "silk.prompt",
+        "title": "Prompt",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            980.0,
+            120.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [],
+        "outputs": [
+          [
+            "prompt",
+            "string"
+          ],
+          [
+            "chat",
+            "exec"
+          ]
+        ],
+        "params": {}
+      }
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "class": "silk.chat_display",
+      "document": {
+        "uid": "a1000000-0000-4000-8000-000000000005",
+        "class": "silk.chat_display",
+        "title": "Chat",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            1280.0,
+            120.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "event",
+            "events"
+          ]
+        ],
+        "outputs": [],
+        "params": {}
+      }
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "class": "silk.hook_monitor",
+      "document": {
+        "uid": "a1000000-0000-4000-8000-000000000006",
+        "class": "silk.hook_monitor",
+        "title": "Hooks",
+        "state": "NORMAL",
+        "recorded": true,
+        "meta": {
+          "pos": [
+            80.0,
+            360.0
+          ],
+          "size": null,
+          "minimized": false,
+          "color": null
+        },
+        "inputs": [
+          [
+            "event",
+            "events"
+          ]
+        ],
+        "outputs": [
+          [
+            "counts",
+            "dict"
+          ]
+        ],
+        "params": {}
+      }
+    }
+  ],
+  "connections": [
+    {
+      "source_node_id": "a1000000-0000-4000-8000-000000000001",
+      "source_port_name": "endpoint",
+      "target_node_id": "a1000000-0000-4000-8000-000000000002",
+      "target_port_name": "endpoint",
+      "type": "NodeTrace"
+    },
+    {
+      "source_node_id": "a1000000-0000-4000-8000-000000000002",
+      "source_port_name": "model_obj",
+      "target_node_id": "a1000000-0000-4000-8000-000000000003",
+      "target_port_name": "model_obj",
+      "type": "NodeTrace"
+    },
+    {
+      "source_node_id": "a1000000-0000-4000-8000-000000000004",
+      "source_port_name": "chat",
+      "target_node_id": "a1000000-0000-4000-8000-000000000003",
+      "target_port_name": "run",
+      "type": "NodeTrace"
+    },
+    {
+      "source_node_id": "a1000000-0000-4000-8000-000000000003",
+      "source_port_name": "events",
+      "target_node_id": "a1000000-0000-4000-8000-000000000005",
+      "target_port_name": "event",
+      "type": "NodeTrace"
+    },
+    {
+      "source_node_id": "a1000000-0000-4000-8000-000000000003",
+      "source_port_name": "events",
+      "target_node_id": "a1000000-0000-4000-8000-000000000006",
+      "target_port_name": "event",
+      "type": "NodeTrace"
+    }
+  ],
+  "groups": []
+}

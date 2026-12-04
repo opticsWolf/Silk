@@ -5,16 +5,16 @@
 //!
 //! SILK_RUST_PLAN §5.3, §15, §18. Python's `nodes/` is 16k lines, much of it Qt
 //! layout; what is left is a *declaration* per kind (what it is, as data), a
-//! *kernel* per kind (what it computes), a *validator* per port type, and a
-//! *migration* table per kind for the graphs V6 saved. This crate is those four,
-//! and it does not depend on Weave: what crosses the boundary is JSON.
+//! *kernel* per kind (what it computes), and a *validator* per port type. This
+//! crate is those three, and it does not depend on Weave: what crosses the
+//! boundary is JSON.
 //!
 //! ```text
-//! catalog() ─► KindEntry ─┬─ declaration()  §15.1  weave-declaration-1, with supersedes
-//!                         ├─ make()         §15.2  the kernel
-//!                         ├─ migrate()      §18    V6 state → this kind's state
-//!                         └─ supersedes     §18    the V6 classes it replaces
-//! kind_for_class("SilkTaskNode") ─► ClassKind { kind: "silk.task", role: None }
+//! catalog() ─► KindEntry ─┬─ declaration()  §15.1  weave-declaration-1
+//!                         └─ make()         §15.2  the kernel
+//! kind("silk.task") ─► Some(&KindEntry)
+//! legacy_v6_replacement("SilkTaskNode") ─► Some("silk.task")
+//! control_violations(&declaration, &params) ─► [] (a saved graph's controls)
 //! validate("model_handle", &value) ─► Ok(()) | PortError naming the fix
 //! contract::violations(&declaration) ─► [] (the schema's rules, restated)
 //! ```
@@ -34,25 +34,25 @@
 //!   `RecordingSink` (what a test reads), and `RecordingDetachedLive`.
 //! * [`ports`] — `validate(port_type, &Value)` for all 23 port types in
 //!   `silk-wire`, ported from Python `nodes/silk_ports.py`.
-//! * [`registry`] — `catalog()`, `kind(id)`, `kind_for_class(class)`, the two
-//!   ONNX aliases with their roles, and `migrate_for_class`.
+//! * [`registry`] — `catalog()`, `kind(id)`, and the V6 class table
+//!   [`LEGACY_V6_CLASSES`](registry::LEGACY_V6_CLASSES) with
+//!   `is_legacy_v6_class` / `legacy_v6_replacement`: a v6 `.weave` file's class
+//!   is refused by name, with the kind to make instead.
 //! * [`kinds`] — one module per kind (`kinds::task`).
-//! * [`migrate`] — one module per kind's V6 table (`migrate::task`).
 //! * [`contract`] — the `weave-declaration-1` schema copy, its digest, and the
 //!   hand-written check every declaration is held to.
-//! * [`declaration`] — readers for a declaration, and the two checks the fixture
-//!   harness makes (migrated controls, V6 ports).
+//! * [`declaration`] — readers for a declaration, and
+//!   [`control_violations`](declaration::control_violations): what a saved
+//!   node's `params` may carry.
 //!
 //! ## Adding a kind
 //!
 //! The short version; `README.md` has the checklist with the files.
 //!
-//! 1. `declarations/<kind>.json` — the declaration, `supersedes` included.
+//! 1. `declarations/<kind>.json` — the declaration.
 //! 2. `src/kinds/<kind>.rs` — `DECLARATION`, `ENTRY`, the kernel.
-//! 3. `src/migrate/<kind>.rs` — the V6 `widget_data` table.
-//! 4. `src/registry.rs` — add the `ENTRY` to [`KINDS`](registry::KINDS).
-//! 5. `tests/v6_fixtures.rs` — remove the class from `PENDING`; the harness
-//!    fails until its fixture rows pass.
+//! 3. `src/registry.rs` — add the `ENTRY` to [`KINDS`](registry::KINDS), in
+//!    §15.1's row order.
 //!
 //! ## Not here
 //!
@@ -66,19 +66,19 @@ pub mod contract;
 pub mod declaration;
 pub mod kernel;
 pub mod kinds;
-pub mod migrate;
 pub mod ports;
 pub mod registry;
 pub mod sinks;
 
 pub use contract::{violations, DECLARATION_SCHEMA, DECLARATION_SCHEMA_SHA256};
-pub use declaration::{migrated_violations, port_violations};
+pub use declaration::control_violations;
 pub use kernel::{
     ActionOutcome, ComputeOutcome, DetachedLive, DetachedOutcome, LiveSink, NodeError, Outputs, PortValues,
     SilkCx, SilkKernel,
 };
 pub use ports::{validate, PortError};
 pub use registry::{
-    catalog, class_kinds, kind, kind_for_class, migrate_for_class, ClassKind, KindEntry, ALIASES, KINDS,
+    catalog, is_legacy_v6_class, kind, legacy_v6_replacement, KindEntry, LegacyV6Class, KINDS,
+    LEGACY_V6_CLASSES,
 };
 pub use sinks::{Frame, PrintSink, RecordingDetachedLive, RecordingSink};

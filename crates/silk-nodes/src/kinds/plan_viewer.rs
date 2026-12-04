@@ -49,7 +49,6 @@ use crate::registry::KindEntry;
 use super::parse_declaration;
 use super::plan_store;
 use super::task::PlanRef;
-use crate::migrate::plan_viewer as migrate;
 
 /// The kind's declaration (`declarations/silk.plan_viewer.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.plan_viewer.json");
@@ -61,24 +60,11 @@ pub const REFRESH: &str = "btn_refresh";
 const VIEW: &str = "view";
 
 /// `silk.plan_viewer`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.plan_viewer",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkPlanViewerNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.plan_viewer", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.plan_viewer` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(PlanViewerKernel::default())
-}
-
-/// §18's V6 migration for this kind, in `migrate::plan_viewer`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// A `silk_plan` value as a reference: Python's `PlanRef.coerce` for a map.
@@ -399,7 +385,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = PlanViewerKernel::declaration();
         assert_eq!(declaration["kind"], "silk.plan_viewer");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkPlanViewerNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkPlanViewerNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["outputs"].as_array().unwrap().len(), 3);
     }
 }

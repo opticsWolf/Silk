@@ -49,7 +49,6 @@ use crate::registry::KindEntry;
 use super::controls;
 use super::parse_declaration;
 use super::toolbox;
-use crate::migrate::role as migrate;
 
 /// The kind's declaration (`declarations/silk.role.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.role.json");
@@ -70,24 +69,11 @@ pub const RISKS: &[&str] = &["low", "medium", "high"];
 pub const TOOLBOX_ONLY_HOOKS: &[&str] = &["spill", "remember", "run_log"];
 
 /// `silk.role`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.role",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkRoleNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.role", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.role` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(RoleKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::role`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The tools a wired toolset offers, or nothing.
@@ -372,7 +358,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = RoleKernel::declaration();
         assert_eq!(declaration["kind"], "silk.role");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkRoleNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkRoleNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 3);
     }
 }

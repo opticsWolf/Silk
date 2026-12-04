@@ -18,10 +18,7 @@
     ],
     "icon": "markdown",
     "title": "Chat Log Display",
-    "version": 1,
-    "supersedes": [
-      "ChatDisplayNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

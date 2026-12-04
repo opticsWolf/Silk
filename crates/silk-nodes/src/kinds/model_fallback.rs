@@ -55,7 +55,6 @@ use serde_json::{json, Value};
 use silk_models::ModelHandle;
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel, SilkShape};
-use crate::migrate::model_fallback as migrate;
 use crate::registry::KindEntry;
 
 use super::model_wire;
@@ -78,24 +77,12 @@ pub const FALLBACK: &str = "fallback";
 pub const GROWTH_PREFIX: &str = "model";
 
 /// `silk.model_fallback`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.model_fallback",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkModelFallbackNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.model_fallback", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.model_fallback` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ModelFallbackKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::model_fallback`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The `silk.model_fallback` kernel.
@@ -447,7 +434,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = ModelFallbackKernel::declaration();
         assert_eq!(declaration["kind"], "silk.model_fallback");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkModelFallbackNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkModelFallbackNode: a v7 declaration aliases no V6 class"
+        );
         // The harness holds a kind to its V6 document's ports.
         let ports: Vec<&str> =
             declaration["inputs"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();

@@ -20,10 +20,7 @@
     ],
     "icon": "device-desktop-analytics",
     "title": "Hook Monitor",
-    "version": 1,
-    "supersedes": [
-      "SilkHookMonitorNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

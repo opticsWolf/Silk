@@ -22,10 +22,7 @@
     ],
     "icon": "lifebuoy",
     "title": "Model Fallback",
-    "version": 1,
-    "supersedes": [
-      "SilkModelFallbackNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

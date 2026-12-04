@@ -53,8 +53,6 @@ use serde_json::{json, Value};
 use crate::kernel::{kind_of, ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
-use crate::migrate::prompt as migrate;
-
 use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.prompt.json`).
@@ -87,26 +85,11 @@ pub const ACTION_STOP: &str = "stop";
 pub const ACTION_CLEAR: &str = "clear";
 
 /// `silk.prompt`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.prompt",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkPromptNode"],
-    dropped_ports: &[],
-    // Node version 2 replaced the three exec outputs `send`, `stop` and
-    // `new_chat` with the one `chat` output; a saved wire lands on it.
-    renamed_ports: &[("send", CHAT_PORT), ("stop", CHAT_PORT), ("new_chat", CHAT_PORT)],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.prompt", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.prompt` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(PromptKernel::default())
-}
-
-/// §18's V6 migration for this kind, in `migrate::prompt`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// The payload a message pulse carries: the text alone when it is queued, and
@@ -266,18 +249,13 @@ impl SilkKernel for PromptKernel {
     }
 
     fn get_state(&self) -> Value {
-        Value::Object(crate::migrate::prompt_state(
-            self.sent.clone(),
-            Some(&json!(self.history)),
-            self.draft.clone(),
-            HISTORY_MAX,
-        ))
+        logic_state(&self.sent, &self.history, &self.draft)
     }
 
     /// Restores both spellings: this kind's own `{sent, history, draft}` and the
-    /// V6 wrapper `{silk_prompt: {...}}` (`migrate::prompt`).
+    /// V6 wrapper `{silk_prompt: {...}}`.
     fn set_state(&mut self, state: &Value) {
-        let restored = migrate::migrate_logic_state(state);
+        let restored = logic_state_of(state);
         self.sent = restored.get("sent").and_then(Value::as_str).unwrap_or_default().to_string();
         self.history = restored
             .get("history")
@@ -288,13 +266,38 @@ impl SilkKernel for PromptKernel {
         // A restored node has not pressed Stop: the escalation is this run's.
         self.soft_stop_at = None;
     }
+}
 
-    fn migrate_state(from_version: u32, state: Value) -> Value
-    where
-        Self: Sized,
-    {
-        migrate_state(from_version, state)
+/// This kind's logic state: `{sent, history, draft}`.
+///
+/// The history keeps the newest [`HISTORY_MAX`] entries and drops blanks, as
+/// Python's `restore_state` did: a box from a long session would otherwise grow
+/// without bound, and an empty line was never a message.
+fn logic_state(sent: &str, history: &[String], draft: &str) -> Value {
+    let mut kept: Vec<&str> =
+        history.iter().map(String::as_str).filter(|text| !text.trim().is_empty()).collect();
+    if kept.len() > HISTORY_MAX {
+        kept.drain(..kept.len() - HISTORY_MAX);
     }
+    json!({"sent": sent, "history": kept, "draft": draft})
+}
+
+/// V6's `state.silk_prompt` (or this kind's own shape) as this kind's state.
+///
+/// Python wrote `{sent, history, draft}` under one key, because it also kept a
+/// widget-layer state map beside it. Here the three *are* the state, so this
+/// unwraps the wrapper — and accepts a state that is already the native shape,
+/// which is what a restore after the first save hands back.
+fn logic_state_of(state: &Value) -> Value {
+    let saved = state.get("silk_prompt").unwrap_or(state);
+    let text =
+        |key: &str| -> String { saved.get(key).and_then(Value::as_str).unwrap_or_default().to_string() };
+    let history: Vec<String> = saved
+        .get("history")
+        .and_then(Value::as_array)
+        .map(|turns| turns.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    logic_state(&text("sent"), &history, &text("draft"))
 }
 
 /// The payload's own reading, for a test and for `silk.agent`'s side of the wire:
@@ -553,7 +556,10 @@ mod tests {
         let declaration = PromptKernel::declaration();
         assert_eq!(declaration["kind"], "silk.prompt");
         assert_eq!(declaration["execution"], "active");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkPromptNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkPromptNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 2, "V6's node_state_api");
         assert_eq!(declaration["outputs"].as_array().expect("ports").len(), 2);
         assert!(declaration["inputs"].as_array().expect("ports").is_empty());

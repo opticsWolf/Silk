@@ -19,10 +19,7 @@
     ],
     "icon": "device-desktop-analytics",
     "title": "Pool Monitor",
-    "version": 1,
-    "supersedes": [
-      "PoolMonitorNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

@@ -20,10 +20,7 @@
     ],
     "icon": "message",
     "title": "Silk Prompt",
-    "version": 2,
-    "supersedes": [
-      "SilkPromptNode"
-    ]
+    "version": 2
   },
   "execution": "active",
   "inputs": [],

@@ -19,10 +19,7 @@
     ],
     "icon": "tool",
     "title": "Silk MCP Server",
-    "version": 1,
-    "supersedes": [
-      "SilkMCPServerNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

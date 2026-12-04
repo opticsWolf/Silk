@@ -63,8 +63,6 @@ use crate::kernel::{
 use crate::ports;
 use crate::registry::KindEntry;
 
-use crate::migrate::orchestrator as migrate;
-
 use super::agent::{self, AgentKernel};
 use super::model_wire;
 use super::parse_declaration;
@@ -98,24 +96,12 @@ and `delegate_parallel` for several at once. A delegated task must stand on its 
 not see this conversation, only what you write in the task.";
 
 /// `silk.orchestrator`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.orchestrator",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkOrchestratorNode"],
-    dropped_ports: &["inference_settings"],
-    renamed_ports: &[("stop", agent::RUN_PORT), ("clear", agent::RUN_PORT)],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.orchestrator", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.orchestrator` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(OrchestratorKernel::new())
-}
-
-/// §18's V6 migration for this kind, in `migrate::orchestrator`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// One roster entry, as `silk.worker` writes it on `silk_workers`.
@@ -335,13 +321,6 @@ impl SilkKernel for OrchestratorKernel {
 
     fn set_state(&mut self, state: &Value) {
         self.agent.set_state(state);
-    }
-
-    fn migrate_state(from_version: u32, state: Value) -> Value
-    where
-        Self: Sized,
-    {
-        migrate_state(from_version, state)
     }
 }
 
@@ -824,7 +803,10 @@ mod tests {
     fn a_bare_kernel_delegates_everything_to_its_agent_half() {
         let declaration = OrchestratorKernel::declaration();
         assert_eq!(declaration["kind"], "silk.orchestrator");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkOrchestratorNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkOrchestratorNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 3);
         let inputs: Vec<&str> = declaration["inputs"]
             .as_array()

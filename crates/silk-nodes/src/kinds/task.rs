@@ -26,7 +26,7 @@
 //! D62), and a context without one (a CLI, a test) keeps the line the foundation
 //! shipped, `<label> · <file>`, rather than reporting `0/0 open` about a plan
 //! nobody read. The port value is identical either way, which is what the wire
-//! carries and what the fixture harness holds.
+//! carries and what `fixtures/v7/`'s toolbox graph wires.
 //!
 //! Two smaller differences, both deliberate:
 //!
@@ -47,7 +47,6 @@ use crate::registry::KindEntry;
 
 use super::parse_declaration;
 use super::plan_store;
-use crate::migrate::task as migrate;
 
 /// The kind's declaration (`declarations/silk.task.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.task.json");
@@ -65,24 +64,11 @@ const HISTORY_STEM: &str = "history";
 const PLAN_SUFFIX: &str = "macrame";
 
 /// `silk.task`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.task",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkTaskNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry = KindEntry { id: "silk.task", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.task` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(TaskKernel)
-}
-
-/// §18's V6 migration for this kind, in `migrate::task`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// One plan file found under a root.
@@ -442,6 +428,9 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = TaskKernel::declaration();
         assert_eq!(declaration["kind"], "silk.task");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkTaskNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkTaskNode: a v7 declaration aliases no V6 class"
+        );
     }
 }

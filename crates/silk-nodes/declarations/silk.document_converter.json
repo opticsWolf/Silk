@@ -19,10 +19,7 @@
     ],
     "icon": "markdown",
     "title": "Document Converter",
-    "version": 1,
-    "supersedes": [
-      "SilkDocumentConverterNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

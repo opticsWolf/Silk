@@ -24,10 +24,7 @@
     ],
     "icon": "server",
     "title": "Endpoint",
-    "version": 1,
-    "supersedes": [
-      "SilkEndpointNode"
-    ]
+    "version": 1
   },
   "execution": "native",
   "inputs": [

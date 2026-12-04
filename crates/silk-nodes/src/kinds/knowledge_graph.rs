@@ -81,7 +81,6 @@ use crate::registry::KindEntry;
 use super::file_path;
 use super::onnx_roles;
 use super::parse_declaration;
-use crate::migrate::knowledge_graph as migrate;
 
 /// The kind's declaration (`declarations/silk.knowledge_graph.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.knowledge_graph.json");
@@ -157,24 +156,12 @@ pub const FAMILY_PREFIXES: &[&str] = &["nomic-v1.5"];
 pub const FAMILY_LADDERS: &[(&str, &[i64])] = &[("nomic-v1.5", &[64, 128, 256, 512, 768])];
 
 /// `silk.knowledge_graph`'s registry entry.
-pub const ENTRY: KindEntry = KindEntry {
-    id: "silk.knowledge_graph",
-    declaration: DECLARATION,
-    make: new_kernel,
-    migrate: migrate_state,
-    supersedes: &["SilkKnowledgeGraphNode"],
-    dropped_ports: &[],
-    renamed_ports: &[],
-};
+pub const ENTRY: KindEntry =
+    KindEntry { id: "silk.knowledge_graph", declaration: DECLARATION, make: new_kernel };
 
 /// A new `silk.knowledge_graph` kernel.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(KnowledgeGraphKernel::new())
-}
-
-/// §18's V6 migration for this kind, in `migrate::knowledge_graph`.
-pub fn migrate_state(from_version: u32, state: Value) -> Value {
-    migrate::migrate_state(from_version, &state)
 }
 
 /// Which of §12.3's three lanes a node runs on, and what the vectors come from.
@@ -1767,7 +1754,10 @@ mod tests {
     fn the_declaration_is_the_one_the_registry_publishes() {
         let declaration = KnowledgeGraphKernel::declaration();
         assert_eq!(declaration["kind"], "silk.knowledge_graph");
-        assert_eq!(declaration["meta"]["supersedes"][0], "SilkKnowledgeGraphNode");
+        assert!(
+            declaration["meta"].get("supersedes").is_none(),
+            "SilkKnowledgeGraphNode: a v7 declaration aliases no V6 class"
+        );
         assert_eq!(declaration["state"]["api"], 7);
     }
 
