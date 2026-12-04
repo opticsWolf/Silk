@@ -16,6 +16,29 @@ members = [
     "crates/silk-mcp",
     "crates/silk-runtime",
     "crates/silk-nodes",
+    # §16's views: Silk's GPUI front end, a layer over `weave-silk`'s
+    # `SilkUiBackend` and nothing below it.
+    "crates/silk-gpui",
+    "bins/silk-cli",
+    "bins/silk-onnx-serve",
+    "xtask",
+]
+# Headless default build, as Weave's `rust/Cargo.toml` has it: `silk-gpui` is
+# left out, so a CI host without GUI system libraries still runs `cargo check`
+# and `cargo test` at the workspace root. It is built by `-p silk-gpui` or
+# `--workspace`.
+default-members = [
+    "crates/silk-wire",
+    "crates/silk-core",
+    "crates/silk-ledger",
+    "crates/silk-sandbox",
+    "crates/silk-tools",
+    "crates/silk-acp",
+    "crates/silk-models",
+    "crates/silk-okf",
+    "crates/silk-mcp",
+    "crates/silk-runtime",
+    "crates/silk-nodes",
     "bins/silk-cli",
     "bins/silk-onnx-serve",
     "xtask",
@@ -37,6 +60,9 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 # Same as Weave: key order is visible in forms.
 serde_json = { version = "1", features = ["preserve_order"] }
+# Same as Weave's: a view's backend seam reports a typed error, and a test
+# double's refusals have to read the same as a real host's.
+thiserror = "2"
 sha2 = "0.10"
 # Same versions as Weave's lock (cargo xtask pins checks tokio).
 tokio = { version = "1.53", default-features = false }
@@ -55,6 +81,13 @@ silk-acp = { path = "crates/silk-acp" }
 silk-mcp = { path = "crates/silk-mcp" }
 silk-models = { path = "crates/silk-models" }
 silk-okf = { path = "crates/silk-okf" }
+# §16's front end, and the three GUI libraries it layers on -- the versions
+# `weave-gpui` links, so `weave-gpui.exe` holds one copy of each (cargo xtask
+# pins): GPUI Kit for GPUI itself, Lace's OKLCH theme engine over it, and the
+# LaceStyle controls and item views.
+gpui-kit = { version = "0.8.0" }
+lace-gpui = { git = "https://github.com/opticsWolf/Lace-gpui", tag = "v0.0.12", features = ["gpui-kit"] }
+lace-widgets = { git = "https://github.com/opticsWolf/Lace-gpui", tag = "v0.0.12" }
 # §4.1: the one `Arc<SilkRuntime>`. `silk-acp` and `silk-cli` depend on it;
 # it depends on no front end (there is no `acp` feature: that would be a cycle).
 silk-runtime = { path = "crates/silk-runtime" }

@@ -1,0 +1,32 @@
+[package]
+name = "silk-gpui"
+description = "Silk's GPUI front end (SILK_RUST_PLAN §16): the SilkUiBackend seam, the AgentBody and PromptComposer views, the six x-silk.* controls, the Decision Inbox and Grant Manager docks, and the node whitelist and agent-access menus -- over gpui-kit, lace-gpui, lace-widgets and silk-wire alone."
+version.workspace = true
+# As `weave-gpui` has it: the crate this one links into `weave-gpui.exe`.
+edition = "2024"
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# §3.4: the same switch `weave-gpui` has, so a Silk view drawn inside Weave
+# selects the same backend Weave was built with.
+gpui-fast = ["gpui-kit/gpui-fast"]
+
+[dependencies]
+# No `weave-*`, no `silk-runtime`, no `ort`/`lbug`/`pyo3`/`rusqlite`/Qt: the
+# views read and write through the `SilkUiBackend` trait, and `weave-silk`
+# (M-S9c) is the only thing that knows how to reach a real `ExtensionHost`.
+silk-wire.workspace = true
+gpui-kit.workspace = true
+lace-gpui.workspace = true
+lace-widgets.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# GPUI's test platform: real layout, real hit testing, simulated input --
+# what Weave's `tests/shell.rs` drives its own views with.
+gpui-kit = { workspace = true, features = ["test-support"] }
