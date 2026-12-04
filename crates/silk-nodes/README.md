@@ -111,9 +111,10 @@ The test then asserts that the pending set **equals `PENDING`, exactly**. So:
   fails with both lists printed;
 * a fixture that stops being pending (its class renamed, say) fails the same way.
 
-M-S9a wrote the 28 form-D kinds; the other ten classes — the **R** and **C** rows
-of §15.1 (rows 1, 2, 4, 6–9, 18, 32, 36) — are `PENDING`, which is the M-S9a to
-M-S9b handover in one constant.
+M-S9a wrote the 28 form-D kinds and M-S9b Wave 1 added the 7 form-C kinds (35
+registered kinds, zero `widget_class` controls remaining); the final three
+classes — the **R** rows of §15.1 (rows 1, 2, 4: `SilkAgentNode`,
+`SilkOrchestratorNode`, `SilkPromptNode`) — are `PENDING` for M-S9b Wave 2.
 
 ## Re-running the export
 

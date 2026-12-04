@@ -945,6 +945,12 @@ impl OnnxPins {
         // view unloads as the new one arrives, and never both.
         *self.slot(role) = Some(Pinned { key, lease });
     }
+
+    /// Drop any lease held for `role` (e.g. when a user unwires that role or
+    /// switches away from lane B).
+    fn release(&mut self, role: Role) {
+        *self.slot(role) = None;
+    }
 }
 
 /// The three hosts a graph can pin.
@@ -1070,13 +1076,17 @@ impl KnowledgeGraphKernel {
             return Err(NodeError::new(EXECUTABLE_HANDOVER));
         }
         let config = match &plan.lane {
-            Lane::Unwired { .. } => lane_config(plan)?,
+            Lane::Unwired { .. } => {
+                self.pins.release(Role::Embed);
+                lane_config(plan)?
+            }
             Lane::SharedOnnx { .. } => {
                 let handle = inputs.get("embedder").cloned().unwrap_or(Value::Null);
                 let endpoint = self.endpoint(Role::Embed, &handle, cx)?;
                 lane_b(plan, &endpoint)?
             }
             Lane::Gguf { .. } => {
+                self.pins.release(Role::Embed);
                 let handle = inputs.get("embedder").cloned().unwrap_or(Value::Null);
                 let endpoint = self.gguf_endpoint(&handle, cx)?;
                 let path = PathBuf::from(handle_text(&handle, "model_path"));
@@ -1085,14 +1095,20 @@ impl KnowledgeGraphKernel {
         };
         let rerank = match plan.reranker.clone() {
             Some(handle) => Some(self.rerank_half(&handle, cx)?),
-            None => None,
+            None => {
+                self.pins.release(Role::Rerank);
+                None
+            }
         };
         let image = match plan.image.clone() {
             Some(handle) => {
                 let endpoint = self.endpoint(Role::Image, &handle, cx)?;
                 Some(image_half(&handle, &endpoint))
             }
-            None => None,
+            None => {
+                self.pins.release(Role::Image);
+                None
+            }
         };
         Ok(attach_halves(config, rerank, image))
     }
@@ -1108,6 +1124,7 @@ impl KnowledgeGraphKernel {
             let endpoint = self.endpoint(Role::Rerank, handle, cx)?;
             return Ok(rerank_half(handle, &endpoint));
         }
+        self.pins.release(Role::Rerank);
         let id = match pool.and_then(Value::as_str) {
             Some(id) if !id.is_empty() => id.to_string(),
             _ => {
