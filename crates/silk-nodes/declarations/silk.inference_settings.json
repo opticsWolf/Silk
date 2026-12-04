@@ -35,14 +35,13 @@
   ],
   "controls": [
     {
-      "kind": "widget",
+      "kind": "x-silk.preset",
       "name": "preset",
-      "description": "",
+      "description": "V6's PresetBarWidget: the named sampling configurations `silk_inference_presets` stores.",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
-      "default": "",
-      "widget_class": "PresetBarWidget"
+      "default": ""
     },
     {
       "kind": "float",

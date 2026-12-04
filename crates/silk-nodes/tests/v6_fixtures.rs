@@ -31,25 +31,15 @@ use std::path::PathBuf;
 use serde_json::Value;
 use silk_nodes::{declaration, kind, kind_for_class, migrated_violations, port_violations};
 
-/// The 10 V6 classes still waiting for their kind, in class-name order.
+/// The 3 V6 classes still waiting for their kind, in class-name order.
 ///
-/// M-S9a wrote the 28 form-D kinds; what is left is the ten **R** and **C**
-/// classes of §15.1 (rows 1, 2, 4, 6–9, 18, 32, 36 — a renderer, a control, or
-/// both), which is M-S9b's work. Every one of them is a row of §15.1, and the
-/// list shrinks as each kind is written: a class removed too early fails the
-/// harness, and a kind whose class is left here fails it too.
-const PENDING: &[&str] = &[
-    "SilkAgentNode",
-    "SilkClassifierNode",
-    "SilkMCPAggregatorNode",
-    "SilkModelNode",
-    "SilkOrchestratorNode",
-    "SilkPromptNode",
-    "SilkRoleNode",
-    "SilkToolBoxNode",
-    "SilkToolSetNode",
-    "ToolchainNode",
-];
+/// M-S9a wrote the 28 form-D kinds and M-S9b's form C wave wrote the seven C
+/// kinds; what is left is the three **R** classes of §15.1 (rows 1, 2, 4 — a
+/// renderer, a control, or both), which are the last wave's work. Every one of
+/// them is a row of §15.1, and the list shrinks as each kind is written: a class
+/// removed too early fails the harness, and a kind whose class is left here fails
+/// it too.
+const PENDING: &[&str] = &["SilkAgentNode", "SilkOrchestratorNode", "SilkPromptNode"];
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/v6")

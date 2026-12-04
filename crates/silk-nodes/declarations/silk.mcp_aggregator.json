@@ -1,0 +1,82 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.mcp_aggregator",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk MCP Aggregator",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "Combines several MCP servers onto one wire and enables or disables individual servers and tools.",
+    "tags": [
+      "silk",
+      "agent",
+      "tools",
+      "mcp",
+      "llm"
+    ],
+    "icon": "arrows-join",
+    "title": "Silk MCP Aggregator",
+    "version": 2,
+    "supersedes": [
+      "SilkMCPAggregatorNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "mcp_in",
+      "datatype": "mcp_servers",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "mcp",
+      "datatype": "mcp_servers",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "x-silk.tool_tree",
+      "name": "checked_tools",
+      "description": "V6's ToolTreeWidget (checkable): a server is a category row, a tool a leaf; unticking records an exclusion and never closes a session.",
+      "role": "INTERNAL",
+      "datatype": "list",
+      "persisted": true,
+      "default": [],
+      "checkable": true
+    },
+    {
+      "kind": "display",
+      "name": "tool_detail",
+      "description": "V6's ToolDetailWidget (DISPLAY role): the focused tool's preview.",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": null
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "description": "",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "No MCP servers connected."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.mcp_aggregator",
+  "state": {
+    "api": 1
+  }
+}

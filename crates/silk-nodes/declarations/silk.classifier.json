@@ -1,0 +1,128 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.classifier",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk Classifier",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "Typed classifier for approval triage, completion checks, classifier hooks and the classify tool. A wired classifier model (Jev Loader, Classifier Loader), a local judge model, or unwired: you decide.",
+    "tags": [
+      "jev",
+      "classifier",
+      "triage",
+      "judge",
+      "silk"
+    ],
+    "icon": "a-b",
+    "title": "Silk Classifier",
+    "version": 1,
+    "supersedes": [
+      "SilkClassifierNode"
+    ]
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "classifier_model",
+      "datatype": "classifier_model",
+      "description": ""
+    },
+    {
+      "name": "judge_model",
+      "datatype": "model_handle",
+      "description": ""
+    }
+  ],
+  "outputs": [
+    {
+      "name": "classifier",
+      "datatype": "silk_classifier",
+      "description": ""
+    },
+    {
+      "name": "stats",
+      "datatype": "dict",
+      "description": ""
+    }
+  ],
+  "controls": [
+    {
+      "kind": "x-silk.preset",
+      "name": "preset",
+      "description": "V6's PresetBarWidget: the named specs `silk_classifiers` stores.",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": ""
+    },
+    {
+      "kind": "choice",
+      "name": "mode",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "shadow",
+      "options": [
+        {
+          "label": "Off - you decide everything",
+          "value": "off"
+        },
+        {
+          "label": "Shadow - score and record, never skip",
+          "value": "shadow"
+        },
+        {
+          "label": "Live - may skip triage-level questions",
+          "value": "live"
+        }
+      ]
+    },
+    {
+      "kind": "bool",
+      "name": "egress_allowed",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Allow state off-machine to hosted classifiers (redacted)"
+    },
+    {
+      "kind": "int",
+      "name": "tool_calls_per_run",
+      "description": "",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 100,
+      "minimum": 0,
+      "maximum": 1000,
+      "step": 1,
+      "suffix": ""
+    },
+    {
+      "kind": "x-silk.bands",
+      "name": "bands",
+      "description": "V6's BandsTableWidget: per-model calibration, a model id to its thresholds. An uncalibrated model never skips the human.",
+      "role": "INTERNAL",
+      "datatype": "dict",
+      "persisted": true,
+      "default": {}
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.classifier",
+  "state": {
+    "api": 5
+  }
+}

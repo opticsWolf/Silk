@@ -22,6 +22,7 @@
 use serde_json::Value;
 
 pub mod chat_display;
+pub mod classifier;
 pub mod classifier_loader;
 pub mod clock;
 pub mod controls;
@@ -40,7 +41,9 @@ pub mod hook_monitor;
 pub mod inference_settings;
 pub mod jev_loader;
 pub mod knowledge_graph;
+pub mod mcp_aggregator;
 pub mod mcp_server;
+pub mod model;
 pub mod model_endpoint;
 pub mod model_fallback;
 pub mod model_wire;
@@ -52,8 +55,12 @@ pub mod plan_viewer;
 pub mod pool_monitor;
 pub mod remote_model;
 pub mod reranker_loader;
+pub mod role;
 pub mod task;
 pub mod task_hub;
+pub mod toolbox;
+pub mod toolchain;
+pub mod toolset;
 pub mod wire_value;
 pub mod worker;
 

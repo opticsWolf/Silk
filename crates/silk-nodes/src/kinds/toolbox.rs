@@ -1,0 +1,602 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! `silk.toolbox` (§15.1 row 6): `SilkToolBoxNode`, form **C**.
+//!
+//! The box the rest of an agent graph is built on: the sandbox roots that are the
+//! hard ceiling of everything downstream, the ticked tools, the infrastructure
+//! hooks, and the four wires (toolchains, MCP sessions, a plan, an embedding
+//! model) whose data the box folds into its **recipe**.
+//!
+//! ## What a ToolBox is on a wire
+//!
+//! Python's `compute` returned a live `ToolBox` — a registry of closures over one
+//! `FileToolSandbox`. §5.1 says a wire carries a *description* that can be saved,
+//! diffed and validated, and `ports::validate("silk_toolbox", …)` names the one
+//! thing such a description must have: `"recipe"`, the build recipe every derived
+//! ToolSet is rebuilt from. So this kernel emits the recipe plus the facts the
+//! recipe was built from:
+//!
+//! | key | what it is |
+//! |---|---|
+//! | `recipe` | the sources whose data arrived, in the order Python appends them: `toolchains`, `mcp`, `hooks`, `tool_selection` |
+//! | `roots` | the sandbox roots, in order; `roots[0]` is the working root |
+//! | `sandbox` | the ceiling Python handed `FileToolSandbox`: root, allowed paths, max read |
+//! | `selection` | the ticked tools (`enabled_tools`) |
+//! | `offered` | every tool the tree has ever offered (see [`ToolboxKernel`]) |
+//! | `hooks` | `{names, configs}`, the infrastructure hooks |
+//! | `placeable_nodes` | graph authoring's whitelist: the classes its tools may place |
+//! | `knowledge` / `ingest_before` | the graph's access level, and the round `compact_context` asks for before a compaction |
+//! | `toolchains` / `mcp` / `plan` / `embedding_model` | the wired values, carried as they arrived |
+//!
+//! ## The half of the recipe a wire cannot name
+//!
+//! Python's first recipe entries are the **group attachers** (`read`, `write`,
+//! `plan`, …), chosen by `groups_for(selection)` from Weave's static tool catalog.
+//! That catalog is Weave's, not Silk's (§5.1 keeps it off the wire), so this kernel
+//! names the four sources whose data *is* on the wires and leaves the group half to
+//! whoever holds the catalog. The consequence is said where it matters: the sandbox
+//! descriptor states no `write_enabled`, because "write access is derived, not
+//! declared" needed the ticking of a write tool to be readable, and a name alone is
+//! not a group.
+//!
+//! ## `seen_tools`
+//!
+//! Python kept `seen_tools` — every tool the tree has shown — because it is the
+//! difference between *unticked* and *never offered*: without it, a tool that
+//! arrives when a toolchain is wired would be pruned on the same evaluation that
+//! created it. Here it is the kernel's own state ([`SilkKernel::get_state`]), so a
+//! saved graph keeps it, and a migration cannot lose it to a control it has no row
+//! for. A fresh instance starts with none — Python's "offer everything fresh",
+//! which is what `compute` does by ticking nothing on somebody else's behalf.
+
+use std::collections::BTreeSet;
+
+use serde_json::{json, Map, Value};
+
+use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::registry::KindEntry;
+
+use super::controls;
+use super::parse_declaration;
+use crate::migrate::toolbox as migrate;
+
+/// The kind's declaration (`declarations/silk.toolbox.json`).
+pub const DECLARATION: &str = include_str!("../../declarations/silk.toolbox.json");
+
+/// The access levels the knowledge row offers, narrowest first (`OKF_LEVELS`).
+pub const OKF_LEVELS: &[&str] = &["read", "write", "curate"];
+
+/// The level a box without one keeps: the four tools a wired graph could always
+/// attach (`DEFAULT_OKF_LEVEL`).
+pub const DEFAULT_LEVEL: &str = "write";
+
+/// What happens before a compaction `compact_context` asks for (`INGEST_MODES`).
+pub const INGEST_MODES: &[&str] = &["off", "ask", "require"];
+
+/// The mode an older graph keeps: one round of `okf_ingest`, then compact.
+pub const DEFAULT_INGEST_BEFORE: &str = "ask";
+
+/// What `compute` says when no sandbox root is wired, Python's own sentence.
+pub const NO_ROOTS: &str = "Connect a folder (or a folder list) to sandbox_roots to build the toolbox.";
+
+/// The wire's one required key, so a reader never spells it by hand.
+pub const RECIPE: &str = "recipe";
+
+/// `silk.toolbox`'s registry entry.
+pub const ENTRY: KindEntry = KindEntry {
+    id: "silk.toolbox",
+    declaration: DECLARATION,
+    make: new_kernel,
+    migrate: migrate_state,
+    supersedes: &["SilkToolBoxNode"],
+    dropped_ports: &[],
+    renamed_ports: &[],
+};
+
+/// A new `silk.toolbox` kernel: what [`KindEntry::make`] hands a node.
+pub fn new_kernel() -> Box<dyn SilkKernel> {
+    Box::new(ToolboxKernel::default())
+}
+
+/// §18's V6 migration for this kind, in `migrate::toolbox`.
+pub fn migrate_state(from_version: u32, state: Value) -> Value {
+    migrate::migrate_state(from_version, &state)
+}
+
+/// A list control's names: the non-blank entries, trimmed (`str(n) for n in …`).
+///
+/// Python iterated whatever the port held (`inputs.get("enabled_tools") or ()`);
+/// a wire carries a list here, so a list it is, and anything else is an empty
+/// selection rather than a repr iterated character by character.
+pub fn strings(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A list control's names, in the order the wire lists them.
+pub fn names(inputs: &PortValues, port: &str) -> Vec<String> {
+    strings(inputs.get(port))
+}
+
+/// The knowledge level a box was told to grant, or [`DEFAULT_LEVEL`].
+pub fn level(inputs: &PortValues) -> Result<String, NodeError> {
+    let read = controls::text_trimmed(inputs, "knowledge_level", DEFAULT_LEVEL)?;
+    Ok(if OKF_LEVELS.contains(&read.as_str()) { read } else { DEFAULT_LEVEL.to_string() })
+}
+
+/// The mode a box was told to use before a compaction, or
+/// [`DEFAULT_INGEST_BEFORE`].
+pub fn ingest_before(inputs: &PortValues) -> Result<String, NodeError> {
+    let read = controls::text_trimmed(inputs, "context_ingest_before", DEFAULT_INGEST_BEFORE)?;
+    Ok(if INGEST_MODES.contains(&read.as_str()) { read } else { DEFAULT_INGEST_BEFORE.to_string() })
+}
+
+/// A hook selection: Python's `{"names": […], "configs": {…}}`.
+///
+/// The value comes off a `dict` control, so a map is what is read; a shape that is
+/// not one is an empty selection rather than a failure — a hook list is data a
+/// preset wrote, and a preset from an older Silk must not fail a run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hooks {
+    /// The ticked hook names, in order.
+    pub names: Vec<String>,
+    /// Their per-hook settings, by name.
+    pub configs: Map<String, Value>,
+}
+
+impl Hooks {
+    /// The selection a `hooks_config` value describes.
+    pub fn read(value: Option<&Value>) -> Self {
+        let Some(map) = value.and_then(Value::as_object) else {
+            return Hooks::default();
+        };
+        Hooks {
+            names: strings(map.get("names")),
+            configs: map.get("configs").and_then(Value::as_object).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// The value this selection saves as.
+    pub fn value(&self) -> Value {
+        json!({"names": self.names, "configs": self.configs})
+    }
+
+    /// Whether nothing is ticked.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+}
+
+/// The hooks a box was told to attach.
+pub fn hooks(inputs: &PortValues) -> Hooks {
+    Hooks::read(inputs.get("hooks_config"))
+}
+
+/// The sandbox descriptor Python's `FileToolSandbox` was built from.
+///
+/// `max_read_bytes` is the `max_read_kib` row in bytes, and the range is the
+/// row's own (1..16384 KiB), so a value a hand-built wire put outside it still
+/// describes a sandbox this machine can run.
+pub fn sandbox(roots: &[String], max_read_kib: i64) -> Value {
+    let kib = max_read_kib.clamp(1, 16_384);
+    json!({
+        "root_dir": roots.first().cloned().unwrap_or_default(),
+        "allowed_paths": roots,
+        "max_read_bytes": kib * 1024,
+    })
+}
+
+/// The recipe entry for the toolchains on the wire, or `None` when none are.
+pub fn toolchains_entry(value: &Value) -> Option<Value> {
+    let toolchains = match value {
+        Value::Array(items) if !items.is_empty() => items.clone(),
+        _ => return None,
+    };
+    Some(json!({"source": "toolchains", "toolchains": toolchains}))
+}
+
+/// The recipe entry for the MCP servers on the wire, or `None` when none are on.
+pub fn mcp_entry(value: &Value) -> Option<Value> {
+    let servers = value.get("servers")?.as_array()?.clone();
+    if servers.is_empty() {
+        return None;
+    }
+    Some(json!({"source": "mcp", "servers": servers}))
+}
+
+/// The recipe entry for the ticked hooks, or `None` when none are.
+pub fn hooks_entry(hooks: &Hooks) -> Option<Value> {
+    if hooks.is_empty() {
+        return None;
+    }
+    Some(json!({"source": "hooks", "names": hooks.names, "configs": hooks.configs}))
+}
+
+/// The per-tool narrowing, last in the recipe exactly as Python appends it.
+///
+/// It is in the recipe rather than applied here so a derived ToolSet replays the
+/// same narrowing; without any offered tool there is nothing to narrow, which is
+/// Python's `if offered:`.
+pub fn selection_entry(selection: &[String], offered: &BTreeSet<String>) -> Option<Value> {
+    if offered.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "source": "tool_selection",
+        "keep": selection,
+        "offered": offered.iter().collect::<Vec<&String>>(),
+    }))
+}
+
+/// The `silk_toolbox` descriptor one box describes.
+#[allow(clippy::too_many_arguments)]
+pub fn descriptor(
+    roots: &[String],
+    max_read_kib: i64,
+    inputs: &PortValues,
+    selection: &[String],
+    offered: &BTreeSet<String>,
+    hooks: &Hooks,
+    level: &str,
+    ingest_before: &str,
+) -> Value {
+    let toolchains = inputs.get("toolchains").cloned().unwrap_or(Value::Null);
+    let mcp = inputs.get("mcp").cloned().unwrap_or(Value::Null);
+    let mut recipe: Vec<Value> = Vec::new();
+    if let Some(entry) = toolchains_entry(&toolchains) {
+        recipe.push(entry);
+    }
+    if let Some(entry) = mcp_entry(&mcp) {
+        recipe.push(entry);
+    }
+    if let Some(entry) = hooks_entry(hooks) {
+        recipe.push(entry);
+    }
+    if let Some(entry) = selection_entry(selection, offered) {
+        recipe.push(entry);
+    }
+    json!({
+        RECIPE: recipe,
+        "roots": roots,
+        "sandbox": sandbox(roots, max_read_kib),
+        "selection": selection,
+        "offered": offered.iter().collect::<Vec<&String>>(),
+        "placeable_nodes": names(inputs, "placeable_nodes"),
+        "hooks": hooks.value(),
+        "knowledge": {"level": level, "wired": inputs.get("knowledge").is_some_and(crate::ports::truthy)},
+        "ingest_before": ingest_before,
+        "toolchains": toolchains,
+        "mcp": mcp,
+        "plan": inputs.get("plan").cloned().unwrap_or(Value::Null),
+        "embedding_model": inputs.get("embedding_model").cloned().unwrap_or(Value::Null),
+    })
+}
+
+/// The status line: what was ticked, over how many roots, with how many hooks.
+pub fn status(selection: &[String], roots: &[String], hooks: &Hooks) -> String {
+    format!(
+        "{} tool(s) ticked  ·  {} sandbox root(s)  ·  {} hook(s)",
+        selection.len(),
+        roots.len(),
+        hooks.names.len(),
+    )
+}
+
+/// The toolbox descriptor's `recipe`, or nothing when *toolbox* is not one.
+pub fn recipe_of(toolbox: &Value) -> Vec<Value> {
+    toolbox.get(RECIPE).and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+/// The tools a toolbox's own tree reported ticked.
+pub fn selection_of(toolbox: &Value) -> Vec<String> {
+    strings(toolbox.get("selection"))
+}
+
+/// Every tool a toolbox has ever offered.
+pub fn offered_of(toolbox: &Value) -> Vec<String> {
+    strings(toolbox.get("offered"))
+}
+
+/// The sandbox roots a toolbox's `sandbox` names, or its `roots`.
+///
+/// The descriptor states both — `sandbox.allowed_paths` is what a sandbox was
+/// built from, `roots` is what it was told — so a reader asks the sandbox first
+/// and falls back to the roots, which is what a hand-built descriptor may carry.
+pub fn sandbox_roots(toolbox: &Value) -> Vec<String> {
+    let allowed = strings(toolbox.get("sandbox").and_then(|sandbox| sandbox.get("allowed_paths")));
+    if allowed.is_empty() {
+        strings(toolbox.get("roots"))
+    } else {
+        allowed
+    }
+}
+
+/// The knowledge level a toolbox grants, or [`DEFAULT_LEVEL`].
+pub fn level_of(toolbox: &Value) -> String {
+    toolbox
+        .get("knowledge")
+        .and_then(|knowledge| knowledge.get("level"))
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_LEVEL)
+        .to_string()
+}
+
+/// The recipe entry a derived ToolSet appends to the box's own.
+pub fn derived_entry(selection: &[String], offered: &[String]) -> Value {
+    json!({"source": "tool_selection", "keep": selection, "offered": offered})
+}
+
+/// The kernel.
+#[derive(Debug, Default)]
+pub struct ToolboxKernel {
+    /// Every tool the tree has shown, sorted: the difference between *unticked*
+    /// and *never offered*.
+    seen: BTreeSet<String>,
+}
+
+impl ToolboxKernel {
+    /// The tools the tree has offered so far, sorted.
+    pub fn seen(&self) -> Vec<&String> {
+        self.seen.iter().collect()
+    }
+}
+
+impl SilkKernel for ToolboxKernel {
+    fn declaration() -> Value {
+        parse_declaration(DECLARATION)
+    }
+
+    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+        let roots = inputs.paths("sandbox_roots")?;
+        if roots.is_empty() {
+            // Python's early return: no roots is a node to wire, not a failure.
+            cx.display("status", json!(NO_ROOTS));
+            return Ok(Outputs::new().with("toolbox", Value::Null).with("root_paths", json!([])));
+        }
+        let max_read_kib = controls::int(inputs, "max_read_kib", 512)?;
+        let selection = names(inputs, "enabled_tools");
+        let hooks = hooks(inputs);
+        let level = level(inputs)?;
+        let ingest_before = ingest_before(inputs)?;
+
+        // Python's `_adopt_new_tools`: everything the tree has shown stays shown,
+        // and what is ticked has been shown by definition. A tool that arrives
+        // later is recorded when it is first ticked, which is the most this node
+        // can honestly do without the catalog the tree lists from.
+        self.seen.extend(selection.iter().cloned());
+
+        let toolbox =
+            descriptor(&roots, max_read_kib, inputs, &selection, &self.seen, &hooks, &level, &ingest_before);
+        cx.display("status", json!(status(&selection, &roots, &hooks)));
+        Ok(Outputs::new().with("toolbox", toolbox).with("root_paths", json!(roots)))
+    }
+
+    fn get_state(&self) -> Value {
+        if self.seen.is_empty() {
+            return Value::Null;
+        }
+        json!({"seen_tools": self.seen.iter().collect::<Vec<&String>>()})
+    }
+
+    fn set_state(&mut self, state: &Value) {
+        self.seen = strings(state.get("seen_tools")).into_iter().collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports;
+    use crate::sinks::RecordingSink;
+
+    /// One evaluation of *kernel*, and the status line it showed.
+    fn run(kernel: &mut ToolboxKernel, inputs: PortValues) -> (Outputs, String) {
+        let mut sink = RecordingSink::new();
+        let outputs = {
+            let mut cx = SilkCx::detached("uid-box", &mut sink);
+            kernel.compute(&inputs, &mut cx).expect("a box describes itself")
+        };
+        let status = sink.last_display("status").and_then(Value::as_str).unwrap_or("").to_string();
+        (outputs, status)
+    }
+
+    /// A fresh kernel's one evaluation.
+    fn compute(inputs: PortValues) -> (ToolboxKernel, Outputs, String) {
+        let mut kernel = ToolboxKernel::default();
+        let (outputs, status) = run(&mut kernel, inputs);
+        (kernel, outputs, status)
+    }
+
+    fn wired() -> PortValues {
+        PortValues::new()
+            .with("sandbox_roots", json!([" C:/work ", ""]))
+            .with("enabled_tools", json!(["read_file", " ", "ripgrep_search"]))
+            .with("placeable_nodes", json!(["weave.text"]))
+    }
+
+    fn seen(kernel: &ToolboxKernel) -> Vec<&str> {
+        kernel.seen().into_iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn no_root_is_a_node_to_wire_and_the_wire_says_nothing() {
+        let (_kernel, outputs, status) = compute(PortValues::new());
+        assert!(outputs.get("toolbox").expect("toolbox").is_null());
+        assert_eq!(outputs.get("root_paths"), Some(&json!([])));
+        assert_eq!(status, NO_ROOTS);
+    }
+
+    #[test]
+    fn a_wired_box_describes_a_recipe_its_roots_and_the_sandbox_ceiling() {
+        let (_kernel, outputs, status) = compute(wired());
+        let toolbox = outputs.get("toolbox").expect("toolbox");
+        assert_eq!(toolbox["roots"], json!(["C:/work"]));
+        assert_eq!(toolbox["sandbox"]["root_dir"], "C:/work");
+        assert_eq!(toolbox["sandbox"]["allowed_paths"], json!(["C:/work"]));
+        assert_eq!(toolbox["sandbox"]["max_read_bytes"], json!(512 * 1024));
+        assert_eq!(toolbox["selection"], json!(["read_file", "ripgrep_search"]));
+        assert_eq!(toolbox["placeable_nodes"], json!(["weave.text"]));
+        assert_eq!(
+            toolbox[RECIPE],
+            json!([{"source": "tool_selection", "keep": ["read_file", "ripgrep_search"],
+                    "offered": ["read_file", "ripgrep_search"]}]),
+            "with no hooks, no toolchains and no MCP server the narrowing is the whole recipe"
+        );
+        assert_eq!(outputs.get("root_paths"), Some(&json!(["C:/work"])));
+        assert_eq!(status, "2 tool(s) ticked  ·  1 sandbox root(s)  ·  0 hook(s)");
+        ports::validate("silk_toolbox", toolbox).expect("a silk_toolbox");
+    }
+
+    #[test]
+    fn the_wired_sources_join_the_recipe_in_pythons_order() {
+        let inputs = wired()
+            .with("toolchains", json!([{"id": "cargo", "executable": "C:/bin/cargo.exe"}]))
+            .with("mcp", json!({"servers": [{"node_uid": "u", "server_id": "github"}]}))
+            .with("hooks_config", json!({"names": ["timing", "spill"], "configs": {"timing": {"ms": 5}}}));
+        let (_kernel, outputs, status) = compute(inputs);
+        let toolbox = outputs.get("toolbox").expect("toolbox");
+        let sources: Vec<&str> = toolbox[RECIPE]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|entry| entry["source"].as_str().expect("a source"))
+            .collect();
+        assert_eq!(sources, ["toolchains", "mcp", "hooks", "tool_selection"]);
+        assert_eq!(toolbox[RECIPE][2]["names"], json!(["timing", "spill"]));
+        assert_eq!(toolbox[RECIPE][2]["configs"]["timing"]["ms"], 5);
+        assert_eq!(toolbox["mcp"]["servers"][0]["server_id"], "github");
+        assert_eq!(status, "2 tool(s) ticked  ·  1 sandbox root(s)  ·  2 hook(s)");
+        ports::validate("silk_toolbox", toolbox).expect("a silk_toolbox");
+    }
+
+    #[test]
+    fn an_empty_wire_is_left_out_of_the_recipe() {
+        let inputs = wired()
+            .with("toolchains", json!([]))
+            .with("mcp", json!({"servers": []}))
+            .with("hooks_config", json!({"names": [], "configs": {}}));
+        let (_kernel, outputs, _status) = compute(inputs);
+        let recipe = outputs.get("toolbox").expect("toolbox")[RECIPE].as_array().expect("a list").len();
+        assert_eq!(recipe, 1, "only the per-tool narrowing is left");
+    }
+
+    #[test]
+    fn the_max_read_row_is_bytes_and_stays_inside_its_own_range() {
+        let (_kernel, outputs, _status) = compute(wired().with("max_read_kib", 1024));
+        assert_eq!(outputs.get("toolbox").expect("toolbox")["sandbox"]["max_read_bytes"], json!(1024 * 1024));
+        // A hand-built wire can put anything on the port: the row's range wins.
+        let (_kernel, outputs, _status) = compute(wired().with("max_read_kib", 0));
+        assert_eq!(outputs.get("toolbox").expect("toolbox")["sandbox"]["max_read_bytes"], json!(1024));
+    }
+
+    #[test]
+    fn the_level_and_the_ingest_mode_fall_back_to_the_forms_own_values() {
+        let (_kernel, outputs, _status) = compute(wired().with("knowledge_level", "telepathy"));
+        let toolbox = outputs.get("toolbox").expect("toolbox");
+        assert_eq!(toolbox["knowledge"]["level"], "write");
+        assert_eq!(toolbox["knowledge"]["wired"], false);
+        assert_eq!(toolbox["ingest_before"], "ask");
+
+        let inputs = wired()
+            .with("knowledge_level", "curate")
+            .with("context_ingest_before", "require")
+            .with("knowledge", json!({"db_path": "C:/graph.lbdb"}));
+        let (_kernel, outputs, _status) = compute(inputs);
+        let toolbox = outputs.get("toolbox").expect("toolbox");
+        assert_eq!(toolbox["knowledge"]["level"], "curate");
+        assert_eq!(toolbox["knowledge"]["wired"], true);
+        assert_eq!(toolbox["ingest_before"], "require");
+    }
+
+    #[test]
+    fn a_port_of_the_wrong_shape_names_itself() {
+        let mut sink = RecordingSink::new();
+        let mut cx = SilkCx::detached("uid-box", &mut sink);
+        let error = ToolboxKernel::default()
+            .compute(&PortValues::new().with("sandbox_roots", json!([1])), &mut cx)
+            .unwrap_err();
+        assert_eq!(error.message, "'sandbox_roots' needs folder paths, got a list holding an integer");
+        let error = ToolboxKernel::default()
+            .compute(
+                &PortValues::new().with("sandbox_roots", json!(["r"])).with("knowledge_level", 1),
+                &mut cx,
+            )
+            .unwrap_err();
+        assert_eq!(error.message, "'knowledge_level' needs text, got an integer");
+    }
+
+    #[test]
+    fn seen_tools_survive_a_save_and_grow_with_the_selection() {
+        let (kernel, _outputs, _status) = compute(wired());
+        assert_eq!(seen(&kernel), ["read_file", "ripgrep_search"]);
+        let state = kernel.get_state();
+        assert_eq!(state["seen_tools"], json!(["read_file", "ripgrep_search"]));
+        // A restored kernel adds what is ticked now rather than starting again,
+        // which is what keeps an unticked tool from looking never-offered.
+        let mut restored = ToolboxKernel::default();
+        restored.set_state(&state);
+        let (outputs, _status) = run(&mut restored, wired().with("enabled_tools", json!(["write_file"])));
+        assert_eq!(
+            outputs.get("toolbox").expect("toolbox")["offered"],
+            json!(["read_file", "ripgrep_search", "write_file"])
+        );
+        assert_eq!(seen(&restored), ["read_file", "ripgrep_search", "write_file"]);
+    }
+
+    #[test]
+    fn a_fresh_kernel_saves_nothing_and_a_restored_one_reads_what_it_was_given() {
+        assert_eq!(ToolboxKernel::default().get_state(), Value::Null);
+        let mut kernel = ToolboxKernel::default();
+        kernel.set_state(&json!({"seen_tools": ["a", "b"]}));
+        assert_eq!(seen(&kernel), ["a", "b"]);
+        // A state that is not a list, or has none, restores nothing.
+        kernel.set_state(&json!({"seen_tools": "nonsense"}));
+        assert!(kernel.seen().is_empty());
+        kernel.set_state(&Value::Null);
+        assert!(kernel.seen().is_empty());
+    }
+
+    #[test]
+    fn the_readers_read_what_toolset_and_role_need() {
+        let (_kernel, outputs, _status) = compute(wired());
+        let toolbox = outputs.get("toolbox").expect("toolbox");
+        assert_eq!(selection_of(toolbox), ["read_file", "ripgrep_search"]);
+        assert_eq!(offered_of(toolbox), ["read_file", "ripgrep_search"]);
+        assert_eq!(level_of(toolbox), "write");
+        assert_eq!(recipe_of(toolbox).len(), 1);
+        // A value that is no descriptor reads as an empty one, not as a failure.
+        assert!(recipe_of(&Value::Null).is_empty());
+        assert!(selection_of(&json!({"selection": "x"})).is_empty());
+        assert_eq!(level_of(&json!({})), DEFAULT_LEVEL);
+    }
+
+    #[test]
+    fn a_hook_selection_reads_a_map_and_tolerates_the_rest() {
+        let hooks = Hooks::read(Some(&json!({"names": ["a", " "], "configs": {"a": {"k": 1}}})));
+        assert_eq!(hooks.names, ["a"]);
+        assert_eq!(hooks.configs["a"]["k"], 1);
+        assert!(!hooks.is_empty());
+        assert!(Hooks::read(Some(&json!({"names": [], "configs": {}}))).is_empty());
+        assert!(Hooks::read(Some(&json!("nonsense"))).is_empty());
+        assert!(Hooks::read(None).is_empty());
+        assert_eq!(Hooks::default().value(), json!({"names": [], "configs": {}}));
+        assert_eq!(strings(Some(&json!([" a ", 1, ""]))), ["a"]);
+    }
+
+    #[test]
+    fn the_declaration_is_the_one_the_registry_publishes() {
+        let declaration = ToolboxKernel::declaration();
+        assert_eq!(declaration["kind"], "silk.toolbox");
+        assert_eq!(declaration["meta"]["supersedes"][0], "SilkToolBoxNode");
+        assert_eq!(declaration["state"]["api"], 7);
+    }
+}

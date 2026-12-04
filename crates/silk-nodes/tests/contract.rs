@@ -496,6 +496,149 @@ const PARITY_EXCEPTIONS: &[(&str, &str, &str)] = &[
         "`model_obj` is `embedder_model` in v7 where V6 typed it `model_handle`; a GGUF embedding \
          model is not a chat model, and the port now says so",
     ),
+    // M-S9b's form C kinds. V6 built these controls out of Weave widget classes;
+    // a `weave-declaration-1` control is one of the schema's own kinds or an
+    // `x-silk.<name>` extension the renderer knows, so each row here names the
+    // control that replaced the widget — never a change in what the value is.
+    (
+        "silk.toolbox",
+        "control:placeable_nodes",
+        "V6's `NodeWhitelistWidget` was a checkable tree of the node classes graph authoring may \
+         place; the schema's own `tree` control is that shape, and a form C kind renders it",
+    ),
+    (
+        "silk.toolbox",
+        "control:node_dev_promote_root",
+        "V6's `PathHistoryPicker` is the schema's `path` control in `folder` mode, with the \
+         picker's ten-entry history — the same conversion every other path picker here has",
+    ),
+    (
+        "silk.toolbox",
+        "control:hooks_config",
+        "V6's `HookSelectWidget` is M-S9b's `x-silk.hooks`: the hook popover a form C kind renders, \
+         over the `{names, configs}` value the widget always carried",
+    ),
+    (
+        "silk.toolbox",
+        "control:enabled_tools",
+        "V6's checkable `ToolTreeWidget` is M-S9b's `x-silk.tool_tree`: the tool tree a form C kind \
+         renders, over the list of ticked tool names the widget always carried",
+    ),
+    (
+        "silk.toolbox",
+        "control:tool_detail",
+        "V6's `ToolDetailWidget` was a DISPLAY-role preview of the focused row; the schema's own \
+         `display` control is that shape",
+    ),
+    (
+        "silk.toolset",
+        "control:preset",
+        "V6's `PresetBarWidget` is M-S9b's `x-silk.preset`: the named-preset bar a form C kind \
+         renders, over the preset name the value always was",
+    ),
+    (
+        "silk.toolset",
+        "control:checked_tools",
+        "V6's checkable `ToolTreeWidget` is M-S9b's `x-silk.tool_tree`: the tool tree a form C kind \
+         renders, over the list of ticked tool names the widget always carried",
+    ),
+    (
+        "silk.toolset",
+        "control:tool_detail",
+        "V6's `ToolDetailWidget` was a DISPLAY-role preview of the focused row; the schema's own \
+         `display` control is that shape",
+    ),
+    (
+        "silk.role",
+        "control:preset",
+        "V6's `PresetBarWidget` is M-S9b's `x-silk.preset`: the named-preset bar a form C kind \
+         renders, over the preset name the value always was",
+    ),
+    (
+        "silk.role",
+        "control:instructions",
+        "V6's `MarkdownWidget` is the schema's own `markdown` control: the editor a form C kind \
+         renders for the persona text, which is also this node's `instructions` inlet",
+    ),
+    (
+        "silk.role",
+        "control:hooks_config",
+        "V6's `HookSelectWidget` is M-S9b's `x-silk.hooks`: the hook popover a form C kind renders, \
+         over the `{names, configs}` value the widget always carried",
+    ),
+    (
+        "silk.role",
+        "control:checked_tools",
+        "V6's checkable `ToolTreeWidget` is M-S9b's `x-silk.tool_tree`: the tool tree a form C kind \
+         renders, over the list of ticked tool names the widget always carried",
+    ),
+    (
+        "silk.toolchain",
+        "control:executable",
+        "V6's `PathHistoryPicker` is the schema's `path` control in `file` mode, with the picker's \
+         ten-entry history — the same conversion every other path picker here has",
+    ),
+    (
+        "silk.toolchain",
+        "control:toolchain_entries",
+        "V6's `ToolchainListWidget` is M-S9b's `x-silk.toolchains`: the checkable list of configured \
+         executables a form C kind renders, over the `[{kind, executable, enabled}]` rows the widget \
+         always carried",
+    ),
+    (
+        "silk.model",
+        "control:model",
+        "V6's model dropdown (and the window slider beside it) is M-S9b's `x-silk.model_picker`: the \
+         picker a form C kind renders against the wired endpoint's own listing",
+    ),
+    (
+        "silk.model",
+        "control:context_length",
+        "V6's `QSlider` over the picked model's window is the schema's own `int` with the slider's \
+         0..262144 range and 1024 step; compute still reduces the value to `context_max`",
+    ),
+    (
+        "silk.classifier",
+        "control:preset",
+        "V6's `PresetBarWidget` is M-S9b's `x-silk.preset`: the named-preset bar a form C kind \
+         renders, over the preset name the value always was",
+    ),
+    (
+        "silk.classifier",
+        "control:bands",
+        "V6's `BandsTableWidget` is M-S9b's `x-silk.bands`: the per-model calibration table a form C \
+         kind renders, over the `{model id: thresholds}` map the widget always carried",
+    ),
+    (
+        "silk.mcp_aggregator",
+        "control:checked_tools",
+        "V6's checkable `ToolTreeWidget` is M-S9b's `x-silk.tool_tree`: a server is a category row \
+         and a tool a leaf, over the list of ticked names the widget always carried",
+    ),
+    (
+        "silk.mcp_aggregator",
+        "control:tool_detail",
+        "V6's `ToolDetailWidget` was a DISPLAY-role preview of the focused row; the schema's own \
+         `display` control is that shape",
+    ),
+    (
+        "silk.ensemble",
+        "control:preset",
+        "V6's `PresetBarWidget` is M-S9b's `x-silk.preset`: the last three `widget_class` controls \
+         in this crate, rendered as the preset bar they always were",
+    ),
+    (
+        "silk.ensemble",
+        "control:bands",
+        "V6's `BandsTableWidget` is M-S9b's `x-silk.bands`: the per-model calibration table, over \
+         the `{model id: thresholds}` map the widget always carried",
+    ),
+    (
+        "silk.inference_settings",
+        "control:preset",
+        "V6's `PresetBarWidget` is M-S9b's `x-silk.preset`: the named-preset bar a form C kind \
+         renders, over the preset name the value always was",
+    ),
 ];
 
 fn waived(kind: &str, what: &str) -> bool {

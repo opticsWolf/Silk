@@ -82,13 +82,13 @@
   ],
   "controls": [
     {
-      "kind": "widget",
+      "kind": "x-silk.preset",
       "name": "preset",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
       "default": "",
-      "widget_class": "PresetBarWidget"
+      "description": "V6's PresetBarWidget: the named ensembles `silk_ensembles` stores. A form C kind renders the bar; the value is the selected preset's name."
     },
     {
       "kind": "choice",
@@ -160,13 +160,13 @@
       "suffix": ""
     },
     {
-      "kind": "widget",
+      "kind": "x-silk.bands",
       "name": "bands",
       "role": "INTERNAL",
       "datatype": "dict",
       "persisted": true,
       "default": {},
-      "widget_class": "BandsTableWidget"
+      "description": "V6's BandsTableWidget: per-model calibration, a model id to its thresholds. A row that is not a map is skipped by compute."
     },
     {
       "kind": "display",
