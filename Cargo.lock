@@ -5663,9 +5663,11 @@ dependencies = [
  "silk-ledger",
  "silk-mcp",
  "silk-models",
+ "silk-okf",
  "silk-runtime",
  "silk-wire",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

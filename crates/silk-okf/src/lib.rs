@@ -75,6 +75,15 @@ pub use ops::Ops;
 /// The op contract this build speaks (`okf-ops/1`).
 pub use okfgraph::meta::ops::CONTRACT;
 
+/// okfgraph's model registry view (OKF-2): the embedding, rerank and vision
+/// models with their native widths, Matryoshka ladders, precision tiers,
+/// vision partners and rerank limits.
+///
+/// Re-exported so a Silk crate reads one table instead of copying okfgraph's,
+/// without taking `okfgraph` as a dependency of its own: `silk-nodes`' ONNX
+/// roles and the Knowledge Graph both ask `silk_okf::models`.
+pub use okfgraph::meta::models;
+
 /// The okfgraph release this crate links; an `okf` binary must match its
 /// major.minor (§12.2).
 pub const OKFGRAPH_VERSION: &str = okfgraph::VERSION;

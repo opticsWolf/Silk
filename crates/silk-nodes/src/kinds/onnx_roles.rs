@@ -9,6 +9,17 @@
 //! ships, the Matryoshka widths it can be opened at, the precision `auto` lands
 //! on, and the handle the role puts on its wire.
 //!
+//! ## Where the answers come from
+//!
+//! okfgraph's model registry ([`silk_okf::models`], OKF-2), which reads
+//! embroider's own tables: the models, their native widths, ladders, precision
+//! tiers, rerank limits and text partners. Silk adds what is Silk's — which
+//! model a row offers **first** (its default embedder and cross-encoder, not
+//! the registry's order), the image lane's narrower precision row, and
+//! [`DECIDE_MODELS`], the classifier deciders okfgraph does not own. A model
+//! embroider adds therefore appears in these rows without a Silk release, and
+//! `the_role_rows_agree_with_okfgraphs_registry` holds the two together.
+//!
 //! ## The four roles and their one output each
 //!
 //! | Role | Output port | Wire | Read by |
@@ -54,23 +65,28 @@ pub const DECISION: &str = "decider";
 /// The devices a model may run on (`okfgraph`'s vocabulary, kept).
 pub const DEVICES: &[&str] = &["auto", "cpu", "cuda"];
 
-/// The text embedding models embroider ships, Silk's default first.
-pub const KNOWN_MODELS: &[&str] = &[
-    "google/embeddinggemma-2",
-    "jinaai/jina-embeddings-v5-text-small-retrieval",
-    "jinaai/jina-embeddings-v5-text-nano-retrieval",
-];
+/// The model the Model row offers first, and what a blank row means: Silk's
+/// default embedder, which is not the registry's first entry (§12: Python's
+/// `ROLE_MODELS["embedding"][0]`).
+pub const DEFAULT_EMBED_MODEL: &str = "google/embeddinggemma-2";
 
-/// The cross-encoders embroider ships, default first.
-pub const KNOWN_RERANK_MODELS: &[&str] =
-    &["cross-encoder/mmarco-mMiniLMv2-L12-H384-v1", "cross-encoder/ms-marco-MiniLM-L-6-v2"];
+/// The cross-encoder the Reranker row offers first: the multilingual MiniLMv2.
+pub const DEFAULT_RERANK_MODEL: &str = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1";
+
+/// The image model the Vision row offers first: the gemma-2 vision slot, whose
+/// text partner is [`DEFAULT_EMBED_MODEL`].
+pub const DEFAULT_VISION_MODEL: &str = "google/embeddinggemma-2-vision";
 
 /// The precisions an embedding host may be asked for.
 pub const EMBED_PRECISIONS: &[&str] = &["auto", "fp32", "fp16", "int8"];
 /// The precisions a cross-encoder may be asked for.
 pub const RERANK_PRECISIONS: &[&str] = &["auto", "fp32", "q8"];
 /// The precisions an image model may be asked for (no int8 artifact ships).
-pub const IMAGE_PRECISIONS: &[&str] = &["auto", "fp32", "fp16", "int8"];
+///
+/// A row that asks for `int8` lands on `auto`: the image lane offers no quantized
+/// tier, even though okfgraph's registry can download a gemma-2 vision int8
+/// artifact.
+pub const IMAGE_PRECISIONS: &[&str] = &["auto", "fp32", "fp16"];
 /// The precisions a decision model may be asked for.
 pub const DECIDE_PRECISIONS: &[&str] = &["auto", "fp32", "q8"];
 
@@ -79,6 +95,9 @@ pub const ALL_PRECISIONS: &[&str] = &["auto", "fp32", "fp16", "int8", "q8"];
 
 /// Each decision model and embroider's kind for it (`decide` is GLiClass,
 /// `decide-laya` the Laya family, `decide-2b` Mapika's 2B decider).
+///
+/// Silk's own table: okfgraph's registry carries no classifier deciders, so
+/// this is the one row no other crate can answer.
 pub const DECIDE_MODELS: &[(&str, &str)] = &[
     ("convaiinnovations/laya", "decide-laya"),
     ("convaiinnovations/laya-multilingual", "decide-laya"),
@@ -87,34 +106,6 @@ pub const DECIDE_MODELS: &[(&str, &str)] = &[
     ("knowledgator/gliclass-small-v1.0", "decide"),
     ("Mapika/decider-2b", "decide-2b"),
 ];
-
-/// The image models embroider ships and the text model whose vectors each
-/// shares (embroider's registry `text_partner`). Image vectors only compare
-/// against their partner.
-pub const VISION_MODELS: &[(&str, &str)] = &[
-    ("google/embeddinggemma-2-vision", "google/embeddinggemma-2"),
-    ("jina-v5-omni-nano-retrieval-vision", "jinaai/jina-embeddings-v5-text-nano-retrieval"),
-];
-
-/// Each text model's Matryoshka widths, native last (embroider's registry
-/// `ladder`); the Width row offers these.
-pub const MODEL_LADDERS: &[(&str, &[i64])] = &[
-    ("google/embeddinggemma-2", &[128, 256, 512, 768]),
-    ("jinaai/jina-embeddings-v5-text-small-retrieval", &[32, 64, 128, 256, 512, 768, 1024]),
-    ("jinaai/jina-embeddings-v5-text-nano-retrieval", &[32, 64, 128, 256, 512, 768]),
-];
-
-/// The explicit precisions each text model ships; a model not listed may be
-/// asked for any of [`EMBED_PRECISIONS`].
-const MODEL_PRECISIONS: &[(&str, &[&str])] = &[
-    ("google/embeddinggemma-2", &["fp32", "fp16", "int8"]),
-    ("jinaai/jina-embeddings-v5-text-small-retrieval", &["fp32", "fp16"]),
-    ("jinaai/jina-embeddings-v5-text-nano-retrieval", &["fp32", "fp16", "int8"]),
-];
-
-/// Tokens per query + candidate pair each cross-encoder reads.
-pub const RERANK_MODEL_MAX_TOKENS: &[(&str, i64)] =
-    &[("cross-encoder/mmarco-mMiniLMv2-L12-H384-v1", 512), ("cross-encoder/ms-marco-MiniLM-L-6-v2", 512)];
 
 /// What the status line calls the model, per role.
 pub fn noun(role: &str) -> &'static str {
@@ -137,32 +128,43 @@ pub fn role(raw: &str) -> &'static str {
     }
 }
 
-/// The models the Model row offers for *role*.
+/// The models the Model row offers for *role*, Silk's default first.
 pub fn models(role: &str) -> Vec<&'static str> {
     match role {
-        "reranker" => KNOWN_RERANK_MODELS.to_vec(),
-        "vision" => VISION_MODELS.iter().map(|(image, _)| *image).collect(),
+        "reranker" => default_first(
+            silk_okf::models::rerank_models().iter().map(|model| model.id).collect(),
+            DEFAULT_RERANK_MODEL,
+        ),
+        "vision" => default_first(
+            silk_okf::models::vision_models().iter().map(|model| model.id).collect(),
+            DEFAULT_VISION_MODEL,
+        ),
         DECISION => DECIDE_MODELS.iter().map(|(model, _)| *model).collect(),
-        _ => KNOWN_MODELS.to_vec(),
+        _ => default_first(
+            silk_okf::models::embed_models().iter().map(|model| model.id).collect(),
+            DEFAULT_EMBED_MODEL,
+        ),
     }
 }
 
-/// The precisions the Precision row offers for *role*.
-pub fn role_precisions(role: &str) -> &'static [&'static str] {
+/// The precisions the Precision row offers for *role*: `auto`, then every tier
+/// the role's models ship.
+///
+/// The image and decision rows are Silk's own (see [`IMAGE_PRECISIONS`] and
+/// [`DECIDE_PRECISIONS`]); the embedding and rerank rows are the registry's.
+pub fn role_precisions(role: &str) -> Vec<&'static str> {
     match role {
-        "reranker" => RERANK_PRECISIONS,
-        "vision" => IMAGE_PRECISIONS,
-        DECISION => DECIDE_PRECISIONS,
-        _ => EMBED_PRECISIONS,
+        "reranker" => tiers(silk_okf::models::rerank_models().iter().map(|model| model.precisions)),
+        "vision" => IMAGE_PRECISIONS.to_vec(),
+        DECISION => DECIDE_PRECISIONS.to_vec(),
+        _ => tiers(silk_okf::models::embed_models().iter().map(|model| model.precisions)),
     }
 }
 
 /// The precisions an embedding *model* can be asked for, `auto` first.
 pub fn precisions_for(model_id: &str) -> Vec<&'static str> {
-    let explicit = MODEL_PRECISIONS
-        .iter()
-        .find(|(id, _)| *id == model_id.trim())
-        .map(|(_, precisions)| *precisions)
+    let explicit = silk_okf::models::embed_model(model_id.trim())
+        .map(|model| model.precisions)
         .unwrap_or(&EMBED_PRECISIONS[1..]);
     std::iter::once("auto").chain(explicit.iter().copied()).collect()
 }
@@ -172,7 +174,7 @@ pub fn shipped(role: &str, model_id: &str) -> Vec<&'static str> {
     if role == "embedding" {
         precisions_for(model_id)
     } else {
-        role_precisions(role).to_vec()
+        role_precisions(role)
     }
 }
 
@@ -196,14 +198,30 @@ pub fn kind_for(role: &str, model_id: &str) -> &'static str {
 ///
 /// A vision model shares its text partner's space, and with it the partner's
 /// ladder, so a vision host can be opened at the graph's width. Empty for a
-/// model no table lists, and for the roles without a width.
-pub fn width_ladder(role: &str, model_id: &str) -> &'static [i64] {
+/// model the registry does not list, and for the roles without a width.
+pub fn width_ladder(role: &str, model_id: &str) -> Vec<i64> {
     let text = match role {
         "embedding" => model_id.trim(),
         "vision" => text_partner(model_id.trim()),
         _ => "",
     };
-    MODEL_LADDERS.iter().find(|(model, _)| *model == text).map(|(_, ladder)| *ladder).unwrap_or(&[])
+    ladder(text)
+}
+
+/// Every Matryoshka step any text model offers, ascending.
+///
+/// A declaration's control has one option list where Python's row held the
+/// chosen model's ladder, so `silk.onnx_loader` lists this union after `native`
+/// and `compute` still opens a model at a width it has ([`opened_width`]).
+pub fn ladder_steps() -> Vec<i64> {
+    let steps: Vec<i64> = silk_okf::models::embed_models()
+        .iter()
+        .flat_map(|model| model.ladder.iter().map(|step| *step as i64))
+        .collect();
+    let mut sorted = steps;
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted
 }
 
 /// The width the host will serve: *dim*, or the model's native width for `0`.
@@ -216,12 +234,47 @@ pub fn opened_width(role: &str, model_id: &str, dim: i64) -> i64 {
 
 /// The text model an image model shares vectors with, or `""`.
 pub fn text_partner(image_model_id: &str) -> &'static str {
-    VISION_MODELS.iter().find(|(image, _)| *image == image_model_id).map(|(_, text)| *text).unwrap_or("")
+    vision(image_model_id).map(|model| model.text_partner).unwrap_or("")
 }
 
 /// The image model that shares *text_model_id*'s vectors, or `""`.
 pub fn vision_partner(text_model_id: &str) -> &'static str {
-    VISION_MODELS.iter().find(|(_, text)| *text == text_model_id).map(|(image, _)| *image).unwrap_or("")
+    silk_okf::models::vision_models()
+        .into_iter()
+        .find(|model| model.text_partner == text_model_id)
+        .map(|model| model.id)
+        .unwrap_or("")
+}
+
+/// One image model from the registry, by id.
+fn vision(model_id: &str) -> Option<silk_okf::models::VisionModelInfo> {
+    silk_okf::models::vision_models().into_iter().find(|model| model.id == model_id.trim())
+}
+
+/// The Matryoshka ladder of one text model, native last; empty when the
+/// registry does not list it.
+fn ladder(model_id: &str) -> Vec<i64> {
+    silk_okf::models::embed_model(model_id)
+        .map(|model| model.ladder.iter().map(|step| *step as i64).collect())
+        .unwrap_or_default()
+}
+
+/// [`models`] with *first* moved to the front: a stable sort, so everything
+/// else keeps okfgraph's registry order.
+fn default_first(mut ids: Vec<&'static str>, first: &str) -> Vec<&'static str> {
+    ids.sort_by_key(|id| u8::from(*id != first));
+    ids
+}
+
+/// `auto`, then every tier *tiers* lists, in first-seen order.
+fn tiers<'a>(tiers: impl Iterator<Item = &'a [&'static str]>) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = vec!["auto"];
+    for tier in tiers.flatten().copied() {
+        if !out.contains(&tier) {
+            out.push(tier);
+        }
+    }
+    out
 }
 
 /// The precision an embedding host lands on, or `""` when that cannot be told
@@ -246,6 +299,16 @@ pub fn landing_precision(model_id: &str, device: &str, precision: &str) -> Strin
         }
         _ => String::new(),
     }
+}
+
+/// Tokens per query + candidate pair a cross-encoder reads: the registry's
+/// ceiling, or `512` for a model it does not list.
+fn rerank_max_tokens(model_id: &str) -> usize {
+    silk_okf::models::rerank_models()
+        .into_iter()
+        .find(|model| model.id == model_id.trim())
+        .map(|model| model.max_tokens)
+        .unwrap_or(512)
 }
 
 /// okf's family label for an embroider model: its name, made legal.
@@ -365,11 +428,7 @@ pub fn handle(role: &str, model_id: &str, settings: &Settings) -> Value {
             "pool": lease,
             "model_id": format!("onnx/{model_id}"),
             "family": family(model_id),
-            "max_tokens": RERANK_MODEL_MAX_TOKENS
-                .iter()
-                .find(|(model, _)| *model == model_id.trim())
-                .map(|(_, tokens)| *tokens)
-                .unwrap_or(512),
+            "max_tokens": rerank_max_tokens(model_id),
         }),
         "vision" => json!({
             "role": "vision",
@@ -439,10 +498,14 @@ mod tests {
 
     #[test]
     fn the_tables_answer_per_role() {
-        assert_eq!(models("reranker"), KNOWN_RERANK_MODELS.to_vec());
+        assert_eq!(
+            models("reranker"),
+            vec![DEFAULT_RERANK_MODEL, "cross-encoder/ms-marco-MiniLM-L-6-v2"],
+            "Silk's own cross-encoder first, then the registry's"
+        );
         assert_eq!(models("vision").len(), 2);
         assert_eq!(models(DECISION)[0], "convaiinnovations/laya");
-        assert_eq!(role_precisions("reranker"), RERANK_PRECISIONS);
+        assert_eq!(role_precisions("reranker"), RERANK_PRECISIONS.to_vec());
         assert_eq!(precisions_for("google/embeddinggemma-2"), vec!["auto", "fp32", "fp16", "int8"]);
         assert_eq!(
             precisions_for("jinaai/jina-embeddings-v5-text-small-retrieval"),
@@ -454,12 +517,51 @@ mod tests {
         assert_eq!(kind_for("reranker", "x"), "rerank");
     }
 
+    /// The registry is the source and Silk adds only its own order: the two
+    /// rows the vocabulary consts describe still hold.
+    #[test]
+    fn the_role_rows_agree_with_okfgraphs_registry() {
+        assert_eq!(role_precisions("embedding"), EMBED_PRECISIONS.to_vec());
+        assert_eq!(role_precisions("reranker"), RERANK_PRECISIONS.to_vec());
+        assert_eq!(role_precisions("vision"), IMAGE_PRECISIONS.to_vec());
+        assert_eq!(role_precisions(DECISION), DECIDE_PRECISIONS.to_vec());
+        assert_eq!(
+            models("embedding"),
+            vec![
+                DEFAULT_EMBED_MODEL,
+                "jinaai/jina-embeddings-v5-text-small-retrieval",
+                "jinaai/jina-embeddings-v5-text-nano-retrieval",
+            ],
+            "Silk's default embedder first, then the registry's order"
+        );
+        assert_eq!(
+            ladder_steps(),
+            vec![32, 64, 128, 256, 512, 768, 1024],
+            "the Width row's union, ascending"
+        );
+    }
+
+    /// The image lane offers no `int8`, and a row that asks for it lands on
+    /// `auto` rather than opening an image host at a tier Silk does not serve.
+    #[test]
+    fn an_image_host_is_never_opened_at_int8() {
+        assert!(!role_precisions("vision").contains(&"int8"));
+        assert!(!shipped("vision", "google/embeddinggemma-2-vision").contains(&"int8"));
+        let settings = read("vision", "google/embeddinggemma-2-vision", &inputs().with("precision", "int8"))
+            .expect("a vision host on auto");
+        assert_eq!(settings.precision, "auto", "int8 is not a tier the image role serves");
+        // The text half still takes int8 where the model ships it.
+        let settings = read("embedding", "google/embeddinggemma-2", &inputs().with("precision", "int8"))
+            .expect("gemma ships int8 text weights");
+        assert_eq!(settings.precision, "int8");
+    }
+
     #[test]
     fn a_width_ladder_is_the_models_and_a_vision_model_gets_its_partners() {
-        assert_eq!(width_ladder("embedding", "google/embeddinggemma-2"), &[128, 256, 512, 768]);
+        assert_eq!(width_ladder("embedding", "google/embeddinggemma-2"), vec![128, 256, 512, 768]);
         assert_eq!(
             width_ladder("vision", "google/embeddinggemma-2-vision"),
-            &[128, 256, 512, 768],
+            vec![128, 256, 512, 768],
             "a vision host shares its text partner's ladder"
         );
         assert!(width_ladder("reranker", "cross-encoder/x").is_empty());

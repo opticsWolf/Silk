@@ -27,10 +27,21 @@ silk-runtime.workspace = true
 silk-core.workspace = true
 silk-ledger.workspace = true
 silk-mcp.workspace = true
+# §12's lane seam: the Knowledge Graph hands `OkfDaemonManager::ensure_with` a
+# `LaneConfig`, and the ONNX roles read okfgraph's model registry through
+# `silk_okf::models` instead of copying its tables. A crate `silk-runtime`
+# already depends on, so this adds nothing to the lock (§15.1).
+silk-okf.workspace = true
 serde_json.workspace = true
+# §15.2's one sync→async bridge: `SilkCx::wait` spawns on the process's runtime
+# and waits under `block_in_place` only when the calling thread belongs to a
+# multi-thread runtime. The same `tokio` `silk-runtime` already links.
+tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 # The contract digests (as `silk-wire`'s own contract test does) and the
 # temporary root a port-validator test needs for a plan scan.
 sha2.workspace = true
 tempfile.workspace = true
+# The two runtime flavours `SilkCx::wait` has to survive, built by its tests.
+tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }

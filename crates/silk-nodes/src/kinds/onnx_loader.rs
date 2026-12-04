@@ -123,12 +123,8 @@ impl SilkKernel for OnnxLoaderKernel {
 /// list, so it holds the union and `compute` still opens the model at a width it
 /// has ([onnx_roles::opened_width]). `tests/contract.rs` records the difference.
 pub fn dim_values() -> Vec<String> {
-    let mut steps: Vec<i64> =
-        onnx_roles::MODEL_LADDERS.iter().flat_map(|(_, ladder)| *ladder).copied().collect();
-    steps.sort_unstable();
-    steps.dedup();
     let mut out = vec![NATIVE.to_string()];
-    out.extend(steps.into_iter().map(|step| step.to_string()));
+    out.extend(onnx_roles::ladder_steps().into_iter().map(|step| step.to_string()));
     out
 }
 

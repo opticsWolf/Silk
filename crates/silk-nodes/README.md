@@ -111,8 +111,9 @@ The test then asserts that the pending set **equals `PENDING`, exactly**. So:
   fails with both lists printed;
 * a fixture that stops being pending (its class renamed, say) fails the same way.
 
-M-S9a writes `silk.task`; the other 39 classes are `PENDING`, which is the M-S9a
-to M-S9b handover in one constant.
+M-S9a wrote the 28 form-D kinds; the other ten classes — the **R** and **C** rows
+of §15.1 (rows 1, 2, 4, 6–9, 18, 32, 36) — are `PENDING`, which is the M-S9a to
+M-S9b handover in one constant.
 
 ## Re-running the export
 
