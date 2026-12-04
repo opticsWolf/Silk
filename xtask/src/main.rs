@@ -76,7 +76,13 @@ const EDGE_CUTS: [(&str, &str, &str); 1] = [(
 /// `silk-runtime`, so today the two walks agree — but a node that reached a
 /// sidecar's crate directly would be caught here, which is exactly the mistake
 /// worth catching.
-const RUNTIMES: [&str; 2] = ["silk-runtime", "silk-nodes"];
+///
+/// `silk-gpui` (M-S9b) is §16's front end and the plan's other explicit case:
+/// views over `silk-wire` and the three GUI libraries, never over a runtime,
+/// a sidecar's crate or Qt. It is deliberately *not* a GUI exception to the
+/// rule but a member the rule covers: a view that reached `ort` would be in
+/// this walk.
+const RUNTIMES: [&str; 3] = ["silk-runtime", "silk-nodes", "silk-gpui"];
 
 /// What the runtime may not reach: ONNX Runtime and LadybugDB (sidecars),
 /// PyO3 and Qt (gone with the Python app), a second SQLite (R5), and any

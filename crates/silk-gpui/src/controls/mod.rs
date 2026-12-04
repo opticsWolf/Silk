@@ -1,0 +1,138 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The six `x-silk.*` custom controls, on `lace_widgets`' LaceStyle controls
+//! and item views (`widgets/tool_tree.py`, `hook_select.py`, `preset_bar.py`,
+//! `toolchain_list.py`, `bands_table.py`, `nodes/model_picker.py`).
+//!
+//! Each control is an entity a `ControlRenderer` creates once per field and
+//! keeps, then hands back an element every frame:
+//!
+//! ```ignore
+//! let control = cx.new(|cx| ToolTree::new(catalog, value.clone(), callback, cx));
+//! // ... and later, when the host's value changes for another reason:
+//! control.update(cx, |c, cx| c.set_value(value.clone(), cx));
+//! ```
+//!
+//! Every edit ends as one [`ParamCallback`](crate::backend::ParamCallback)
+//! call carrying the control's whole new value -- the parameter's JSON, as
+//! `ExtensionHost::set_param` takes it -- so `silk-gpui` never learns what an
+//! extension host is and `weave-silk` wires six controls with one expression
+//! each.
+
+pub mod bands_table;
+pub mod hook_popover;
+pub mod model_picker;
+pub mod preset_bar;
+pub mod tool_tree;
+pub mod toolchain_list;
+
+pub use bands_table::BandsTable;
+pub use hook_popover::HookPopover;
+pub use model_picker::ModelPicker;
+pub use preset_bar::PresetBar;
+pub use tool_tree::ToolTree;
+pub use toolchain_list::ToolchainList;
+
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window};
+use gpui_kit::{div, px};
+use lace_widgets::controls::LineEdit;
+
+use crate::style;
+
+/// A control's search box: a LaceStyle line edit over GPUI Kit's text engine,
+/// created the first time the control is drawn (an `InputState` needs a
+/// window) and kept afterwards, so the caret and the selection survive a
+/// redraw.
+#[derive(Default)]
+pub(crate) struct SearchField {
+    state: Option<Entity<InputState>>,
+    placeholder: String,
+    /// The change listener, kept so the box keeps answering.
+    _sub: Option<gpui_kit::Subscription>,
+}
+
+impl SearchField {
+    /// A search box with *placeholder*.
+    pub fn new(placeholder: impl Into<String>) -> Self {
+        Self { state: None, placeholder: placeholder.into(), _sub: None }
+    }
+
+    /// The line edit, with *text* in it.
+    ///
+    /// *on_change* is called with every new text: the control keeps the
+    /// search itself as a plain field, so a test (and a host) can set it
+    /// without a window, and this box is only its front end.
+    pub(crate) fn element(
+        &mut self,
+        id: &'static str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut App,
+        on_change: impl Fn(&str, &mut App) + 'static,
+    ) -> AnyElement {
+        style::ensure(cx);
+        let state = match &self.state {
+            Some(state) => state.clone(),
+            None => {
+                let placeholder = self.placeholder.clone();
+                let created = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(SharedString::from(placeholder))
+                        .default_value(SharedString::from(text))
+                        .context_menu(true)
+                });
+                let sub = cx.subscribe(&created, move |state, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let value = state.read(cx).value().to_string();
+                        on_change(&value, cx);
+                    }
+                });
+                self._sub = Some(sub);
+                self.state = Some(created.clone());
+                created
+            }
+        };
+        div()
+            .w(px(220.0))
+            .debug_selector(crate::sel(format!("silk.control.{id}.search")))
+            .child(LineEdit::new(
+                ElementId::Name(SharedString::from(format!("silk.control.{id}.search"))),
+                &state,
+            ))
+            .into_any_element()
+    }
+}
+
+/// A header row of a control: its title on the left, *actions* on the right.
+pub(crate) fn header(title: &str, actions: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(div().text_sm().child(SharedString::from(title.to_string())))
+        .child(div().flex().items_center().gap_2().children(actions))
+        .into_any_element()
+}
+
+/// The frame every control sits in: a titled box with its rows.
+pub(crate) fn frame(id: &'static str, children: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .debug_selector(crate::sel(format!("silk.control.{id}")))
+        .children(children)
+        .into_any_element()
+}
+
+/// The item view a control draws, in a box tall enough for a few rows and
+/// short enough to leave the form around it visible.
+pub(crate) fn item_box(height: f32, view: Entity<lace_widgets::views::ItemView>) -> AnyElement {
+    div().w_full().min_w_0().h(px(height)).overflow_hidden().child(view).into_any_element()
+}
