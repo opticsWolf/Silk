@@ -21,6 +21,7 @@
 
 use serde_json::Value;
 
+pub mod agent;
 pub mod chat_display;
 pub mod classifier;
 pub mod classifier_loader;
@@ -50,9 +51,11 @@ pub mod model_wire;
 pub mod onnx_loader;
 pub mod onnx_roles;
 pub mod opencode;
+pub mod orchestrator;
 pub mod plan_store;
 pub mod plan_viewer;
 pub mod pool_monitor;
+pub mod prompt;
 pub mod remote_model;
 pub mod reranker_loader;
 pub mod role;

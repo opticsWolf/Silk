@@ -1,0 +1,181 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.orchestrator",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk Orchestrator",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "A Silk Agent that delegates self-contained sub-tasks to a roster of worker agents (delegate / delegate_parallel), reusing the agent loop.",
+    "tags": [
+      "silk",
+      "agent",
+      "orchestration",
+      "delegate",
+      "multi-agent",
+      "llm"
+    ],
+    "icon": "arrows-split",
+    "title": "Silk Orchestrator",
+    "version": 6,
+    "supersedes": [
+      "SilkOrchestratorNode"
+    ]
+  },
+  "execution": "threaded_manual",
+  "inputs": [
+    {
+      "name": "model_obj",
+      "datatype": "model_handle",
+      "description": "The model this orchestrator generates with."
+    },
+    {
+      "name": "toolset",
+      "datatype": "silk_toolset",
+      "description": "The tools it may call; the delegation tools are mounted onto this."
+    },
+    {
+      "name": "role",
+      "datatype": "silk_role",
+      "description": "Its persona and tool rule; unwired is the unrestricted default role."
+    },
+    {
+      "name": "system_prompt",
+      "datatype": "string",
+      "description": "Instructions composed after the role's own."
+    },
+    {
+      "name": "user_prompt",
+      "datatype": "string",
+      "description": "Prompt: the message the next run answers."
+    },
+    {
+      "name": "inbox",
+      "datatype": "agent_message",
+      "description": "A message from another agent: its content is the prompt too."
+    },
+    {
+      "name": "run",
+      "datatype": "exec",
+      "description": "A pulse here starts a run; a Silk Prompt's `chat` carries the message."
+    },
+    {
+      "name": "permissions",
+      "datatype": "file_permissions",
+      "description": "The file grant its tools live inside; it narrows, never widens."
+    },
+    {
+      "name": "budget",
+      "datatype": "string",
+      "description": "The fan-out's shared ceiling, e.g. requests=20, tools=50, output=8k."
+    },
+    {
+      "name": "classifier",
+      "datatype": "silk_classifier",
+      "description": "The decision classifier this run triages with."
+    },
+    {
+      "name": "workers",
+      "datatype": "silk_workers",
+      "description": "The roster it may delegate to: chain Silk Worker nodes into this."
+    },
+    {
+      "name": "max_depth",
+      "datatype": "int",
+      "description": "How deep delegation may nest: 1 calls workers, 2 lets a worker delegate once."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "response",
+      "datatype": "string",
+      "description": "The answer, streamed as it arrives and complete at the end."
+    },
+    {
+      "name": "outbox",
+      "datatype": "agent_message",
+      "description": "A self-describing reply, in the inbox message's correlation thread."
+    },
+    {
+      "name": "events",
+      "datatype": "events",
+      "description": "The run's own events, with each worker's folded in as a `worker` event."
+    },
+    {
+      "name": "done",
+      "datatype": "exec",
+      "description": "Pulses once, when the run ends."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "action",
+      "name": "btn_run",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Run",
+      "description": "Start a run; while one is going, stop it after the current action (press again to cut it now). A stop reaches every worker below."
+    },
+    {
+      "kind": "action",
+      "name": "btn_clear",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Clear",
+      "description": "Clear the conversation: the history and the ids start over. The plan, the knowledge graph and always-allow grants are kept."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Idle."
+    },
+    {
+      "kind": "display",
+      "name": "decision",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null
+    },
+    {
+      "kind": "text",
+      "name": "budget",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "Budget (empty = no cap), e.g. requests=20, tools=50, output=8k"
+    },
+    {
+      "kind": "int",
+      "name": "max_depth",
+      "role": "BIDIRECTIONAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 2,
+      "minimum": 1,
+      "maximum": 8,
+      "step": 1,
+      "suffix": "",
+      "description": "How deep delegation may nest. 1 lets this orchestrator call workers but stops a worker from sub-delegating; 2 allows one further hop. Cycles are refused at any depth."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.orchestrator",
+  "state": {
+    "api": 3
+  }
+}

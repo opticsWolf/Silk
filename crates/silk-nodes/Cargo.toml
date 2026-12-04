@@ -32,6 +32,11 @@ silk-mcp.workspace = true
 # `silk_okf::models` instead of copying its tables. A crate `silk-runtime`
 # already depends on, so this adds nothing to the lock (§15.1).
 silk-okf.workspace = true
+# §8's sandbox and its grants: `silk.agent` builds the run's `ToolBox` from the
+# `permissions` grant it was wired, and `SilkRuntime::toolbox` takes the
+# `Arc<Sandbox>` that names those directories (§9.3, D16). A crate
+# `silk-runtime` already depends on, so this adds nothing to the lock either.
+silk-sandbox.workspace = true
 serde_json.workspace = true
 # §15.1's dynamic shapes: `SilkShape` is the JSON-hop form of
 # `weave_core::node::Shape`, so the two types map one for one (`PortShape` is a

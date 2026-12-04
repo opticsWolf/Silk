@@ -1,0 +1,81 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.prompt",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk Prompt",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "Chat input for an agent: wire `chat` to the agent's `run`. Enter sends the message; Stop and New chat travel on the same wire.",
+    "tags": [
+      "silk",
+      "agent",
+      "prompt",
+      "chat",
+      "input",
+      "llm"
+    ],
+    "icon": "message",
+    "title": "Silk Prompt",
+    "version": 2,
+    "supersedes": [
+      "SilkPromptNode"
+    ]
+  },
+  "execution": "active",
+  "inputs": [],
+  "outputs": [
+    {
+      "name": "prompt",
+      "datatype": "string",
+      "description": "The last message sent, for anything that reads a text wire."
+    },
+    {
+      "name": "chat",
+      "datatype": "exec",
+      "description": "Wire to the agent's `run`: the message rides the pulse, and so do Stop and New chat."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "action",
+      "name": "btn_send",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Send",
+      "description": "Send what is in the box. Wire `chat` to the agent's `run`: the message travels with the pulse, and one sent while the agent is busy is queued for the next run."
+    },
+    {
+      "kind": "action",
+      "name": "btn_stop",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Stop",
+      "description": "Stop after the agent's current action; press again within eight seconds to cut the action now."
+    },
+    {
+      "kind": "action",
+      "name": "btn_new",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "New",
+      "description": "New chat: the agent forgets the conversation. The plan, the knowledge graph and always-allow grants are kept."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.prompt",
+  "state": {
+    "api": 2
+  }
+}

@@ -31,15 +31,16 @@ use std::path::PathBuf;
 use serde_json::Value;
 use silk_nodes::{declaration, kind, kind_for_class, migrated_violations, port_violations};
 
-/// The 3 V6 classes still waiting for their kind, in class-name order.
+/// The V6 classes still waiting for their kind: **none**.
 ///
-/// M-S9a wrote the 28 form-D kinds and M-S9b's form C wave wrote the seven C
-/// kinds; what is left is the three **R** classes of §15.1 (rows 1, 2, 4 — a
-/// renderer, a control, or both), which are the last wave's work. Every one of
-/// them is a row of §15.1, and the list shrinks as each kind is written: a class
-/// removed too early fails the harness, and a kind whose class is left here fails
-/// it too.
-const PENDING: &[&str] = &["SilkAgentNode", "SilkOrchestratorNode", "SilkPromptNode"];
+/// M-S9a wrote the 28 form-D kinds, M-S9b's form C wave the seven C kinds and
+/// Wave 2 the last three **R** kinds (§15.1 rows 1, 2 and 4), so every one of the
+/// 40 V6 classes now loads as a written kind and this list is empty. The constant
+/// stays because it is the harness's own claim — that the set the fixtures produce
+/// and the set a person believes is pending are the same set — and an empty one is
+/// the strongest form of it: a fixture whose class has no kind fails loudly here
+/// rather than being quietly skipped.
+const PENDING: &[&str] = &[];
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/v6")

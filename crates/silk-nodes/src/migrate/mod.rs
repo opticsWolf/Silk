@@ -26,6 +26,7 @@
 
 use serde_json::{Map, Value};
 
+pub mod agent;
 pub mod chat_display;
 pub mod classifier;
 pub mod classifier_loader;
@@ -50,8 +51,10 @@ pub mod model_endpoint;
 pub mod model_fallback;
 pub mod onnx_loader;
 pub mod opencode;
+pub mod orchestrator;
 pub mod plan_viewer;
 pub mod pool_monitor;
+pub mod prompt;
 pub mod reranker_loader;
 pub mod role;
 pub mod task;
@@ -88,4 +91,33 @@ pub fn migrate_widgets(state: &Value, table: WidgetTable) -> Map<String, Value> 
 /// Every control name a table produces, for a kind's own checks.
 pub fn control_names(table: WidgetTable) -> Vec<&'static str> {
     table.iter().map(|(_, control)| *control).collect()
+}
+
+/// A chat input's logic state: `{sent, history, draft}`, as both `silk.prompt`
+/// and the V6 `state.silk_prompt` wrapper spell it.
+///
+/// The wrapper is V6's, not this kind's: Python kept a widget-layer state map
+/// beside the three values and so nested them. Unwrapping is shared because it
+/// happens twice — once in [`prompt::migrate_logic_state`] for a saved graph,
+/// once when a node restores what the kernel last wrote (`set_state`), which may
+/// be either spelling. The history keeps the newest *max* entries and drops
+/// blanks, as Python's `restore_state` did.
+pub fn prompt_state(sent: String, history: Option<&Value>, draft: String, max: usize) -> Map<String, Value> {
+    let mut kept: Vec<Value> = match history {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str())
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| Value::String(text.to_string()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if kept.len() > max {
+        kept.drain(..kept.len() - max);
+    }
+    let mut out = Map::new();
+    out.insert("sent".to_string(), Value::String(sent));
+    out.insert("history".to_string(), Value::Array(kept));
+    out.insert("draft".to_string(), Value::String(draft));
+    out
 }

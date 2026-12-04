@@ -111,10 +111,42 @@ The test then asserts that the pending set **equals `PENDING`, exactly**. So:
   fails with both lists printed;
 * a fixture that stops being pending (its class renamed, say) fails the same way.
 
-M-S9a wrote the 28 form-D kinds and M-S9b Wave 1 added the 7 form-C kinds (35
-registered kinds, zero `widget_class` controls remaining); the final three
-classes — the **R** rows of §15.1 (rows 1, 2, 4: `SilkAgentNode`,
-`SilkOrchestratorNode`, `SilkPromptNode`) — are `PENDING` for M-S9b Wave 2.
+**`PENDING` is now empty (`&[]`), and that is the milestone.** M-S9a wrote the 28
+form-D kinds, M-S9b Wave 1 the 7 form-C kinds and Wave 2 the last three — the
+**R** rows of §15.1 (rows 1, 2 and 4: `SilkAgentNode`, `SilkOrchestratorNode`,
+`SilkPromptNode`). So all **38 kinds are registered** (28 D + 7 C + 3 R) and every
+one of the **40 V6 classes** migrates onto one of them: nothing is pending, and a
+fixture whose class has no kind now fails the harness instead of being listed.
+
+Two counts go with it. **Zero `widget_class` controls** remain — a `git grep` for
+one over `declarations/` is empty, and the last three went with `silk.agent`,
+`silk.orchestrator` and `silk.prompt`. And the three R kinds are the only ones that
+answer through [`compute_or_detach`](#the-detached-run-seam): a run is minutes
+long, so it is registered, spawned and finished rather than computed.
+
+## The detached-run seam
+
+§15.3's one addition to the kernel seam, in `src/kernel.rs`, with no Weave type in
+it — `weave-silk` maps each piece to `weave_core` one for one.
+
+| here | `weave_core` |
+|---|---|
+| `ComputeOutcome::{Done, Detached}` | `KernelOutput::{Map, Detached}` |
+| `DetachedLive` | `LiveHandle` |
+| `DetachedOutcome::{Complete, Failed}` | `DetachedOutcome` |
+| `SilkKernel::compute_or_detach` | `Kernel::compute_or_detach` |
+| `SilkKernel::cancel_detached` | `Kernel::cancel_detached` |
+| `SilkKernel::on_pulse` | an exec pulse on the context |
+
+Every method is defaulted, so the thirty-five kinds that answer inside `compute`
+are untouched: `compute_or_detach` is `compute` wrapped in `Done`. A kind that
+detaches registers its run **before** it returns the token (so a Stop one
+microsecond later still finds the control), forwards its events to
+`SilkCx::detached_live`, and calls `finish` exactly once — including when it could
+not resolve a model, which is the case that would otherwise be a stuck node.
+`RecordingDetachedLive` (in `src/sinks.rs`) is the test double: it keeps every
+`Frame` and hands the outcome back to `wait_outcome`, so `tests/form_r.rs` drives
+the whole lifecycle with `silk_core::fake::FakeEngine` and no network.
 
 ## Re-running the export
 
@@ -179,9 +211,11 @@ schema's own kind for it, and not `widget`: a `PathPickerWidget` or a
 for the picker that remembers recent paths — a `history` size), a `SyncButton` is
 an `action` (its `text` the declaration's, its click `on_action`'s), a `QSlider`
 is an `int` with that slider's range and step, and a `_SharedCombo` a `choice`.
-`git grep '"widget_class"' declarations/` is therefore exactly the three
-`PresetBarWidget`/`BandsTableWidget` controls of `silk.ensemble` and
-`silk.inference_settings`, which are M-S9b's to render.
+`git grep '"widget_class"' declarations/` is therefore **empty**: the last `widget_class` controls
+(`silk.ensemble`'s and `silk.inference_settings`'s `PresetBarWidget` /
+`BandsTableWidget`, and the three `SyncToolButton`s of `silk.prompt`) were
+converted in M-S9b's form C and R waves, and no declaration in this crate names a
+widget class any more.
 
 Two numbers in that mapping are the declaration's to state rather than Python's
 to hand over. A slider whose top Python read off the machine (the thread count)

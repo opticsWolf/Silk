@@ -11,6 +11,12 @@
 //! | here | `weave_core` |
 //! |---|---|
 //! | [`SilkKernel::compute`] | `Kernel::compute` |
+//! | [`SilkKernel::compute_or_detach`] | `Kernel::compute_or_detach` |
+//! | [`ComputeOutcome`] | `KernelOutput::{Map, Detached}` |
+//! | [`DetachedLive`] | `LiveHandle` |
+//! | [`DetachedOutcome`] | `DetachedOutcome` |
+//! | [`SilkKernel::cancel_detached`] | `Kernel::cancel_detached` |
+//! | [`SilkKernel::on_pulse`] | an exec pulse on the context |
 //! | [`PortValues`] | `ValueMap` (inputs) |
 //! | [`Outputs`] | `KernelOutput::Map` |
 //! | [`NodeError`] | `KernelError::new(message)` |
@@ -19,6 +25,17 @@
 //! | [`SilkCx::stream`] | `Context::stream` |
 //! | [`SilkCx::progress`] | `Context::progress` |
 //! | [`ActionOutcome::Reevaluate`] | `ui.execute()` |
+//!
+//! ## Two ways to answer, one bridge
+//!
+//! A kind may answer inside [`SilkKernel::compute`] — thirty-five of the
+//! thirty-eight do — or hand the work to a run and name it (§15.3). The second
+//! is one method more, not one seam more: [`SilkKernel::compute_or_detach`]
+//! defaults to the first, [`SilkCx::detached_live`] is the only sink a detached
+//! run touches, and a detached run still reaches everything through
+//! [`SilkCx::wait`]'s single sync→async bridge when it needs to. `silk.agent`
+//! and `silk.orchestrator` are the two kinds that use it, and they are the two
+//! whose work is minutes long.
 //!
 //! A kernel is `Send` because the engine may move it to a worker thread for one
 //! computation and back (§15.3); it is not `Sync`, and it holds no socket, no
@@ -60,6 +77,48 @@ pub trait SilkKernel: Send {
 
     /// Compute one evaluation: the node's `compute(inputs, ctx)`.
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError>;
+
+    /// Compute, or hand the work to a run and name it (§15.3's detached runs).
+    ///
+    /// The JSON hop for `weave_core::Kernel::compute_or_detach`. The default is
+    /// [`compute`](SilkKernel::compute) wrapped in
+    /// [`ComputeOutcome::Done`], so a kind that answers in one call — every kind
+    /// but the two agent kinds — says nothing about detaching at all.
+    ///
+    /// A kind that detaches returns [`ComputeOutcome::Detached`] **immediately**
+    /// and finishes through [`SilkCx::detached_live`] from whatever task it runs
+    /// on: returning the token is the promise that the host will hear
+    /// [`DetachedLive::finish`](DetachedLive::finish) exactly once, so a run
+    /// that cannot start is an `Err` here, never a token that never settles.
+    fn compute_or_detach(
+        &mut self,
+        inputs: &PortValues,
+        cx: &mut SilkCx<'_>,
+    ) -> Result<ComputeOutcome, NodeError> {
+        self.compute(inputs, cx).map(ComputeOutcome::Done)
+    }
+
+    /// Cancel the detached run *token* names: `weave_core::Kernel::cancel_detached`.
+    ///
+    /// A default with nothing in it, because a kind that never detaches has no
+    /// token to cancel; a node whose run has already ended is not an error
+    /// either, since a cancel and a finish cross on the wire routinely.
+    fn cancel_detached(&mut self, _token: &str, _cx: &mut SilkCx<'_>) {}
+
+    /// An exec pulse arrived on *port*: a button on a wire, a `done` signal, a
+    /// prompt's `chat` message.
+    ///
+    /// The JSON hop for the pulse half of `weave_core::Context`: `Continue` is
+    /// "the pulse did what it did", and [`ActionOutcome::Reevaluate`] asks for
+    /// another evaluation — how a queued prompt becomes a run.
+    fn on_pulse(
+        &mut self,
+        _port: &str,
+        _payload: &Value,
+        _cx: &mut SilkCx<'_>,
+    ) -> Result<ActionOutcome, NodeError> {
+        Ok(ActionOutcome::Continue)
+    }
 
     /// The state this instance keeps between evaluations, saved as
     /// `logic_state`. `Null` for a kind that keeps none.
@@ -369,6 +428,110 @@ impl FromIterator<(String, Value)> for Outputs {
     }
 }
 
+/// One evaluation's answer: it is over, or it is running elsewhere.
+///
+/// The JSON-hop form of `weave_core::KernelOutput` (§15.3, §17.3): `Done` is a
+/// node that answered in `compute`, and `Detached { token }` is a node that
+/// handed its work to a run and named it. `weave-silk` maps this to
+/// `KernelOutput::Map` and `KernelOutput::Detached` one for one, which is why
+/// the token is a `String` here and a `RunId` on the run.
+///
+/// A kernel that never detaches keeps the default
+/// [`SilkKernel::compute_or_detach`], which wraps [`SilkKernel::compute`]: the
+/// thirty-five kinds that answered in a `compute` need no change at all.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ComputeOutcome {
+    /// The node answered now.
+    Done(Outputs),
+    /// The node started a run and named it.
+    Detached {
+        /// The token [`SilkKernel::cancel_detached`] is called with.
+        token: String,
+    },
+}
+
+impl From<Outputs> for ComputeOutcome {
+    fn from(outputs: Outputs) -> Self {
+        ComputeOutcome::Done(outputs)
+    }
+}
+
+/// How a detached run ended: the JSON-hop form of
+/// `weave_core::DetachedOutcome`.
+///
+/// The four things a run leaves behind, kept apart because the host applies
+/// them differently: `outputs` become the node's port values, `pulses` fire
+/// each port's pulse (the agent's `done`), `displays` set display controls (the
+/// status line), and `state` is written as `logic_state` — a run that kept a
+/// conversation hands back the conversation, and the node that started it from
+/// a different thread does not have to guess.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DetachedOutcome {
+    /// The run finished. Whether it finished *well* is in `outputs`: a run that
+    /// was stopped or refused is still a run that ended, and its own ports say
+    /// so (§6.2's `RunOutcome`, which the kernel puts on `events`).
+    Complete {
+        outputs: Outputs,
+        /// `(port, value)` for each pulse, in the order they fired.
+        pulses: Vec<(String, Value)>,
+        /// `(control, value)` for each display control, last one winning.
+        displays: Vec<(String, Value)>,
+        /// The node's `logic_state` as the run left it.
+        state: Option<Value>,
+    },
+    /// The run failed before it produced anything: one sentence, as
+    /// `weave_core::DetachedOutcome::Failed`.
+    Failed {
+        /// What went wrong, in a sentence a person on the canvas can act on.
+        message: String,
+    },
+}
+
+impl DetachedOutcome {
+    /// A finished run with *outputs* and nothing else.
+    pub fn done(outputs: Outputs) -> Self {
+        DetachedOutcome::Complete { outputs, pulses: Vec::new(), displays: Vec::new(), state: None }
+    }
+
+    /// A run that failed with *error*.
+    pub fn failed(error: &NodeError) -> Self {
+        DetachedOutcome::Failed { message: error.message.clone() }
+    }
+
+    /// The kind's name for what happened: `complete` or `failed`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            DetachedOutcome::Complete { .. } => "complete",
+            DetachedOutcome::Failed { .. } => "failed",
+        }
+    }
+}
+
+/// What a **detached** run may do while it runs: the same four effects as
+/// [`LiveSink`], plus [`finish`](DetachedLive::finish), and `&self` rather than
+/// `&mut self` because the sink outlives the `compute` that returned the token.
+///
+/// The JSON-hop form of `weave_core::LiveHandle` (§15.3): a run forwards its
+/// events from whatever task it is on, and the host turns each one into a
+/// `LiveFrame` or its terminal `DetachedOutcome`. Every method answers whether
+/// the host is still listening — `false` asks the run to stop, as
+/// `LiveHandle::display` does, because a node that has gone away has nobody
+/// left to show anything to.
+pub trait DetachedLive: Send + Sync + 'static {
+    /// Show *value* under *name*: a display control, a decision strip.
+    fn display(&self, name: &str, value: Value) -> bool;
+    /// Append *value* to output port *port*'s stream.
+    fn stream(&self, port: &str, value: Value) -> bool;
+    /// Report *percent* done (0–100), with an optional message.
+    fn progress(&self, percent: f64, message: Option<&str>) -> bool;
+    /// Fire *port*'s pulse with *value*.
+    fn pulse(&self, port: &str, value: Value) -> bool;
+    /// Hand the run's whole ending to the host. Called once; **not**
+    /// [`SilkKernel::compute`]'s `pulse("done")`, which is a port pulse that
+    /// travels on a wire.
+    fn finish(&self, outcome: DetachedOutcome) -> bool;
+}
+
 /// What a kernel may do while it computes: show, stream, report progress, pulse.
 ///
 /// §15.2's four effects, in the order `weave_core::Context` has them. A sink is
@@ -396,12 +559,16 @@ pub struct SilkCx<'a> {
     runtime: Option<&'a Arc<SilkRuntime>>,
     node_uid: &'a str,
     live: &'a mut dyn LiveSink,
+    /// The sink a **detached** run forwards to, when the host asked for one.
+    /// `None` is a plain synchronous evaluation: a kind that answers in
+    /// `compute` never looks at it.
+    detached_live: Option<Arc<dyn DetachedLive>>,
 }
 
 impl<'a> SilkCx<'a> {
     /// The context a node in a running app gets: §15.2's three fields.
     pub fn new(runtime: &'a Arc<SilkRuntime>, node_uid: &'a str, live: &'a mut dyn LiveSink) -> Self {
-        Self { runtime: Some(runtime), node_uid, live }
+        Self { runtime: Some(runtime), node_uid, live, detached_live: None }
     }
 
     /// The context a kind that holds no resource needs: no runtime attached.
@@ -411,7 +578,20 @@ impl<'a> SilkCx<'a> {
     /// force a `SilkRuntime` — or its pools and ledgers — into existence in
     /// order to be tested or run in a CLI that has none.
     pub fn detached(node_uid: &'a str, live: &'a mut dyn LiveSink) -> Self {
-        Self { runtime: None, node_uid, live }
+        Self { runtime: None, node_uid, live, detached_live: None }
+    }
+
+    /// This context plus the sink a detached run forwards to (`weave-silk` sets
+    /// it when the host will keep a `LiveHandle` for the node).
+    #[must_use]
+    pub fn with_detached_live(mut self, live: Arc<dyn DetachedLive>) -> Self {
+        self.detached_live = Some(live);
+        self
+    }
+
+    /// The detached sink, when this evaluation may detach.
+    pub fn detached_live(&self) -> Option<Arc<dyn DetachedLive>> {
+        self.detached_live.clone()
     }
 
     /// The process's runtime, when this context has one.

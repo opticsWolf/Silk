@@ -1,0 +1,158 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.agent",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk Agent",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "Autonomous tool-calling agent: model + toolbox + role, with Exec chaining for agent networks.",
+    "tags": [
+      "silk",
+      "agent",
+      "llm",
+      "tools",
+      "inference",
+      "autonomous"
+    ],
+    "icon": "robot-face",
+    "title": "Silk Agent",
+    "version": 6,
+    "supersedes": [
+      "SilkAgentNode"
+    ]
+  },
+  "execution": "threaded_manual",
+  "inputs": [
+    {
+      "name": "model_obj",
+      "datatype": "model_handle",
+      "description": "The model this agent generates with."
+    },
+    {
+      "name": "toolset",
+      "datatype": "silk_toolset",
+      "description": "The tools it may call; unwired is pure chat."
+    },
+    {
+      "name": "role",
+      "datatype": "silk_role",
+      "description": "Its persona and tool rule; unwired is the unrestricted default role."
+    },
+    {
+      "name": "system_prompt",
+      "datatype": "string",
+      "description": "Instructions composed after the role's own."
+    },
+    {
+      "name": "user_prompt",
+      "datatype": "string",
+      "description": "Prompt: the message the next run answers."
+    },
+    {
+      "name": "inbox",
+      "datatype": "agent_message",
+      "description": "A message from another agent: its content is the prompt too."
+    },
+    {
+      "name": "run",
+      "datatype": "exec",
+      "description": "A pulse here starts a run; a Silk Prompt's `chat` carries the message."
+    },
+    {
+      "name": "permissions",
+      "datatype": "file_permissions",
+      "description": "The file grant its tools live inside; it narrows, never widens."
+    },
+    {
+      "name": "budget",
+      "datatype": "string",
+      "description": "Its caps, e.g. requests=20, tools=50, output=8k."
+    },
+    {
+      "name": "classifier",
+      "datatype": "silk_classifier",
+      "description": "The decision classifier this run triages with."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "response",
+      "datatype": "string",
+      "description": "The answer, streamed as it arrives and complete at the end."
+    },
+    {
+      "name": "outbox",
+      "datatype": "agent_message",
+      "description": "A self-describing reply, in the inbox message's correlation thread."
+    },
+    {
+      "name": "events",
+      "datatype": "events",
+      "description": "The run's own events: tool calls, decisions, and how it ended."
+    },
+    {
+      "name": "done",
+      "datatype": "exec",
+      "description": "Pulses once, when the run ends."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "action",
+      "name": "btn_run",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Run",
+      "description": "Start a run; while one is going, stop it after the current action (press again to cut it now)."
+    },
+    {
+      "kind": "action",
+      "name": "btn_clear",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Clear",
+      "description": "Clear the conversation: the history and the ids start over. The plan, the knowledge graph and always-allow grants are kept."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Idle."
+    },
+    {
+      "kind": "display",
+      "name": "decision",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null
+    },
+    {
+      "kind": "text",
+      "name": "budget",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "Budget (empty = no cap), e.g. requests=20, tools=50, output=8k"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.agent",
+  "state": {
+    "api": 3
+  }
+}

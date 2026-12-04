@@ -9127,6 +9127,7 @@ dependencies = [
  "silk-models",
  "silk-okf",
  "silk-runtime",
+ "silk-sandbox",
  "silk-wire",
  "tempfile",
  "tokio",

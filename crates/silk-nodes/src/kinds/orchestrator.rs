@@ -1,0 +1,892 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! `silk.orchestrator` (§15.1 row 2): `SilkOrchestratorNode`, form **R**.
+//!
+//! An orchestrator *is* a [`silk.agent`](super::agent): same model, toolset, role
+//! and exec chaining, and the same loop. The only addition is a `workers` input (a
+//! chain of Silk Worker nodes) whose specs become three tools mounted on the
+//! agent's box right before a run:
+//!
+//! | tool | what it does |
+//! |---|---|
+//! | `list_workers` | the roster, as the model reads it: name, speciality, model |
+//! | `delegate` | one sub-task to the named worker; its answer comes back as the result text |
+//! | `delegate_parallel` | several, at once, each its own registered run |
+//!
+//! From then on the ordinary loop drives everything: the model plans, and calls
+//! `delegate` when a sub-task belongs to a specialist.
+//!
+//! ## Why the tools go on the toolset
+//!
+//! Because that is where the hooks, the approval floor and the role gate already
+//! are. A delegation inherits the toolset's `wrap_tool_execute`, shows on its
+//! `tool_events`, and a role that does not permit `delegate` blocks delegation by
+//! design rather than by a second check. The floor is
+//! [`Floor::Mutating`](silk_core::toolbox::Floor): a delegation starts work, so it
+//! is asked about like one.
+//!
+//! ## The three guards (D54, D55, D26)
+//!
+//! * **Depth.** `max_depth` is the seed (2, so an orchestrator's worker may itself
+//!   delegate once), clamped to 1..=8. A child run's own delegation tools are
+//!   mounted at `depth - 1`, and 1 is the floor: a depth of zero would disable
+//!   delegation on the one node whose purpose is delegating.
+//! * **Cycles.** A child never receives a roster entry for itself, and a run whose
+//!   control label is the worker it is about to delegate to refuses: a true cycle
+//!   is refused at any depth.
+//! * **One budget.** The orchestrator's caps are the fan-out's ceiling: children
+//!   nest inside it (`UsageLimits::nested`), so a cap the orchestrator counted into
+//!   separately would not be a cap on the fan-out at all.
+//!
+//! ## A fan-out you can watch, and stop
+//!
+//! Two things D54 says a fan-out must not lose. **Stopping:** a child runs under
+//! `RunControl::child` of the delegating run, so the orchestrator's Stop reaches
+//! every worker below it, softly or by force, and `@worker message` steers one.
+//! **Watching:** each worker event is re-emitted as a `worker` event on the
+//! orchestrator's own `events` port, tagged with the worker's name — the stream is
+//! previews, never truth (R1), so a worker's deltas are summarised to a digest
+//! rather than replayed.
+
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+use silk_core::toolbox::{Floor, FnTool, Tool, ToolBox};
+use silk_core::{AgentEngine, RoleSpec, UsageLimits};
+use silk_runtime::{RunSpec, SilkRuntime};
+use silk_wire::{RunId, StreamEvent};
+
+use crate::kernel::{
+    ActionOutcome, ComputeOutcome, DetachedLive, NodeError, Outputs, PortValues, SilkCx, SilkKernel,
+};
+use crate::ports;
+use crate::registry::KindEntry;
+
+use crate::migrate::orchestrator as migrate;
+
+use super::agent::{self, AgentKernel};
+use super::model_wire;
+use super::parse_declaration;
+use super::toolbox;
+
+/// The kind's declaration (`declarations/silk.orchestrator.json`).
+pub const DECLARATION: &str = include_str!("../../declarations/silk.orchestrator.json");
+
+/// How deep delegation may nest when nothing is wired (Python's
+/// `DEFAULT_MAX_DEPTH`), and the declaration's own default.
+pub const DEFAULT_MAX_DEPTH: i64 = 2;
+/// The narrowest depth a run may have: delegate, do not be a passthrough.
+pub const MIN_DEPTH: i64 = 1;
+/// The widest depth the control offers.
+pub const MAX_DEPTH: i64 = 8;
+
+/// The roster, as the model reads it.
+pub const LIST_WORKERS: &str = "list_workers";
+/// One sub-task, to one named worker.
+pub const DELEGATE: &str = "delegate";
+/// Several sub-tasks, at once.
+pub const DELEGATE_PARALLEL: &str = "delegate_parallel";
+
+/// Every tool this kind mounts.
+pub const DELEGATION_TOOLS: &[&str] = &[LIST_WORKERS, DELEGATE, DELEGATE_PARALLEL];
+
+/// What the model is told about delegation, composed into its system prompt.
+pub const DELEGATION_NOTE: &str = "You can delegate self-contained sub-tasks to the workers on your \
+roster. Call `list_workers` to see them, `delegate` with a worker's name and a task to hand one over, \
+and `delegate_parallel` for several at once. A delegated task must stand on its own: the worker does \
+not see this conversation, only what you write in the task.";
+
+/// `silk.orchestrator`'s registry entry.
+pub const ENTRY: KindEntry = KindEntry {
+    id: "silk.orchestrator",
+    declaration: DECLARATION,
+    make: new_kernel,
+    migrate: migrate_state,
+    supersedes: &["SilkOrchestratorNode"],
+    dropped_ports: &["inference_settings"],
+    renamed_ports: &[("stop", agent::RUN_PORT), ("clear", agent::RUN_PORT)],
+};
+
+/// A new `silk.orchestrator` kernel: what [`KindEntry::make`] hands a node.
+pub fn new_kernel() -> Box<dyn SilkKernel> {
+    Box::new(OrchestratorKernel::new())
+}
+
+/// §18's V6 migration for this kind, in `migrate::orchestrator`.
+pub fn migrate_state(from_version: u32, state: Value) -> Value {
+    migrate::migrate_state(from_version, &state)
+}
+
+/// One roster entry, as `silk.worker` writes it on `silk_workers`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkerSpec {
+    /// What the model addresses it by.
+    pub name: String,
+    /// Its speciality, advertised through `list_workers`.
+    pub description: String,
+    /// A `silk_role` value.
+    pub role: Value,
+    /// A `model_handle` value.
+    pub model: Value,
+    /// A `silk_toolset` value; `None` is pure chat.
+    pub toolset: Option<Value>,
+}
+
+impl WorkerSpec {
+    /// The model a worker generates with, when its handle names one.
+    pub fn handle(&self) -> Option<silk_models::ModelHandle> {
+        model_wire::from_value(&self.model)
+    }
+
+    /// `researcher — researches the web (gguf:qwen3-8b)`.
+    pub fn describe(&self) -> String {
+        let model = self.handle().map(|handle| handle.label()).unwrap_or_else(|| "no model".to_string());
+        let speciality = self.description.trim();
+        if speciality.is_empty() {
+            format!("{} ({model})", self.name)
+        } else {
+            format!("{} — {speciality} ({model})", self.name)
+        }
+    }
+
+    /// The `RoleSpec` this worker runs under.
+    pub fn role_spec(&self) -> RoleSpec {
+        let mut role = agent::role_spec(Some(&self.role));
+        if role.name.trim().is_empty() {
+            role.name = self.name.clone();
+        }
+        role
+    }
+}
+
+/// The delegation depth this run may nest to: the port, else the control's
+/// default, clamped to [`MIN_DEPTH`]..=[`MAX_DEPTH`].
+///
+/// Clamped rather than refused, as Python did: a depth of zero would disable
+/// delegation on a node whose whole purpose is delegating, which is a confusing
+/// way to answer a typo upstream.
+pub fn delegation_depth(inputs: &PortValues) -> usize {
+    match inputs.get("max_depth") {
+        None | Some(Value::Null) => DEFAULT_MAX_DEPTH as usize,
+        Some(value) => {
+            let raw = match value {
+                Value::Number(number) => number.as_i64().or_else(|| number.as_f64().map(|n| n as i64)),
+                Value::String(text) => text.trim().parse::<i64>().ok(),
+                Value::Bool(flag) => Some(i64::from(*flag)),
+                _ => None,
+            };
+            // A value that is not a number is the default, not zero: a typo
+            // upstream must not silently turn delegation off.
+            raw.unwrap_or(DEFAULT_MAX_DEPTH).clamp(MIN_DEPTH, MAX_DEPTH) as usize
+        }
+    }
+}
+
+/// The roster on `workers`, validated.
+///
+/// A worker with no name or no usable model is refused here, by name, rather
+/// than mounted as a tool that fails when the model finally calls it: the
+/// person wiring the graph is the one who can fix it.
+pub fn workers_of(inputs: &PortValues) -> Result<Vec<WorkerSpec>, NodeError> {
+    let value = inputs.get("workers").cloned().unwrap_or(Value::Null);
+    ports::validate("silk_workers", &value)?;
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let rows = value.as_array().cloned().unwrap_or_default();
+    let mut out: Vec<WorkerSpec> = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let name = row.get("name").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        if name.is_empty() {
+            return Err(NodeError::new(format!(
+                "the worker at [{index}] on `workers` has no name; give it one on its Silk Worker node, \
+                 so this orchestrator's model can address it"
+            )));
+        }
+        let model = row.get("model").cloned().unwrap_or(Value::Null);
+        if model_wire::from_value(&model).is_none() {
+            return Err(NodeError::new(format!(
+                "'{name}' on `workers` has no model this run could generate with; wire a GGUF Loader or a \
+                 Model node into that Silk Worker"
+            )));
+        }
+        out.push(WorkerSpec {
+            name,
+            description: row.get("description").and_then(Value::as_str).unwrap_or_default().to_string(),
+            role: row.get("role").cloned().unwrap_or(Value::Null),
+            model,
+            toolset: row.get("toolset").filter(|value| !value.is_null()).cloned(),
+        });
+    }
+    Ok(out)
+}
+
+/// The kernel: an agent, plus the roster it may delegate to.
+#[derive(Debug, Default)]
+pub struct OrchestratorKernel {
+    agent: AgentKernel,
+}
+
+impl OrchestratorKernel {
+    /// A kernel with a fresh conversation and no roster.
+    pub fn new() -> Self {
+        Self { agent: AgentKernel::new() }
+    }
+
+    /// This kernel with *factory* where the runtime's model registry would be:
+    /// the seam a test drives the whole loop through (§15.3's proof).
+    #[must_use]
+    pub fn with_engine_factory(mut self, factory: agent::EngineFactory) -> Self {
+        self.agent = self.agent.with_engine_factory(factory);
+        self
+    }
+
+    /// The agent half, for a test that wants to check it.
+    pub fn agent(&self) -> &AgentKernel {
+        &self.agent
+    }
+
+    /// The agent half, mutably: the engine seam a test injects lives there.
+    pub fn agent_mut(&mut self) -> &mut AgentKernel {
+        &mut self.agent
+    }
+
+    /// Mount the delegation tools for *inputs* before the run starts.
+    ///
+    /// Mounting is idempotent — the tools are replaced, never appended twice — so
+    /// a second evaluation with a new roster refreshes what the model sees.
+    fn mount(&mut self, inputs: &PortValues, cx: &SilkCx<'_>) -> Result<(), NodeError> {
+        let workers = workers_of(inputs)?;
+        let depth = delegation_depth(inputs);
+        self.agent.set_mounts(Vec::new());
+        if workers.is_empty() {
+            // Python warned and ran as a plain agent: workers are opt-in.
+            return Ok(());
+        }
+        let caps = {
+            // The same refusal the agent's own `prepare` makes, but here it only
+            // decides the shared ceiling: an unreadable budget is the agent's to
+            // report in one sentence, and it will.
+            super::worker::parse_budget(inputs.get("budget").cloned().unwrap_or(Value::Null)).ok().flatten()
+        };
+        let limits = Arc::new(match &caps {
+            Some(caps) => UsageLimits::new(caps.clone()),
+            None => UsageLimits::unlimited(),
+        });
+        self.agent.set_shared_limits(limits.clone());
+        self.agent.set_extra_instruction(DELEGATION_NOTE);
+        self.agent.set_mounts(delegation_tools(
+            cx.runtime_arc().cloned(),
+            workers,
+            depth,
+            limits,
+            cx.detached_live(),
+        ));
+        Ok(())
+    }
+}
+
+impl SilkKernel for OrchestratorKernel {
+    fn declaration() -> Value {
+        parse_declaration(DECLARATION)
+    }
+
+    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+        self.mount(inputs, cx)?;
+        self.agent.run_sync(inputs, cx)
+    }
+
+    fn compute_or_detach(
+        &mut self,
+        inputs: &PortValues,
+        cx: &mut SilkCx<'_>,
+    ) -> Result<ComputeOutcome, NodeError> {
+        self.mount(inputs, cx)?;
+        if cx.detached_live().is_some() {
+            self.agent.run_detached(inputs, cx)
+        } else {
+            self.agent.run_sync(inputs, cx).map(ComputeOutcome::Done)
+        }
+    }
+
+    fn on_pulse(
+        &mut self,
+        port: &str,
+        payload: &Value,
+        cx: &mut SilkCx<'_>,
+    ) -> Result<ActionOutcome, NodeError> {
+        self.agent.on_pulse(port, payload, cx)
+    }
+
+    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
+        self.agent.on_action(action, cx)
+    }
+
+    fn cancel_detached(&mut self, token: &str, cx: &mut SilkCx<'_>) {
+        self.agent.cancel_detached(token, cx);
+    }
+
+    fn get_state(&self) -> Value {
+        self.agent.get_state()
+    }
+
+    fn set_state(&mut self, state: &Value) {
+        self.agent.set_state(state);
+    }
+
+    fn migrate_state(from_version: u32, state: Value) -> Value
+    where
+        Self: Sized,
+    {
+        migrate_state(from_version, state)
+    }
+}
+
+/// The three tools this kind mounts, over *workers* at *depth*.
+///
+/// *runtime* is `None` under `silk-cli` with no runtime and in a unit test: the
+/// tools are still mounted — the roster is visible, the schema is what the model
+/// sees — and a `delegate` call answers with the sentence that says what a fan-out
+/// needs, rather than vanishing from the schema and leaving the model to guess.
+pub fn delegation_tools(
+    runtime: Option<Arc<SilkRuntime>>,
+    workers: Vec<WorkerSpec>,
+    depth: usize,
+    limits: Arc<UsageLimits>,
+    live: Option<Arc<dyn DetachedLive>>,
+) -> Vec<Arc<dyn Tool>> {
+    let roster = Arc::new(workers);
+    let mut tools: Vec<Arc<dyn Tool>> = Vec::with_capacity(DELEGATION_TOOLS.len());
+
+    let listed = Arc::clone(&roster);
+    tools.push(
+        FnTool::new(
+            LIST_WORKERS,
+            "List the worker agents this orchestrator can delegate to: their names, what they are good \
+             at, and the model each runs.",
+            json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            move |_args, _ctx| {
+                let listed = Arc::clone(&listed);
+                async move { Ok(list_roster(&listed)) }
+            },
+        )
+        .arc(),
+    );
+
+    let one = Arc::clone(&roster);
+    let one_runtime = runtime.clone();
+    let one_limits = Arc::clone(&limits);
+    let one_live = live.clone();
+    tools.push(
+        FnTool::new(
+            DELEGATE,
+            "Hand one self-contained sub-task to a worker agent and return its answer. The worker does \
+             not see this conversation: write everything it needs into the task.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "worker": {"type": "string", "description": "The worker's name, from `list_workers`."},
+                    "task": {"type": "string", "description": "The whole sub-task, standing on its own."},
+                },
+                "required": ["worker", "task"],
+                "additionalProperties": false,
+            }),
+            move |args, ctx| {
+                let workers = Arc::clone(&one);
+                let runtime = one_runtime.clone();
+                let limits = Arc::clone(&one_limits);
+                let live = one_live.clone();
+                async move {
+                    let (worker, task) = one_task(&workers, &Value::Object(args))?;
+                    match runtime {
+                        Some(runtime) => {
+                            run_child(&runtime, &workers, depth, limits, live, &ctx, &worker, &task).await
+                        }
+                        None => Ok(no_runtime(&worker)),
+                    }
+                }
+            },
+        )
+        .floor(Floor::Mutating)
+        .sequential()
+        .arc(),
+    );
+
+    let many = Arc::clone(&roster);
+    let many_runtime = runtime;
+    let many_limits = Arc::clone(&limits);
+    let many_live = live;
+    tools.push(
+        FnTool::new(
+            DELEGATE_PARALLEL,
+            "Hand several self-contained sub-tasks to worker agents at once and return every answer, in \
+             the order asked. Use it when the sub-tasks do not depend on each other.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "tasks": {
+                        "type": "array",
+                        "description": "One entry per sub-task.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "worker": {"type": "string", "description": "The worker's name."},
+                                "task": {"type": "string", "description": "That worker's whole sub-task."},
+                            },
+                            "required": ["worker", "task"],
+                            "additionalProperties": false,
+                        },
+                    },
+                },
+                "required": ["tasks"],
+                "additionalProperties": false,
+            }),
+            move |args, ctx| {
+                let workers = Arc::clone(&many);
+                let runtime = many_runtime.clone();
+                let limits = Arc::clone(&many_limits);
+                let live = many_live.clone();
+                async move {
+                    let Some(rows) = args.get("tasks").and_then(Value::as_array) else {
+                        return Err(
+                            "`delegate_parallel` needs a `tasks` list of {worker, task} entries".into()
+                        );
+                    };
+                    let mut asked: Vec<(String, String)> = Vec::with_capacity(rows.len());
+                    for row in rows {
+                        let (worker, task) = one_task(&workers, row)?;
+                        asked.push((worker, task));
+                    }
+                    if asked.is_empty() {
+                        return Err("`delegate_parallel` was asked for no sub-tasks".into());
+                    }
+                    let Some(runtime) = runtime else {
+                        let names: Vec<String> = asked.iter().map(|(worker, _)| worker.clone()).collect();
+                        return Ok(format!(
+                            "Delegation needs Silk's runtime: {names:?} were not run. Start Silk with its \
+                             runtime, or answer the sub-tasks here."
+                        ));
+                    };
+                    // Each child is its own registered run, spawned together so
+                    // they overlap: a fan-out is not a queue.
+                    let mut handles = Vec::with_capacity(asked.len());
+                    for (worker, task) in &asked {
+                        let runtime = runtime.clone();
+                        let workers = Arc::clone(&workers);
+                        let limits = Arc::clone(&limits);
+                        let live = live.clone();
+                        let control = ctx.control.clone();
+                        let run_id = ctx.run_id.clone();
+                        let (worker, task) = (worker.clone(), task.clone());
+                        handles.push(tokio::spawn(async move {
+                            let ctx = silk_core::toolbox::ToolCtx {
+                                call_id: String::new(),
+                                run_id,
+                                control,
+                                signals: Default::default(),
+                            };
+                            run_child(&runtime, &workers, depth, limits, live, &ctx, &worker, &task).await
+                        }));
+                    }
+                    let mut answers = Vec::with_capacity(handles.len());
+                    for (index, handle) in handles.into_iter().enumerate() {
+                        let (worker, _) = &asked[index];
+                        let answer = match handle.await {
+                            Ok(Ok(answer)) => answer,
+                            Ok(Err(message)) => format!("{worker} failed: {message}"),
+                            Err(error) => format!("{worker} was cut: {error}"),
+                        };
+                        answers.push(format!("{worker}:\n{answer}"));
+                    }
+                    Ok(answers.join("\n\n"))
+                }
+            },
+        )
+        .floor(Floor::Mutating)
+        .sequential()
+        .arc(),
+    );
+
+    tools
+}
+
+/// The roster as the model reads it.
+fn list_roster(workers: &[WorkerSpec]) -> String {
+    if workers.is_empty() {
+        return "No workers are on this orchestrator's roster.".to_string();
+    }
+    let mut out = String::from("Workers you can delegate to:\n");
+    for worker in workers {
+        out.push_str(&format!("- {}\n", worker.describe()));
+    }
+    out
+}
+
+/// One `{worker, task}` entry, validated against the roster.
+fn one_task(workers: &[WorkerSpec], args: &Value) -> Result<(String, String), String> {
+    let worker = args.get("worker").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let task = args.get("task").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    if worker.is_empty() || task.is_empty() {
+        return Err("a delegation needs a `worker` and a `task`".to_string());
+    }
+    if !workers.iter().any(|spec| spec.name == worker) {
+        let names: Vec<&str> = workers.iter().map(|spec| spec.name.as_str()).collect();
+        return Err(format!(
+            "no worker named '{worker}' is on this roster; the roster is {names:?}. Call `list_workers` to \
+             see what each one is for."
+        ));
+    }
+    Ok((worker, task))
+}
+
+/// What a `delegate` answers when the process has no runtime to start a run on.
+fn no_runtime(worker: &str) -> String {
+    format!(
+        "Delegation needs Silk's runtime: '{worker}' was not run. Start Silk with its runtime, or answer the \
+         sub-task here."
+    )
+}
+
+/// Run one child agent to completion and hand its answer back.
+///
+/// The child is a **registered run** of its own — so it shows in the status panel,
+/// a teardown force-stops it, and its events are attributable — under a
+/// [`RunControl::child`] of the delegating run, so a stop reaches it and
+/// `@worker message` steers it alone.
+#[allow(clippy::too_many_arguments)]
+async fn run_child(
+    runtime: &Arc<SilkRuntime>,
+    workers: &Arc<Vec<WorkerSpec>>,
+    depth: usize,
+    limits: Arc<UsageLimits>,
+    live: Option<Arc<dyn DetachedLive>>,
+    ctx: &silk_core::toolbox::ToolCtx,
+    worker_name: &str,
+    task: &str,
+) -> Result<String, String> {
+    if depth <= MIN_DEPTH as usize {
+        return Err(format!(
+            "'{worker_name}' may not delegate further: this run is at the bottom of its {DEFAULT_MAX_DEPTH}-\
+             step budget. Raise the Orchestrator's `max_depth`, or answer the sub-task here."
+        ));
+    }
+    if ctx.control.label() == worker_name {
+        return Err(format!(
+            "'{worker_name}' cannot delegate to itself: a worker's roster never contains the worker, so this \
+             would be a cycle."
+        ));
+    }
+    let spec = workers
+        .iter()
+        .find(|spec| spec.name == worker_name)
+        .ok_or_else(|| format!("no worker named '{worker_name}' is on this roster"))?;
+    let handle = spec.handle().ok_or_else(|| format!("'{worker_name}' has no model to generate with"))?;
+    let role = spec.role_spec();
+    let engine: Box<dyn AgentEngine> =
+        match runtime.models.engine(&handle, &format!("{}-child", ctx.run_id), &role.instructions).await {
+            Ok(engine) => Box::new(engine),
+            Err(message) => return Err(format!("'{worker_name}'s model did not resolve: {message}")),
+        };
+    let selection = spec
+        .toolset
+        .as_ref()
+        .map(toolbox::selection_of)
+        .filter(|names| !names.is_empty())
+        .or_else(|| spec.toolset.as_ref().map(toolbox::offered_of))
+        .unwrap_or_default();
+    let roots = spec.toolset.as_ref().map(toolbox::sandbox_roots).unwrap_or_default();
+    let mut boxed: ToolBox = agent::toolbox_for(Some(runtime), &selection, &roots, &Value::Null);
+    // The cycle guard, in the roster: a child never receives itself, and a child
+    // at depth-1 mounts no delegation tools at all.
+    let below: Vec<WorkerSpec> = workers.iter().filter(|spec| spec.name != worker_name).cloned().collect();
+    if depth > MIN_DEPTH as usize + 1 && !below.is_empty() {
+        let nested_limits = Arc::new(UsageLimits::nested(Arc::clone(&limits), Default::default()));
+        for tool in delegation_tools(Some(runtime.clone()), below, depth - 1, nested_limits, live.clone()) {
+            boxed.add(tool);
+        }
+    }
+    let mut lp = silk_core::AgentLoop::new(engine)
+        .role(role.clone())
+        .limits(Arc::new(UsageLimits::nested(Arc::clone(&limits), Default::default())));
+    if role.max_rounds.is_some() {
+        lp = lp.max_rounds(role.max_rounds.unwrap_or(silk_core::DEFAULT_MAX_ROUNDS));
+    }
+    if !boxed.names().is_empty() {
+        lp = lp.tools(Arc::new(boxed));
+    }
+    let child_control = ctx.control.child(worker_name);
+    lp = lp.control(child_control);
+    let run_id = RunId::new(format!("delegate-{}", worker_name));
+    let registration = runtime
+        .runs
+        .start(RunSpec::new(run_id).agent(worker_name.to_string()))
+        .map_err(|error| format!("'{worker_name}' could not start: {error}"))?;
+    let (task_handle, mut events) = registration.spawn(lp, silk_core::RunInput::text(task));
+    while let Some(event) = events.recv().await {
+        // D54: a worker's event is attributable — the `worker` half of the
+        // identity pair whose top-level half is the orchestrator's own.
+        if let Some(live) = &live {
+            live.stream(
+                agent::EVENTS_PORT,
+                json!({
+                    "type": "worker.event",
+                    "worker": worker_name,
+                    "event_type": event.kind(),
+                    "digest": digest_of(&event.event),
+                }),
+            );
+        }
+    }
+    match task_handle.wait().await {
+        Ok((_lp, outcome)) => {
+            let text = outcome.text();
+            if text.is_empty() {
+                Ok(format!("'{worker_name}' answered nothing: {}", agent::describe(&outcome)))
+            } else {
+                Ok(text.to_string())
+            }
+        }
+        Err(error) => Err(format!("'{worker_name}' failed: {error}")),
+    }
+}
+
+/// A short, content-light description of one worker event (Python's
+/// `_event_digest`): the stream is previews, never truth (R1), and a worker's full
+/// deltas would drown the orchestrator's own trace.
+pub fn digest_of(event: &StreamEvent) -> String {
+    match event {
+        StreamEvent::ToolCall { tool_name, .. } => tool_name.clone(),
+        StreamEvent::ToolResult { tool_name, .. } => tool_name.clone(),
+        StreamEvent::ToolDenied { tool_name, .. } => tool_name.clone(),
+        StreamEvent::Delta { delta, .. } => format!("{} chars", delta.chars().count()),
+        StreamEvent::Error { error, .. } => error.chars().take(200).collect(),
+        other => other.kind().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sinks::RecordingSink;
+
+    fn worker(name: &str) -> Value {
+        let model =
+            crate::kinds::model_wire::to_value(&crate::kinds::model_wire::pool("gguf:qwen3-8b", None));
+        json!({
+            "name": name,
+            "description": " researches things ",
+            "role": {"name": name, "instructions": "look it up"},
+            "model": model,
+            "toolset": null,
+            "usage_limits": null,
+        })
+    }
+
+    fn roster(names: &[&str]) -> Vec<Value> {
+        names.iter().map(|name| worker(name)).collect()
+    }
+
+    #[test]
+    fn the_depth_is_the_port_clamped_and_the_default_when_unreadable() {
+        assert_eq!(delegation_depth(&PortValues::new()), DEFAULT_MAX_DEPTH as usize);
+        assert_eq!(delegation_depth(&PortValues::new().with("max_depth", Value::Null)), 2);
+        assert_eq!(delegation_depth(&PortValues::new().with("max_depth", 4)), 4);
+        assert_eq!(delegation_depth(&PortValues::new().with("max_depth", 0)), 1, "zero would disable it");
+        assert_eq!(delegation_depth(&PortValues::new().with("max_depth", 99)), 8);
+        assert_eq!(delegation_depth(&PortValues::new().with("max_depth", json!(3.7))), 3);
+        assert_eq!(delegation_depth(&PortValues::new().with("max_depth", "5")), 5);
+        assert_eq!(
+            delegation_depth(&PortValues::new().with("max_depth", "lots")),
+            2,
+            "a typo is the default"
+        );
+        assert_eq!(delegation_depth(&PortValues::new().with("max_depth", json!([1]))), 2);
+    }
+
+    #[test]
+    fn the_roster_is_read_and_described() {
+        let inputs = PortValues::new().with("workers", json!(roster(&["researcher", "writer"])));
+        let workers = workers_of(&inputs).unwrap();
+        assert_eq!(workers.len(), 2);
+        assert_eq!(workers[0].name, "researcher");
+        let described = workers[0].describe();
+        assert!(described.starts_with("researcher — researches things ("), "{described}");
+        assert!(described.contains("gguf"), "the model's own label: {described}");
+        assert!(workers[0].handle().is_some());
+        assert_eq!(workers[0].role_spec().name, "researcher");
+        // No roster at all is an empty one, not an error.
+        assert!(workers_of(&PortValues::new()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_worker_with_no_name_or_no_model_is_refused_by_name() {
+        let inputs = PortValues::new().with("workers", json!([{"model": worker("x")["model"].clone()}]));
+        let error = workers_of(&inputs).unwrap_err();
+        assert!(error.message.contains("has no name"), "{error}");
+        let mut nameless = worker("x");
+        nameless["model"] = json!({"backend": "gguf", "model": "y"});
+        let inputs = PortValues::new().with("workers", json!([nameless]));
+        let error = workers_of(&inputs).unwrap_err();
+        assert!(error.message.contains("has no model this run could generate with"), "{error}");
+    }
+
+    #[test]
+    fn the_three_tools_are_mounted_with_their_schemas() {
+        let inputs = PortValues::new().with("workers", json!(roster(&["researcher"])));
+        let mut kernel = OrchestratorKernel::new();
+        let mut sink = RecordingSink::new();
+        {
+            let cx = SilkCx::detached("uid-orch", &mut sink);
+            kernel.mount(&inputs, &cx).expect("a roster mounts");
+        }
+        // No engine factory was injected: this test only mounts.
+        assert!(kernel.agent().engine_factory().is_none());
+        let limits = kernel.agent().shared_limits().cloned().expect("a shared ceiling");
+        let tools = delegation_tools(None, workers_of(&inputs).unwrap(), 2, limits, None);
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name()).collect();
+        assert_eq!(names, DELEGATION_TOOLS);
+        for tool in &tools {
+            assert_eq!(tool.parameters()["type"], "object");
+            assert!(!tool.description().is_empty());
+        }
+        assert_eq!(tools[1].floor(), Floor::Mutating);
+    }
+
+    #[tokio::test]
+    async fn the_roster_tool_lists_every_worker() {
+        let workers = workers_of(&PortValues::new().with("workers", json!(roster(&["a", "b"])))).unwrap();
+        let tools = delegation_tools(None, workers, 2, Arc::new(UsageLimits::unlimited()), None);
+        let ctx = silk_core::toolbox::ToolCtx {
+            call_id: String::new(),
+            run_id: "r".into(),
+            control: silk_core::RunControl::new(""),
+            signals: Default::default(),
+        };
+        let listed = tools[0].call(serde_json::Map::new(), &ctx).await.unwrap();
+        assert!(listed.contains("a — researches things"), "{listed}");
+        assert!(listed.contains("b — researches things"), "{listed}");
+        assert!(list_roster(&[]).contains("No workers"));
+    }
+
+    #[tokio::test]
+    async fn a_delegation_without_a_runtime_says_what_a_fan_out_needs() {
+        let workers = workers_of(&PortValues::new().with("workers", json!(roster(&["researcher"])))).unwrap();
+        let tools = delegation_tools(None, workers, 2, Arc::new(UsageLimits::unlimited()), None);
+        let ctx = silk_core::toolbox::ToolCtx {
+            call_id: String::new(),
+            run_id: "r".into(),
+            control: silk_core::RunControl::new(""),
+            signals: Default::default(),
+        };
+        let mut args = serde_json::Map::new();
+        args.insert("worker".into(), json!("researcher"));
+        args.insert("task".into(), json!("find it"));
+        let answer = tools[1].call(args.clone(), &ctx).await.unwrap();
+        assert!(answer.contains("needs Silk's runtime"), "{answer}");
+        // An unknown worker names the roster instead of starting anything.
+        let mut wrong = args.clone();
+        wrong.insert("worker".into(), json!("nobody"));
+        let error = tools[1].call(wrong, &ctx).await.unwrap_err();
+        assert!(error.contains("no worker named 'nobody'"), "{error}");
+        // And a roster with no `tasks` list is refused.
+        let answer = tools[2].call(serde_json::Map::new(), &ctx).await.unwrap_err();
+        assert!(answer.contains("needs a `tasks` list"), "{answer}");
+    }
+
+    #[test]
+    fn the_digest_is_the_shape_of_what_happened_not_the_text_of_it() {
+        let call = StreamEvent::ToolCall {
+            tool_name: "read_file".into(),
+            tool_args: serde_json::Map::new(),
+            call_id: "c".into(),
+        };
+        assert_eq!(digest_of(&call), "read_file");
+        let delta = StreamEvent::Delta {
+            delta: "hello".into(),
+            total_tokens: 1,
+            cumulative_text: "hello".into(),
+            tps: 1.0,
+        };
+        assert_eq!(digest_of(&delta), "5 chars");
+        let error = StreamEvent::Error {
+            error: "boom".into(),
+            context: "x".into(),
+            recoverable: false,
+            kind: "terminal".into(),
+        };
+        assert_eq!(digest_of(&error), "boom");
+    }
+
+    #[test]
+    fn a_bare_kernel_delegates_everything_to_its_agent_half() {
+        let declaration = OrchestratorKernel::declaration();
+        assert_eq!(declaration["kind"], "silk.orchestrator");
+        assert_eq!(declaration["meta"]["supersedes"][0], "SilkOrchestratorNode");
+        assert_eq!(declaration["state"]["api"], 3);
+        let inputs: Vec<&str> = declaration["inputs"]
+            .as_array()
+            .expect("ports")
+            .iter()
+            .filter_map(|port| port["name"].as_str())
+            .collect();
+        assert_eq!(
+            inputs,
+            [
+                "model_obj",
+                "toolset",
+                "role",
+                "system_prompt",
+                "user_prompt",
+                "inbox",
+                "run",
+                "permissions",
+                "budget",
+                "classifier",
+                "workers",
+                "max_depth"
+            ],
+            "V6's order, which a saved wire is read in"
+        );
+        assert_eq!(declaration["outputs"][2]["datatype"], "events", "the v7 upgrade from V6's `dict`");
+        let depth = declaration["controls"]
+            .as_array()
+            .expect("controls")
+            .iter()
+            .find(|control| control["name"] == "max_depth")
+            .cloned()
+            .expect("the depth control");
+        assert_eq!(depth["kind"], "int");
+        assert_eq!(depth["default"], 2);
+        assert_eq!(depth["minimum"], 1);
+        assert_eq!(depth["maximum"], 8);
+        for control in declaration["controls"].as_array().expect("controls") {
+            assert!(control.get("widget_class").is_none(), "{control}");
+        }
+        // An unwired roster mounts nothing at all.
+        let mut kernel = OrchestratorKernel::new();
+        let mut sink = RecordingSink::new();
+        let cx = SilkCx::detached("uid-orch", &mut sink);
+        kernel.mount(&PortValues::new(), &cx).expect("an empty roster is fine");
+        assert!(kernel.agent().shared_limits().is_none());
+    }
+
+    #[test]
+    fn the_mounts_are_the_three_tools_and_a_stop_reaches_a_child() {
+        // The child's control is a `child` of the delegating run's, so a stop on
+        // the orchestrator is a stop on every worker below it (D54).
+        let parent = silk_core::RunControl::new("orchestrator");
+        let child = agent::child_control(&parent, "researcher");
+        assert_eq!(child.label(), "researcher");
+        parent.request_stop(true);
+        assert_eq!(child.stop_level(), silk_core::StopLevel::Force);
+        // And `@worker message` steers the one child, not its siblings.
+        let sibling = parent.child("writer");
+        assert!(child.post("go on", silk_core::Mode::Steer).is_some());
+        assert_eq!(child.pending().len(), 1);
+        assert!(sibling.pending().is_empty());
+        // The word `silk.prompt` puts on the wire is the mode `silk-core` posts.
+        assert!(matches!(agent::mode_of(super::super::prompt::MODE_STEER), silk_core::Mode::Steer));
+        assert!(matches!(agent::mode_of("queue"), silk_core::Mode::Queue));
+    }
+}

@@ -639,6 +639,76 @@ const PARITY_EXCEPTIONS: &[(&str, &str, &str)] = &[
         "V6's `PresetBarWidget` is M-S9b's `x-silk.preset`: the named-preset bar a form C kind \
          renders, over the preset name the value always was",
     ),
+    // M-S9b Wave 2's form R kinds: the three §15.1 rows (1, 2, 4) whose V6 class
+    // was a renderer, a control, or both. Each row names one deliberate v7
+    // difference and nothing else: the same values arrive on the same ports.
+    (
+        "silk.agent",
+        "outputs",
+        "v7 types the run's event outlet `events` where V6 typed it `dict`; the same run events, \
+named so a wire cannot put anything else there (the four event sinks were narrowed the same way in \
+M-S9a.1)",
+    ),
+    (
+        "silk.agent",
+        "control:btn_run",
+        "V6's `SyncToolButton` was a widget whose value was its own label (`widget_data: {btn_run: \
+\"Start\"}`); a form R kind's button is an `action` control, whose text the declaration owns and whose \
+click `on_action` answers",
+    ),
+    (
+        "silk.agent",
+        "control:btn_clear",
+        "V6's `SyncToolButton` was a widget whose value was its label (`{btn_clear: \"Clear\"}`); a form \
+R kind's button is an `action` control with the text in the declaration",
+    ),
+    (
+        "silk.agent",
+        "control:decision",
+        "V6 registered the decision strip as a bare `QWidget` with no persisted value at all; the \
+schema's own `display` control is what a renderer draws, and the run writes it",
+    ),
+    (
+        "silk.orchestrator",
+        "outputs",
+        "the same v7 `events` outlet `silk.agent` has, for the same reason: an orchestrator *is* an \
+agent, and this V6 class inherited the `dict` its parent declared",
+    ),
+    (
+        "silk.orchestrator",
+        "control:btn_run",
+        "V6's `SyncToolButton`, inherited from `SilkAgentNode`; a form R kind's button is an `action` \
+control, whose click `on_action` answers",
+    ),
+    (
+        "silk.orchestrator",
+        "control:btn_clear",
+        "the same inherited `SyncToolButton`: an `action` control here, with its text in the \
+declaration",
+    ),
+    (
+        "silk.orchestrator",
+        "control:decision",
+        "the same inherited `QWidget` decision strip: the schema's `display` control, written by the run",
+    ),
+    (
+        "silk.prompt",
+        "control:btn_send",
+        "V6's `SyncToolButton` was a widget whose value was its label (`{btn_send: \"Send\"}`); a form R \
+kind's button is an `action` control, and the three of them are the chat box's row",
+    ),
+    (
+        "silk.prompt",
+        "control:btn_stop",
+        "V6's `SyncToolButton` (`{btn_stop: \"Stop\"}`) is an `action` control here: the press-twice \
+escalation is the kernel's, so the button carries no state of its own",
+    ),
+    (
+        "silk.prompt",
+        "control:btn_new",
+        "V6's `SyncToolButton` (`{btn_new: \"New\"}`) is an `action` control here",
+    ),
+
 ];
 
 fn waived(kind: &str, what: &str) -> bool {

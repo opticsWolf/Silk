@@ -81,7 +81,10 @@ pub struct ClassKind {
 /// the one handle §15.1 gives every kind. A test holds the two tables to the
 /// same order.
 pub const KINDS: &[KindEntry] = &[
+    crate::kinds::agent::ENTRY,
+    crate::kinds::orchestrator::ENTRY,
     crate::kinds::worker::ENTRY,
+    crate::kinds::prompt::ENTRY,
     crate::kinds::chat_display::ENTRY,
     crate::kinds::toolbox::ENTRY,
     crate::kinds::toolset::ENTRY,
