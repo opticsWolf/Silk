@@ -31,19 +31,20 @@
 //!
 //! What the chain can do is the intersection of what its members can do: native
 //! tool calling only if every member has it, the smaller context window, and a
-//! price only if every member quotes one. That is `Handle::capabilities`, and
-//! the wording is Python's — phrased so a lost capability reads as a
-//! consequence rather than a fault, because someone who wired a fence-only
-//! local model behind a native-tools gateway has not made a mistake, they have
-//! made a trade.
+//! price only if every member quotes one. That is
+//! [`model_wire::capabilities_summary`], and the wording is Python's — phrased so
+//! a lost capability reads as a consequence rather than a fault, because someone
+//! who wired a fence-only local model behind a native-tools gateway has not made
+//! a mistake, they have made a trade.
 
 use serde_json::{json, Value};
+use silk_models::ModelHandle;
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::migrate::model_fallback as migrate;
 use crate::registry::KindEntry;
 
-use super::model_wire::Handle;
+use super::model_wire;
 use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.model_fallback.json`).
@@ -93,8 +94,7 @@ impl SilkKernel for ModelFallbackKernel {
     }
 
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let chain = chain(inputs);
-        let Some(handle) = Handle::chain(chain) else {
+        let Some(handle) = model_wire::build_chain(&chain(inputs)) else {
             cx.display("chain", json!("Nothing wired."));
             cx.display(
                 "status",
@@ -103,7 +103,7 @@ impl SilkKernel for ModelFallbackKernel {
             return Ok(Outputs::new().with("model_obj", Value::Null));
         };
 
-        cx.display("chain", json!(handle.describe_chain()));
+        cx.display("chain", json!(model_wire::describe_chain(&handle)));
         let status = if handle.flatten().len() < 2 {
             // One usable model, which is a working graph and not an error: the
             // fallback is unwired, or upstream failed to connect and said so on
@@ -113,10 +113,10 @@ impl SilkKernel for ModelFallbackKernel {
              behind it."
                 .to_string()
         } else {
-            handle.capabilities()
+            model_wire::capabilities_summary(&handle)
         };
         cx.display("status", json!(status));
-        Ok(Outputs::new().with("model_obj", handle.to_value()))
+        Ok(Outputs::new().with("model_obj", model_wire::to_value(&handle)))
     }
 
     /// §15.1 row 22's `×N` inputs: every port that carries a model handle.
@@ -143,17 +143,17 @@ impl SilkKernel for ModelFallbackKernel {
 /// V6 must not change which model is primary — then any grown `model_N` port in
 /// name order. A port that carries nothing usable contributes nothing, which is
 /// what makes an unwired `fallback` a pass-through rather than an error.
-pub fn chain(inputs: &PortValues) -> Vec<Handle> {
-    let mut members: Vec<Handle> = Vec::new();
+pub fn chain(inputs: &PortValues) -> Vec<ModelHandle> {
+    let mut members: Vec<ModelHandle> = Vec::new();
     for port in [PRIMARY, FALLBACK] {
-        if let Some(handle) = inputs.get(port).and_then(Handle::of) {
+        if let Some(handle) = inputs.get(port).and_then(model_wire::from_value) {
             members.push(handle);
         }
     }
-    let mut grown: Vec<(&str, Handle)> = inputs
+    let mut grown: Vec<(&str, ModelHandle)> = inputs
         .iter()
         .filter(|(port, _)| is_grown_port(port))
-        .filter_map(|(port, value)| Handle::of(value).map(|handle| (port, handle)))
+        .filter_map(|(port, value)| model_wire::from_value(value).map(|handle| (port, handle)))
         .collect();
     grown.sort_by(|left, right| left.0.cmp(right.0));
     members.extend(grown.into_iter().map(|(_, handle)| handle));
@@ -175,8 +175,17 @@ mod tests {
     use super::*;
     use crate::sinks::RecordingSink;
 
-    fn model(backend: &str, name: &str) -> Value {
-        json!({"backend": backend, "model": name, "model_alias": name, "base_url": "http://x/v1"})
+    /// A remote model, as the Model Endpoint writes one.
+    fn remote(name: &str) -> Value {
+        model_wire::to_value(&model_wire::endpoint("openrouter", "https://openrouter.ai/api/v1", name))
+    }
+
+    /// A local pool, as the GGUF Loader writes one.
+    fn local(stem: &str) -> Value {
+        model_wire::to_value(&model_wire::pool(
+            &format!("gguf:{stem}"),
+            Some(std::path::Path::new(&format!("C:/models/{stem}.gguf"))),
+        ))
     }
 
     fn compute(inputs: PortValues) -> (Value, String, String) {
@@ -205,27 +214,25 @@ mod tests {
 
     #[test]
     fn two_models_become_one_chained_handle() {
-        let (value, chain, status) = compute(
-            PortValues::new()
-                .with("primary", model("openai", "gpt-4o"))
-                .with("fallback", model("gguf", "qwen3-8b")),
-        );
-        assert_eq!(value["backend"], "openai", "the head keeps the primary's route");
-        assert_eq!(value["fallbacks"].as_array().unwrap().len(), 1);
-        assert_eq!(chain, "openai:gpt-4o → gguf:qwen3-8b");
+        let (value, chain, status) =
+            compute(PortValues::new().with("primary", remote("gpt-4o")).with("fallback", local("qwen3-8b")));
+        assert_eq!(value["route"]["route"], "endpoint", "the head keeps the primary's route");
+        assert_eq!(value["successor"]["route"]["route"], "pool");
+        assert_eq!(chain, "openrouter:gpt-4o → gguf:qwen3-8b.gguf");
         assert_eq!(
             status,
             "tool fences (not every model here takes a tools field) - context unknown - unpriced \
              -- a cost budget cannot bind on this chain"
         );
+        crate::ports::validate("model_handle", &value).expect("a chain the port accepts");
     }
 
     #[test]
     fn one_model_passes_through_with_nothing_behind_it() {
-        let (value, chain, status) = compute(PortValues::new().with("primary", model("openai", "gpt-4o")));
-        assert_eq!(value["backend"], "openai");
-        assert!(value.get("fallbacks").is_none(), "one member is not a chain");
-        assert_eq!(chain, "openai:gpt-4o");
+        let (value, chain, status) = compute(PortValues::new().with("primary", remote("gpt-4o")));
+        assert_eq!(value["route"]["route"], "endpoint");
+        assert!(value.get("successor").is_none(), "one member is not a chain");
+        assert_eq!(chain, "openrouter:gpt-4o");
         assert_eq!(
             status,
             "Only one model reached this node -- it is passed through unchanged, with nothing \
@@ -237,44 +244,55 @@ mod tests {
     fn a_third_member_grows_in_by_name_and_is_tried_last() {
         let (value, chain, _status) = compute(
             PortValues::new()
-                .with("primary", model("openai", "first"))
-                .with("fallback", model("openai", "second"))
-                .with("model_1", model("gguf", "third")),
+                .with("primary", remote("first"))
+                .with("fallback", remote("second"))
+                .with("model_1", local("third")),
         );
-        assert_eq!(value["fallbacks"].as_array().unwrap().len(), 2);
-        assert_eq!(chain, "openai:first → openai:second → gguf:third");
+        let members = model_wire::from_value(&value).expect("a handle").flatten();
+        assert_eq!(members.len(), 3);
+        assert_eq!(chain, "openrouter:first → openrouter:second → gguf:third.gguf");
     }
 
     #[test]
     fn a_repeated_model_is_not_a_chain_of_two() {
-        let (value, chain, status) = compute(
-            PortValues::new()
-                .with("primary", model("openai", "same"))
-                .with("fallback", model("openai", "same")),
-        );
-        assert!(value.get("fallbacks").is_none());
-        assert_eq!(chain, "openai:same");
+        let (value, chain, status) =
+            compute(PortValues::new().with("primary", remote("same")).with("fallback", remote("same")));
+        assert!(value.get("successor").is_none());
+        assert_eq!(chain, "openrouter:same");
         assert!(status.starts_with("Only one model reached this node"), "{status}");
     }
 
     #[test]
     fn a_nested_fallback_node_composes_the_way_the_canvas_reads_it() {
-        let inner = json!({
-            "backend": "gguf", "pool": "gguf:b", "model_path": "/m/b.gguf",
-            "fallbacks": [{"backend": "gguf", "pool": "gguf:c", "model_path": "/m/c.gguf"}],
-        });
+        // What a `silk.model_fallback` upstream emits: a head and its successors.
+        let inner = model_wire::to_value(
+            &model_wire::build_chain(&[
+                model_wire::pool("gguf:b", Some(std::path::Path::new("C:/models/b.gguf"))),
+                model_wire::pool("gguf:c", Some(std::path::Path::new("C:/models/c.gguf"))),
+            ])
+            .expect("two wired pools"),
+        );
         let (value, chain, _status) =
-            compute(PortValues::new().with("primary", model("openai", "a")).with("fallback", inner));
-        assert_eq!(value["fallbacks"].as_array().unwrap().len(), 2);
-        assert_eq!(chain, "openai:a → gguf:b.gguf → gguf:c.gguf");
+            compute(PortValues::new().with("primary", remote("a")).with("fallback", inner));
+        let members = model_wire::from_value(&value).expect("a handle").flatten();
+        assert_eq!(members.len(), 3);
+        assert_eq!(chain, "openrouter:a → gguf:b.gguf → gguf:c.gguf");
     }
 
     #[test]
     fn a_port_that_is_not_a_handle_contributes_nothing() {
         let (value, _chain, status) =
-            compute(PortValues::new().with("primary", model("openai", "a")).with("fallback", json!({})));
-        assert_eq!(value["backend"], "openai");
+            compute(PortValues::new().with("primary", remote("a")).with("fallback", json!({})));
+        assert_eq!(value["route"]["route"], "endpoint");
         assert!(status.starts_with("Only one model"), "an empty handle is not a member: {status}");
+        // The shape Python wrote is not a handle either: it has no route.
+        let (value, _chain, status) = compute(
+            PortValues::new()
+                .with("primary", remote("a"))
+                .with("fallback", json!({"backend": "gguf", "pool": "gguf:old"})),
+        );
+        assert!(value.get("successor").is_none(), "{value}");
+        assert!(status.starts_with("Only one model"), "{status}");
     }
 
     #[test]

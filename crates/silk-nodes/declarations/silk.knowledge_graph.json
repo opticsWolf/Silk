@@ -34,7 +34,7 @@
     },
     {
       "name": "embedder",
-      "datatype": "model_handle",
+      "datatype": "embedder_model",
       "description": ""
     },
     {

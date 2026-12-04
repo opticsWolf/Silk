@@ -5,16 +5,28 @@
 //!
 //! Python's `nodes/silk_ports.py` registers 19 custom types; three more
 //! (`events`, `gen_params`, `pool_info`) are plain `dict` wires there and get
-//! a real type in Rust. Names and colours are kept exactly, so a V6 graph's
-//! wires keep their type and their colour.
+//! a real type in Rust, and `embedder_model` splits one Python type in two.
+//! Names and colours are kept exactly, so a V6 graph's wires keep their type
+//! and their colour.
+//!
+//! ## Why `embedder_model` is its own type
+//!
+//! `model_handle` is a chat model: `silk-models`' `ModelHandle` — a route, an
+//! alias, capabilities, a window, a price, a successor — and every generator
+//! wired downstream of it reads exactly those. An embedder is not that: it is
+//! named by its `backend` (`onnx` or `gguf`) and it exists to fill a vector
+//! space, which is why its loaders describe a `pool` lease instead of a model
+//! route. Keeping the two on one port meant the Knowledge Graph had to sniff
+//! what it was handed; one type each says it on the canvas instead.
 
 /// One port type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PortType {
     /// The datatype name ports declare and graph files save.
     pub name: &'static str,
-    /// The canvas colour index, as Python registers it. `None` for the
-    /// types that were plain `dict` wires.
+    /// The canvas colour index, as Python registers it. `None` for the types
+    /// that were plain `dict` wires there, and for `embedder_model`, which
+    /// Python never had.
     pub color: Option<u16>,
     /// What the wire carries, in one line.
     pub summary: &'static str,
@@ -24,9 +36,9 @@ const fn port(name: &'static str, color: Option<u16>, summary: &'static str) -> 
     PortType { name, color, summary }
 }
 
-/// Every Silk port type, in the order Python registers them, then the three
-/// that were plain dicts.
-pub const PORT_TYPES: [PortType; 22] = [
+/// Every Silk port type, in the order Python registers them, then the four
+/// that were plain dicts there or that `v7` splits out of one.
+pub const PORT_TYPES: [PortType; 23] = [
     port(
         "model_handle",
         Some(232),
@@ -53,6 +65,7 @@ pub const PORT_TYPES: [PortType; 22] = [
     port("events", None, "the run's stream events"),
     port("gen_params", None, "generation parameters"),
     port("pool_info", None, "the status of the local model pools"),
+    port("embedder_model", None, "an embedding model: its backend, its pool and the space it fills"),
 ];
 
 /// The port type called `name`.

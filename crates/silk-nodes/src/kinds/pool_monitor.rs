@@ -39,7 +39,7 @@ use crate::migrate::pool_monitor as migrate;
 use crate::registry::KindEntry;
 
 use super::gguf_pool;
-use super::model_wire::Handle;
+use super::model_wire;
 use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.pool_monitor.json`).
@@ -89,10 +89,12 @@ impl SilkKernel for PoolMonitorKernel {
     }
 
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let pool = inputs
-            .get("model_obj")
-            .and_then(Handle::of)
-            .and_then(|handle| handle.pool_id().map(|id| (id.to_string(), handle.label())));
+        let pool = inputs.get("model_obj").and_then(model_wire::from_value).and_then(|handle| {
+            // A chain of pools has one pool behind its first member; an endpoint
+            // names none at all.
+            model_wire::pool_member(&handle)
+                .and_then(|member| member.pool_id().map(|id| (id.to_string(), member.label())))
+        });
         let Some((pool_id, label)) = pool else {
             // No pool named: a remote model, an unwired port, or a handle from
             // a node that has not run. Python returned `{"pool_status": None}`
@@ -354,7 +356,7 @@ mod tests {
             let outputs = PoolMonitorKernel
                 .compute(
                     &PortValues::new()
-                        .with("model_obj", json!({"backend": "gguf", "pool": "gguf:not-loaded"})),
+                        .with("model_obj", model_wire::to_value(&model_wire::pool("gguf:not-loaded", None))),
                     &mut cx,
                 )
                 .expect("a pool that is not running is not an error");

@@ -29,17 +29,86 @@ fn passes(port: &str, value: serde_json::Value) {
     }
 }
 
+/// A pool route, as the GGUF Loader writes one.
+fn pool_handle() -> serde_json::Value {
+    let handle = silk_models::ModelHandle::pool("gguf:p1", Some("C:/models/qwen3-8b.gguf".into()));
+    serde_json::to_value(handle).unwrap()
+}
+
+/// An endpoint route, as the three remote kinds write one.
+fn endpoint_handle() -> serde_json::Value {
+    let spec = silk_models::EndpointSpec::openai("http://localhost:1234");
+    serde_json::to_value(silk_models::ModelHandle::endpoint(spec, "gpt-4o")).unwrap()
+}
+
 #[test]
 fn model_handle() {
+    // Absence, in both spellings a port's own default takes.
     passes("model_handle", json!(null));
     passes("model_handle", json!({}));
-    passes("model_handle", json!({"backend": "gguf", "pool": "p1"}));
-    passes("model_handle", json!({"backend": "openai", "model": {"client": 1}}));
-    assert!(refusal("model_handle", json!({"pool": "p1"})).contains("needs \"backend\""));
-    let message = refusal("model_handle", json!({"backend": "gguf"}));
-    assert!(message.contains("\"model\" or \"pool\""), "{message}");
+    // The two canonical routes, and a chain of one step.
+    passes("model_handle", pool_handle());
+    passes("model_handle", endpoint_handle());
+    let mut chained = silk_models::ModelHandle::pool("gguf:a", None);
+    chained.successor = Some(Box::new(silk_models::ModelHandle::pool("gguf:b", None)));
+    passes("model_handle", serde_json::to_value(chained).unwrap());
+
+    // Python's dict is not a ModelHandle: it has no route, so it names nothing.
+    let message = refusal("model_handle", json!({"backend": "gguf", "pool": "p1"}));
+    assert!(message.contains("needs a ModelHandle with \"route\""), "{message}");
     assert!(message.contains("wire a GGUF Loader or a Model node"), "{message}");
+    assert!(message.contains("names no model"), "the reason is named: {message}");
+    // A route that names nothing is a descriptor nothing can run.
+    let message = refusal("model_handle", json!({"route": {"route": "pool", "pool": ""}}));
+    assert!(message.contains("names no model"), "{message}");
+    let message = refusal(
+        "model_handle",
+        json!({"route": {"route": "endpoint", "provider": "custom", "base_url": ""}}),
+    );
+    assert!(message.contains("names no model"), "{message}");
+    // A `route: chain` value cannot be read at all — an internally tagged enum
+    // cannot tag a sequence — which is why the kinds write a chain as linked
+    // successors instead (`kinds::model_wire`'s module note).
+    assert!(refusal("model_handle", json!({"route": {"route": "chain"}})).contains("is not one"));
+    // A route this build does not know, and a value that is not a map.
+    assert!(
+        refusal("model_handle", json!({"route": {"route": "telepathy", "pool": "p"}})).contains("is not one")
+    );
     assert!(refusal("model_handle", json!("x")).contains("needs a map"));
+}
+
+#[test]
+fn embedder_model() {
+    passes("embedder_model", json!(null));
+    passes("embedder_model", json!({}));
+    // The ONNX Loader's Embedding role: a lease map under `pool`.
+    passes(
+        "embedder_model",
+        json!({"backend": "onnx", "role": "embedding",
+               "pool": {"runtime": "silk-onnx-serve", "model_id": "google/embeddinggemma-2"},
+               "model": "google/embeddinggemma-2", "model_id": "google/embeddinggemma-2", "dim": 768}),
+    );
+    // The Embedder Loader's GGUF file: the pool's id under `pool`.
+    passes(
+        "embedder_model",
+        json!({"backend": "gguf", "role": "embedding", "pool": "gguf:qwen3-embedding-0.6b",
+               "model_path": "C:/models/qwen3-embedding-0.6b.gguf", "prefixes": "auto"}),
+    );
+
+    let message = refusal("embedder_model", json!({"role": "embedding", "pool": "gguf:x"}));
+    assert!(message.contains("needs \"backend\": \"onnx\" or \"gguf\""), "{message}");
+    assert!(message.contains("wire the ONNX Loader's Embedding role, or an Embedder Loader"), "{message}");
+    // A chat backend embeds nothing.
+    assert!(refusal("embedder_model", json!({"backend": "openai", "role": "embedding", "pool": "gguf:x"}))
+        .contains("needs \"backend\""));
+    // The role is what separates an embedder from a chat model.
+    let message = refusal("embedder_model", json!({"backend": "gguf", "pool": "gguf:qwen3-8b"}));
+    assert!(message.contains("needs \"role\": \"embedding\""), "{message}");
+    assert!(message.contains("a chat model belongs on \"model_handle\""), "{message}");
+    // The right role with no lease behind it.
+    let message = refusal("embedder_model", json!({"backend": "gguf", "role": "embedding", "pool": null}));
+    assert!(message.contains("needs \"pool\""), "{message}");
+    assert!(refusal("embedder_model", json!(["gguf"])).contains("needs a map"));
 }
 
 #[test]
@@ -301,9 +370,9 @@ fn a_name_no_port_type_has_is_refused() {
     let error = kernel_validate("gguf_model", &json!({})).unwrap_err();
     assert_eq!(
         error,
-        PortError::new("gguf_model", "is not a Silk port type; silk-wire registers 22 of them")
+        PortError::new("gguf_model", "is not a Silk port type; silk-wire registers 23 of them")
     );
-    assert_eq!(error.to_string(), "gguf_model is not a Silk port type; silk-wire registers 22 of them");
+    assert_eq!(error.to_string(), "gguf_model is not a Silk port type; silk-wire registers 23 of them");
 }
 
 #[test]

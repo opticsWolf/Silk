@@ -47,11 +47,13 @@ use serde_json::{json, Value};
 use silk_core::Caps;
 
 use crate::kernel::{kind_of, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
-use crate::ports::{truthy, truthy_field};
+use crate::ports::truthy;
 use crate::registry::KindEntry;
 
-use super::parse_declaration;
 use crate::migrate::worker as migrate;
+
+use super::model_wire;
+use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.worker.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.worker.json");
@@ -153,16 +155,15 @@ fn caps_value(caps: &Caps) -> Value {
 
 /// Whether a `model_handle` value can generate (Python's test, word for word).
 ///
-/// It is deliberately not `ports::validate`: a handle with a backend and nothing
-/// to run is exactly the case the validator refuses and the node reports as
-/// "no valid model connected", and the difference is a status line, not an
-/// error.
+/// Python truth-tested a `backend` and looked for something to run with; a
+/// `ModelHandle` says the same thing through its route, so
+/// [`model_wire::from_value`] is the test: it answers `Some` only for a
+/// descriptor that names a pool, an endpoint or a chain of them. It is
+/// deliberately not `ports::validate`: a handle whose route names nothing is
+/// exactly the case the validator refuses and the node reports as "no valid
+/// model connected", and the difference is a status line, not an error.
 fn valid_model(model: &Value) -> bool {
-    let Some(handle) = model.as_object() else {
-        return false;
-    };
-    // Python truth-tests the backend, so `false`, `0` and `""` are no backend.
-    truthy_field(handle, "backend") && (handle.contains_key("model") || handle.contains_key("pool"))
+    model_wire::from_value(model).is_some()
 }
 
 /// The kernel.
@@ -432,8 +433,12 @@ mod tests {
         (workers, status)
     }
 
+    /// A local model, as the GGUF Loader writes one.
     fn model() -> Value {
-        json!({"backend": "gguf", "model": "qwen3-8b", "alias": "<gguf: qwen3-8b>"})
+        model_wire::to_value(&model_wire::pool(
+            "gguf:qwen3-8b",
+            Some(std::path::Path::new("C:/models/qwen3-8b.gguf")),
+        ))
     }
 
     #[test]
@@ -485,8 +490,9 @@ mod tests {
     }
 
     #[test]
-    fn a_handle_without_a_backend_is_no_model_either() {
-        let inputs = PortValues::new().with("model_obj", json!({"model": "x"}));
+    fn a_handle_without_a_route_is_no_model_either() {
+        // The shape Python wrote is not a handle any more: nothing names a route.
+        let inputs = PortValues::new().with("model_obj", json!({"backend": "gguf", "model": "x"}));
         let (workers, status) = compute(inputs);
         assert_eq!(workers, json!([]));
         assert!(status.starts_with("No valid model connected"), "{status}");

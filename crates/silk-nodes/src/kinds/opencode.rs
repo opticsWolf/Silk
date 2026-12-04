@@ -53,6 +53,7 @@ use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::migrate::opencode as migrate;
 use crate::registry::KindEntry;
 
+use super::model_wire;
 use super::parse_declaration;
 use super::remote_model::Rows;
 
@@ -219,7 +220,7 @@ impl OpenCodeKernel {
             return Ok(Outputs::new().with("model_obj", Value::Null));
         };
         cx.display("status", json!(self.status_line(&rows, &catalog, &model)));
-        Ok(Outputs::new().with("model_obj", handle.to_value()))
+        Ok(Outputs::new().with("model_obj", model_wire::to_value(&handle)))
     }
 
     /// The status line: `Rows`' facts, plus the two things only a catalogue can
@@ -263,7 +264,7 @@ pub fn tokens(value: i64) -> String {
     if value >= 1024 && value % 1024 == 0 {
         return format!("{}k", value / 1024);
     }
-    super::model_wire::thousands(value)
+    model_wire::thousands(value)
 }
 
 /// Python's `_push_context_label`: what the slider is holding, against what the
@@ -336,12 +337,12 @@ mod tests {
                 .with("credential", "OPENCODE_API_KEY")
                 .with("supports_tools", true),
         );
-        assert_eq!(value["backend"], "openai");
-        assert_eq!(value["provider"], "opencode");
-        assert_eq!(value["model"], "beam-free");
-        assert_eq!(value["base_url"], "https://opencode.ai/zen/v1");
-        assert_eq!(value["context_length"], json!(65_536));
-        assert_eq!(value["supports_tools"], json!(true));
+        assert_eq!(value["route"]["api"], "open_ai");
+        assert_eq!(value["route"]["provider"], "opencode");
+        assert_eq!(value["route"]["base_url"], "https://opencode.ai/zen/v1");
+        assert_eq!(value["alias"], "beam-free");
+        assert_eq!(value["context_len"], json!(65_536));
+        assert_eq!(value["capabilities"]["tools"], "native");
         assert_eq!(
             sink.last_display("status").and_then(Value::as_str),
             Some(
@@ -366,7 +367,7 @@ mod tests {
         let mut kernel = OpenCodeKernel::at(&Plan::ZEN, dir.path());
         let (value, _sink) =
             compute(&mut kernel, PortValues::new().with("model", "m").with("context_length", 131_072));
-        assert_eq!(value["context_length"], json!(32_768));
+        assert_eq!(value["context_len"], json!(32_768));
     }
 
     #[test]
@@ -400,12 +401,12 @@ mod tests {
         let dir = catalog_dir(&[("m", 32_768, "chat")]);
         let mut kernel = OpenCodeKernel::at(&Plan::ZEN, dir.path());
         let (value, sink) = compute(&mut kernel, PortValues::new().with("model", "brand-new"));
-        assert_eq!(value["model"], "brand-new");
+        assert_eq!(value["alias"], "brand-new");
         assert!(sink
             .last_display("status")
             .and_then(Value::as_str)
             .is_some_and(|text| text.ends_with("not in the catalogue (typed by hand)")));
-        assert!(value.get("context_length").is_none(), "unknown is absent, not zero");
+        assert_eq!(value["context_len"], json!(0), "unknown is 0, the type's own absence");
     }
 
     #[test]
@@ -430,8 +431,8 @@ mod tests {
                 .with("credential", "OPENCODE_API_KEY")
                 .with("supports_tools", true),
         );
-        assert_eq!(value["provider"], "opencode-go");
-        assert_eq!(value["base_url"], "https://opencode.ai/zen/go/v1");
+        assert_eq!(value["route"]["provider"], "opencode-go");
+        assert_eq!(value["route"]["base_url"], "https://opencode.ai/zen/go/v1");
     }
 
     #[test]

@@ -20,8 +20,8 @@
 //!    spinner, or the catalogue's advertised window. Python's `clamp_length`:
 //!    a wired-in value can exceed the slider, and the window cannot exceed the
 //!    model.
-//! 3. **The handle** ([`Handle`]), or `None` with a status line saying what to
-//!    change. Only known facts reach it: a `0` window stays absent, because an
+//! 3. **The handle** ([`ModelHandle`]), or `None` with a status line saying what
+//!    to change. Only known facts reach it: a `0` window stays absent, because an
 //!    unknown window is not a small one (D25).
 //!
 //! ## What it does not do
@@ -43,14 +43,13 @@
 //!   "typed by hand" — the OpenCode kinds compare against their catalogue file
 //!   instead, which is a local read.
 
-use serde_json::json;
-
 use silk_models::endpoint::{normalise_base_url, provider_for};
+use silk_models::{ModelHandle, ToolSupport};
 
 use crate::kernel::{NodeError, PortValues};
 
 use super::controls;
-use super::model_wire::{thousands, Handle};
+use super::model_wire::{self, thousands};
 
 /// The rows a remote model node reads off its ports.
 #[derive(Clone, Debug, PartialEq)]
@@ -116,16 +115,21 @@ impl Rows {
     }
 
     /// The handle for these rows, or `None` when there is nothing to run.
-    pub fn handle(&self) -> Option<Handle> {
+    ///
+    /// Only known facts reach it: a `0` window stays `0`, which is the type's
+    /// own "unknown", because an unknown window is not a small one (D25); an
+    /// unticked tools box stays `ToolSupport::None`, because unticked is not an
+    /// answer; and no price is quoted, because none was asked for (§10.5).
+    pub fn handle(&self) -> Option<ModelHandle> {
         if self.base_url.trim().is_empty() || self.model.is_empty() {
             return None;
         }
-        let mut handle = Handle::endpoint(&self.key, &self.base_url, &self.model);
+        let mut handle = model_wire::endpoint(&self.key, &self.base_url, &self.model);
         if self.window() > 0 {
-            handle = handle.with("context_length", json!(self.window()));
+            handle.context_len = u32::try_from(self.window()).unwrap_or(u32::MAX);
         }
         if self.supports_tools {
-            handle = handle.with("supports_tools", json!(true));
+            handle.capabilities.tools = ToolSupport::Native;
         }
         Some(handle)
     }
@@ -189,6 +193,7 @@ pub fn customise(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn model_endpoint() -> Rows {
         Rows {
@@ -208,7 +213,7 @@ mod tests {
         rows.context_length = 131_072;
         rows.context_max = 65_536;
         assert_eq!(rows.window(), 65_536);
-        assert_eq!(rows.handle().unwrap().to_value()["context_length"], json!(65_536));
+        assert_eq!(rows.handle().unwrap().context_len, 65_536);
         // An unknown ceiling clamps nothing (Python's `clamp_length`, 0 = ask).
         rows.context_max = 0;
         assert_eq!(rows.window(), 131_072);
@@ -221,15 +226,16 @@ mod tests {
     #[test]
     fn only_known_facts_reach_the_handle() {
         let handle = model_endpoint().handle().unwrap();
-        assert_eq!(handle.backend(), "openai");
-        assert!(handle.to_value().get("context_length").is_none(), "0 is unknown, not a window");
-        assert!(handle.to_value().get("supports_tools").is_none(), "unticked is not an answer");
-        assert!(handle.to_value().get("pricing").is_none(), "nothing was asked, so nothing is quoted");
+        assert_eq!(handle.endpoint_spec().unwrap().api, silk_models::endpoint::Api::OpenAi);
+        assert_eq!(handle.context_len, 0, "0 is unknown, not a window");
+        assert_eq!(handle.capabilities.tools, ToolSupport::None, "unticked is not an answer");
+        assert_eq!(handle.pricing, None, "nothing was asked, so nothing is quoted");
 
         let rows = Rows { context_length: 8192, supports_tools: true, ..model_endpoint() };
         let handle = rows.handle().unwrap();
-        assert_eq!(handle.to_value()["context_length"], json!(8192));
-        assert_eq!(handle.to_value()["supports_tools"], json!(true));
+        assert_eq!(handle.context_len, 8192);
+        assert_eq!(handle.capabilities.tools, ToolSupport::Native);
+        assert_eq!(model_wire::to_value(&handle)["context_len"], json!(8192));
     }
 
     #[test]

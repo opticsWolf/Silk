@@ -35,7 +35,7 @@
     },
     {
       "name": "event",
-      "datatype": "dict",
+      "datatype": "events",
       "description": "An agent's events: decision requests are counted, never answered."
     },
     {

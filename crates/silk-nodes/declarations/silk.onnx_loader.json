@@ -39,7 +39,7 @@
   "outputs": [
     {
       "name": "model_obj",
-      "datatype": "model_handle",
+      "datatype": "embedder_model",
       "description": ""
     },
     {

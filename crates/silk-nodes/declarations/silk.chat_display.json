@@ -27,7 +27,7 @@
   "inputs": [
     {
       "name": "event",
-      "datatype": "dict",
+      "datatype": "events",
       "description": "An agent's events: the chat turns are kept, the rest is ignored."
     }
   ],

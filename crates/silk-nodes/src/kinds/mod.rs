@@ -15,9 +15,9 @@
 //! kernel makes one port value from two text inputs and reads one directory.
 //!
 //! Three modules here are not kinds: [`controls`] reads a control off an input
-//! port, [`model_wire`] is a `model_handle` as one wire value and the chain
-//! rules D87/D89 state, and [`remote_model`] is what the three endpoint kinds
-//! share. One home each, named in M-S9a's report.
+//! port, [`model_wire`] is a `model_handle` on a wire — `silk_models::ModelHandle`
+//! itself, plus the chain rules D87/D89 state — and [`remote_model`] is what the
+//! three endpoint kinds share. One home each, named in M-S9a's report.
 
 use serde_json::Value;
 

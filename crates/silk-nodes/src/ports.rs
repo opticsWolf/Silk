@@ -32,8 +32,20 @@
 //! `events`, `gen_params` and `pool_info` were plain `dict` wires in Python — no
 //! custom type, no rule beyond "a map" — so that is the whole of their rule
 //! here too; `silk-wire` merely gives them a name and a colour.
+//!
+//! ## Two model wires, not one
+//!
+//! `model_handle` is a **chat** model, so its rule is `silk-models`'
+//! [`ModelHandle`] itself: a populated value must deserialize as one *and* name
+//! something a run can generate with. `embedder_model` is the other half of the
+//! split (§5.3): an embedding model, which both loaders describe with a
+//! `backend`, `role: "embedding"` and the `pool` lease a sidecar is asked for,
+//! and which the Knowledge Graph reads exactly those three keys from. One port
+//! each is what lets the canvas refuse a chat model on an embedder port instead
+//! of a node discovering it two steps later.
 
 use serde_json::{Map, Value};
+use silk_models::ModelHandle;
 
 use crate::kernel::kind_of;
 
@@ -81,6 +93,7 @@ impl std::error::Error for PortError {}
 pub fn validate(port_type: &str, value: &Value) -> Result<(), PortError> {
     let rule: fn(&Value) -> Result<(), String> = match port_type {
         "model_handle" => model_handle,
+        "embedder_model" => embedder_model,
         "endpoint" => endpoint,
         "silk_toolbox" => silk_toolbox,
         "silk_toolset" => silk_toolset,
@@ -182,27 +195,62 @@ fn not_a_map(port: &str, value: &Value) -> String {
     format!("needs a map, got {}; {port}", kind_of(value))
 }
 
-/// `model_handle`: an empty map passes (Python's `default()`), so does `None`.
+/// `model_handle`: a chat model, as `silk-models` defines one (§5.2).
 ///
-/// A populated handle needs a backend *name* — the port's job is to refuse a
-/// handle nothing can generate from, not to keep a list of who may generate —
-/// and one of `model` (the remote case) or `pool` (checked out per session).
+/// An empty map passes (Python's `default()`), so does `None` — refusing them
+/// would make the type call every disconnected instance of itself invalid. A
+/// populated value must be one the registry can start something from: it
+/// deserializes as [`ModelHandle`] (whose own `route` is what names a pool, an
+/// endpoint or a chain) **and** [`ModelHandle::is_wired`] answers yes. The old
+/// rule read `backend`/`model`/`pool` off a Python dict; the descriptor that
+/// replaced that dict carries the route instead, and `"route"` is the key a
+/// person wiring the graph has to see named.
 fn model_handle(value: &Value) -> Result<(), String> {
     if absent(value) {
         return Ok(());
     }
-    let Some(map) = map(value) else {
+    if map(value).is_none() {
         return Err(not_a_map("model_handle", value));
-    };
-    if !truthy_field(map, "backend") {
-        return Err("needs \"backend\" (the generator: \"gguf\", \"openai\", …); wire a GGUF Loader or a \
-             Model node"
-            .into());
     }
-    if !(map.contains_key("model") || map.contains_key("pool")) {
-        return Err(
-            "needs \"model\" or \"pool\" (what to generate with); wire a GGUF Loader or a Model node".into(),
-        );
+    let handle: ModelHandle = serde_json::from_value(value.clone())
+        .map_err(|error| format!("{MODEL_HANDLE_SHAPE} (this value is not one: {error})"))?;
+    if !handle.is_wired() {
+        return Err(format!("{MODEL_HANDLE_SHAPE} (this one names no model)"));
+    }
+    Ok(())
+}
+
+/// What a populated `model_handle` needs, and which node makes one.
+const MODEL_HANDLE_SHAPE: &str =
+    "needs a ModelHandle with \"route\" (\"pool\", \"endpoint\", or \"chain\"); wire a GGUF Loader or a \
+     Model node";
+
+/// `embedder_model`: an embedding model, described rather than loaded.
+///
+/// Both producers name the same three things — the `backend` that runs it
+/// (`onnx` for the ONNX Loader's Embedding role, `gguf` for the Embedder
+/// Loader), the `role` that says what it is for, and the `pool` lease a sidecar
+/// is asked for — and the Knowledge Graph reads exactly those. An `onnx` lease
+/// is a map and a `gguf` one is the pool's id, so `pool` is asked only to be
+/// populated.
+fn embedder_model(value: &Value) -> Result<(), String> {
+    if absent(value) {
+        return Ok(());
+    }
+    let Some(map) = map(value) else {
+        return Err(not_a_map("embedder_model", value));
+    };
+    const FIX: &str = "wire the ONNX Loader's Embedding role, or an Embedder Loader";
+    if !matches!(text(map, "backend"), Some("onnx" | "gguf")) {
+        return Err(format!("needs \"backend\": \"onnx\" or \"gguf\"; {FIX}"));
+    }
+    if text(map, "role") != Some("embedding") {
+        return Err(format!(
+            "needs \"role\": \"embedding\" (a chat model belongs on \"model_handle\"); {FIX}"
+        ));
+    }
+    if !truthy_field(map, "pool") {
+        return Err(format!("needs \"pool\" (the lease the embedder is asked for); {FIX}"));
     }
     Ok(())
 }
@@ -620,9 +668,97 @@ mod tests {
             });
         }
         let error = validate("gguf_model", &Value::Null).unwrap_err();
-        assert_eq!(error.to_string(), "gguf_model is not a Silk port type; silk-wire registers 22 of them");
+        assert_eq!(error.to_string(), "gguf_model is not a Silk port type; silk-wire registers 23 of them");
         assert!(is_silk_port_type("model_handle"));
+        assert!(is_silk_port_type("embedder_model"));
         assert!(!is_silk_port_type("gguf_model"));
+    }
+
+    /// A pool handle, as `silk-models` writes one on the wire.
+    fn pool_handle() -> Value {
+        serde_json::to_value(silk_models::ModelHandle::pool("gguf:qwen3-8b", None)).unwrap()
+    }
+
+    /// An endpoint handle, as `silk-models` writes one on the wire.
+    fn endpoint_handle() -> Value {
+        let handle = silk_models::ModelHandle::endpoint(
+            silk_models::endpoint::EndpointSpec::openai("http://localhost:1234"),
+            "gpt-4o",
+        );
+        serde_json::to_value(handle).unwrap()
+    }
+
+    #[test]
+    fn a_model_handle_is_wired_silk_models_descriptor_and_nothing_else() {
+        for handle in [pool_handle(), endpoint_handle(), {
+            // A successor is a chain of one step, which is still a chat model.
+            let mut handle = silk_models::ModelHandle::pool("gguf:a", None);
+            handle.successor = Some(Box::new(silk_models::ModelHandle::pool("gguf:b", None)));
+            serde_json::to_value(handle).unwrap()
+        }] {
+            assert_eq!(validate("model_handle", &handle), Ok(()), "{handle}");
+        }
+        // Absence, in both spellings a port's own default takes.
+        assert_eq!(validate("model_handle", &Value::Null), Ok(()));
+        assert_eq!(validate("model_handle", &json!({})), Ok(()));
+
+        // The shape that used to pass: Python's dict, which is not a ModelHandle.
+        let error = validate("model_handle", &json!({"backend": "gguf", "pool": "gguf:qwen3"})).unwrap_err();
+        assert_eq!(error.port, "model_handle");
+        assert!(error.message.starts_with("needs a ModelHandle with \"route\""), "{error}");
+
+        // A route that names nothing is a descriptor nothing can run.
+        let empty_pool = json!({"route": {"route": "pool", "pool": ""}, "alias": "a"});
+        let error = validate("model_handle", &empty_pool).unwrap_err();
+        assert!(error.message.contains("names no model"), "{error}");
+        let empty_chain = json!({"route": {"route": "chain"}});
+        assert!(validate("model_handle", &empty_chain).is_err(), "an empty chain names nothing");
+
+        // A route this build does not know, and a value that is not a map.
+        let unknown = json!({"route": {"route": "telepathy", "pool": "p"}});
+        let error = validate("model_handle", &unknown).unwrap_err();
+        assert!(error.message.contains("is not one"), "{error}");
+        assert_eq!(
+            validate("model_handle", &json!("gguf:qwen3")).unwrap_err().message,
+            "needs a map, got text; model_handle"
+        );
+    }
+
+    #[test]
+    fn an_embedder_model_needs_its_backend_role_and_pool() {
+        // What each producer emits: the ONNX Loader's Embedding role, then the
+        // Embedder Loader's GGUF file.
+        let onnx = json!({"backend": "onnx", "role": "embedding",
+                          "pool": {"runtime": "silk-onnx-serve", "model_id": "google/embeddinggemma-2"},
+                          "model": "google/embeddinggemma-2", "model_id": "google/embeddinggemma-2",
+                          "dim": 768});
+        assert_eq!(validate("embedder_model", &onnx), Ok(()));
+        let gguf = json!({"backend": "gguf", "role": "embedding", "pool": "gguf:qwen3-embedding-0.6b",
+                          "model_path": "C:/models/qwen3-embedding-0.6b.gguf", "prefixes": "auto"});
+        assert_eq!(validate("embedder_model", &gguf), Ok(()));
+        // Absence passes; `{}` is a fresh port.
+        assert_eq!(validate("embedder_model", &Value::Null), Ok(()));
+        assert_eq!(validate("embedder_model", &json!({})), Ok(()));
+
+        let no_backend = json!({"role": "embedding", "pool": "gguf:x"});
+        assert!(validate("embedder_model", &no_backend)
+            .unwrap_err()
+            .message
+            .contains("\"onnx\" or \"gguf\""));
+        let chat_backend = json!({"backend": "openai", "role": "embedding", "pool": "gguf:x"});
+        assert!(validate("embedder_model", &chat_backend).is_err(), "a hosted chat backend embeds nothing");
+        // A chat handle, which is exactly what this port exists to refuse.
+        let chat = json!({"backend": "gguf", "pool": "gguf:qwen3-8b"});
+        let error = validate("embedder_model", &chat).unwrap_err();
+        assert!(error.message.contains("\"role\": \"embedding\""), "{error}");
+        // The right role with no lease behind it.
+        let no_pool = json!({"backend": "gguf", "role": "embedding", "pool": Value::Null});
+        let error = validate("embedder_model", &no_pool).unwrap_err();
+        assert!(error.message.contains("\"pool\""), "{error}");
+        assert_eq!(
+            validate("embedder_model", &json!(["gguf"])).unwrap_err().message,
+            "needs a map, got a list; embedder_model"
+        );
     }
 
     #[test]

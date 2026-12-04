@@ -27,7 +27,7 @@
 //!   `weave_core::Kernel` one for one.
 //! * [`sinks`] — `PrintSink` (what `silk-cli` prints with) and `RecordingSink`
 //!   (what a test reads).
-//! * [`ports`] — `validate(port_type, &Value)` for all 22 port types in
+//! * [`ports`] — `validate(port_type, &Value)` for all 23 port types in
 //!   `silk-wire`, ported from Python `nodes/silk_ports.py`.
 //! * [`registry`] — `catalog()`, `kind(id)`, `kind_for_class(class)`, the two
 //!   ONNX aliases with their roles, and `migrate_for_class`.

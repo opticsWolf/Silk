@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(embedding["role"], "embedding");
         assert_eq!(embedding["model_id"], "google/embeddinggemma-2");
         assert_eq!(embedding["dim"], 768);
-        ports::validate("model_handle", embedding).expect("a model_handle");
+        ports::validate("embedder_model", embedding).expect("an embedder_model");
         assert_eq!(status, "Embedder google/embeddinggemma-2 on cpu: loads when a node uses it.");
     }
 
