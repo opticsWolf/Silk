@@ -21,7 +21,7 @@ contracts/weave-declaration-1.schema.json   a byte copy of Weave's schema (+ dig
 declarations/<kind>.json                    the declarations, one per kind
 src/kernel.rs     SilkKernel, SilkCx, LiveSink, PortValues, Outputs, NodeError, ActionOutcome
 src/sinks.rs      PrintSink (silk-cli), RecordingSink (tests)
-src/ports.rs      validate(port_type, &Value) for all 22 port types
+src/ports.rs      validate(port_type, &Value) for all 23 port types
 src/registry.rs   KindEntry, catalog(), §15.1's INVENTORY, the two ONNX aliases
 src/kinds/        one module per kind: DECLARATION, ENTRY, the kernel
 src/migrate/      one module per kind: the V6 widget_data table
