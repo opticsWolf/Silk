@@ -39,11 +39,13 @@
 //! not a JSON object is skipped the same way.
 
 use serde_json::{json, Map, Value};
+use silk_models::ModelHandle;
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::file_path;
+use super::model_wire;
 use super::parse_declaration;
 use crate::migrate::ensemble as migrate;
 
@@ -126,26 +128,24 @@ pub fn member(slot: &'static str, handle: Option<&Value>) -> Option<Member> {
 
 /// The judge fallback's bands id: `local/<file stem>`, because bands are
 /// calibrated per judge *file* (Python's `judge_model_id`).
-pub fn judge_id(judge: &Value) -> String {
-    let path = judge.get("model_path").and_then(Value::as_str).unwrap_or("");
-    if path.is_empty() {
-        "local/judge".to_string()
-    } else {
-        format!("local/{}", file_path::stem(std::path::Path::new(path)))
+pub fn judge_id(judge: &ModelHandle) -> String {
+    match model_wire::model_path(judge).map(file_path::stem) {
+        Some(stem) if !stem.is_empty() => format!("local/{stem}"),
+        _ => "local/judge".to_string(),
     }
 }
 
 /// The judge fallback, when one is wired and this mode may use it.
 ///
-/// Python kept only a `model_handle` whose backend is `gguf` (the local judge it
-/// can score with) and dropped it in `off` mode, where nothing is consulted.
-fn judge(inputs: &PortValues, mode: &str) -> Option<Value> {
-    let value = inputs.get("judge_model")?;
-    let map = value.as_object()?;
-    if map.get("backend").and_then(Value::as_str) != Some("gguf") || mode == "off" {
+/// Python kept only a `model_handle` whose backend is `gguf` — the local file it
+/// can score with — which is a `Pool` route here, and dropped it in `off` mode,
+/// where nothing is consulted.
+fn judge(inputs: &PortValues, mode: &str) -> Option<ModelHandle> {
+    let handle = inputs.get("judge_model").and_then(model_wire::from_value)?;
+    if mode == "off" || !model_wire::is_local_pool(&handle) {
         return None;
     }
-    Some(value.clone())
+    Some(handle)
 }
 
 /// The node's own rows as the `silk_classifier`'s `spec`.
@@ -200,7 +200,7 @@ fn spec(inputs: &PortValues) -> Map<String, Value> {
 }
 
 /// The `silk_classifier` handle one ensemble describes.
-pub fn handle(spec: &Map<String, Value>, members: &[Member], judge: Option<&Value>) -> Value {
+pub fn handle(spec: &Map<String, Value>, members: &[Member], judge: Option<&ModelHandle>) -> Value {
     let agreement = spec.get("agreement").cloned().unwrap_or(json!(0.7));
     json!({
         "chain": members.iter().map(|member| member.handle.clone()).collect::<Vec<Value>>(),
@@ -208,7 +208,7 @@ pub fn handle(spec: &Map<String, Value>, members: &[Member], judge: Option<&Valu
         "bands": spec.get("bands").cloned().unwrap_or_else(|| json!({})),
         "thresholds": json!({"agreement": agreement}),
         "meter": json!({"calls": 0, "failures": 0, "cost_usd": 0.0, "by_purpose": {}}),
-        "judge": judge.cloned().unwrap_or(Value::Null),
+        "judge": judge.map(model_wire::to_value).unwrap_or(Value::Null),
         "members": members.iter().map(|member| member.slot).collect::<Vec<&str>>(),
     })
 }
@@ -233,7 +233,7 @@ pub fn stats(spec: &Map<String, Value>, members: &[Member]) -> Value {
 }
 
 /// The status line: the policy, the members and how many ids are calibrated.
-pub fn status(spec: &Map<String, Value>, members: &[Member], judge: Option<&Value>) -> String {
+pub fn status(spec: &Map<String, Value>, members: &[Member], judge: Option<&ModelHandle>) -> String {
     let mut labels: Vec<String> = members.iter().map(|member| member.slot.to_string()).collect();
     if labels.is_empty() {
         labels.push("nobody wired".to_string());
@@ -334,16 +334,23 @@ mod tests {
         assert!(member("a", None).is_none());
     }
 
+    /// A local file, as the GGUF Loader writes one: the judge it can score with.
+    fn judge_handle() -> ModelHandle {
+        model_wire::pool("gguf:judge", Some(std::path::Path::new("C:/models/qwen3-8b.gguf")))
+    }
+
     #[test]
-    fn the_judge_fallback_is_a_gguf_handle_and_never_in_off_mode() {
-        let judge = json!({"backend": "gguf", "role": "embedding", "pool": "gguf:judge",
-                           "model_path": "C:/models/qwen3-8b.gguf"});
+    fn the_judge_fallback_is_a_local_pool_and_never_in_off_mode() {
+        let judge = model_wire::to_value(&judge_handle());
         let inputs =
             PortValues::new().with("classifier_a", local("laya-3b")).with("judge_model", judge.clone());
         let (outputs, status) = compute(inputs);
-        assert_eq!(outputs.get("classifier").unwrap()["judge"]["model_path"], "C:/models/qwen3-8b.gguf");
+        assert_eq!(
+            outputs.get("classifier").unwrap()["judge"]["route"]["model_path"],
+            "C:/models/qwen3-8b.gguf"
+        );
         assert!(status.ends_with("a, judge fallback  ·  0 calibrated id(s)"), "{status}");
-        assert_eq!(judge_id(&judge), "local/qwen3-8b");
+        assert_eq!(judge_id(&judge_handle()), "local/qwen3-8b");
         // `off`: the ensemble is never consulted, so the fallback is dropped.
         let (outputs, status) = compute(
             PortValues::new()
@@ -353,6 +360,23 @@ mod tests {
         );
         assert_eq!(outputs.get("classifier").unwrap()["judge"], Value::Null);
         assert_eq!(status, "Ensemble (cascade, agreement 0.7): a  ·  0 calibrated id(s)");
+    }
+
+    #[test]
+    fn a_judge_that_is_not_a_local_file_is_no_fallback() {
+        // A hosted model cannot score a local judge's bands.
+        let remote = model_wire::to_value(&model_wire::endpoint("openrouter", "https://x/v1", "m"));
+        let (outputs, status) =
+            compute(PortValues::new().with("classifier_a", local("laya-3b")).with("judge_model", remote));
+        assert_eq!(outputs.get("classifier").unwrap()["judge"], Value::Null);
+        assert!(!status.contains("judge fallback"), "{status}");
+        // And neither is the shape Python wrote.
+        let (outputs, _status) = compute(
+            PortValues::new()
+                .with("classifier_a", local("laya-3b"))
+                .with("judge_model", json!({"backend": "gguf", "pool": "gguf:judge"})),
+        );
+        assert_eq!(outputs.get("classifier").unwrap()["judge"], Value::Null);
     }
 
     #[test]

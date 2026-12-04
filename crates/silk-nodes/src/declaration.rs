@@ -253,12 +253,26 @@ pub fn port_violations(
     problems
 }
 
-/// A type name as both repositories may spell it: `Generic` is `any`, and
-/// `gguf_model` is the old name of `model_handle`.
+/// A type name as both repositories may spell it, and as a v7 declaration may
+/// narrow it.
+///
+/// Three rules, all of them "the same wire":
+///
+/// * `Generic` is `any`, the name the same repository writes both ways;
+/// * `gguf_model` is the old name of `model_handle` (§18: renamed 2026-09-18,
+///   accepted as an alias);
+/// * a **v7 port type that narrows a V6 one** still speaks the wire V6 recorded:
+///   `events` for a `dict` (the four event sinks' `event` port) and
+///   `embedder_model` for a `model_handle` (the two loaders' `model_obj`, and
+///   the Knowledge Graph's `embedder`). A V6 fixture describes what Python
+///   carried — one `dict`, one chat handle — and a declared type that says more
+///   about the same value is an upgrade, not a drift. It is written here, once,
+///   so the allowance is visible instead of being nine unexplained waivers.
 fn normalise(name: &str) -> String {
     match name.to_ascii_lowercase().as_str() {
         "generic" => "any".to_string(),
-        "gguf_model" => "model_handle".to_string(),
+        "gguf_model" | "embedder_model" => "model_handle".to_string(),
+        "events" => "dict".to_string(),
         other => other.to_string(),
     }
 }
@@ -348,5 +362,30 @@ mod tests {
         assert_eq!(normalise("gguf_model"), normalise("model_handle"));
         assert_eq!(normalise("Generic"), normalise("any"));
         assert_eq!(normalise("String"), normalise("string"));
+    }
+
+    #[test]
+    fn a_v7_port_type_that_narrows_a_v6_one_still_agrees_with_it() {
+        // The four event sinks: `dict` in V6, `events` here.
+        assert_eq!(normalise("events"), normalise("dict"));
+        // The two loaders' `model_obj` and the Knowledge Graph's `embedder`.
+        assert_eq!(normalise("embedder_model"), normalise("model_handle"));
+        // The narrowing is one way: a declared `dict` under a V6 `events` is
+        // impossible, but a declared `model_handle` under a V6 `embedder_model`
+        // would be a widened, different wire, so the pair is not swapped.
+        assert_ne!(normalise("embedder_model"), normalise("events"), "two narrowings, two wires");
+        let declaration = json!({
+            "format": "weave-declaration-1",
+            "kind": "k",
+            "inputs": [{"name": "event", "datatype": "events"},
+                       {"name": "embedder", "datatype": "embedder_model"}],
+        });
+        let document = json!({"inputs": [["event", "Dict"], ["embedder", "model_handle"]]});
+        assert!(port_violations(&declaration, &document, &[], &[]).is_empty());
+        // A different wire is still named.
+        let document = json!({"inputs": [["event", "model_handle"]]});
+        let problems = port_violations(&declaration, &document, &[], &[]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("is model_handle in V6 and events here"), "{problems:?}");
     }
 }

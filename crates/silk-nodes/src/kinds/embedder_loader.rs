@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(handle["settings"]["n_gpu_layers"], 0);
         assert_eq!(handle["settings"]["n_batch"], 512);
         assert_eq!(status, "qwen3-embedding-0.6b.gguf on CPU: loads when a downstream node uses it.");
-        ports::validate("model_handle", handle).expect("the handle is a model_handle");
+        ports::validate("embedder_model", handle).expect("the handle is an embedder_model");
     }
 
     #[test]

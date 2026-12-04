@@ -61,7 +61,11 @@ fn every_type_string_parses_back() {
 fn the_port_types_are_pythons_with_their_colours() {
     let names: Vec<&str> = PORT_TYPES.iter().map(|p| p.name).collect();
     let unique: BTreeSet<&str> = names.iter().copied().collect();
-    assert_eq!(unique.len(), 22);
+    assert_eq!(unique.len(), 23);
+    // The types Python has no colour for: three plain `dict` wires, and the one
+    // v7 port that splits a chat handle off from an embedder's.
+    let uncoloured: Vec<&str> = PORT_TYPES.iter().filter(|p| p.color.is_none()).map(|p| p.name).collect();
+    assert_eq!(uncoloured, ["events", "gen_params", "pool_info", "embedder_model"]);
     let Some(src) = python("nodes/silk_ports.py") else { return };
     // Each register(name="x", ..., color_index=N, ...) block, in file order.
     let mut py = Vec::new();
@@ -80,6 +84,9 @@ fn the_port_types_are_pythons_with_their_colours() {
     let rust: Vec<(String, u16)> =
         PORT_TYPES.iter().filter_map(|p| Some((p.name.to_string(), p.color?))).collect();
     assert_eq!(rust, py);
+    // Python's 19 plus Silk's own four: the split is not a Python type.
+    assert!(!py.iter().any(|(name, _)| name == "embedder_model"));
+    assert_eq!(py.len(), 19, "Python registers 19 custom port types");
 }
 
 #[test]

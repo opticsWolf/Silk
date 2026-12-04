@@ -44,7 +44,7 @@
     },
     {
       "name": "event",
-      "datatype": "dict",
+      "datatype": "events",
       "description": "An agent's events: a plan.summary re-renders the view."
     }
   ],

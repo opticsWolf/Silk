@@ -185,6 +185,52 @@ const PARITY_EXCEPTIONS: &[(&str, &str, &str)] = &[
         "V6 registered the speciality as a `widget` (a MarkdownWidget in editor mode); the schema's \
          own `markdown` control is what a form-D kind renders",
     ),
+    // M-S9a.1's wire split: a v7 port type that says more about the same value
+    // than V6's `dict` / `model_handle` did. The V6 fixtures keep describing
+    // what Python carried until M-S9b rewrites them, and
+    // `declaration::port_violations` allows exactly these two narrowings.
+    (
+        "silk.chat_display",
+        "inputs",
+        "v7 types the event inlet `events` where V6 typed it `dict`; the value is the same run \
+         event, named so a wire cannot put anything else there",
+    ),
+    (
+        "silk.hook_monitor",
+        "inputs",
+        "v7 types the event inlet `events` where V6 typed it `dict`; the same run event, now a \
+         type of its own",
+    ),
+    (
+        "silk.plan_viewer",
+        "inputs",
+        "v7 types the event inlet `events` where V6 typed it `dict`; the node's `plan` inlet stays \
+         `dict`, because a plan is data and an event is not",
+    ),
+    (
+        "silk.task_hub",
+        "inputs",
+        "v7 types the event inlet `events` where V6 typed it `dict`; the same run event, now a \
+         type of its own",
+    ),
+    (
+        "silk.knowledge_graph",
+        "inputs",
+        "v7 splits the embedder inlet out as `embedder_model` where V6 typed it `model_handle`; a \
+         chat handle on that port is what the split now refuses at the wire instead of at compute",
+    ),
+    (
+        "silk.onnx_loader",
+        "outputs",
+        "the Embedding role's `model_obj` is `embedder_model` in v7, not the `model_handle` V6 \
+         wrote: the other three roles keep their own types, and this one is an embedder",
+    ),
+    (
+        "silk.embedder_loader",
+        "outputs",
+        "`model_obj` is `embedder_model` in v7 where V6 typed it `model_handle`; a GGUF embedding \
+         model is not a chat model, and the port now says so",
+    ),
 ];
 
 fn waived(kind: &str, what: &str) -> bool {

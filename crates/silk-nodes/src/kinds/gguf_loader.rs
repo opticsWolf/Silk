@@ -6,7 +6,8 @@
 //! not Qt.
 //!
 //! It loads one GGUF file into a `llama-server` pool and hands out the model:
-//! `model_obj` (a `model_handle`) and `pool_info` (that pool's status).
+//! `model_obj` (a `model_handle`, which is `silk_models::ModelHandle` with a
+//! `Pool` route) and `pool_info` (that pool's status).
 //!
 //! ## §15.1's note: clamped by the file
 //!
@@ -57,6 +58,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use silk_models::gguf::{kv_bytes_per_slot, read_gguf_meta, GgufMeta, VramEstimate};
 use silk_models::llama_pool::{LlamaPoolManager, LlamaSpec};
+use silk_models::{ModelHandle, ToolSupport};
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::migrate::gguf_loader as migrate;
@@ -65,7 +67,7 @@ use crate::registry::KindEntry;
 use super::controls;
 use super::file_path;
 use super::gguf_pool;
-use super::model_wire::Handle;
+use super::model_wire;
 use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.gguf_loader.json`).
@@ -166,7 +168,7 @@ impl SilkKernel for GGUFLoaderKernel {
 
         let handle = model_handle(&pool_id, &path, meta.as_ref(), &limits, inputs)?;
         let info = PoolLoader::snapshot(cx, manager.clone(), &pool_id).unwrap_or(Value::Null);
-        Ok(Outputs::new().with("model_obj", handle.to_value()).with("pool_info", info))
+        Ok(Outputs::new().with("model_obj", model_wire::to_value(&handle)).with("pool_info", info))
     }
 }
 
@@ -238,7 +240,11 @@ impl Limits {
             spec.extra_args.push(controls::int(inputs, "mtp_draft_tokens", 2)?.max(1).to_string());
         }
         if controls::flag(inputs, "flash_attn", false)? {
+            // `--flash-attn` takes a value since llama.cpp b11361: a bare flag is
+            // "on" to an old server and an error to a new one, and
+            // `silk-models` starts its own pools the same way.
             spec.extra_args.push("--flash-attn".into());
+            spec.extra_args.push("on".into());
         }
         if !controls::flag(inputs, "use_mmap", true)? {
             spec.extra_args.push("--no-mmap".into());
@@ -345,48 +351,39 @@ fn gigabytes(bytes: u64) -> f64 {
 }
 
 /// The handle these controls describe, with every fact the header established.
+///
+/// `silk_models::ModelHandle` is the whole vocabulary: a `Pool` route naming the
+/// pool this node started, the window it will run at, and what the file says the
+/// model can do. The `embedding` and `mmproj` rows are said through
+/// `capabilities`, which is where a consumer looks — a key only this node wrote
+/// would be a fact nothing can act on.
+///
+/// **Not carried any more: the samplers.** Python's `apply_inference_settings`
+/// put a wired `gen_params` dict on the handle, and a `ModelHandle` has no field
+/// for one: it describes a model, not how to sample it. The port stays declared
+/// (a V6 graph wires it), and the samplers reach a run through
+/// `silk.inference_settings`' own `gen_params` wire, which is the same dict.
 fn model_handle(
     pool_id: &str,
     path: &Path,
     meta: Option<&GgufMeta>,
     limits: &Limits,
     inputs: &PortValues,
-) -> Result<Handle, NodeError> {
-    let mut handle = Handle::pool(pool_id, path);
-    if controls::flag(inputs, "embedding", false)? {
-        // The Knowledge Graph takes only an embedding model's handle on its
-        // embedder port, as the Embedder Loader's is marked.
-        handle = handle.with("role", json!("embedding"));
-    }
+) -> Result<ModelHandle, NodeError> {
+    let mut handle = model_wire::pool(pool_id, Some(path));
     if meta.and_then(|meta| meta.supports_tools) == Some(true) {
-        handle = handle.with("supports_tools", json!(true));
+        handle.capabilities.tools = ToolSupport::Native;
     }
     if let Some(context) = meta.and_then(|meta| meta.context_length) {
-        handle = handle.with("context_length", json!(as_int(context).min(limits.n_ctx)));
+        handle.context_len = u32::try_from(as_int(context).min(limits.n_ctx)).unwrap_or(u32::MAX);
     }
-    let mmproj = limits.spec(path, inputs)?;
-    if mmproj.mmproj.is_some() {
-        handle = handle.with("multimodal", json!(true));
+    if controls::flag(inputs, "embedding", false)? {
+        handle.capabilities.embeddings = true;
     }
-    if mmproj.extra_args.iter().any(|arg| arg == "draft-mtp") {
-        handle = handle.with("mtp", json!(true));
-    }
-    if let Some(settings) = inference_settings(inputs) {
-        // Python's `apply_inference_settings`: a wired sampler dict rides the
-        // model wire, so whatever consumes the handle samples as configured at
-        // the model instead of at the run. Absent unless it was wired.
-        handle = handle.with("gen_params", settings);
+    if limits.spec(path, inputs)?.mmproj.is_some() {
+        handle.capabilities.vision = true;
     }
     Ok(handle)
-}
-
-/// The `inference_settings` input, when it is a non-empty map (copied, never
-/// aliased — it is JSON, so a copy is the whole value).
-fn inference_settings(inputs: &PortValues) -> Option<Value> {
-    match inputs.get("inference_settings") {
-        Some(Value::Object(map)) if !map.is_empty() => Some(Value::Object(map.clone())),
-        _ => None,
-    }
 }
 
 /// Starting and reading a pool, through the runtime's own manager.
@@ -432,7 +429,6 @@ impl PoolLoader {
 mod tests {
     use super::*;
     use crate::sinks::RecordingSink;
-    use serde_json::json;
     use std::path::PathBuf;
 
     /// A GGUF v3 file with a header and no tensors — enough for the reader.
@@ -547,32 +543,20 @@ mod tests {
     }
 
     #[test]
-    fn a_wired_sampler_dict_rides_the_handle_and_an_empty_one_does_not() {
+    fn the_handle_is_a_pool_route_with_the_facts_the_file_states() {
         let (_dir, path) = write_gguf("m.gguf", 8192, 32, Some("<tools>tool_calls"));
         let meta = read_gguf_meta(&path).ok();
         let limits = Limits::read(&PortValues::new(), meta.as_ref()).unwrap();
-        let handle = model_handle(
-            "gguf:m",
-            &path,
-            meta.as_ref(),
-            &limits,
-            &PortValues::new().with("inference_settings", json!({"temperature": 0.2})),
-        )
-        .unwrap();
-        assert_eq!(handle.to_value()["gen_params"], json!({"temperature": 0.2}));
-        assert_eq!(handle.to_value()["supports_tools"], json!(true), "the template names tools");
-        assert_eq!(handle.to_value()["context_length"], json!(4096), "the window it will run at");
-        assert_eq!(handle.to_value()["pool"], json!("gguf:m"));
-
-        let bare = model_handle(
-            "gguf:m",
-            &path,
-            meta.as_ref(),
-            &limits,
-            &PortValues::new().with("inference_settings", json!({})),
-        )
-        .unwrap();
-        assert!(bare.to_value().get("gen_params").is_none(), "an empty dict is not a setting");
+        let handle = model_handle("gguf:m", &path, meta.as_ref(), &limits, &PortValues::new()).unwrap();
+        assert_eq!(handle.capabilities.tools, ToolSupport::Native, "the template names tools");
+        assert_eq!(handle.context_len, 4096, "the window it will run at");
+        assert_eq!(handle.pool_id(), Some("gguf:m"));
+        assert_eq!(model_wire::model_path(&handle), Some(path.as_path()));
+        // A wired sampler no longer rides the handle: a ModelHandle describes a
+        // model, and `gen_params` is `silk.inference_settings`' own wire.
+        let value = model_wire::to_value(&handle);
+        assert!(value.get("gen_params").is_none(), "{value}");
+        crate::ports::validate("model_handle", &value).expect("a model_handle");
     }
 
     #[test]
@@ -583,7 +567,7 @@ mod tests {
         let spec = limits.spec(&path, &inputs).unwrap();
         assert!(spec.embedding);
         let handle = model_handle("gguf:m", &path, None, &limits, &inputs).unwrap();
-        assert_eq!(handle.to_value()["role"], "embedding");
+        assert!(handle.capabilities.embeddings, "capabilities is where a consumer looks");
     }
 
     #[test]
@@ -598,7 +582,10 @@ mod tests {
             .with("mtp_draft_tokens", 0);
         let spec = limits.spec(&path, &inputs).unwrap();
         let args = spec.args(8080);
-        assert!(args.contains(&"--flash-attn".to_string()));
+        // llama.cpp b11361 made this take a value; a bare flag is an error there.
+        assert!(args.windows(2).any(|pair| pair == ["--flash-attn", "on"]), "{args:?}");
+        let at = args.iter().position(|arg| arg == "--flash-attn").expect("the flag is there");
+        assert_eq!(args[at + 1], "on", "the flag is never left bare");
         assert!(args.contains(&"--no-mmap".to_string()));
         assert!(args.windows(2).any(|pair| pair == ["--prompt-cache", "C:/cache/slot.bin"]));
         // A draft count of 0 is one: `max(1, …)`, as Python read it.

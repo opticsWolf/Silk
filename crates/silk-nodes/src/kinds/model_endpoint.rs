@@ -29,6 +29,7 @@ use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::migrate::model_endpoint as migrate;
 use crate::registry::KindEntry;
 
+use super::model_wire;
 use super::parse_declaration;
 use super::remote_model::Rows;
 
@@ -75,7 +76,7 @@ impl SilkKernel for ModelEndpointKernel {
         match rows.handle() {
             Some(handle) => {
                 cx.display("status", serde_json::json!(rows.status_line()));
-                Ok(Outputs::new().with("model_obj", handle.to_value()))
+                Ok(Outputs::new().with("model_obj", model_wire::to_value(&handle)))
             }
             None => {
                 // An unreachable endpoint is an ordinary state of the world:
@@ -123,12 +124,13 @@ mod tests {
     #[test]
     fn a_wired_remote_model_emits_a_model_handle_and_says_what_it_is() {
         let (value, status) = compute(wired());
-        assert_eq!(value["backend"], "openai");
-        assert_eq!(value["model"], "openai/gpt-4o");
-        assert_eq!(value["provider"], "openrouter");
-        assert_eq!(value["base_url"], "https://openrouter.ai/api/v1");
-        assert_eq!(value["context_length"], json!(128_000));
-        assert_eq!(value["supports_tools"], json!(true));
+        assert_eq!(value["route"]["route"], "endpoint");
+        assert_eq!(value["route"]["provider"], "openrouter");
+        assert_eq!(value["route"]["base_url"], "https://openrouter.ai/api/v1");
+        assert_eq!(value["route"]["api"], "open_ai");
+        assert_eq!(value["alias"], "openai/gpt-4o");
+        assert_eq!(value["context_len"], json!(128_000));
+        assert_eq!(value["capabilities"]["tools"], "native");
         assert!(value.get("pricing").is_none(), "nothing was asked, so nothing is quoted");
         assert_eq!(
             status,
@@ -160,7 +162,7 @@ mod tests {
     #[test]
     fn the_window_ceiling_is_the_spinners_and_reduces_a_wired_value() {
         let (value, _status) = compute(wired().with("context_max", 65_536).with("context_length", 131_072));
-        assert_eq!(value["context_length"], json!(65_536));
+        assert_eq!(value["context_len"], json!(65_536));
     }
 
     #[test]
@@ -172,9 +174,9 @@ mod tests {
                 .with("context_length", 0)
                 .with("supports_tools", false),
         );
-        assert!(value.get("context_length").is_none());
-        assert!(value.get("supports_tools").is_none());
-        assert_eq!(value["provider"], "custom");
+        assert_eq!(value["context_len"], json!(0), "0 is the type's own \"unknown\" (D25)");
+        assert_eq!(value["capabilities"]["tools"], "none");
+        assert_eq!(value["route"]["provider"], "custom");
     }
 
     #[test]

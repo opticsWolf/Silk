@@ -12,7 +12,7 @@
 //! This crate holds only `serde` types, so every other Silk crate and Weave's
 //! adapter can share them without pulling in a runtime:
 //!
-//! * [`ports`]: the 22 port types and their canvas colours.
+//! * [`ports`]: the 23 port types and their canvas colours.
 //! * [`ids`]: run, session, node and agent ids.
 //! * [`event`]: the stream-event vocabulary and its envelope, with type
 //!   strings identical to Python Silk's `stream_events.py`.
