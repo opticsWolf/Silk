@@ -87,11 +87,11 @@ impl ToolTree {
 
     /// React to the tree's own checks: a row toggles its tool.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        let this = cx.entity().downgrade();
         let sub = self.rows.subscribe(cx, move |event, cx| {
             let ModelEvent::Checked { node, state } = event else { return };
             let on = matches!(state, lace_widgets::controls::CheckState::Checked);
-            this.update(cx, |tree, cx| tree.on_checked(*node, on, cx));
+            let _ = this.update(cx, |tree, cx| tree.on_checked(*node, on, cx));
         });
         self._sub = Some(sub);
     }
@@ -280,8 +280,11 @@ impl Render for ToolTree {
                 .child(Tag::new("floor").tone(Tone::Info).outline())
                 .into_any_element()],
         ));
-        let field = self.field.element("tool_tree", &search, window, cx, move |text, cx| {
-            this.update(cx, |tree, cx| tree.set_search(text, cx));
+        let field = self.field.element("tool_tree", &search, window, cx, {
+            let this = this.downgrade();
+            move |text, cx| {
+                let _ = this.update(cx, |tree, cx| tree.set_search(text, cx));
+            }
         });
         elements.push(field);
         elements.push(item_box("tool_tree", layout::TOOL_TREE_ITEMS, self.rows.view()));

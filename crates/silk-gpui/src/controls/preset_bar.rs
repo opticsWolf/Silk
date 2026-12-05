@@ -261,9 +261,9 @@ impl Render for PresetBar {
         );
         // The name box, which Save and Rename read.
         let name = self.name.clone();
-        let boxed = this.clone();
+        let boxed = this.downgrade();
         elements.push(self.field.element("preset_name", &name, window, cx, move |text, cx| {
-            boxed.update(cx, |bar, cx| bar.set_name(text, cx));
+            let _ = boxed.update(cx, |bar, cx| bar.set_name(text, cx));
         }));
         frame("preset_bar", elements)
     }

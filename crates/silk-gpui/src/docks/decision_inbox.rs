@@ -59,11 +59,11 @@ impl DecisionInboxDock {
     /// Repaint when the backend changes: a decision arriving here is what the
     /// dock exists for.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        let this = cx.entity().downgrade();
         self._changed = Some(self.backend.subscribe(
             cx,
             Box::new(move |cx| {
-                this.update(cx, |dock, cx| {
+                let _ = this.update(cx, |dock, cx| {
                     dock.strip.update(cx, |strip, cx| strip.refresh(cx));
                     cx.notify();
                 });

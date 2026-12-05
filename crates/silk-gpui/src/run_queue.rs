@@ -52,11 +52,11 @@ impl RunQueueView {
 
     /// Follow the backend, so an item queued by a run appears as it lands.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        let this = cx.entity().downgrade();
         self._changed = Some(self.backend.subscribe(
             cx,
             Box::new(move |cx| {
-                this.update(cx, |view, cx| {
+                let _ = this.update(cx, |view, cx| {
                     view.refresh(cx);
                     cx.notify();
                 });

@@ -112,11 +112,11 @@ impl ModelPicker {
 
     /// A click on a row chooses its model.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        let this = cx.entity().downgrade();
         let sub = self.rows.subscribe(cx, move |event, cx| {
             let ModelEvent::Checked { node, state } = event else { return };
             let _ = state;
-            this.update(cx, |picker, cx| {
+            let _ = this.update(cx, |picker, cx| {
                 if let Some(id) = picker.ids.get(*node).cloned() {
                     picker.select(&id, cx);
                 }
@@ -226,8 +226,11 @@ impl Render for ModelPicker {
                 "Model",
                 [div().text_xs().child(SharedString::from(format!("chosen: {chosen}"))).into_any_element()],
             ),
-            self.field.element("model_picker", &search, window, cx, move |text, cx| {
-                this.update(cx, |picker, cx| picker.set_search(text, cx));
+            self.field.element("model_picker", &search, window, cx, {
+                let this = this.downgrade();
+                move |text, cx| {
+                    let _ = this.update(cx, |picker, cx| picker.set_search(text, cx));
+                }
             }),
             item_box("model_picker", layout::MODEL_PICKER_ITEMS, self.rows.view()),
             div()

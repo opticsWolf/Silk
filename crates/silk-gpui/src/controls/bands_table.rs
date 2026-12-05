@@ -94,11 +94,11 @@ impl BandsTable {
 
     /// An edit in the table is one changed cell.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        let this = cx.entity().downgrade();
         let sub = self.rows.subscribe(cx, move |event, cx| {
             let ModelEvent::Edited { node, column } = event else { return };
             let (node, column) = (*node, *column);
-            this.update(cx, |table, cx| {
+            let _ = this.update(cx, |table, cx| {
                 let cell = table.rows.cell(node, column, cx);
                 table.set_cell(node, column, cell, cx);
             });

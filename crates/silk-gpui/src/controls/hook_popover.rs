@@ -104,11 +104,11 @@ impl HookPopover {
 
     /// A click on the list chooses its hook.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        let this = cx.entity().downgrade();
         let sub = self.rows.subscribe(cx, move |event, cx| {
             let ModelEvent::Checked { node, state } = event else { return };
             let _ = state;
-            this.update(cx, |popover, cx| {
+            let _ = this.update(cx, |popover, cx| {
                 if let Some(id) = popover.ids.get(*node).cloned() {
                     popover.select(&id, cx);
                 }
@@ -361,7 +361,7 @@ impl HookPopover {
                                 .default_value(SharedString::from(text.clone()))
                         });
                         let field = name.to_string();
-                        let this = this.clone();
+                        let this = this.downgrade();
                         App::subscribe(
                             &mut *cx,
                             &created,
@@ -369,7 +369,7 @@ impl HookPopover {
                                 if matches!(event, gpui_kit::component::input::InputEvent::Change) {
                                     let value = state.read(cx).value().to_string();
                                     let field = field.clone();
-                                    this.update(cx, |popover, cx| {
+                                    let _ = this.update(cx, |popover, cx| {
                                         popover.set_field(&field, J::String(value), cx);
                                     });
                                 }

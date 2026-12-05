@@ -116,11 +116,11 @@ impl AgentBodyView {
     /// Follow the backend: a decision answered in the inbox leaves this body's
     /// strip too.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        let this = cx.entity().downgrade();
         self._changed = Some(self.backend.subscribe(
             cx,
             Box::new(move |cx| {
-                this.update(cx, |body, cx| {
+                let _ = this.update(cx, |body, cx| {
                     body.queue.update(cx, |queue, cx| queue.refresh(cx));
                     body.strip.update(cx, |strip, cx| strip.refresh(cx));
                     cx.notify();

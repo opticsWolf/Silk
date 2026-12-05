@@ -72,11 +72,11 @@ impl DecisionStrip {
     /// Follow the backend: a decision that arrives redraws the strip, one
     /// answered elsewhere leaves it.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        let this = cx.entity().downgrade();
         self._changed = Some(self.backend.subscribe(
             cx,
             Box::new(move |cx| {
-                this.update(cx, |strip, cx| {
+                let _ = this.update(cx, |strip, cx| {
                     strip.refresh(cx);
                     cx.notify();
                 });

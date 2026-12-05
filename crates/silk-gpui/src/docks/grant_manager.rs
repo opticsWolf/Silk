@@ -61,11 +61,11 @@ impl GrantManagerDock {
 
     /// Repaint when the backend changes: a grant an agent took shows up here.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        let this = cx.entity().downgrade();
         self._changed = Some(self.backend.subscribe(
             cx,
             Box::new(move |cx| {
-                this.update(cx, |_, cx| cx.notify());
+                let _ = this.update(cx, |_, cx| cx.notify());
             }),
         ));
     }
@@ -210,14 +210,14 @@ impl Render for GrantManagerDock {
                     .placeholder(SharedString::from("node to promote"))
                     .default_value(SharedString::from(self.target.clone()))
             });
-            let dock = this.clone();
+            let dock = this.downgrade();
             let sub = App::subscribe(
                 cx,
                 &created,
                 move |state, event: &gpui_kit::component::input::InputEvent, cx| {
                     if matches!(event, gpui_kit::component::input::InputEvent::Change) {
                         let value = state.read(cx).value().to_string();
-                        dock.update(cx, |dock, cx| dock.set_target(value, cx));
+                        let _ = dock.update(cx, |dock, cx| dock.set_target(value, cx));
                     }
                 },
             );

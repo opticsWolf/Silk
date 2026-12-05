@@ -404,6 +404,21 @@ impl Sandbox {
         Ok(f)
     }
 
+    /// Open an existing checked path for appending, verifying the opened handle
+    /// against the sandbox ceiling (same TOCTOU guard as [`open_write`](Self::open_write),
+    /// without the text tools' `max_write_bytes` cap so large download resumes work).
+    pub fn open_append(&self, r: &Resolved) -> Result<File, String> {
+        if r.path.is_dir() {
+            return Err(format!("'{}' is a directory.", r.rel));
+        }
+        let f = OpenOptions::new()
+            .append(true)
+            .open(&r.path)
+            .map_err(|e| format!("cannot open '{}': {e}", r.rel))?;
+        self.verify(&f, r)?;
+        Ok(f)
+    }
+
     /// Whether every rule beneath *dir* grants read/write, so the whole
     /// subtree may be moved or deleted without touching a narrower grant —
     /// and nothing protected lies under it.

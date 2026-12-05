@@ -279,18 +279,18 @@ impl Render for PromptComposer {
                     .submit_on_enter(true)
                     .default_value(SharedString::from(self.draft.clone()))
             });
-            let composer = this.clone();
+            let composer = this.downgrade();
             let sub = App::subscribe(cx, &created, move |state, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     let text = state.read(cx).value().to_string();
-                    composer.update(cx, |composer, cx| {
+                    let _ = composer.update(cx, |composer, cx| {
                         composer.draft = text;
                         cx.notify();
                     });
                 }
                 InputEvent::PressEnter { shift, .. } => {
                     let shift = *shift;
-                    composer.update(cx, |composer, cx| {
+                    let _ = composer.update(cx, |composer, cx| {
                         let _ = composer.enter(shift, cx);
                     });
                 }

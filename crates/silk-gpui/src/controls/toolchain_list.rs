@@ -103,11 +103,11 @@ impl ToolchainList {
 
     /// An edit in the table is one changed cell.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        let this = cx.entity().downgrade();
         let sub = self.rows.subscribe(cx, move |event, cx| {
             let ModelEvent::Edited { node, column } = event else { return };
             let (node, column) = (*node, *column);
-            this.update(cx, |list, cx| {
+            let _ = this.update(cx, |list, cx| {
                 let cell = list.rows.cell(node, column, cx);
                 list.set_cell(node, column, cell, cx);
             });

@@ -73,11 +73,11 @@ impl NodeWhitelist {
 
     /// A check in the tree is one kind, or one category.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        let this = cx.entity().downgrade();
         let sub = self.rows.subscribe(cx, move |event, cx| {
             let ModelEvent::Checked { node, state } = event else { return };
             let on = matches!(state, CheckState::Checked);
-            this.update(cx, |list, cx| list.on_checked(*node, on, cx));
+            let _ = this.update(cx, |list, cx| list.on_checked(*node, on, cx));
         });
         self._sub = Some(sub);
     }
@@ -229,8 +229,11 @@ impl Render for NodeWhitelist {
                 "Placeable kinds",
                 [div().flex().items_center().gap_2().child(Badge::count(count)).into_any_element()],
             ),
-            self.field.element("whitelist", &search, window, cx, move |text, cx| {
-                this.update(cx, |list, cx| list.set_search(text, cx));
+            self.field.element("whitelist", &search, window, cx, {
+                let this = this.downgrade();
+                move |text, cx| {
+                    let _ = this.update(cx, |list, cx| list.set_search(text, cx));
+                }
             }),
             item_box("node_whitelist", 320.0, self.rows.view()),
             div()

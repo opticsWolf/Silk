@@ -1275,12 +1275,11 @@ async fn web_download(sb: &Arc<Sandbox>, a: &Args) -> Result<String, String> {
     let path: &Path = &target.path;
     let _held = PathLocks::global().write(&[path]).await;
     let written = if fetched.resumed {
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&target.path)
-            .map_err(|e| format!("cannot continue '{}': {e}", target.rel))?;
-        file.write_all(&fetched.bytes).map_err(|e| format!("cannot continue '{}': {e}", target.rel))?;
-        target.clone()
+        let r = sb.resolve(&target.rel, Access::Write)?;
+        let mut file = sb.open_append(&r)?;
+        file.write_all(&fetched.bytes).map_err(|e| format!("cannot continue '{}': {e}", r.rel))?;
+        file.sync_all().map_err(|e| format!("cannot continue '{}': {e}", r.rel))?;
+        r
     } else {
         checked_write(sb, &target.rel, &fetched.bytes)?
     };
