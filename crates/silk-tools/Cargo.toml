@@ -21,6 +21,10 @@ wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 globset.workspace = true
 ignore.workspace = true
+# R7, default-on: every Silk runtime gets the six web tools without a feature
+# flag. `tokio`'s `rt` above is what carries them off the async worker threads
+# (`spawn_blocking`), because gossamer's blocking paths own runtimes of their own.
+gossamer-web.workspace = true
 grep-searcher.workspace = true
 grep-regex.workspace = true
 similar.workspace = true

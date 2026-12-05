@@ -120,6 +120,39 @@ async fn the_toolbox_a_run_gets_is_the_catalog_plus_the_grants() {
     assert!(std::sync::Arc::ptr_eq(&tools.grants, &rt.grants), "one grant store, not a copy");
 }
 
+/// §9.2's first tier is twenty-three tools: the sixteen file tools,
+/// `ripgrep_search` and R7's six in-process web tools. A run that lost one of
+/// them would answer "unknown tool" for a capability the plan promises, so the
+/// count is asserted, not just the presence.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_catalog_is_the_sixteen_file_tools_ripgrep_and_the_six_web_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = built(&tmp.path().join("silk"), Limits::default());
+    let sandbox = std::sync::Arc::new(Sandbox::open(tmp.path()).expect("a sandbox over the temp dir"));
+    let tools = rt.toolbox(sandbox, ApprovalPolicy::standard()).expect("the runtime is not closing");
+    let names = tools.names();
+    assert_eq!(names.len(), 23, "16 + ripgrep_search + 6 web: {names:?}");
+    for web in [
+        "web_search",
+        "research_by_category",
+        "check_sources",
+        "inspect_html_page",
+        "extract_document",
+        "web_download",
+    ] {
+        assert!(names.iter().any(|name| name.as_str() == web), "{web} is missing: {names:?}");
+    }
+    // Each web tool is an external call: telemetry and egress both follow from it.
+    let download =
+        silk_runtime::default_native()(std::sync::Arc::new(Sandbox::open(tmp.path()).expect("a sandbox")));
+    let web_download = download
+        .iter()
+        .find(|tool| tool.name() == "web_download")
+        .expect("web_download is in the default factory");
+    assert_eq!(web_download.floor(), Floor::External);
+    assert!(web_download.sequential(), "the writing tool runs alone");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_runs_the_five_steps_in_order() {
     let tmp = tempfile::tempdir().unwrap();

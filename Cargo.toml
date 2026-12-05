@@ -115,6 +115,12 @@ rmcp = { version = "=3.11.0", default-features = false, features = ["client", "t
 # and a weave-fn component runs as a tool and as a Weave node.
 wasmtime = { version = "49", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "parallel-compilation", "anyhow"] }
 wasmtime-wasi = { version = "49", default-features = false, features = ["p2"] }
+# R7: the six Tier-1 web tools run in-process on gossamer's pure-Rust core
+# (`gossamer-web`'s lib is `gossamer`), published on crates.io -- no
+# `gossamer-mcp` sidecar, no `gossamer.exe`. 0.14 is the release with full
+# pure-Rust search, research, check-sources, HTML inspection, document
+# extraction, resource-store, downloader and SSRF support (§9.2's Web row).
+gossamer-web = "0.14"
 globset = "0.4"
 ignore = "0.4"
 grep-searcher = "0.1"

@@ -4,9 +4,10 @@
 //! The tools a run is given (§4.1 `ToolCatalog`, §9.1–§9.3).
 //!
 //! This is a **catalog, not a second tool layer**: the native factory is
-//! `silk_tools::file_tools` plus `ripgrep_search` (the set `silk-acp` used to
-//! build privately), a WASM component is whatever `silk_tools::ToolLoader`
-//! compiles through a pin, and the per-run
+//! `silk_tools::file_tools`, `ripgrep_search` (the set `silk-acp` used to build
+//! privately) and `silk_tools::web_tools` (R7's six in-process web tools), a
+//! WASM component is whatever `silk_tools::ToolLoader` compiles through a pin,
+//! and the per-run
 //! [`ToolBox`](silk_core::toolbox) — approval policy, grants, spill — is still
 //! `silk-core`'s. What lives here is the *identity* of the catalog: which pins,
 //! which native factories, and which components a person has loaded, so that
@@ -40,12 +41,19 @@ use silk_tools::wasm::{LoadedComponent, ToolLoader};
 /// privately before the runtime owned it.
 pub type ToolFactory = Arc<dyn Fn(Arc<Sandbox>) -> Vec<Arc<dyn Tool>> + Send + Sync>;
 
-/// The sixteen file tools and `ripgrep_search` — §9.2's first tier, and the
-/// set every front end starts from.
+/// The sixteen file tools, `ripgrep_search` and the six web tools — §9.2's
+/// first tier, twenty-three native tools, and the set every front end starts
+/// from.
+///
+/// The web six are `gossamer-web`'s library in this process (R7), so they are
+/// not behind a feature: a runtime that was built at all can search, probe,
+/// inspect, extract and download, and each call still goes through the
+/// `Floor::External` approval, the SSRF guard and the sandbox.
 pub fn default_native() -> ToolFactory {
     Arc::new(|sandbox: Arc<Sandbox>| {
         let mut tools = silk_tools::file_tools(sandbox.clone());
-        tools.push(silk_tools::ripgrep_search(sandbox));
+        tools.push(silk_tools::ripgrep_search(sandbox.clone()));
+        tools.extend(silk_tools::web_tools(sandbox));
         tools
     })
 }

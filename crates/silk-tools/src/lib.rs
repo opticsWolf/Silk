@@ -28,6 +28,7 @@ pub mod toolchain;
 pub mod util;
 pub mod wasm;
 pub mod weave;
+pub mod web;
 
 pub use context::{compact_context, memories, recall, Memory};
 pub use files::file_tools;
@@ -39,3 +40,4 @@ pub use suites::{suite_tools, RelaunchQueue, SuiteEnv};
 pub use toolchain::{probe, toolchain_tools, ToolchainEnv};
 pub use wasm::{LoadedComponent, ToolLoader, WasmTool};
 pub use weave::{ControlError, Transport, WeaveControlClient};
+pub use web::web_tools;
