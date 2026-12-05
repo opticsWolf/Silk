@@ -68,11 +68,6 @@
       "name": "embedding_dim",
       "datatype": "string",
       "description": ""
-    },
-    {
-      "name": "executable",
-      "datatype": "string",
-      "description": ""
     }
   ],
   "outputs": [
@@ -162,15 +157,6 @@
           "value": "1024"
         }
       ]
-    },
-    {
-      "kind": "text",
-      "name": "executable",
-      "role": "BIDIRECTIONAL",
-      "datatype": "string",
-      "persisted": true,
-      "default": "",
-      "placeholder": "/fixtures/project\\.venv-dev\\Scripts\\okf.exe"
     },
     {
       "kind": "display",

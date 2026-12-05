@@ -36,11 +36,11 @@
 //!
 //! Every one of those is a **pin**: an `OnnxModelLease` releases on drop, so the
 //! kernel holds the leases it took ([`KnowledgeGraphKernel`]'s `pins`) and
-//! replaces them only when the wiring that asked for them changes. What is left
-//! of the run layer is one thing — a custom `executable`
-//! ([`EXECUTABLE_HANDOVER`]), whose override lives on `DaemonOptions::exe` —
-//! and it is refused before the runtime is asked rather than served without the
-//! binary the wiring named. The lane still travels on the `okf_graph` wire.
+//! replaces them only when the wiring that asked for them changes. Nothing of
+//! the run layer is left over: the `okf` binary is the process-level one
+//! `OkfDaemonManager` discovers (`SILK_OKF`, a sidecar, `PATH`), so the node has
+//! no binary to hand over and no wiring to refuse. The lane still travels on the
+//! `okf_graph` wire.
 //!
 //! ## The three lanes (§12.3), as this node picks them
 //!
@@ -119,12 +119,6 @@ pub const POOL_TIMEOUT: Duration = Duration::from_secs(300);
 pub const RERANK_POOL_MISSING: &str = "the wired GGUF reranker's pool is not running yet: evaluate \
      its loader first (a pool's address comes from the server it started), or wire the ONNX \
      Loader's rerank handle instead";
-
-/// Why a graph with its own `okf` binary is not served yet: the override lives
-/// on `DaemonOptions::exe`, which is the manager's, not the lane's.
-pub const EXECUTABLE_HANDOVER: &str = "a custom `executable` is not handed to OkfDaemonManager \
-     yet (`DaemonOptions::exe` is the manager's, not the lane's), so serving would use the \
-     discovered `okf` binary instead; unwire it";
 
 /// The model a graph is embedded with when nothing is wired: Silk's own default
 /// embedder — the Model row's first entry — so a blank description names what
@@ -264,8 +258,6 @@ pub struct Plan {
     pub db_path: PathBuf,
     /// Where its markdown bundle goes.
     pub bundle_root: PathBuf,
-    /// The `okf` binary, or `""` for the discovered one.
-    pub executable: String,
     /// The width the graph is built at.
     pub dim: i64,
     /// Where the vectors come from.
@@ -680,7 +672,6 @@ pub fn plan(inputs: &PortValues) -> Result<Plan, NodeError> {
     Ok(Plan {
         db_path,
         bundle_root,
-        executable: inputs.text("executable")?,
         dim: match &lane {
             Lane::Gguf { dim, .. } => *dim,
             _ => dim,
@@ -709,9 +700,6 @@ pub fn lane_config(plan: &Plan) -> Result<LaneConfig, NodeError> {
             ))
         }
     };
-    if !plan.executable.is_empty() {
-        return Err(NodeError::new(EXECUTABLE_HANDOVER));
-    }
     Ok(LaneConfig::unwired()
         .with_bundle_root(plan.bundle_root.clone())
         .with_embedding_dim(lane_dim(plan)?)
@@ -1059,9 +1047,6 @@ impl KnowledgeGraphKernel {
         inputs: &PortValues,
         cx: &mut SilkCx<'_>,
     ) -> Result<LaneConfig, NodeError> {
-        if !plan.executable.is_empty() {
-            return Err(NodeError::new(EXECUTABLE_HANDOVER));
-        }
         let config = match &plan.lane {
             Lane::Unwired { .. } => {
                 self.pins.release(Role::Embed);
@@ -1546,19 +1531,52 @@ mod tests {
         lane.validate().expect("okf accepts cuda at fp16");
     }
 
-    /// A custom `okf` binary is still the one thing the plan cannot hand over:
-    /// it lives on `DaemonOptions::exe`, which is the manager's. It is refused
-    /// before any runtime is asked, so nothing starts on half a wiring.
+    /// The plan has no `okf` binary of its own to hand over: all three lanes are
+    /// served by `OkfDaemonManager`, whose binary is the process-level one
+    /// (`SILK_OKF`, a sidecar, `PATH`), so a per-node `executable` port would be
+    /// a field nobody reads — refused once, and now gone.
     #[test]
-    fn a_custom_binary_is_refused_before_the_runtime() {
-        let custom = form().with("executable", "D:/tools/okf.exe");
-        assert_eq!(refusal(&custom), EXECUTABLE_HANDOVER);
-        // Lane B and lane C too: the refusal is the plan's, not the lane's.
-        let host = form()
-            .with("embedding_dim", "768")
-            .with("executable", "D:/tools/okf.exe")
-            .with("embedder", onnx_embedder("google/embeddinggemma-2", 768, "auto"));
-        assert_eq!(refusal(&host), EXECUTABLE_HANDOVER);
+    fn neither_the_form_nor_the_plan_carries_an_executable() {
+        let declaration = KnowledgeGraphKernel::declaration();
+        let ports: Vec<&str> = declaration["inputs"]
+            .as_array()
+            .expect("ports")
+            .iter()
+            .filter_map(|port| port["name"].as_str())
+            .collect();
+        assert_eq!(
+            ports,
+            [
+                "roots",
+                "embedder",
+                "onnx_embedder",
+                "reranker",
+                "image_model",
+                "db_path",
+                "bundle_root",
+                "embed_source",
+                "embedding_dim"
+            ],
+            "the form a saved wire is read in"
+        );
+        let controls: Vec<&str> = declaration["controls"]
+            .as_array()
+            .expect("controls")
+            .iter()
+            .filter_map(|control| control["name"].as_str())
+            .collect();
+        assert_eq!(controls, ["db_path", "bundle_root", "embed_source", "embedding_dim", "status"]);
+        assert!(
+            !declaration.to_string().contains("\"executable\""),
+            "a declaration that still names a binary a person could set"
+        );
+        // A form that once carried it is a form, not a refusal: the value is
+        // simply not a port any more, and every lane is still planned.
+        let legacy = form().with("executable", "D:/tools/okf.exe");
+        let planned = plan(&legacy).expect("a stale control changes nothing");
+        assert_eq!(planned.db_path, PathBuf::from(db()));
+        let lane = lane_config(&planned).expect("lane A is still handed over");
+        lane.validate().expect("a lane A plan is still a lane A plan");
     }
 
     /// A GGUF reranker whose loader never ran has no address: the node says
@@ -1763,24 +1781,5 @@ mod tests {
 
     fn plan_error(inputs: &PortValues) -> String {
         plan(inputs).expect_err("a refused wiring").message
-    }
-
-    /// The sentence a *serveable* plan is refused with, read from a compute with
-    /// **no runtime at all**: a detached context answering with the plan's own
-    /// refusal is the proof that it comes before the runtime is asked.
-    ///
-    /// Lane A only, because lanes B and C *are* served through the runtime: the
-    /// plan they refuse for is the executable, which `plan` cannot see.
-    fn refusal(inputs: &PortValues) -> String {
-        let mut sink = RecordingSink::new();
-        let from_compute = {
-            let mut cx = SilkCx::detached("uid-kg", &mut sink);
-            KnowledgeGraphKernel::default()
-                .compute(inputs, &mut cx)
-                .expect_err("a wiring that cannot be handed over is not served")
-                .message
-        };
-        assert_eq!(sink.last_display("status"), Some(&json!(from_compute)));
-        from_compute
     }
 }

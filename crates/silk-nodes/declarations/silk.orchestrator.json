@@ -165,6 +165,16 @@
       "step": 1,
       "suffix": "",
       "description": "How deep delegation may nest. 1 lets this orchestrator call workers but stops a worker from sub-delegating; 2 allows one further hop. Cycles are refused at any depth."
+    },
+    {
+      "kind": "bool",
+      "name": "transcript_ledger",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": true,
+      "text": "Persist transcript ledger (.silk/transcript.macrame)",
+      "description": "Save full conversation turns in <sandbox_root>/.silk/transcript.macrame when a sandbox root is wired. Created lazily on first write; unwired nodes stay in memory."
     }
   ],
   "structure": {

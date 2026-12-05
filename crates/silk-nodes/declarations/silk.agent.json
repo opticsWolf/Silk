@@ -142,6 +142,16 @@
       "persisted": true,
       "default": "",
       "placeholder": "Budget (empty = no cap), e.g. requests=20, tools=50, output=8k"
+    },
+    {
+      "kind": "bool",
+      "name": "transcript_ledger",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": true,
+      "text": "Persist transcript ledger (.silk/transcript.macrame)",
+      "description": "Save full conversation turns in <sandbox_root>/.silk/transcript.macrame when a sandbox root is wired. Created lazily on first write; unwired nodes stay in memory."
     }
   ],
   "structure": {

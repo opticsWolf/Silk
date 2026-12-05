@@ -344,10 +344,6 @@
           [
             "embedding_dim",
             "string"
-          ],
-          [
-            "executable",
-            "string"
           ]
         ],
         "outputs": [
@@ -360,8 +356,7 @@
           "db_path": "D:/docs/.silk/knowledge.db",
           "bundle_root": "D:/docs/.silk/okf",
           "embed_source": "onnx",
-          "embedding_dim": "512",
-          "executable": ""
+          "embedding_dim": "512"
         }
       }
     },

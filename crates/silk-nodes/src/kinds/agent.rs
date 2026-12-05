@@ -53,7 +53,31 @@
 //! [`AgentKernel::with_engine_factory`] instead and drives the *whole* lifecycle
 //! with `silk_core::fake::FakeEngine`: detached, streaming, finish, cancel, and
 //! the pulse handling, with no network at all.
+//!
+//! ## What is remembered (§7.4, §15.4, T11)
+//!
+//! With a sandbox root wired, the run's turns are also written to
+//! `<sandbox_root>/.silk/transcript.macrame`: the file the ACP server
+//! (`silk-acp`) keeps its sessions in, so one conversation format serves both.
+//! Three rules decide it:
+//!
+//! * **on by default, and off with one toggle.** `transcript_ledger` is an
+//!   `INTERNAL` control (`true` unless a person unticked it), so no new input
+//!   port appears and a saved v7 graph is unchanged;
+//! * **nothing is created until there is something to write.** A scratch node —
+//!   no `toolset`, so no root — and a node with the toggle off stay pure
+//!   in-memory: no `.silk/`, no file, no disk write at all. Even a node that can
+//!   persist does nothing on instantiation or [`AgentKernel::prepare`]; the
+//!   directory appears with the first turn;
+//! * **a ledger never costs an answer.** A `.silk/` that cannot be written (a
+//!   read-only project, a file where the directory goes) is a status line and an
+//!   `events` note, after the run has already answered.
+//!
+//! The ledger is opened through `runtime.ledgers`
+//! ([`TranscriptLedger::open_at`]), never beside it: D62 is one handle per file
+//! per process, and a second handle would be a second writer.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,6 +89,8 @@ use silk_core::message::Message;
 use silk_core::outcome::RunOutcome;
 use silk_core::toolbox::{ApprovalPolicy, Tool, ToolBox, ToolSet};
 use silk_core::{AgentEngine, Caps, RoleSpec, UsageLimits};
+use silk_ledger::registry::{LedgerKind, LedgerRegistry};
+use silk_ledger::transcript::{Links, TranscriptLedger};
 use silk_models::ModelHandle;
 use silk_runtime::{RunHandle, RunSpec, SilkRuntime};
 use silk_sandbox::{FileGrants, Sandbox};
@@ -77,6 +103,7 @@ use crate::kernel::{
 use crate::ports;
 use crate::registry::KindEntry;
 
+use super::controls;
 use super::model_wire;
 use super::parse_declaration;
 use super::prompt::{self, ACTION_CLEAR, ACTION_STOP, MODE_INTERRUPT, MODE_STEER};
@@ -116,6 +143,34 @@ pub const RUN_WAIT: Duration = Duration::from_secs(1800);
 
 /// The agent's name when its role does not give one.
 pub const AGENT_NAME: &str = "agent";
+
+/// The `INTERNAL` checkbox that keeps the run's turns in the sandbox root's
+/// transcript ledger (§7.4). `true` unless a person unticked it: an
+/// `INTERNAL` control is also an input on the canvas, so no port was added for
+/// it and a saved v7 graph is unchanged.
+pub const TRANSCRIPT_LEDGER_CONTROL: &str = "transcript_ledger";
+
+/// The folder under a sandbox root that holds Silk's own state — the one
+/// `silk-acp` writes its sessions into (`<root>/.silk/transcript.macrame`).
+pub const STATE_DIR: &str = ".silk";
+
+/// What `<root>/.silk/` gets so a project's own git does not commit a
+/// conversation: `.silk/` is Silk's, and every file in it is Silk's.
+pub const STATE_IGNORE: &str = ".gitignore";
+
+/// What that file says: every file in the folder, the ignore file included.
+pub const STATE_IGNORE_TEXT: &str = "*\n";
+
+/// How long saving the turns may take. It happens after the answer, on the
+/// runtime, so a wedged ledger is a note rather than a hang.
+pub const LEDGER_WAIT: Duration = Duration::from_secs(30);
+
+/// What [`SilkCx::wait`] names for reading a saved conversation back, in both of
+/// its errors.
+pub const RESTORING: &str = "reading this node's transcript";
+
+/// What [`SilkCx::wait`] names for writing a run's turns, in both of its errors.
+pub const SAVING: &str = "saving this node's transcript";
 
 /// A factory for the engine a run generates with.
 ///
@@ -193,6 +248,9 @@ pub struct Prepared {
     pub roots: Vec<String>,
     /// The grant, already narrowed to the sandbox ceiling.
     pub permissions: Value,
+    /// Whether the run's turns should be kept in the sandbox root's transcript
+    /// ledger ([`TRANSCRIPT_LEDGER_CONTROL`], `true` by default).
+    pub transcript_ledger: bool,
 }
 
 impl Prepared {
@@ -205,6 +263,36 @@ impl Prepared {
             name.to_string()
         }
     }
+
+    /// The sandbox root whose `.silk/` holds this run's transcript ledger, when
+    /// the node keeps one and that root is a directory *now*.
+    ///
+    /// A root that was deleted since the graph was saved keeps the run
+    /// answering in memory: the same rule `toolbox_for` applies to a sandbox it
+    /// cannot build.
+    pub fn ledger_root(&self) -> Option<PathBuf> {
+        if !self.transcript_ledger {
+            return None;
+        }
+        let root = PathBuf::from(self.roots.first()?);
+        root.is_dir().then_some(root)
+    }
+}
+
+/// Where this node's turns are being kept: the conversation in the sandbox
+/// root's transcript ledger, and how much of `history` it already holds.
+///
+/// Saved with the node ([`AgentKernel::state_value`]), so a reload appends to
+/// the same conversation at the same offset instead of starting a second one or
+/// repeating the turns it already has.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TranscriptState {
+    /// The conversation `transcript.create` opened, once one has been opened.
+    pub conv_id: Option<String>,
+    /// The sandbox root whose `.silk/transcript.macrame` holds it.
+    pub root: Option<PathBuf>,
+    /// How many of `history`'s turns it already holds, oldest first.
+    pub persisted_turns: usize,
 }
 
 /// The kernel: the conversation, the run in flight, and what waits behind it.
@@ -235,6 +323,9 @@ pub struct AgentKernel {
     /// the Orchestrator's fan-out is one budget, not a cap per worker (D26).
     /// `None` builds them from the ports.
     shared_limits: Option<Arc<UsageLimits>>,
+    /// The conversation this node's turns are kept in, and how many of them are
+    /// already there (§7.4). Empty until the first turn is written.
+    transcript: TranscriptState,
 }
 
 impl Default for AgentKernel {
@@ -252,6 +343,7 @@ impl Default for AgentKernel {
             mounts: Vec::new(),
             extra_instruction: String::new(),
             shared_limits: None,
+            transcript: TranscriptState::default(),
         }
     }
 }
@@ -264,6 +356,7 @@ impl std::fmt::Debug for AgentKernel {
             .field("history", &self.history.len())
             .field("active", &self.active)
             .field("pending", &self.pending_prompt.is_some())
+            .field("persisted_turns", &self.transcript.persisted_turns)
             .finish_non_exhaustive()
     }
 }
@@ -294,6 +387,21 @@ impl AgentKernel {
     /// The restored or completed history, as JSON turns.
     pub fn history(&self) -> &[Value] {
         &self.history
+    }
+
+    /// Where this node's turns are kept, and how many are in the ledger.
+    pub fn transcript(&self) -> &TranscriptState {
+        &self.transcript
+    }
+
+    /// The conversation this node appends to, once one has been opened.
+    pub fn ledger_conv_id(&self) -> Option<&str> {
+        self.transcript.conv_id.as_deref()
+    }
+
+    /// How many of [`history`](Self::history)'s turns the ledger already holds.
+    pub fn persisted_turns(&self) -> usize {
+        self.transcript.persisted_turns
     }
 
     /// The run this node started, while it is live.
@@ -346,12 +454,21 @@ impl AgentKernel {
         self.engines.as_ref()
     }
 
-    /// The state a run leaves behind: the conversation and its ids.
+    /// The state a run leaves behind: the conversation, its ids, and where its
+    /// turns are kept.
+    ///
+    /// The three ledger fields travel with the history so a reload continues the
+    /// same conversation at the same offset: `persisted_turns` is how much of
+    /// `history` the file already has, which is what keeps a resumed node from
+    /// appending the turns it was saved with a second time.
     pub fn state_value(&self) -> Value {
         json!({
             "conv_id": self.conv_id,
             "session_id": self.session_id,
             "history": self.history,
+            "ledger_conv_id": self.transcript.conv_id,
+            "ledger_root": self.transcript.root.as_ref().map(|root| root.display().to_string()),
+            "persisted_turns": self.transcript.persisted_turns,
         })
     }
 
@@ -434,6 +551,9 @@ impl AgentKernel {
         selection.dedup();
         let roots = toolbox::sandbox_roots(&toolset);
 
+        let transcript_ledger =
+            controls::flag(inputs, TRANSCRIPT_LEDGER_CONTROL, true).map_err(|error| error.message)?;
+
         let wired = inputs.get("permissions").cloned().unwrap_or(Value::Null);
         ports::validate("file_permissions", &wired).map_err(|error| error.message)?;
         // D16/D18: the sandbox roots are the hard ceiling, and a grant outside
@@ -441,7 +561,19 @@ impl AgentKernel {
         // a port may ever move a grant.
         let (permissions, _dropped) = super::toolset::inside_ceiling(&wired, &roots);
 
-        Ok(Prepared { prompt, source, inbound, model, system, role, caps, selection, roots, permissions })
+        Ok(Prepared {
+            prompt,
+            source,
+            inbound,
+            model,
+            system,
+            role,
+            caps,
+            selection,
+            roots,
+            permissions,
+            transcript_ledger,
+        })
     }
 
     /// The `ToolBox` one run gets: the wired toolset's tools, narrowed to its
@@ -459,6 +591,95 @@ impl AgentKernel {
             boxed.add(tool.clone());
         }
         boxed
+    }
+
+    /// Point this node's ledger cursor at the root this run writes to.
+    ///
+    /// A run wired a *different* sandbox root starts a new conversation in the
+    /// new root's `.silk/`: the id it held belongs to another file, and
+    /// appending to it here would be a conversation that file never opened. The
+    /// same root keeps the cursor, which is what makes the second run append
+    /// instead of starting over. A node with nothing to write to keeps whatever
+    /// it had: turning the toggle off for one run and on again later resumes the
+    /// same conversation at the same offset.
+    fn aim_transcript(&mut self, root: Option<&Path>) {
+        let Some(root) = root else { return };
+        if self.transcript.root.as_deref() != Some(root) {
+            self.transcript =
+                TranscriptState { root: Some(root.to_path_buf()), ..TranscriptState::default() };
+        }
+    }
+
+    /// Restore the history from the ledger file, when a saved node kept the
+    /// conversation's id but not its turns.
+    ///
+    /// Answers the sentence to report when the file could not be read; `None`
+    /// means nothing was asked of it (no root, no conversation, or turns already
+    /// in the state — the normal case).
+    fn restore_ledger(&mut self, root: Option<PathBuf>, cx: &SilkCx<'_>) -> Option<String> {
+        let root = root?;
+        let conv = self.transcript.conv_id.clone()?;
+        if !self.history.is_empty() {
+            return None;
+        }
+        let mut cursor = self.transcript.clone();
+        let runtime = cx.runtime_arc()?.clone();
+        let waited = cx.wait(RESTORING, LEDGER_WAIT, async move {
+            let turns = restore_transcript(&runtime.ledgers, &mut cursor, &root, &conv).await;
+            (cursor, turns)
+        });
+        match waited {
+            Ok((cursor, Ok(turns))) => {
+                self.transcript = cursor;
+                self.history = turns;
+                None
+            }
+            Ok((cursor, Err(message))) => {
+                self.transcript = cursor;
+                Some(message)
+            }
+            Err(error) => Some(error.message),
+        }
+    }
+
+    /// Save the turns this run produced, and answer the note to show when they
+    /// could not be saved.
+    ///
+    /// `None` is "saved, or nothing to save"; `Some(note)` is what the status
+    /// line appends, and the `events` port is told either way — the run has
+    /// already answered, so a ledger is never an error a person loses an answer
+    /// to (§7.4, "never fails a run").
+    fn save_turns(
+        &mut self,
+        root: Option<&PathBuf>,
+        run_id: &str,
+        agent: &str,
+        cx: &mut SilkCx<'_>,
+    ) -> Option<String> {
+        let root = root?.clone();
+        let mut cursor = self.transcript.clone();
+        let history = self.history.clone();
+        let agent = agent.to_string();
+        let run = run_id.to_string();
+        let runtime = cx.runtime_arc()?.clone();
+        let waited = cx.wait(SAVING, LEDGER_WAIT, async move {
+            let saved =
+                persist_transcript(&runtime.ledgers, &mut cursor, &root, &history, &agent, &run).await;
+            (cursor, saved)
+        });
+        let note = match waited {
+            Ok((cursor, saved)) => {
+                // The cursor comes back even from a failed write, so the turns
+                // that did land are not appended twice by the next run.
+                self.transcript = cursor;
+                saved.err()
+            }
+            Err(error) => Some(error.message),
+        };
+        if let Some(message) = &note {
+            cx.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
+        }
+        note.map(|message| not_saved(&message))
     }
 
     /// Register *spec* and spawn *loop* on the runtime, with the registry's
@@ -527,6 +748,11 @@ impl AgentKernel {
         self.history.clear();
         self.conv_id = format!("conv-{}", next_id());
         self.session_id = format!("session-{}", next_id());
+        // §7.4: the next run opens a fresh conversation in the ledger. The one
+        // that was cleared stays in the file — a transcript is a record, not a
+        // window — so only this node's pointer moves.
+        self.transcript.conv_id = None;
+        self.transcript.persisted_turns = 0;
         self.pending_prompt = None;
         self.run_queued = false;
         self.clear_pending = false;
@@ -598,7 +824,10 @@ impl AgentKernel {
             }
         };
         let toolbox = self.build_toolbox(&prepared, cx);
+        let ledger_root = prepared.ledger_root();
+        self.aim_transcript(ledger_root.as_deref());
         let run_id = RunId::new(format!("agent-{}", next_id()));
+        let link = run_id.to_string();
         let spec = RunSpec::new(run_id.clone()).node(cx.node_uid().to_string()).agent(prepared.agent_name());
         // Refused (shutting down, or an id already live): a run that cannot be
         // registered cannot be stopped, so it must not be started either.
@@ -613,12 +842,30 @@ impl AgentKernel {
         self.show_status(cx, format!("Running ({})…", prepared.source.as_str()));
         let session = self.session_id.clone();
         let conv = self.conv_id.clone();
-        let history = self.history.clone();
+        let mut history = self.history.clone();
+        let mut transcript = self.transcript.clone();
         let engines = self.engines.clone();
         let runtime_for_task = runtime.clone();
         let live_for_task = live.clone();
         let limits = self.shared_limits.clone();
+        let agent = prepared.agent_name();
         runtime.rt.spawn(async move {
+            // §7.4: a node saved with a conversation but no turns resumes from
+            // the file, here rather than before the token goes back.
+            if history.is_empty() {
+                if let (Some(root), Some(conv_id)) = (ledger_root.as_deref(), transcript.conv_id.clone()) {
+                    match restore_transcript(&runtime_for_task.ledgers, &mut transcript, root, &conv_id).await
+                    {
+                        Ok(turns) => history = turns,
+                        Err(message) => {
+                            live_for_task.stream(
+                                EVENTS_PORT,
+                                json!({"type": "transcript_ledger_failed", "message": message}),
+                            );
+                        }
+                    }
+                }
+            }
             let engine = match resolve_engine(engines.as_ref(), &runtime_for_task, &prepared, &session).await
             {
                 Ok(engine) => engine,
@@ -643,10 +890,41 @@ impl AgentKernel {
             let ended = task.wait().await;
             let (outputs, state) = match ended {
                 Ok((lp, outcome)) => {
-                    let history = serde_json::to_value(lp.engine.history()).unwrap_or(Value::Null);
-                    let state = json!({"conv_id": conv, "session_id": session, "history": history});
+                    let turns = match serde_json::to_value(lp.engine.history()) {
+                        Ok(Value::Array(turns)) => turns,
+                        _ => Vec::new(),
+                    };
+                    let mut line = describe(&outcome);
+                    if let Some(root) = ledger_root.as_deref() {
+                        let saved = persist_transcript(
+                            &runtime_for_task.ledgers,
+                            &mut transcript,
+                            root,
+                            &turns,
+                            &agent,
+                            &link,
+                        )
+                        .await;
+                        if let Err(message) = saved {
+                            line = format!("{line} {}", not_saved(&message));
+                            live_for_task.stream(
+                                EVENTS_PORT,
+                                json!({"type": "transcript_ledger_failed", "message": message}),
+                            );
+                        }
+                    }
+                    // The ledger's own cursor travels with the turns: the host
+                    // applies both, and the next run appends rather than starts.
+                    let state = json!({
+                        "conv_id": conv,
+                        "session_id": session,
+                        "history": Value::Array(turns),
+                        "ledger_conv_id": transcript.conv_id,
+                        "ledger_root": transcript.root.as_ref().map(|root| root.display().to_string()),
+                        "persisted_turns": transcript.persisted_turns,
+                    });
                     let text = answer(&outcome, &streamed);
-                    let displays = vec![(STATUS_CONTROL.to_string(), json!(describe(&outcome)))];
+                    let displays = vec![(STATUS_CONTROL.to_string(), json!(line))];
                     (final_outputs(&prepared, &text, &outcome, &tally), (state, displays))
                 }
                 Err(error) => {
@@ -680,7 +958,14 @@ impl AgentKernel {
             }
         };
         let toolbox = self.build_toolbox(&prepared, cx);
+        let ledger_root = prepared.ledger_root();
+        self.aim_transcript(ledger_root.as_deref());
+        // A saved node whose turns are not in its state resumes from the file.
+        if let Some(message) = self.restore_ledger(ledger_root.clone(), cx) {
+            cx.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
+        }
         let run_id = RunId::new(format!("agent-{}", next_id()));
+        let link = run_id.to_string();
         let node = cx.node_uid().to_string();
         let session = self.session_id.clone();
         let conv = self.conv_id.clone();
@@ -743,12 +1028,19 @@ impl AgentKernel {
         self.last_outcome = Some(describe(&outcome));
         if self.clear_pending {
             // Clear was pressed during the run: it happens now, and the ids go
-            // with the history it is clearing.
+            // with the history it is clearing — the ledger's conversation with
+            // them, so the next run starts a fresh one (§7.4).
             self.clear_pending = false;
             self.history.clear();
+            self.transcript.conv_id = None;
+            self.transcript.persisted_turns = 0;
             cx.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
         }
-        self.show_status(cx, describe(&outcome));
+        let mut line = describe(&outcome);
+        if let Some(note) = self.save_turns(ledger_root.as_ref(), &link, &prepared.agent_name(), cx) {
+            line = format!("{line} {note}");
+        }
+        self.show_status(cx, line);
         let outputs = final_outputs(&prepared, &text, &outcome, &tally);
         cx.pulse(DONE_PORT, json!(true));
         Ok(outputs)
@@ -860,6 +1152,18 @@ impl SilkKernel for AgentKernel {
             _ => saved_history(state),
         };
         self.history = turns;
+        // §7.4: the conversation the turns are in, and how much of them the
+        // ledger already holds. A state written before this existed restores
+        // as a node that keeps nothing, which is the same as a new one.
+        self.transcript = TranscriptState {
+            conv_id: state.get("ledger_conv_id").and_then(Value::as_str).map(str::to_string),
+            root: state.get("ledger_root").and_then(Value::as_str).map(PathBuf::from),
+            persisted_turns: state
+                .get("persisted_turns")
+                .and_then(Value::as_u64)
+                .map(|turns| turns as usize)
+                .unwrap_or_default(),
+        };
         // A restored node is idle: nothing is live and nothing waits.
         self.active = None;
         self.pending_prompt = None;
@@ -1029,6 +1333,114 @@ async fn resolve_engine(
             Err(message) => Err(format!("this agent's model did not resolve: {message}")),
         },
     }
+}
+
+/// Append the turns in *history* past *cursor*'s offset to *root*'s transcript
+/// ledger, creating `<root>/.silk/` with the first turn that needs it.
+///
+/// The one place both paths write (§7.4): a synchronous run calls it through
+/// [`SilkCx::wait`], a detached one on the runtime's own task, so the offset, the
+/// `.gitignore` and the conversation rule cannot drift apart. Nothing is created
+/// until there is a turn to put somewhere — a run that produced none leaves the
+/// project exactly as it found it.
+///
+/// `Ok(())` also covers "nothing to write"; `Err` is a ledger that could not be
+/// written, which the caller reports and never lets cost the run's answer.
+async fn persist_transcript(
+    ledgers: &LedgerRegistry,
+    cursor: &mut TranscriptState,
+    root: &Path,
+    history: &[Value],
+    agent: &str,
+    run_id: &str,
+) -> Result<(), String> {
+    if history.len() <= cursor.persisted_turns {
+        return Ok(());
+    }
+    let state_dir = root.join(STATE_DIR);
+    let path = LedgerKind::Transcript.path_in(&state_dir);
+    std::fs::create_dir_all(&state_dir).map_err(|error| at(&state_dir, error))?;
+    // §7.4: a conversation is not a source file. The folder is Silk's, so it
+    // says so to the project's own git the first time it appears.
+    let ignore = state_dir.join(STATE_IGNORE);
+    if !ignore.exists() {
+        std::fs::write(&ignore, STATE_IGNORE_TEXT).map_err(|error| at(&ignore, error))?;
+    }
+    // D62: the process's one handle per file, never a second one beside it.
+    let transcript = TranscriptLedger::open_at(ledgers, &path).await.map_err(|error| at(&path, error))?;
+    let conv = match cursor.conv_id.clone() {
+        // A conversation that is still there is appended to; one that was
+        // deleted under us is opened again rather than failing every run.
+        Some(id) if transcript.head(&id, None).await.map_err(|error| at(&path, error))?.is_some() => id,
+        _ => {
+            let id = transcript
+                .create(&format!("{agent} conversation"), agent)
+                .await
+                .map_err(|error| at(&path, error))?;
+            cursor.conv_id = Some(id.clone());
+            // A conversation that had to be opened holds nothing yet, whatever
+            // the cursor claimed: the whole history goes into the new file
+            // rather than the tail of a conversation it does not have.
+            cursor.persisted_turns = 0;
+            id
+        }
+    };
+    for (index, turn) in history.iter().enumerate().skip(cursor.persisted_turns) {
+        // Only a turn the loop can read back is a turn: a saved blob may carry
+        // something that is not a message, and it must not stall the offset.
+        let Some(message) = turn.as_object().cloned() else {
+            cursor.persisted_turns = index + 1;
+            continue;
+        };
+        transcript
+            .append(&conv, message, Links { run_id: Some(run_id), files: &[] })
+            .await
+            .map_err(|error| at(&path, error))?;
+        cursor.persisted_turns = index + 1;
+    }
+    Ok(())
+}
+
+/// The turns *conv* already holds in *root*'s transcript ledger.
+///
+/// Only asked of a node that was saved with a conversation id but no turns —
+/// [`AgentKernel::set_state`] keeps both, so a reload normally has nothing to
+/// read. The offset moves to the number of turns read, so the next write appends
+/// after them instead of over them.
+async fn restore_transcript(
+    ledgers: &LedgerRegistry,
+    cursor: &mut TranscriptState,
+    root: &Path,
+    conv: &str,
+) -> Result<Vec<Value>, String> {
+    let path = LedgerKind::Transcript.path_in(root.join(STATE_DIR));
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let transcript = TranscriptLedger::open_at(ledgers, &path).await.map_err(|error| at(&path, error))?;
+    if transcript.head(conv, None).await.map_err(|error| at(&path, error))?.is_none() {
+        return Ok(Vec::new());
+    }
+    let turns: Vec<Value> = transcript
+        .build_context(conv, None)
+        .await
+        .map_err(|error| at(&path, error))?
+        .into_iter()
+        .map(Value::Object)
+        .collect();
+    cursor.persisted_turns = turns.len();
+    Ok(turns)
+}
+
+/// `<what>: <error>`, the sentence a status line and an `events` note carry.
+fn at(what: &Path, error: impl std::fmt::Display) -> String {
+    format!("{}: {error}", what.display())
+}
+
+/// The status line a run appends when its turns could not be kept: the answer is
+/// already there, so this is a note about the record, not a failed run.
+fn not_saved(message: &str) -> String {
+    format!("The transcript was not saved ({message}).")
 }
 
 /// What a run produced, counted.
@@ -1344,6 +1756,7 @@ mod tests {
             selection: Vec::new(),
             roots: Vec::new(),
             permissions: Value::Null,
+            transcript_ledger: false,
         };
         let message = outbox(&prepared, "done", "final");
         ports::validate("agent_message", &message).expect("an agent_message");
@@ -1421,6 +1834,108 @@ mod tests {
             }),
             Some(json!({"type": "context_cleared"}))
         );
+    }
+
+    /// A wired model handle, so a test can reach [`AgentKernel::prepare`]
+    /// without a runtime.
+    fn model() -> Value {
+        crate::kinds::model_wire::to_value(&crate::kinds::model_wire::pool("gguf:p", None))
+    }
+
+    /// A toolset that names *root* and ticks nothing: the roots are what the
+    /// transcript ledger needs, and an empty selection needs no catalog.
+    fn toolset(root: &Path) -> Value {
+        json!({"recipe": {}, "roots": [root.display().to_string()]})
+    }
+
+    fn agent_inputs(root: Option<&Path>, toggle: Value) -> PortValues {
+        let mut inputs = PortValues::new().with("model_obj", model()).with("user_prompt", "hi");
+        if let Some(root) = root {
+            inputs = inputs.with("toolset", toolset(root));
+        }
+        inputs.with(TRANSCRIPT_LEDGER_CONTROL, toggle)
+    }
+
+    #[test]
+    fn the_transcript_toggle_is_on_by_default_and_reads_the_control() {
+        let kernel = AgentKernel::new();
+        assert!(kernel.prepare(&agent_inputs(None, Value::Null)).unwrap().transcript_ledger);
+        // The one opt-out: the checkbox, in its two falsy spellings.
+        assert!(!kernel.prepare(&agent_inputs(None, json!(false))).unwrap().transcript_ledger);
+        assert!(!kernel.prepare(&agent_inputs(None, json!(0))).unwrap().transcript_ledger);
+        assert!(kernel.prepare(&agent_inputs(None, json!(true))).unwrap().transcript_ledger);
+    }
+
+    #[test]
+    fn a_scratch_node_has_nowhere_to_write_a_transcript() {
+        let kernel = AgentKernel::new();
+        let root = tempfile::tempdir().unwrap();
+        // No toolset: no root, so nothing to write even with the toggle on.
+        assert!(kernel.prepare(&agent_inputs(None, Value::Null)).unwrap().ledger_root().is_none());
+        // A wired root is where the turns go...
+        assert_eq!(
+            kernel.prepare(&agent_inputs(Some(root.path()), Value::Null)).unwrap().ledger_root(),
+            Some(root.path().to_path_buf())
+        );
+        // ...unless the toggle says no, or the root is not a directory any more.
+        assert!(kernel
+            .prepare(&agent_inputs(Some(root.path()), json!(false)))
+            .unwrap()
+            .ledger_root()
+            .is_none());
+        let gone = root.path().join("gone");
+        assert!(kernel.prepare(&agent_inputs(Some(&gone), Value::Null)).unwrap().ledger_root().is_none());
+    }
+
+    #[test]
+    fn clear_rotates_the_ledger_conversation_with_the_ids() {
+        let mut kernel = AgentKernel::new();
+        kernel.transcript = TranscriptState {
+            conv_id: Some("an-earlier-conversation".into()),
+            root: Some(PathBuf::from("D:/project")),
+            persisted_turns: 4,
+        };
+        let mut sink = RecordingSink::new();
+        {
+            let mut cx = SilkCx::detached("uid-agent", &mut sink);
+            assert_eq!(kernel.clear(&mut cx), ActionOutcome::Continue);
+        }
+        assert_eq!(kernel.ledger_conv_id(), None, "the next run opens a new conversation");
+        assert_eq!(kernel.persisted_turns(), 0);
+        assert_eq!(
+            kernel.transcript().root.as_deref(),
+            Some(Path::new("D:/project")),
+            "the cleared turns are not a reason to leave the project"
+        );
+        // And the state a person saves says the same thing.
+        assert_eq!(kernel.state_value()["ledger_conv_id"], Value::Null);
+        assert_eq!(kernel.state_value()["persisted_turns"], 0);
+    }
+
+    #[test]
+    fn the_state_carries_the_ledger_cursor_and_round_trips_it() {
+        let mut kernel = AgentKernel::new();
+        kernel.history = vec![json!({"role": "user", "content": "hi"})];
+        kernel.transcript = TranscriptState {
+            conv_id: Some("c-1".into()),
+            root: Some(PathBuf::from("D:/project")),
+            persisted_turns: 1,
+        };
+        let state = kernel.state_value();
+        assert_eq!(state["ledger_conv_id"], "c-1");
+        assert_eq!(state["ledger_root"], json!("D:/project"));
+        assert_eq!(state["persisted_turns"], 1);
+
+        let mut restored = AgentKernel::new();
+        restored.set_state(&state);
+        assert_eq!(restored.transcript(), kernel.transcript());
+        assert_eq!(restored.state_value(), state);
+        // A state written before the ledger existed is a node that keeps
+        // nothing: the fields are absent, not a refusal.
+        let mut older = AgentKernel::new();
+        older.set_state(&json!({"history": [{"role": "user", "content": "old"}]}));
+        assert_eq!(older.transcript(), &TranscriptState::default());
+        assert_eq!(older.history().len(), 1);
     }
 
     #[test]
@@ -1525,5 +2040,27 @@ mod tests {
         for control in declaration["controls"].as_array().expect("controls") {
             assert!(control.get("widget_class").is_none(), "{control}");
         }
+        // §7.4: the ledger is a checkbox on the node, not a port — so a v7 graph
+        // saved before it existed still loads, and the default is to keep it.
+        let control = crate::declaration::control(&declaration, TRANSCRIPT_LEDGER_CONTROL)
+            .expect("the transcript_ledger control");
+        assert_eq!(control.kind, "bool");
+        assert_eq!(control.datatype, Some("bool"));
+        assert!(control.persisted, "a person's opt-out has to survive a save");
+        let raw = declaration["controls"]
+            .as_array()
+            .expect("controls")
+            .iter()
+            .find(|control| control["name"] == TRANSCRIPT_LEDGER_CONTROL)
+            .expect("the control's own row");
+        assert_eq!(raw["role"], "INTERNAL", "drawn on the node, never a port");
+        assert_eq!(raw["default"], json!(true), "on by default when a root is wired");
+        assert_eq!(raw["text"], "Persist transcript ledger (.silk/transcript.macrame)");
+        assert!(
+            crate::declaration::inputs(&declaration)
+                .iter()
+                .all(|port| port.name != TRANSCRIPT_LEDGER_CONTROL),
+            "an INTERNAL control is not an input port, so a saved graph keeps loading"
+        );
     }
 }
