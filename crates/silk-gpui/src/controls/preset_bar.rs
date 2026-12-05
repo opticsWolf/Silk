@@ -10,13 +10,14 @@
 //! that is already in the list overwrites it -- the Qt bar asks before it does,
 //! and a host that wants to ask checks `action == "save"` and the list.
 
-use gpui_kit::div;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, IntoElement, Render, Window};
+use gpui_kit::{div, px};
 use lace_widgets::controls::{ComboBox, PushButton, Tag, Tone};
 use serde_json::{Value as J, json};
 
 use crate::backend::ParamCallback;
+use crate::layout;
 use crate::style;
 
 use super::{SearchField, frame, header};
@@ -73,6 +74,19 @@ pub struct PresetBar {
 }
 
 impl PresetBar {
+    /// What the bar asks to be drawn at: the narrowest node a control is drawn
+    /// in ([`crate::layout::NARROW_WIDTH`]), which its `[ComboBox] [Save]
+    /// [Rename] [Delete]` row now fits inside.
+    pub const PREFERRED_WIDTH: f64 = crate::layout::NARROW_WIDTH;
+
+    /// Its rendered height -- padding, header, the choice row, the name box and
+    /// the gaps between them -- plus [`crate::layout::HEADROOM`].
+    pub const PREFERRED_HEIGHT: f64 = 2.0 * crate::layout::FRAME_PADDING
+        + crate::layout::HEADER_HEIGHT
+        + 2.0 * crate::layout::GAP
+        + 2.0 * crate::layout::CONTROL_HEIGHT
+        + crate::layout::HEADROOM;
+
     /// A bar over *presets*, its value read from *value*.
     pub fn new(presets: Vec<String>, value: J, on_change: ParamCallback, _cx: &mut Context<Self>) -> Self {
         let current = value.get("preset").and_then(J::as_str).map(str::to_string);
@@ -210,29 +224,39 @@ impl Render for PresetBar {
         ));
         let chooser = this.clone();
         elements.push(
+            // The combo takes whatever the three buttons leave (`flex_1()`
+            // with `min_w_0()`, so its label ellipsises instead of widening the
+            // row) and each button keeps its own width, so the whole row fits
+            // inside a 320px node's border.
             div()
                 .flex()
+                .w_full()
+                .min_w_0()
                 .items_center()
-                .gap_2()
+                .gap_1()
                 .debug_selector(crate::sel("silk.preset.choice"))
-                .child(ComboBox::new("silk.preset.choice", presets).selected(selected).on_select(
-                    move |ix, _, cx| {
-                        let Some(name) = choices.get(ix).cloned() else { return };
-                        chooser.update(cx, |bar, cx| bar.select(&name, cx));
-                    },
+                .child(div().flex_1().min_w_0().h(px(layout::CONTROL_HEIGHT as f32)).child(
+                    ComboBox::new("silk.preset.choice", presets).selected(selected).fill().on_select(
+                        move |ix, _, cx| {
+                            let Some(name) = choices.get(ix).cloned() else { return };
+                            chooser.update(cx, |bar, cx| bar.select(&name, cx));
+                        },
+                    ),
                 ))
-                .child(PushButton::new("silk.preset.save", "Save").on_click({
+                .child(div().flex_none().child(PushButton::new("silk.preset.save", "Save").on_click({
                     let this = this.clone();
                     move |_, cx| this.update(cx, |bar, cx| bar.save(cx))
-                }))
-                .child(PushButton::new("silk.preset.rename", "Rename").on_click({
+                })))
+                .child(div().flex_none().child(PushButton::new("silk.preset.rename", "Rename").on_click({
                     let this = this.clone();
                     move |_, cx| this.update(cx, |bar, cx| bar.rename(cx))
-                }))
-                .child(PushButton::new("silk.preset.delete", "Delete").tone(Tone::Danger).on_click({
-                    let this = this.clone();
-                    move |_, cx| this.update(cx, |bar, cx| bar.delete(cx))
-                }))
+                })))
+                .child(div().flex_none().child(
+                    PushButton::new("silk.preset.delete", "Delete").tone(Tone::Danger).on_click({
+                        let this = this.clone();
+                        move |_, cx| this.update(cx, |bar, cx| bar.delete(cx))
+                    }),
+                ))
                 .into_any_element(),
         );
         // The name box, which Save and Rename read.

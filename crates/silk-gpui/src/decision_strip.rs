@@ -257,6 +257,9 @@ impl Render for DecisionStrip {
             .debug_selector(crate::sel("silk.decision_strip"))
             .flex()
             .flex_col()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .gap_2()
             .p_2()
             .rounded_md()
@@ -271,7 +274,8 @@ impl Render for DecisionStrip {
                 }
             });
         if self.is_empty() {
-            strip = strip.child(div().text_color(muted).child(SharedString::from("No open decisions.")));
+            strip = strip
+                .child(div().min_w_0().text_color(muted).child(SharedString::from("No open decisions.")));
             return strip;
         }
         let count = self.decisions.len();
@@ -279,10 +283,18 @@ impl Render for DecisionStrip {
             strip = strip.child(
                 div()
                     .flex()
+                    .w_full()
+                    .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child(Badge::count(count))
-                    .child(SharedString::from(format!("decision {} of {count}", self.selected + 1))),
+                    .child(div().flex_none().child(Badge::count(count)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(format!("decision {} of {count}", self.selected + 1))),
+                    ),
             );
         }
         let Some(request) = self.current().cloned() else {
@@ -294,12 +306,17 @@ impl Render for DecisionStrip {
             .child(
                 div()
                     .flex()
+                    .w_full()
+                    .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child(SharedString::from(request.tool.clone()))
+                    .child(
+                        div().flex_1().min_w_0().truncate().child(SharedString::from(request.tool.clone())),
+                    )
                     .when(!request.agent.is_empty(), |el| {
                         el.child(
                             div()
+                                .flex_none()
                                 .text_xs()
                                 .text_color(muted)
                                 .child(SharedString::from(format!("by {}", request.agent))),
@@ -307,16 +324,35 @@ impl Render for DecisionStrip {
                     })
                     .child(
                         div()
+                            .flex_none()
                             .text_xs()
                             .text_color(muted)
                             .child(SharedString::from(format!("relay: {}", request.chain_label()))),
                     ),
             )
-            .child(div().text_xs().text_color(muted).child(SharedString::from(request.args_preview.clone())))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(SharedString::from(request.args_preview.clone())),
+            )
             .when(!request.reason.is_empty(), |el| {
-                el.child(div().text_sm().child(SharedString::from(request.reason.clone())))
+                el.child(div().min_w_0().text_sm().child(SharedString::from(request.reason.clone())))
             })
-            .child(div().flex().gap_2().children(Self::answer_buttons(this.clone(), &request.id)));
+            // The four answers wrap instead of running past the strip's right
+            // border: `Deny (1)` and `Always allow (4)` on two lines in a
+            // narrow node, never four buttons half outside the box.
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .debug_selector(crate::sel("silk.decision.answers"))
+                    .children(Self::answer_buttons(this.clone(), &request.id)),
+            );
         if let Some(message) = error {
             strip = strip.child(div().text_xs().child(SharedString::from(message)));
         }

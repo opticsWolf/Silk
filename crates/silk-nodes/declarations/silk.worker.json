@@ -77,7 +77,8 @@
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
-      "default": ""
+      "default": "",
+      "placeholder": "Describe this worker's speciality (Markdown)..."
     },
     {
       "kind": "text",

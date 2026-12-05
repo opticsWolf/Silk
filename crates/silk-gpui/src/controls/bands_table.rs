@@ -18,6 +18,7 @@ use serde_json::{Value as J, json};
 
 use crate::backend::ParamCallback;
 use crate::items::{ItemRows, Row};
+use crate::layout;
 use crate::style;
 
 use super::{frame, header, item_box};
@@ -63,6 +64,20 @@ pub struct BandsTable {
 }
 
 impl BandsTable {
+    /// What the table asks to be drawn at: a title, an `Add band` button and
+    /// three columns of thresholds.
+    pub const PREFERRED_WIDTH: f64 = crate::layout::PREFERRED_WIDTH;
+
+    /// Its rendered height -- padding, header, the item box, the hint under it
+    /// (two lines at a node's width) and the gaps between them -- plus
+    /// [`crate::layout::HEADROOM`].
+    pub const PREFERRED_HEIGHT: f64 = 2.0 * crate::layout::FRAME_PADDING
+        + crate::layout::HEADER_HEIGHT
+        + 2.0 * crate::layout::GAP
+        + crate::layout::BANDS_TABLE_ITEMS
+        + 2.0 * crate::layout::HINT_HEIGHT
+        + crate::layout::HEADROOM;
+
     /// A table over the value's `"bands"`.
     pub fn new(value: J, on_change: ParamCallback, cx: &mut Context<Self>) -> Self {
         let bands = value
@@ -70,7 +85,7 @@ impl BandsTable {
             .and_then(J::as_array)
             .map(|rows| rows.iter().map(Band::from_json).collect())
             .unwrap_or_default();
-        let rows = ItemRows::new(&["Name", "Low", "High"], Mode::Table, cx);
+        let rows = ItemRows::new(&["Name", "Low", "High"], Mode::Table, &layout::bands_table_columns(), cx);
         let mut table = Self { bands, on_change, rows, _sub: None };
         table.refill(cx);
         table.subscribe(cx);
@@ -182,11 +197,11 @@ impl Render for BandsTable {
                     })
                     .into_any_element()],
             ),
-            item_box(160.0, self.rows.view()),
+            item_box("bands_table", layout::BANDS_TABLE_ITEMS, self.rows.view()),
             div()
                 .text_xs()
                 .child(SharedString::from(
-                    "Double-click a cell to edit it; a threshold that is not a number keeps its old value.",
+                    "Double-click a cell to edit it; a bad number keeps the old value.",
                 ))
                 .into_any_element(),
         ];

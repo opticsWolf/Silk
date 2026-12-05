@@ -259,6 +259,7 @@
     {
       "kind": "action",
       "name": "btn_unload",
+      "label": "Unload",
       "role": "ACTION",
       "text": "Unload Model"
     }

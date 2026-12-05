@@ -14,7 +14,7 @@
 
 use gpui_kit::{App, AppContext as _, Entity, Subscription};
 use lace_widgets::controls::CheckState;
-use lace_widgets::views::{ItemModel, ItemView, Mode, ModelEvent, Value};
+use lace_widgets::views::{Column, ItemModel, ItemView, Mode, ModelEvent, Value};
 
 /// One row of a control's tree, table or list.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -69,27 +69,42 @@ pub struct ItemRows {
     model: Entity<ItemModel>,
     view: Entity<ItemView>,
     mode: Mode,
+    /// The columns this control sized itself: `(index, rule)`, in the order it
+    /// declared them. Kept beside the view, which sizes itself from a private
+    /// table, so a host can still ask what the control asked for.
+    columns: Vec<(usize, Column)>,
 }
 
 impl ItemRows {
     /// An empty view of *mode* with *headers*, ready to [`ItemRows::fill`].
-    pub fn new(headers: &[&str], mode: Mode, cx: &mut App) -> Self {
+    ///
+    /// *columns* is what the control wants its columns to do -- `(index,
+    /// Column)` from [`crate::layout`] -- laid over Lace's own rules: a table
+    /// shares its spare width with its last column and a tree with its first,
+    /// unless the control says which column is the readable one.
+    pub fn new(headers: &[&str], mode: Mode, columns: &[(usize, Column)], cx: &mut App) -> Self {
         let headers: Vec<String> = headers.iter().map(|h| (*h).to_string()).collect();
         let model = cx.new(|_| ItemModel::new(headers));
         let view_model = model.clone();
+        let declared: Vec<(usize, Column)> = columns.to_vec();
         let view = cx.new(|cx| {
             let mut view = ItemView::new(&view_model, mode, cx);
             // A table shows its header and shares what is left to its last
             // column; a tree's one column is the box's width.
             if mode == Mode::Table {
                 let last = headers_len(&view_model, cx).saturating_sub(1);
-                view = view.header(true).column(last, lace_widgets::views::Column::stretch());
+                view = view.header(true).column(last, Column::stretch());
             } else if mode == Mode::Tree {
-                view = view.column(0, lace_widgets::views::Column::stretch());
+                view = view.column(0, Column::stretch());
+            }
+            // The control's own rules win: a compact column is fixed where
+            // Lace would have shared the spare width with it.
+            for (index, column) in declared.iter() {
+                view = view.column(*index, column.clone());
             }
             view
         });
-        Self { model, view, mode }
+        Self { model, view, mode, columns: declared }
     }
 
     /// The model, for a control that edits it directly.
@@ -105,6 +120,12 @@ impl ItemRows {
     /// The mode it was built in.
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// What the control asked its columns to do: `(index, rule)`, as passed to
+    /// [`ItemRows::new`].
+    pub fn columns(&self) -> &[(usize, Column)] {
+        &self.columns
     }
 
     /// Replace every row with *rows*.

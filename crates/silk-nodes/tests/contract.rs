@@ -177,6 +177,64 @@ const BUILTIN_DATATYPES: &[&str] = &[
     "tuple",
 ];
 
+/// Every control of *kind*, across all 38 declarations, as `(kind id, the
+/// control)`.
+fn controls_of_kind(kind: &str) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    for (stem, text) in declaration_files() {
+        let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{stem}: not JSON: {e}"));
+        for control in parsed["controls"].as_array().into_iter().flatten() {
+            if control["kind"].as_str() == Some(kind) {
+                out.push((stem.clone(), control.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Every action button says what it does.
+///
+/// A Weave control draws an action's `label`, and falls back to its `name` --
+/// an internal `btn_run` -- when there is none. Every `"kind": "action"`
+/// control in every declaration therefore carries a human-readable label, and
+/// no declaration can regress into showing `btn_rescan` to a person.
+#[test]
+fn every_action_control_has_a_human_readable_label() {
+    let actions = controls_of_kind("action");
+    assert_eq!(actions.len(), 26, "the 19 kinds with actions declare 26 of them");
+    let mut unlabelled = Vec::new();
+    for (kind, control) in &actions {
+        let name = control["name"].as_str().unwrap_or_default();
+        match control["label"].as_str() {
+            None | Some("") => unlabelled.push(format!("{kind}: {name} has no label")),
+            Some(label) => {
+                assert_eq!(label.trim(), label, "{kind}: {name}'s label is padded: {label:?}");
+                assert!(
+                    !label.contains("btn_"),
+                    "{kind}: {name}'s label is {label:?}: a button draws raw names, not labels"
+                );
+            }
+        }
+    }
+    assert!(unlabelled.is_empty(), "an action button would draw its own name:\n{}", unlabelled.join("\n"));
+}
+
+/// Every Markdown box says what belongs in it.
+///
+/// A `"kind": "markdown"` control is a textbox a person types prose into; with
+/// no placeholder the field falls back to a generic one and the node does not
+/// say what it wants (`this worker's speciality`, `the role's instructions`).
+#[test]
+fn every_markdown_control_has_a_placeholder() {
+    let markdown = controls_of_kind("markdown");
+    assert_eq!(markdown.len(), 2, "`silk.worker.description` and `silk.role.instructions`");
+    for (kind, control) in &markdown {
+        let name = control["name"].as_str().unwrap_or_default();
+        let placeholder = control["placeholder"].as_str().unwrap_or_default();
+        assert!(!placeholder.trim().is_empty(), "{kind}: {name} has no placeholder");
+    }
+}
+
 /// Every port type is a name Weave can resolve: one of its own built-ins, or one
 /// of the 23 `silk-wire` registers. A typo here would be a wire nobody can make.
 #[test]

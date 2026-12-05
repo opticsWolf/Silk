@@ -37,6 +37,7 @@ use gpui_kit::{div, px};
 use lace_widgets::controls::{PushButton, Segmented, TextEdit, Tone};
 
 use crate::backend::{RunAction, SilkUiBackend, SubmitMode, UiError};
+use crate::layout;
 use crate::stop_escalation::{StopEscalation, StopKind};
 use crate::style;
 
@@ -65,6 +66,13 @@ pub struct PromptComposer {
 }
 
 impl PromptComposer {
+    /// What the composer asks to be drawn at: as wide as a node body gets.
+    pub const PREFERRED_WIDTH: f64 = layout::PROMPT_COMPOSER_WIDTH;
+
+    /// Its rendered height: the textarea, the mode control, the button row and
+    /// the hint under them, plus [`layout::HEADROOM`].
+    pub const PREFERRED_HEIGHT: f64 = layout::PROMPT_COMPOSER_HEIGHT;
+
     /// The composer for node *uid*.
     pub fn new(backend: Rc<dyn SilkUiBackend>, uid: impl Into<String>, cx: &mut Context<Self>) -> Self {
         let uid = uid.into();
@@ -298,7 +306,10 @@ impl Render for PromptComposer {
             div()
                 .debug_selector(crate::sel("silk.prompt.input"))
                 .w_full()
-                .min_h(px(96.0))
+                .min_w_0()
+                .min_h(px(layout::PROMPT_TEXTAREA as f32))
+                .max_h(px(layout::PROMPT_TEXTAREA_MAX as f32))
+                .overflow_hidden()
                 .child(TextEdit::new("silk.prompt.input", &input))
                 .into_any_element(),
         );
@@ -307,28 +318,38 @@ impl Render for PromptComposer {
         elements.push(
             div()
                 .flex()
+                .w_full()
+                .min_w_0()
                 .items_center()
                 .gap_2()
                 .debug_selector(crate::sel("silk.prompt.modes"))
                 .child(
-                    Segmented::new("silk.prompt.modes", Self::mode_labels())
-                        .selected(SubmitMode::ALL.iter().position(|m| *m == self.mode))
-                        .on_select(move |index, _, cx| {
-                            let mode = SubmitMode::ALL.get(index).copied().unwrap_or_default();
-                            modes.update(cx, |composer, cx| composer.set_mode(mode, cx));
-                        }),
+                    div().flex_1().min_w_0().child(
+                        Segmented::new("silk.prompt.modes", Self::mode_labels())
+                            .selected(SubmitMode::ALL.iter().position(|m| *m == self.mode))
+                            .on_select(move |index, _, cx| {
+                                let mode = SubmitMode::ALL.get(index).copied().unwrap_or_default();
+                                modes.update(cx, |composer, cx| composer.set_mode(mode, cx));
+                            }),
+                    ),
                 )
                 .into_any_element(),
         );
-        // Send / Stop / Clear.
+        // `[Send (Enter)] [Stop] [Clear]`: the send button takes what is left
+        // and ellipsises ("Interrupt (Enter)" on a narrow node), the other two
+        // keep their own width, and the row wraps rather than overflowing.
         let send = this.clone();
         let clear = this.clone();
         elements.push(
             div()
                 .flex()
+                .flex_wrap()
+                .w_full()
+                .min_w_0()
                 .items_center()
                 .gap_2()
-                .child(div().debug_selector(crate::sel("silk.prompt.send")).child(
+                .debug_selector(crate::sel("silk.prompt.actions"))
+                .child(div().flex_1().min_w_0().debug_selector(crate::sel("silk.prompt.send")).child(
                     PushButton::new("silk.prompt.send", format!("{} (Enter)", self.mode.label())).on_click(
                         move |_, cx| {
                             send.update(cx, |composer, cx| {
@@ -337,8 +358,8 @@ impl Render for PromptComposer {
                         },
                     ),
                 ))
-                .child(self.stop.clone())
-                .child(div().debug_selector(crate::sel("silk.prompt.clear")).child(
+                .child(div().flex_none().child(self.stop.clone()))
+                .child(div().flex_none().debug_selector(crate::sel("silk.prompt.clear")).child(
                     PushButton::new("silk.prompt.clear", "Clear").tone(Tone::Neutral).on_click(
                         move |_, cx| {
                             clear.update(cx, |composer, cx| {
@@ -350,10 +371,13 @@ impl Render for PromptComposer {
                 .into_any_element(),
         );
         if let Some(error) = &self.error {
-            elements.push(div().text_xs().child(SharedString::from(error.to_string())).into_any_element());
+            elements.push(
+                div().min_w_0().text_xs().child(SharedString::from(error.to_string())).into_any_element(),
+            );
         }
         elements.push(
             div()
+                .min_w_0()
                 .text_xs()
                 .text_color(muted)
                 .child(SharedString::from(
@@ -365,6 +389,9 @@ impl Render for PromptComposer {
             .id("silk.prompt_composer")
             .flex()
             .flex_col()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .gap_2()
             .p_2()
             .debug_selector(crate::sel("silk.prompt_composer"))

@@ -101,6 +101,7 @@
     {
       "kind": "action",
       "name": "btn_run",
+      "label": "Run",
       "role": "ACTION",
       "datatype": "str",
       "persisted": false,
@@ -110,6 +111,7 @@
     {
       "kind": "action",
       "name": "btn_clear",
+      "label": "Clear",
       "role": "ACTION",
       "datatype": "str",
       "persisted": false,

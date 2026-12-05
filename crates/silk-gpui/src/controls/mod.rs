@@ -40,6 +40,7 @@ use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window};
 use gpui_kit::{div, px};
 use lace_widgets::controls::LineEdit;
 
+use crate::layout;
 use crate::style;
 
 /// A control's search box: a LaceStyle line edit over GPUI Kit's text engine,
@@ -65,6 +66,10 @@ impl SearchField {
     /// *on_change* is called with every new text: the control keeps the
     /// search itself as a plain field, so a test (and a host) can set it
     /// without a window, and this box is only its front end.
+    ///
+    /// The box fills the frame's width (`w_full().min_w_0()`) instead of a
+    /// fixed 220px, so a narrow node's search box stays inside its border
+    /// rather than poking out of the right side of it.
     pub(crate) fn element(
         &mut self,
         id: &'static str,
@@ -96,34 +101,51 @@ impl SearchField {
             }
         };
         div()
-            .w(px(220.0))
+            .w_full()
+            .min_w_0()
+            .h(px(layout::CONTROL_HEIGHT as f32))
             .debug_selector(crate::sel(format!("silk.control.{id}.search")))
-            .child(LineEdit::new(
-                ElementId::Name(SharedString::from(format!("silk.control.{id}.search"))),
-                &state,
-            ))
+            .child(
+                LineEdit::new(
+                    ElementId::Name(SharedString::from(format!("silk.control.{id}.search"))),
+                    &state,
+                )
+                .fill(),
+            )
             .into_any_element()
     }
 }
 
 /// A header row of a control: its title on the left, *actions* on the right.
+///
+/// The title yields first: it is the flexible part, ellipsised rather than
+/// pushed out, and the actions keep their own width.
 pub(crate) fn header(title: &str, actions: impl IntoIterator<Item = AnyElement>) -> AnyElement {
     div()
         .flex()
+        .w_full()
+        .min_w_0()
         .items_center()
         .justify_between()
         .gap_2()
-        .child(div().text_sm().child(SharedString::from(title.to_string())))
-        .child(div().flex().items_center().gap_2().children(actions))
+        .child(div().flex_1().min_w_0().text_sm().truncate().child(SharedString::from(title.to_string())))
+        .child(div().flex().flex_none().items_center().min_w_0().gap_2().children(actions))
         .into_any_element()
 }
 
 /// The frame every control sits in: a titled box with its rows.
+///
+/// `w_full().min_w_0().overflow_hidden()` holds the box to the width its host
+/// gives it: a row that wants more is clipped at the border instead of drawn
+/// past it.
 pub(crate) fn frame(id: &'static str, children: impl IntoIterator<Item = AnyElement>) -> AnyElement {
     div()
         .id(id)
         .flex()
         .flex_col()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .gap_2()
         .p_2()
         .debug_selector(crate::sel(format!("silk.control.{id}")))
@@ -132,7 +154,20 @@ pub(crate) fn frame(id: &'static str, children: impl IntoIterator<Item = AnyElem
 }
 
 /// The item view a control draws, in a box tall enough for a few rows and
-/// short enough to leave the form around it visible.
-pub(crate) fn item_box(height: f32, view: Entity<lace_widgets::views::ItemView>) -> AnyElement {
-    div().w_full().min_w_0().h(px(height)).overflow_hidden().child(view).into_any_element()
+/// short enough to leave the form around it visible. *height* is one of
+/// [`crate::layout`]'s item-box heights, so the number a host reads and the
+/// number drawn here are the same one.
+pub(crate) fn item_box(
+    id: &'static str,
+    height: f64,
+    view: Entity<lace_widgets::views::ItemView>,
+) -> AnyElement {
+    div()
+        .w_full()
+        .min_w_0()
+        .h(px(height as f32))
+        .overflow_hidden()
+        .debug_selector(crate::sel(format!("silk.control.{id}.items")))
+        .child(view)
+        .into_any_element()
 }

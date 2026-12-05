@@ -169,6 +169,8 @@ impl RunQueueView {
         };
         div()
             .flex()
+            .w_full()
+            .min_w_0()
             .items_center()
             .gap_2()
             .debug_selector(crate::sel(format!("silk.queue.{}", item.id)))
@@ -209,30 +211,41 @@ impl RunQueueView {
         };
         let mut row = div()
             .flex()
+            .w_full()
+            .min_w_0()
             .items_center()
             .gap_2()
             .pl(px(12.0))
             .debug_selector(crate::sel(format!("silk.worker.{}", worker.id)))
-            .child(div().text_sm().child(SharedString::from(worker.label.clone())))
-            .child(Tag::new(worker.state.label()).tone(state_tone).outline())
-            .child(div().debug_selector(crate::sel(format!("silk.worker.{}.steer", worker.id))).child(
-                PushButton::new("silk.worker.steer", "Steer").on_click(move |_, cx| {
-                    let id = steer_id.clone();
-                    steer.update(cx, |view, cx| {
-                        let _ = view.steer_worker(&id, "keep going", cx);
-                    });
-                }),
-            ));
-        if worker.state.stoppable() {
-            row =
-                row.child(div().debug_selector(crate::sel(format!("silk.worker.{}.stop", worker.id))).child(
-                    PushButton::new("silk.worker.stop", "Stop").tone(Tone::Danger).on_click(move |_, cx| {
-                        let id = stop_id.clone();
-                        stop.update(cx, |view, cx| {
-                            let _ = view.stop_worker(&id, cx);
+            .child(
+                div().flex_1().min_w_0().truncate().text_sm().child(SharedString::from(worker.label.clone())),
+            )
+            .child(div().flex_none().child(Tag::new(worker.state.label()).tone(state_tone).outline()))
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(crate::sel(format!("silk.worker.{}.steer", worker.id)))
+                    .child(PushButton::new("silk.worker.steer", "Steer").on_click(move |_, cx| {
+                        let id = steer_id.clone();
+                        steer.update(cx, |view, cx| {
+                            let _ = view.steer_worker(&id, "keep going", cx);
                         });
-                    }),
-                ));
+                    })),
+            );
+        if worker.state.stoppable() {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .debug_selector(crate::sel(format!("silk.worker.{}.stop", worker.id)))
+                    .child(PushButton::new("silk.worker.stop", "Stop").tone(Tone::Danger).on_click(
+                        move |_, cx| {
+                            let id = stop_id.clone();
+                            stop.update(cx, |view, cx| {
+                                let _ = view.stop_worker(&id, cx);
+                            });
+                        },
+                    )),
+            );
         }
         row.into_any_element()
     }
@@ -248,10 +261,11 @@ impl Render for RunQueueView {
             rows.push(
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child(Badge::count(self.items.len()))
-                    .child(div().text_sm().child(SharedString::from("Queued")))
+                    .child(div().flex_none().child(Badge::count(self.items.len())))
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(SharedString::from("Queued")))
                     .into_any_element(),
             );
             rows.extend(self.items.iter().map(|item| self.item_row(item, &this)));
@@ -260,10 +274,11 @@ impl Render for RunQueueView {
             rows.push(
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child(Badge::count(self.workers.len()))
-                    .child(div().text_sm().child(SharedString::from("Workers")))
+                    .child(div().flex_none().child(Badge::count(self.workers.len())))
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(SharedString::from("Workers")))
                     .into_any_element(),
             );
             rows.extend(self.workers.iter().map(|worker| self.worker_row(worker, &this)));
@@ -284,6 +299,9 @@ impl Render for RunQueueView {
             .id("silk.run_queue")
             .flex()
             .flex_col()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .gap_1()
             .debug_selector(crate::sel("silk.run_queue"))
             .children(rows)

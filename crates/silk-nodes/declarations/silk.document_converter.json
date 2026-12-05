@@ -121,12 +121,14 @@
     {
       "kind": "action",
       "name": "btn_run",
+      "label": "Convert",
       "role": "ACTION",
       "text": "Convert"
     },
     {
       "kind": "action",
       "name": "btn_cancel",
+      "label": "Cancel",
       "role": "ACTION",
       "text": "Cancel"
     },

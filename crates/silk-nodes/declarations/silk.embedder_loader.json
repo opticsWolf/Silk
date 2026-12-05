@@ -147,6 +147,7 @@
     {
       "kind": "action",
       "name": "btn_load",
+      "label": "Unload",
       "role": "ACTION",
       "text": "Unload Embedder"
     }

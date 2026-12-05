@@ -34,6 +34,7 @@ use serde_json::{Map, Value as J, json};
 
 use crate::backend::{HookCatalogEntry, ParamCallback};
 use crate::items::{ItemRows, Row};
+use crate::layout;
 use crate::style;
 
 use super::{frame, header, item_box};
@@ -55,6 +56,27 @@ pub struct HookPopover {
 }
 
 impl HookPopover {
+    /// What the popover asks to be drawn at: a title, the hook list and the
+    /// form the chosen hook's schema generates.
+    pub const PREFERRED_WIDTH: f64 = crate::layout::PREFERRED_WIDTH;
+
+    /// Its rendered height with no hook chosen -- padding, header, the list and
+    /// the line that asks for a hook -- plus [`crate::layout::HEADROOM`].
+    pub const PREFERRED_HEIGHT: f64 = 2.0 * crate::layout::FRAME_PADDING
+        + crate::layout::HEADER_HEIGHT
+        + 2.0 * crate::layout::GAP
+        + crate::layout::HOOK_POPOVER_ITEMS
+        + crate::layout::HINT_HEIGHT
+        + crate::layout::HEADROOM;
+
+    /// Its rendered height with *fields* rows of generated form: each row is a
+    /// title and its editor, so the box grows by
+    /// [`crate::layout::HOOK_ROW_HEIGHT`] and one gap per field. A host that
+    /// asks before it draws gets the box the form actually needs.
+    pub fn preferred_height(fields: usize) -> f64 {
+        Self::PREFERRED_HEIGHT + fields as f64 * (crate::layout::HOOK_ROW_HEIGHT + crate::layout::GAP)
+    }
+
     /// A picker over *hooks*, its value read from *value*.
     pub fn new(
         hooks: Vec<HookCatalogEntry>,
@@ -64,7 +86,7 @@ impl HookPopover {
     ) -> Self {
         let selected = value.get("hook").and_then(J::as_str).map(str::to_string);
         let config = value.get("config").and_then(J::as_object).cloned().unwrap_or_default();
-        let rows = ItemRows::new(&["Hook"], Mode::List, cx);
+        let rows = ItemRows::new(&["Hook"], Mode::List, &[], cx);
         let mut popover = Self {
             hooks,
             selected,
@@ -212,7 +234,7 @@ impl Render for HookPopover {
                 .child(SharedString::from(format!("{} available", self.hooks.len())))
                 .into_any_element()],
         ));
-        elements.push(item_box(120.0, self.rows.view()));
+        elements.push(item_box("hook_popover", layout::HOOK_POPOVER_ITEMS, self.rows.view()));
         // The form the hook's schema generates.
         let Some(hook) = self.current().cloned() else {
             elements.push(
@@ -238,13 +260,26 @@ impl Render for HookPopover {
             let value =
                 self.config.get(&name).cloned().unwrap_or_else(|| HookCatalogEntry::default_of(&property));
             let editor = self.editor(&name, &title, &property, value, window, cx);
+            // The title keeps a compact fixed width and ellipsises; the editor
+            // takes what is left (`flex_1().min_w_0()`), so a long field name
+            // never pushes its line edit past the popover's right border.
             elements.push(
                 div()
                     .flex()
+                    .w_full()
+                    .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(140.0)).text_xs().child(SharedString::from(title)))
-                    .child(editor)
+                    .debug_selector(crate::sel(format!("silk.hook.{name}.row")))
+                    .child(
+                        div()
+                            .w(px(layout::HOOK_TITLE_WIDTH as f32))
+                            .flex_none()
+                            .text_xs()
+                            .truncate()
+                            .child(SharedString::from(title)),
+                    )
+                    .child(div().flex_1().min_w_0().h(px(layout::CONTROL_HEIGHT as f32)).child(editor))
                     .into_any_element(),
             );
         }
@@ -346,12 +381,19 @@ impl HookPopover {
                     }
                 };
                 div()
+                    .w_full()
+                    .min_w_0()
                     .debug_selector(crate::sel(format!("silk.hook.{name}")))
-                    .child(LineEdit::new(id, &state))
+                    .child(LineEdit::new(id, &state).fill())
                     .into_any_element()
             }
             // An array, an object or anything unknown: shown, not edited here.
-            _ => div().text_xs().child(SharedString::from(value.to_string())).into_any_element(),
+            _ => div()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .child(SharedString::from(value.to_string()))
+                .into_any_element(),
         }
     }
 }

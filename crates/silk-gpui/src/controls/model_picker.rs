@@ -16,6 +16,7 @@ use serde_json::{Value as J, json};
 
 use crate::backend::ParamCallback;
 use crate::items::{ItemRows, Row};
+use crate::layout;
 use crate::style;
 
 use super::{SearchField, frame, header, item_box};
@@ -73,11 +74,27 @@ pub struct ModelPicker {
 }
 
 impl ModelPicker {
+    /// What the picker asks to be drawn at: a title, a search box, the model
+    /// list and the count under it.
+    pub const PREFERRED_WIDTH: f64 = crate::layout::PREFERRED_WIDTH;
+
+    /// Its rendered height -- padding, header, search box, item box, the count
+    /// under it and the gaps between them -- plus
+    /// [`crate::layout::HEADROOM`].
+    pub const PREFERRED_HEIGHT: f64 = 2.0 * crate::layout::FRAME_PADDING
+        + crate::layout::HEADER_HEIGHT
+        + 3.0 * crate::layout::GAP
+        + crate::layout::CONTROL_HEIGHT
+        + crate::layout::MODEL_PICKER_ITEMS
+        + crate::layout::HINT_HEIGHT
+        + crate::layout::HEADROOM;
+
     /// A picker over *models*, its value read from *value*.
     pub fn new(models: Vec<ModelRow>, value: J, on_change: ParamCallback, cx: &mut Context<Self>) -> Self {
         let selected = value.get("model").and_then(J::as_str).map(str::to_string);
         let search = value.get("search").and_then(J::as_str).unwrap_or_default().to_string();
-        let rows = ItemRows::new(&["Model", "Context", "Price"], Mode::Table, cx);
+        let rows =
+            ItemRows::new(&["Model", "Context", "Price"], Mode::Table, &layout::model_picker_columns(), cx);
         let mut picker = Self {
             models,
             selected,
@@ -212,9 +229,11 @@ impl Render for ModelPicker {
             self.field.element("model_picker", &search, window, cx, move |text, cx| {
                 this.update(cx, |picker, cx| picker.set_search(text, cx));
             }),
-            item_box(200.0, self.rows.view()),
+            item_box("model_picker", layout::MODEL_PICKER_ITEMS, self.rows.view()),
             div()
-                .debug_selector(crate::sel("silk.control.model_picker"))
+                .min_w_0()
+                .truncate()
+                .debug_selector(crate::sel("silk.control.model_picker.count"))
                 .text_xs()
                 .child(SharedString::from(format!("{} of {} models", self.ids.len(), self.models.len())))
                 .into_any_element(),

@@ -55,7 +55,7 @@ impl NodeWhitelist {
             .and_then(J::as_array)
             .map(|kinds| kinds.iter().filter_map(|k| k.as_str().map(str::to_string)).collect())
             .unwrap_or_else(|| groups.iter().flat_map(|(_, kinds)| kinds.iter().cloned()).collect());
-        let rows = ItemRows::new(&["Kind"], Mode::Tree, cx);
+        let rows = ItemRows::new(&["Kind"], Mode::Tree, &[], cx);
         let mut list = Self {
             groups,
             allowed,
@@ -232,7 +232,7 @@ impl Render for NodeWhitelist {
             self.field.element("whitelist", &search, window, cx, move |text, cx| {
                 this.update(cx, |list, cx| list.set_search(text, cx));
             }),
-            item_box(320.0, self.rows.view()),
+            item_box("node_whitelist", 320.0, self.rows.view()),
             div()
                 .text_xs()
                 .child(SharedString::from("Unchecked kinds cannot be placed on a canvas."))

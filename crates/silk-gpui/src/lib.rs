@@ -42,6 +42,14 @@
 //! | [`whitelist::NodeWhitelist`] | a dialog | opened from the ToolBox node |
 //! | [`access_menu::AgentAccessMenu`] | a context menu | `ContextMenu` contribution |
 //!
+//! ## How big a view is
+//!
+//! [`layout`] is the one place the numbers live: each control and body carries
+//! `PREFERRED_WIDTH` and `PREFERRED_HEIGHT` -- the pixel footprint it actually
+//! draws, padding and gaps included, with a little headroom -- so `weave-silk`
+//! asks a node how big it wants to be instead of handing it a rectangle and
+//! watching a row spill out of the border.
+//!
 //! ## Testing
 //!
 //! [`backend::FakeBackend`] is the test double: every read answers from
@@ -74,6 +82,7 @@ pub mod controls;
 pub mod decision_strip;
 pub mod docks;
 pub mod items;
+pub mod layout;
 pub mod prompt_composer;
 pub mod run_queue;
 pub mod stop_escalation;

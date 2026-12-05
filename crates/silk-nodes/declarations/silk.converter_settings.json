@@ -240,6 +240,7 @@
     {
       "kind": "action",
       "name": "btn_check",
+      "label": "Check models",
       "role": "ACTION",
       "text": "Check models"
     },

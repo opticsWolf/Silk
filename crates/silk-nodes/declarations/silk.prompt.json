@@ -40,6 +40,7 @@
     {
       "kind": "action",
       "name": "btn_send",
+      "label": "Send",
       "role": "ACTION",
       "datatype": "str",
       "persisted": false,
@@ -49,6 +50,7 @@
     {
       "kind": "action",
       "name": "btn_stop",
+      "label": "Stop",
       "role": "ACTION",
       "datatype": "str",
       "persisted": false,
@@ -58,6 +60,7 @@
     {
       "kind": "action",
       "name": "btn_new",
+      "label": "New",
       "role": "ACTION",
       "datatype": "str",
       "persisted": false,

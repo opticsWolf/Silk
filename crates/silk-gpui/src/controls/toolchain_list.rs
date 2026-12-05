@@ -18,6 +18,7 @@ use serde_json::{Value as J, json};
 
 use crate::backend::ParamCallback;
 use crate::items::{ItemRows, Row};
+use crate::layout;
 use crate::style;
 
 use super::{frame, header, item_box};
@@ -73,6 +74,18 @@ pub struct ToolchainList {
 }
 
 impl ToolchainList {
+    /// What the table asks to be drawn at: a title, an `Add` button and the
+    /// probe tags beside it, over three columns.
+    pub const PREFERRED_WIDTH: f64 = crate::layout::PREFERRED_WIDTH;
+
+    /// Its rendered height -- padding, header, the item box and the gaps
+    /// between them -- plus [`crate::layout::HEADROOM`].
+    pub const PREFERRED_HEIGHT: f64 = 2.0 * crate::layout::FRAME_PADDING
+        + crate::layout::HEADER_HEIGHT
+        + 2.0 * crate::layout::GAP
+        + crate::layout::TOOLCHAIN_LIST_ITEMS
+        + crate::layout::HEADROOM;
+
     /// A table over the value's `"toolchains"`.
     pub fn new(value: J, on_change: ParamCallback, cx: &mut Context<Self>) -> Self {
         let rows_data = value
@@ -80,7 +93,8 @@ impl ToolchainList {
             .and_then(J::as_array)
             .map(|rows| rows.iter().map(Toolchain::from_json).collect())
             .unwrap_or_default();
-        let rows = ItemRows::new(&["Name", "Command", "Probe"], Mode::Table, cx);
+        let rows =
+            ItemRows::new(&["Name", "Command", "Probe"], Mode::Table, &layout::toolchain_list_columns(), cx);
         let mut list = Self { rows_data, on_change, rows, _sub: None };
         list.refill(cx);
         list.subscribe(cx);
@@ -197,7 +211,7 @@ impl Render for ToolchainList {
                     .child(div().flex().gap_1().children(probes))
                     .into_any_element()],
             ),
-            item_box(160.0, self.rows.view()),
+            item_box("toolchain_list", layout::TOOLCHAIN_LIST_ITEMS, self.rows.view()),
         ];
         frame("toolchain_list", elements)
     }

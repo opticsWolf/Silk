@@ -27,6 +27,7 @@ use serde_json::{Value as J, json};
 
 use crate::backend::{ParamCallback, ToolCatalogView};
 use crate::items::{ItemRows, Row};
+use crate::layout;
 use crate::style;
 
 use super::{SearchField, frame, header, item_box};
@@ -47,6 +48,19 @@ pub struct ToolTree {
 }
 
 impl ToolTree {
+    /// What the tree asks to be drawn at: a title, a search box and a tree of
+    /// grouped tools, as wide as a field gets.
+    pub const PREFERRED_WIDTH: f64 = crate::layout::PREFERRED_WIDTH;
+
+    /// Its rendered height -- padding, header, search box, item box and the
+    /// gaps between them -- plus [`crate::layout::HEADROOM`], so nothing clips.
+    pub const PREFERRED_HEIGHT: f64 = 2.0 * crate::layout::FRAME_PADDING
+        + crate::layout::HEADER_HEIGHT
+        + 2.0 * crate::layout::GAP
+        + crate::layout::CONTROL_HEIGHT
+        + crate::layout::TOOL_TREE_ITEMS
+        + crate::layout::HEADROOM;
+
     /// A tree over *catalog*, its value read from *value* (a box without
     /// `"enabled"` starts with the catalog's own enabled set).
     pub fn new(catalog: ToolCatalogView, value: J, on_change: ParamCallback, cx: &mut Context<Self>) -> Self {
@@ -55,7 +69,7 @@ impl ToolTree {
             None => catalog.enabled().into_iter().map(str::to_string).collect(),
         };
         let search = value.get("search").and_then(J::as_str).unwrap_or_default().to_string();
-        let rows = ItemRows::new(&["Tool", "Floor"], Mode::Tree, cx);
+        let rows = ItemRows::new(&["Tool", "Floor"], Mode::Tree, &layout::tool_tree_columns(), cx);
         let mut tree = Self {
             catalog,
             enabled,
@@ -270,7 +284,7 @@ impl Render for ToolTree {
             this.update(cx, |tree, cx| tree.set_search(text, cx));
         });
         elements.push(field);
-        elements.push(item_box(260.0, self.rows.view()));
+        elements.push(item_box("tool_tree", layout::TOOL_TREE_ITEMS, self.rows.view()));
         let empty = self.paths.is_empty();
         frame(
             "tool_tree",

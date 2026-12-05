@@ -21,14 +21,15 @@ use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::TextView;
-use gpui_kit::div;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, IntoElement, Render, SharedString, Subscription, Window};
+use gpui_kit::{div, px};
 use lace_widgets::controls::{PushButton, Tag, Tone};
 use silk_wire::StreamEvent;
 
 use crate::backend::{RunAction, RunOutcome, SilkUiBackend, UiError};
 use crate::decision_strip::DecisionStrip;
+use crate::layout;
 use crate::run_queue::RunQueueView;
 use crate::stop_escalation::StopEscalation;
 use crate::style;
@@ -62,6 +63,17 @@ pub struct AgentBodyView {
 }
 
 impl AgentBodyView {
+    /// What the body asks to be drawn at: a header, a bounded transcript, a
+    /// decision strip with one decision open and the run queue, all inside one
+    /// node.
+    pub const PREFERRED_WIDTH: f64 = 460.0;
+
+    /// Its rendered height, with [`crate::layout::HEADROOM`] over the box
+    /// below. The body is drawn capped at [`crate::layout::AGENT_BODY_HEIGHT`],
+    /// so a longer stream scrolls inside the transcript's place instead of
+    /// growing the node past its border.
+    pub const PREFERRED_HEIGHT: f64 = crate::layout::AGENT_BODY_HEIGHT + crate::layout::HEADROOM;
+
     /// The body of node *uid*.
     pub fn new(backend: Rc<dyn SilkUiBackend>, uid: impl Into<String>, cx: &mut Context<Self>) -> Self {
         let uid = uid.into();
@@ -303,10 +315,11 @@ impl AgentBodyView {
         };
         let mut banner = div()
             .flex()
+            .min_w_0()
             .items_center()
             .gap_2()
             .debug_selector(crate::sel("silk.agent.banner"))
-            .child(Tag::new(outcome.banner()).tone(tone).outline());
+            .child(div().flex_none().child(Tag::new(outcome.banner()).tone(tone).outline()));
         if outcome.continuable() {
             banner = banner.child(div().debug_selector(crate::sel("silk.agent.continue")).child(
                 PushButton::new("silk.agent.continue", "Continue").on_click(move |_, cx| {
@@ -326,27 +339,47 @@ impl Render for AgentBodyView {
         let muted = cx.theme().muted_foreground;
         let badge = self.badge();
         let model = self.model.clone().unwrap_or_else(|| "no model yet".to_string());
+        // The header is one row of three parts: the model, which yields (it
+        // ellipsises rather than pushing the others out); the badge and the
+        // stop button, which keep their own width.
         let mut header = div()
             .flex()
+            .w_full()
+            .min_w_0()
             .items_center()
             .justify_between()
             .gap_2()
+            .debug_selector(crate::sel("silk.agent.header"))
             .child(
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child(div().text_sm().child(SharedString::from(model)))
-                    .child(Tag::new(badge).tone(Tone::Info).outline()),
+                    .child(div().flex_1().min_w_0().text_sm().truncate().child(SharedString::from(model)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(crate::sel("silk.agent.badge"))
+                            .child(Tag::new(badge).tone(Tone::Info).outline()),
+                    ),
             )
-            .child(self.stop.clone());
+            .child(div().flex_none().child(self.stop.clone()));
         if let Some(element) = self.banner(cx) {
             header = header.child(element);
         }
+        // The body is a box, not a column that keeps growing: a streamed
+        // transcript scrolls inside it and never pushes the strip or the
+        // queue past the node's border.
         let mut body = div()
             .id("silk.agent_body")
             .flex()
             .flex_col()
+            .w_full()
+            .min_w_0()
+            .max_h(px(layout::AGENT_BODY_HEIGHT as f32))
+            .overflow_hidden()
             .gap_2()
             .p_2()
             .debug_selector(crate::sel("silk.agent_body"))
@@ -358,13 +391,20 @@ impl Render for AgentBodyView {
         } else {
             body = body.child(
                 div()
+                    .id("silk.agent.transcript")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .min_w_0()
+                    .max_h(px(layout::TRANSCRIPT_HEIGHT as f32))
+                    .overflow_y_scroll()
                     .debug_selector(crate::sel("silk.agent.transcript"))
                     .child(TextView::markdown("silk.agent.transcript", self.transcript.clone())),
             );
         }
         body = body.child(self.strip.clone()).child(self.queue.clone());
         if let Some(error) = &self.error {
-            body = body.child(div().text_xs().child(SharedString::from(error.to_string())));
+            body = body.child(div().min_w_0().text_xs().child(SharedString::from(error.to_string())));
         }
         body
     }

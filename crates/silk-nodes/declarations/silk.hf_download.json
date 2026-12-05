@@ -237,30 +237,35 @@
     {
       "kind": "action",
       "name": "btn_search",
+      "label": "Search",
       "role": "ACTION",
       "text": "Search"
     },
     {
       "kind": "action",
       "name": "btn_open",
+      "label": "Open repo",
       "role": "ACTION",
       "text": "Open repo"
     },
     {
       "kind": "action",
       "name": "btn_download",
+      "label": "Download",
       "role": "ACTION",
       "text": "Download"
     },
     {
       "kind": "action",
       "name": "btn_resume",
+      "label": "Resume",
       "role": "ACTION",
       "text": "Resume"
     },
     {
       "kind": "action",
       "name": "btn_cancel",
+      "label": "Cancel",
       "role": "ACTION",
       "text": "Cancel"
     },

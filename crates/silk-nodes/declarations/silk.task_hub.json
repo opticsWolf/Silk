@@ -74,6 +74,7 @@
     {
       "kind": "action",
       "name": "btn_rescan",
+      "label": "Rescan",
       "role": "ACTION",
       "text": "Rescan"
     }

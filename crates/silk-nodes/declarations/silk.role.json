@@ -78,7 +78,8 @@
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
-      "default": ""
+      "default": "",
+      "placeholder": "Role instructions / system prompt (Markdown)..."
     },
     {
       "kind": "int",

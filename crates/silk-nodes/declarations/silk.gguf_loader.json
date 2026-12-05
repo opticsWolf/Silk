@@ -418,6 +418,7 @@
     {
       "kind": "action",
       "name": "btn_load",
+      "label": "Load / Eject",
       "role": "ACTION",
       "text": "Load GGUF Pool"
     }

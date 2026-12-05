@@ -42,6 +42,7 @@
     {
       "kind": "action",
       "name": "btn_clear",
+      "label": "Clear",
       "role": "ACTION",
       "text": "Clear Chat Log"
     }

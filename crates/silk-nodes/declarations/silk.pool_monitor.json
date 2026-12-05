@@ -90,6 +90,7 @@
     {
       "kind": "action",
       "name": "btn_refresh",
+      "label": "Refresh",
       "role": "ACTION",
       "text": "Refresh"
     }
