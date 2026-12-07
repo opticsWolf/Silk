@@ -972,6 +972,11 @@ fn view_request(body: &Value, need: Need) -> Result<ViewRequest, ApiError> {
         precision,
         dim: usize_of(body, "dim")?,
         max_length: usize_of(body, "max_length")?,
+        // A vision slot only: the ceiling of the text lease the image vectors
+        // are compared with. Every other kind ignores it (nothing else
+        // publishes a partner space), so an over-sent field is inert rather
+        // than a 400.
+        partner_max_length: usize_of(body, "partner_max_length")?,
         need,
     })
 }
@@ -1167,6 +1172,7 @@ mod tests {
             revision: None,
             dim: 0,
             max_length: None,
+            partner_max_length: None,
         }
     }
 
@@ -1686,6 +1692,94 @@ mod tests {
         assert_eq!(
             vision_rows[0]["text_partner_space"], rows[0]["space"],
             "the image lane runs on the text prefix: {vision_data}"
+        );
+    }
+
+    /// The image lane's carry-over, end to end: `/admin/load` pins the vision
+    /// slot's partner ceiling, and `GET /v1/models` publishes it as the space
+    /// the text lease was loaded with — byte for byte, the text row's `space`.
+    #[tokio::test]
+    async fn a_vision_load_pins_the_partner_ceiling_it_is_loaded_with() {
+        let host = TestHost::start(None).await;
+        // The text lease the image vectors will be compared with: 4096, not
+        // the registry's own ceiling.
+        let text = host
+            .post("/admin/load", &format!(r#"{{"model_id": "{EMBED}", "dim": 512, "max_length": 4096}}"#))
+            .await
+            .json();
+        assert!(
+            text["space"].as_str().unwrap_or_default().ends_with(":fp32:512:4096:text_embed:v1"),
+            "{text}"
+        );
+
+        let image = host
+            .post(
+                "/admin/load",
+                &format!(r#"{{"model_id": "{VISION}", "dim": 512, "partner_max_length": 4096}}"#),
+            )
+            .await
+            .json();
+        let listed = host.get("/v1/models?kind=vision").await.json();
+        let rows = listed["data"].as_array().expect("data[]");
+        assert_eq!(rows.len(), 1, "{listed}");
+        assert_eq!(
+            rows[0]["text_partner_space"], text["space"],
+            "the image row must name the space the text lease serves: {listed}"
+        );
+        // The image identity is the tower's: the partner ceiling names the text
+        // space, never the vision one.
+        assert_eq!(image["space"], rows[0]["space"]);
+        assert!(image["space"].as_str().unwrap_or_default().ends_with(":fp32:512:0:vision:v1"), "{image}");
+    }
+
+    /// A vision slot loaded with no partner ceiling, beside a text lease at its
+    /// own ceiling: the identity is the one this host published before
+    /// `partner_max_length` existed — the partner row's ceiling, unchanged.
+    #[tokio::test]
+    async fn a_vision_load_without_a_partner_ceiling_is_unchanged() {
+        let host = TestHost::start(None).await;
+        let text = host.post("/admin/load", &load(EMBED, Some(512))).await.json();
+        assert_eq!(text["max_length"], 8192, "the registry's own ceiling: {text}");
+        host.post("/admin/load", &load(VISION, Some(512))).await.json();
+        let listed = host.get("/v1/models?kind=vision").await.json();
+        let row = &listed["data"][0];
+        assert_eq!(
+            row["text_partner_space"], text["space"],
+            "an unpinned vision slot publishes the partner's own space: {listed}"
+        );
+        assert!(
+            row["text_partner_space"].as_str().unwrap_or_default().ends_with(":fp32:512:8192:text_embed:v1"),
+            "{listed}"
+        );
+    }
+
+    /// The auto-alignment: the text lease is pinned and the vision slot names
+    /// nothing, so the host aligns the image lane to the lease it already
+    /// serves instead of publishing a space the text vectors are not in.
+    #[tokio::test]
+    async fn a_vision_load_aligns_to_the_text_lease_already_pinned() {
+        let host = TestHost::start(None).await;
+        let text = host
+            .post("/admin/load", &format!(r#"{{"model_id": "{EMBED}", "dim": 512, "max_length": 4096}}"#))
+            .await
+            .json();
+        host.post("/admin/load", &load(VISION, Some(512))).await.json();
+        let listed = host.get("/v1/models?kind=vision").await.json();
+        assert_eq!(
+            listed["data"][0]["text_partner_space"], text["space"],
+            "the image lane must follow the text lease it will be compared with: {listed}"
+        );
+
+        // A partner ceiling that is not a number is the same 400 as every other
+        // width/ceiling field.
+        let bad = host
+            .post("/admin/load", &format!(r#"{{"model_id": "{VISION}", "partner_max_length": "many"}}"#))
+            .await;
+        assert_eq!(bad.status, 400, "{}", bad.body);
+        assert!(
+            bad.json()["error"].as_str().unwrap_or_default().contains("partner_max_length"),
+            "{}",
+            bad.body
         );
     }
 

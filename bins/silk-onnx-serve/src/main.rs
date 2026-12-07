@@ -298,6 +298,7 @@ async fn serve(options: Options, token: Option<Arc<str>>) -> Result<(), String> 
         revision: options.revision.clone(),
         dim: options.dim,
         max_length: options.max_length,
+        partner_max_length: None,
     };
     let listener = tokio::net::TcpListener::bind(options.listen)
         .await
@@ -462,6 +463,7 @@ mod tests {
             revision: None,
             dim: 0,
             max_length: None,
+            partner_max_length: None,
         }
     }
 
