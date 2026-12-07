@@ -32,23 +32,27 @@
 //!   closes them on a node delete or a config change, and reconnects.
 //! * [`tools`]: MCP tools as `silk_core::Tool`s — never re-wrapped, and
 //!   calling through the supervisor so a reconnect is invisible.
-//! * [`aggregator`]: the checkable tree over several servers, and the
-//!   `disabled_tools` it records (D20).
+//! * [`resources`] and [`prompts`]: a server's resources (including its URI
+//!   templates) and prompts as read-only tools (M-S10), generated per server
+//!   and registered under the same namespace.
+//! * [`aggregator`]: the checkable tree over several servers, the
+//!   `disabled_tools` it records (D20), and the resource/prompt catalogue
+//!   every server contributes to (M-S10).
 //! * [`reach`]: annotations → approval floor, and the per-server reach
 //!   report.
 //! * [`check`]: `silk-cli mcp-check`, the support tool and the CI gate.
 //!
-//! What is deliberately **not** here: MCP resources and prompts exposed to
-//! the model as tools (M-S10), and sampling/elicitation callbacks (a server
-//! asking the model or the user for something). Both need the run's context
-//! this crate is not given; listing them read-only is what Phase 4 asked
-//! for.
+//! What is deliberately **not** here: sampling and elicitation callbacks (a
+//! server asking the model or the user for something). Both need the run's
+//! context this crate is not given.
 
 pub mod aggregator;
 pub mod check;
 pub mod content;
 pub mod error;
+pub mod prompts;
 pub mod reach;
+pub mod resources;
 pub mod session;
 pub mod spec;
 pub mod supervisor;
@@ -56,10 +60,12 @@ pub mod tools;
 pub mod transports;
 
 pub use error::McpError;
+pub use prompts::{PromptGet, PromptList};
 pub use reach::{floor_for, FileAccess, ReachReport, ToolReach};
-pub use session::{McpSession, ServerView, ToolEntry};
+pub use resources::{ResourceList, ResourceRead};
+pub use session::{McpSession, RenderedMessage, RenderedPrompt, RenderedResource, ServerView, ToolEntry};
 pub use spec::{McpBundle, McpServerSpec, McpSessionRef, Transport};
 pub use supervisor::{
     Connector, LiveConnector, McpSupervisor, ServerState, ServerStatus, SessionKey, SupervisorConfig,
 };
-pub use tools::{attach, Attached, McpTool};
+pub use tools::{attach, attach_with, Attached, Expose, McpTool};

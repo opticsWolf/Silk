@@ -41,8 +41,13 @@ pub struct CheckReport {
     pub tools: Vec<(String, String, String)>,
     /// `(uri, name)`.
     pub resources: Vec<(String, String)>,
+    /// `(uri_template, name)` (M-S10): what can be read but not enumerated.
+    pub resource_templates: Vec<(String, String)>,
     /// `(name, description)`.
     pub prompts: Vec<(String, String)>,
+    /// What the session could not list, when a roster came back empty
+    /// because a listing failed rather than because there is nothing.
+    pub notes: Vec<String>,
     pub probe: Option<Probe>,
     /// What the child wrote on stderr, when it wrote anything.
     pub stderr: Vec<String>,
@@ -70,11 +75,17 @@ pub async fn check(
         .collect();
     let resources =
         session.resources().iter().map(|resource| (resource.uri.clone(), resource.name.clone())).collect();
+    let resource_templates = session
+        .resource_templates()
+        .iter()
+        .map(|template| (template.uri_template.clone(), template.name.clone()))
+        .collect();
     let prompts = session
         .prompts()
         .iter()
         .map(|prompt| (prompt.name.clone(), prompt.description.clone().unwrap_or_default()))
         .collect();
+    let notes = session.listing_notes().to_vec();
     let reach = session.reach();
     let server = session.server().clone();
 
@@ -115,7 +126,18 @@ pub async fn check(
     }
 
     session.close().await;
-    Ok(CheckReport { spec, server, reach, tools, resources, prompts, probe: probe_out, stderr: Vec::new() })
+    Ok(CheckReport {
+        spec,
+        server,
+        reach,
+        tools,
+        resources,
+        resource_templates,
+        prompts,
+        notes,
+        probe: probe_out,
+        stderr: Vec::new(),
+    })
 }
 
 /// Read a config file and check every server in it (or just one).
@@ -198,6 +220,12 @@ pub fn render(report: &CheckReport) -> String {
             out.push(format!("    {name} — {uri}"));
         }
     }
+    if !report.resource_templates.is_empty() {
+        out.push(format!("  resource templates ({}):", report.resource_templates.len()));
+        for (uri_template, name) in &report.resource_templates {
+            out.push(format!("    {name} — {uri_template}"));
+        }
+    }
     if !report.prompts.is_empty() {
         out.push(format!("  prompts ({}):", report.prompts.len()));
         for (name, description) in &report.prompts {
@@ -226,6 +254,9 @@ pub fn render(report: &CheckReport) -> String {
     out.push("  reach:".to_string());
     for line in report.reach.lines() {
         out.push(format!("    {line}"));
+    }
+    for line in &report.notes {
+        out.push(format!("  note: {line}"));
     }
     for line in &report.stderr {
         out.push(format!("  stderr: {line}"));
@@ -302,7 +333,9 @@ mod tests {
                 ("everything__write_file".to_string(), "external".to_string(), String::new()),
             ],
             resources: vec![("file:///a.txt".to_string(), "a.txt".to_string())],
+            resource_templates: vec![("file:///notes/{path}".to_string(), "notes".to_string())],
             prompts: vec![("greet".to_string(), "Say hello".to_string())],
+            notes: vec!["Listing the prompts of this server failed: no such method".to_string()],
             probe: Some(Probe {
                 tool: "everything__add".to_string(),
                 args: serde_json::json!({"a": 1, "b": 2}),
@@ -327,6 +360,9 @@ mod tests {
         assert!(text.contains("write_file"), "{text}");
         assert!(text.contains("do not apply"), "{text}");
         assert!(text.contains("resources (1)"), "{text}");
+        assert!(text.contains("resource templates (1)"), "{text}");
+        assert!(text.contains("notes — file:///notes/{path}"), "{text}");
+        assert!(text.contains("note: Listing the prompts"), "{text}");
         assert!(text.contains("prompts (1)"), "{text}");
     }
 

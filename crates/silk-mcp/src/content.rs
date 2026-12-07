@@ -131,8 +131,16 @@ fn human(bytes: usize) -> String {
 }
 
 fn cap(text: String, is_error: bool) -> Rendered {
+    let (text, truncated) = capped(text);
+    Rendered { text, is_error, truncated }
+}
+
+/// Cut text at [`CONTENT_CAP`], on a character boundary, and say so. The
+/// same budget covers a tool result and a resource read (M-S10): both are
+/// someone else's bytes arriving in the model's context.
+pub(crate) fn capped(text: String) -> (String, bool) {
     if text.len() <= CONTENT_CAP {
-        return Rendered { text, is_error, truncated: false };
+        return (text, false);
     }
     // Cut on a character boundary: a UTF-8 cut in the middle of a
     // character would corrupt the transcript.
@@ -146,7 +154,7 @@ fn cap(text: String, is_error: bool) -> Rendered {
         human(text.len()),
         human(end)
     ));
-    Rendered { text: cut, is_error, truncated: true }
+    (cut, true)
 }
 
 #[cfg(test)]

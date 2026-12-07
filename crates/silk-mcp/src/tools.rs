@@ -89,6 +89,38 @@ impl Tool for McpTool {
     }
 }
 
+/// Which of a server's read-only surfaces become tools (M-S10).
+///
+/// A server that advertises `resources` can hand over documents, and one
+/// that advertises `prompts` can hand over conversation starters. Both are
+/// worth giving the model — and both are worth being able to switch off,
+/// because a prompt roster is someone else's prompt catalogue appearing in
+/// an agent's tool list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Expose {
+    /// Register `<server>__list_resources` / `<server>__read_resource` for a
+    /// server that advertises resources.
+    pub resources: bool,
+    /// Register `<server>__list_prompts` / `<server>__get_prompt` for a
+    /// server that advertises prompts.
+    pub prompts: bool,
+}
+
+impl Default for Expose {
+    fn default() -> Self {
+        // On: a server that offers resources is offering them to whoever
+        // attached it, and M-S10's point is that the model can read them.
+        Expose { resources: true, prompts: true }
+    }
+}
+
+impl Expose {
+    /// Neither: the server's own tools only.
+    pub fn none() -> Self {
+        Expose { resources: false, prompts: false }
+    }
+}
+
 /// What attaching one bundle did.
 #[derive(Clone, Debug, Default)]
 pub struct Attached {
@@ -107,7 +139,8 @@ impl Attached {
     }
 }
 
-/// Register every enabled MCP tool of a bundle on a ToolBox (D20).
+/// Register every enabled MCP tool of a bundle on a ToolBox (D20), and the
+/// resources and prompts their servers offer (M-S10).
 ///
 /// * A server that is not connected contributes nothing and a note; it does
 ///   not fail the build.
@@ -116,6 +149,17 @@ impl Attached {
 /// * Excluded tools keep their session (D20): the supervisor is not told
 ///   anything, this function simply does not register them.
 pub async fn attach(toolbox: &mut ToolBox, supervisor: &McpSupervisor, bundle: &McpBundle) -> Attached {
+    attach_with(toolbox, supervisor, bundle, Expose::default()).await
+}
+
+/// [`attach`], with a say over which generated read-only tools a server
+/// contributes (M-S10).
+pub async fn attach_with(
+    toolbox: &mut ToolBox,
+    supervisor: &McpSupervisor,
+    bundle: &McpBundle,
+    expose: Expose,
+) -> Attached {
     let mut attached = Attached::default();
     let mut claimed: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for reference in bundle.enabled() {
@@ -150,8 +194,92 @@ pub async fn attach(toolbox: &mut ToolBox, supervisor: &McpSupervisor, bundle: &
             attached.names.push(entry.namespaced.clone());
             toolbox.add(std::sync::Arc::new(tool));
         }
+        // M-S10: what the server can hand over without being called. The
+        // catalog gets them whatever `expose` says — it is a report of what
+        // is on the wire — while the tools are what a host opts into.
+        catalog_surfaces(&mut attached, reference, &session);
+        if expose.resources && session.server().has_resources {
+            let generated: Vec<std::sync::Arc<dyn Tool>> = vec![
+                std::sync::Arc::new(crate::resources::ResourceList::new(
+                    supervisor.clone(),
+                    session.spec(),
+                    key.clone(),
+                )),
+                std::sync::Arc::new(crate::resources::ResourceRead::new(
+                    supervisor.clone(),
+                    session.spec(),
+                    key.clone(),
+                )),
+            ];
+            register(toolbox, bundle, reference, &session, generated, &mut attached);
+        }
+        if expose.prompts && session.server().has_prompts {
+            let generated: Vec<std::sync::Arc<dyn Tool>> = vec![
+                std::sync::Arc::new(crate::prompts::PromptList::new(
+                    supervisor.clone(),
+                    session.spec(),
+                    key.clone(),
+                )),
+                std::sync::Arc::new(crate::prompts::PromptGet::new(
+                    supervisor.clone(),
+                    session.spec(),
+                    key.clone(),
+                )),
+            ];
+            register(toolbox, bundle, reference, &session, generated, &mut attached);
+        }
     }
     attached
+}
+
+/// Catalogue the resources, templates and prompts one server offers.
+fn catalog_surfaces(
+    attached: &mut Attached,
+    reference: &McpSessionRef,
+    session: &crate::session::McpSession,
+) {
+    for resource in session.resources() {
+        attached.catalog.push_resource(reference, resource);
+    }
+    for template in session.resource_templates() {
+        attached.catalog.push_resource_template(reference, template);
+    }
+    for prompt in session.prompts() {
+        attached.catalog.push_prompt(reference, prompt);
+    }
+}
+
+/// Put generated tools on the ToolBox, unless this server already uses one
+/// of the names or the bundle switched it off.
+fn register(
+    toolbox: &mut ToolBox,
+    bundle: &McpBundle,
+    reference: &McpSessionRef,
+    session: &crate::session::McpSession,
+    generated: Vec<std::sync::Arc<dyn Tool>>,
+    attached: &mut Attached,
+) {
+    // Every name the server claims, listed or not: an unticked
+    // `mcp__read_resource` means "not that name", not "something else of
+    // that name instead".
+    let claimed: std::collections::BTreeSet<&str> =
+        session.tools().iter().map(|entry| entry.namespaced.as_str()).collect();
+    for tool in generated {
+        if claimed.contains(tool.name()) {
+            attached.notes.push(format!(
+                "MCP server '{}' already offers a tool called '{}', so Silk's generated one is \
+                 not registered.",
+                reference.server_id,
+                tool.name()
+            ));
+            continue;
+        }
+        if !bundle.permits(&reference.server_id, tool.name()) {
+            continue;
+        }
+        attached.names.push(tool.name().to_string());
+        toolbox.add(tool);
+    }
 }
 
 fn key_of(reference: &McpSessionRef) -> SessionKey {
