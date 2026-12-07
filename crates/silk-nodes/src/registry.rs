@@ -105,6 +105,9 @@ pub const KINDS: &[KindEntry] = &[
     // §20's VRAM manager is the one kind no V6 class replaces: M8 is new work,
     // so it sits after §15.1's rows rather than inside them.
     crate::kinds::vram_manager::ENTRY,
+    // §20 M-S10's external worker, for the same reason: no V6 class becomes an
+    // ACP client, so it sits last, with the other kind no V6 graph could name.
+    crate::kinds::acp_agent::ENTRY,
 ];
 
 /// §15.1's 40 V6 classes, each with the kind that replaces it.
@@ -187,11 +190,11 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn the_catalog_is_thirty_nine_kinds_in_plan_order() {
+    fn the_catalog_is_forty_kinds_in_plan_order() {
         let kinds = catalog();
-        // §15.1's 38 rows, plus §20's VRAM manager (M8): one kind no V6
-        // class replaces, which is why it sits last.
-        assert_eq!(kinds.len(), 39, "§15.1's 38 kinds and §20's silk.vram_manager");
+        // §15.1's 38 rows, plus the two §20 kinds no V6 class replaces: M8's
+        // VRAM manager and M-S10's external worker.
+        assert_eq!(kinds.len(), 40, "§15.1's 38 kinds, §20's silk.vram_manager and silk.acp_agent");
         for entry in kinds {
             assert!(entry.id.starts_with("silk."), "{}: not a Silk kind id", entry.id);
             assert_eq!(declaration::kind(&entry.declaration()), Some(entry.id));

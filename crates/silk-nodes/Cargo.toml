@@ -32,6 +32,11 @@ silk-mcp.workspace = true
 # `silk_okf::models` instead of copying its tables. A crate `silk-runtime`
 # already depends on, so this adds nothing to the lock (§15.1).
 silk-okf.workspace = true
+# §14, §20 M-S10: the ACP *client* half. A kind that drives an external agent
+# names `silk_acp::client::AcpClient` rather than spawning a child itself, so the
+# handshake, the streaming and the child's shutdown live in one place. The edge
+# points this way only: `silk-acp` depends on the runtime, never on the kinds.
+silk-acp.workspace = true
 # §8's sandbox and its grants: `silk.agent` builds the run's `ToolBox` from the
 # `permissions` grant it was wired, and `SilkRuntime::toolbox` takes the
 # `Arc<Sandbox>` that names those directories (§9.3, D16). A crate
@@ -54,3 +59,18 @@ sha2.workspace = true
 tempfile.workspace = true
 # The two runtime flavours `SilkCx::wait` has to survive, built by its tests.
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
+# M-S10's execution gate runs a live external ACP agent, which is this crate's
+# own test binary with `--acp-peer`: `serve` on stdio, and the `AgentEngine`
+# that scripted peer answers through.
+agent-client-protocol = { workspace = true, features = ["stdio"] }
+async-trait.workspace = true
+futures.workspace = true
+
+# The execution gate launches `silk.acp_agent` against a live external agent,
+# which is this same binary run with `--acp-peer`: a harness would put libtest's
+# banner on the stdout the protocol needs, so this target dispatches on its own
+# arguments.
+[[test]]
+name = "ms10_acp_agent"
+path = "tests/ms10_acp_agent.rs"
+harness = false
