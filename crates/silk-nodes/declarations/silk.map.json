@@ -1,0 +1,103 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.map",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Map",
+    "class": "Silk AI",
+    "subclass": "Topology",
+    "description": "Fans a list out over one model: every item is rendered into the prompt template and answered concurrently, bounded by a concurrency limit, and the answers come back in the order the items went in even though they were computed out of order.",
+    "tags": [
+      "silk",
+      "map",
+      "fan-out",
+      "concurrency",
+      "topology"
+    ],
+    "icon": "list",
+    "title": "Map",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "items",
+      "datatype": "list",
+      "description": "What to fan out over. Each entry stands in for `{item}` and its position for `{index}`."
+    },
+    {
+      "name": "model_obj",
+      "datatype": "model_handle",
+      "description": "The model every item is answered with."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "results",
+      "datatype": "list",
+      "description": "One answer per item, in the order the items arrived. An item that failed is `null` here and its reason is on `errors`."
+    },
+    {
+      "name": "errors",
+      "datatype": "list",
+      "description": "What went wrong, as `{index, message}`. Empty when every item answered."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "text",
+      "name": "prompt_template",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "multiline": true,
+      "default": "Answer this in one line:\n{item}",
+      "placeholder": "Answer this in one line:\n{item}",
+      "description": "The prompt every item is asked. `{item}` is the entry and `{index}` its position in the list."
+    },
+    {
+      "kind": "int",
+      "name": "max_concurrency",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 4,
+      "minimum": 1,
+      "maximum": 64,
+      "step": 1,
+      "description": "How many items may be in flight at once. Each one holds a permit for its whole request."
+    },
+    {
+      "kind": "text",
+      "name": "system_prompt",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "multiline": true,
+      "default": "",
+      "placeholder": "Standing instructions for every item",
+      "description": "What the model is told before each item's prompt."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.map",
+  "state": {
+    "api": 1
+  }
+}

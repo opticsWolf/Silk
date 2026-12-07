@@ -1,0 +1,101 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.graph_invoke",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Graph Invoke",
+    "class": "Silk AI",
+    "subclass": "Topology",
+    "description": "Runs another `.weave` graph as one step of this one: the target's path and an inputs map go in, its outputs and a status come out. Inside a running Weave it dispatches through the control API; on its own it says so and hands the request back instead of pretending it ran.",
+    "tags": [
+      "silk",
+      "graph",
+      "sub-graph",
+      "invoke",
+      "topology"
+    ],
+    "icon": "graph",
+    "title": "Graph Invoke",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "graph",
+      "datatype": "filepath",
+      "description": "The `.weave` graph to invoke. Overrides the path control when wired."
+    },
+    {
+      "name": "inputs",
+      "datatype": "dict",
+      "description": "What to hand the target graph: a map of input port name to value."
+    },
+    {
+      "name": "trigger",
+      "datatype": "exec",
+      "description": "Wire any agent's 'done' or another gate here to invoke the graph when that finishes."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "outputs",
+      "datatype": "dict",
+      "description": "What the target graph answered, by output port name. Empty when it was never run."
+    },
+    {
+      "name": "status",
+      "datatype": "str",
+      "description": "What happened: `dispatched`, `standalone`, `unsupported` or `refused`."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "path",
+      "name": "graph_path",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "mode": "file",
+      "filters": [
+        "weave"
+      ],
+      "default": "",
+      "description": "The `.weave` file to invoke, when no path is wired into `graph`."
+    },
+    {
+      "kind": "int",
+      "name": "timeout_s",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 300,
+      "minimum": 1,
+      "maximum": 86400,
+      "step": 1,
+      "suffix": "s",
+      "description": "How long the control call may take before the invocation is reported as unanswered."
+    },
+    {
+      "kind": "display",
+      "name": "display_status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "multiline": true,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.graph_invoke",
+  "state": {
+    "api": 1
+  }
+}

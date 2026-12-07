@@ -1,0 +1,109 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.human_gate",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Human Gate",
+    "class": "Silk AI",
+    "subclass": "Topology",
+    "description": "Stops the graph and asks a person: a real decision is raised in Silk's inbox with the title, the prompt and the payload, and the node waits for the answer. A yes passes the payload on, and every way of not getting one is a no — a timeout, a stopped run and an unanswered question all read as refused.",
+    "tags": [
+      "silk",
+      "human",
+      "gate",
+      "approval",
+      "decision",
+      "topology"
+    ],
+    "icon": "user",
+    "title": "Human Gate",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "payload",
+      "datatype": "any",
+      "description": "What the person is approving. It comes back out on `value` unchanged."
+    },
+    {
+      "name": "trigger",
+      "datatype": "exec",
+      "description": "Wire any agent's 'done' or another gate here to raise the question when that finishes."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "approved",
+      "datatype": "bool",
+      "description": "Whether a person said yes. A timeout, a stopped run and an unanswered question are all `false` (D36)."
+    },
+    {
+      "name": "value",
+      "datatype": "any",
+      "description": "The payload, passed through so the graph reads the same whether it was approved or not."
+    },
+    {
+      "name": "comment",
+      "datatype": "str",
+      "description": "What the person said when they said no. Empty on a yes."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "text",
+      "name": "title",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "Approve this step",
+      "placeholder": "Publish the draft?",
+      "description": "The question's title, as the decision inbox lists it."
+    },
+    {
+      "kind": "text",
+      "name": "prompt",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "multiline": true,
+      "default": "",
+      "placeholder": "What the person should check before answering",
+      "description": "What the person is asked. Shown beside the payload in the inbox."
+    },
+    {
+      "kind": "int",
+      "name": "timeout_s",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 300,
+      "minimum": 1,
+      "maximum": 86400,
+      "step": 1,
+      "suffix": "s",
+      "description": "How long to wait for an answer. A wait that runs out is a refusal, not a hung graph."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.human_gate",
+  "state": {
+    "api": 1
+  }
+}

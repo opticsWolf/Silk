@@ -1,0 +1,103 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.debate",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Debate",
+    "class": "Silk AI",
+    "subclass": "Topology",
+    "description": "A proposer and a critic argue a topic for a number of rounds and a judge writes the verdict: the critic's objection becomes the next proposal, and every turn is kept so the reasoning behind the answer can be read afterwards.",
+    "tags": [
+      "silk",
+      "debate",
+      "proposer",
+      "critic",
+      "judge",
+      "topology"
+    ],
+    "icon": "debate",
+    "title": "Debate",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "topic",
+      "datatype": "str",
+      "description": "What the debate is about: the question the judge answers."
+    },
+    {
+      "name": "proposer",
+      "datatype": "model_handle",
+      "description": "The model that proposes. It is also the default for the critic and the judge."
+    },
+    {
+      "name": "critic",
+      "datatype": "model_handle",
+      "description": "The model that attacks each proposal. Unwired, the proposer argues with itself."
+    },
+    {
+      "name": "judge",
+      "datatype": "model_handle",
+      "description": "The model that writes the verdict. Unwired, the proposer judges."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "verdict",
+      "datatype": "str",
+      "description": "The judge's final answer to the topic, after the rounds."
+    },
+    {
+      "name": "transcript",
+      "datatype": "list",
+      "description": "Every turn in order, as `{round, role, text}`: `proposer`, `critic`, and the closing `judge`."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "int",
+      "name": "rounds",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 2,
+      "minimum": 1,
+      "maximum": 6,
+      "step": 1,
+      "description": "How many propose-and-criticise rounds run before the judge writes the verdict."
+    },
+    {
+      "kind": "text",
+      "name": "system_prompt",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "multiline": true,
+      "default": "",
+      "placeholder": "How the three roles should behave",
+      "description": "What every role is told before its turn."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.debate",
+  "state": {
+    "api": 1
+  }
+}

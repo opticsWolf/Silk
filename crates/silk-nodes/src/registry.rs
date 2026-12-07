@@ -106,13 +106,22 @@ pub const KINDS: &[KindEntry] = &[
     // so it sits after §15.1's rows rather than inside them.
     crate::kinds::vram_manager::ENTRY,
     // §20's M-S10 group: the three knowledge-graph kinds, the persistent memory
-    // and the WASM tool loader. They are new work like the VRAM manager, so they
-    // follow §15.1's rows rather than being threaded through them.
+    // and the WASM tool loader, followed by the eight multi-agent topologies and
+    // the model router. They are new work like the VRAM manager, so they follow
+    // §15.1's rows rather than being threaded through them.
     crate::kinds::okf_ingest::ENTRY,
     crate::kinds::okf_query::ENTRY,
     crate::kinds::okf_tools::ENTRY,
     crate::kinds::memory::ENTRY,
     crate::kinds::tool_loader::ENTRY,
+    crate::kinds::sub_agent::ENTRY,
+    crate::kinds::graph_invoke::ENTRY,
+    crate::kinds::map::ENTRY,
+    crate::kinds::verify_gate::ENTRY,
+    crate::kinds::human_gate::ENTRY,
+    crate::kinds::debate::ENTRY,
+    crate::kinds::contract_net::ENTRY,
+    crate::kinds::model_router::ENTRY,
 ];
 
 /// §15.1's 40 V6 classes, each with the kind that replaces it.
@@ -195,12 +204,12 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn the_catalog_is_forty_four_kinds_in_plan_order() {
+    fn the_catalog_is_fifty_two_kinds_in_plan_order() {
         let kinds = catalog();
-        // §15.1's 38 rows, plus §20's six: the VRAM manager (M8) and M-S10's
-        // three graph kinds, the memory and the WASM tool loader — every one of
-        // them new work no V6 class replaces, which is why they sit last.
-        assert_eq!(kinds.len(), 44, "§15.1's 38 kinds and §20's six: silk.vram_manager and M-S10's five");
+        // §15.1's 38 rows, plus §20's 14 new kinds so far: the VRAM manager (M8),
+        // M-S10's five knowledge/memory/tool-loader kinds, and M-S10's eight
+        // multi-agent topologies and model router.
+        assert_eq!(kinds.len(), 52, "§15.1's 38 kinds + M8 vram_manager + 13 M-S10 kinds");
         for entry in kinds {
             assert!(entry.id.starts_with("silk."), "{}: not a Silk kind id", entry.id);
             assert_eq!(declaration::kind(&entry.declaration()), Some(entry.id));
