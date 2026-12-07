@@ -65,6 +65,7 @@ pub mod runs;
 pub mod runtime;
 pub mod status;
 pub mod tools;
+pub mod vram;
 
 pub use config::{Limits, RuntimeConfig, BLOCKING_THREADS, MAX_WORKERS, ONNX_IDLE};
 pub use decisions::{DecisionRegistry, DecisionTicket};
@@ -81,3 +82,7 @@ pub use status::{
     BoundsRow, GrantsRow, McpRow, OkfRow, OnnxRow, PoolRow, RuntimeStatus, ThreadsRow, ToolsRow, WeaveRow,
 };
 pub use tools::{default_native, ToolCatalog, ToolFactory};
+pub use vram::{
+    eviction_order, used_mb, VramAction, VramActionRow, VramBudgetReport, VramEstimateEntry, VramPolicy,
+    VramPolicyEntry, VramRegistry, VramSummary, VramTarget,
+};

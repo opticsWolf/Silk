@@ -85,11 +85,13 @@ one there.
 
 ## The three counts
 
-All **38 kinds** are registered (28 form D + 7 form C + 3 form R: §15.1 rows 1, 2
-and 4 — `silk.agent`, `silk.orchestrator`, `silk.prompt`), and every one of the
-**40 V6 classes** has a replacement in `LEGACY_V6_CLASSES`. **Zero `widget_class`
-controls** remain: `git grep '"widget_class"' declarations/` is empty, and
-`tests/contract.rs` fails if one comes back.
+All **39 kinds** are registered (29 form D + 7 form C + 3 form R: §15.1 rows 1, 2
+and 4 — `silk.agent`, `silk.orchestrator`, `silk.prompt`). 38 of them are §15.1's
+rows; the thirty-ninth is §20's `silk.vram_manager` (M8), which replaces no V6
+class and so has no row in `LEGACY_V6_CLASSES`. Every one of the **40 V6
+classes** has a replacement there. **Zero `widget_class` controls** remain:
+`git grep '"widget_class"' declarations/` is empty, and `tests/contract.rs` fails
+if one comes back.
 
 The three R kinds are the only ones that answer through
 [`compute_or_detach`](#the-detached-run-seam): a run is minutes long, so it is
@@ -109,7 +111,7 @@ it — `weave-silk` maps each piece to `weave_core` one for one.
 | `SilkKernel::cancel_detached` | `Kernel::cancel_detached` |
 | `SilkKernel::on_pulse` | an exec pulse on the context |
 
-Every method is defaulted, so the thirty-five kinds that answer inside `compute`
+Every method is defaulted, so the thirty-six kinds that answer inside `compute`
 are untouched: `compute_or_detach` is `compute` wrapped in `Done`. A kind that
 detaches registers its run **before** it returns the token (so a Stop one
 microsecond later still finds the control), forwards its events to

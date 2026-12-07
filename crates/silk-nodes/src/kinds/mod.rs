@@ -62,6 +62,7 @@ pub mod task_hub;
 pub mod toolbox;
 pub mod toolchain;
 pub mod toolset;
+pub mod vram_manager;
 pub mod wire_value;
 pub mod worker;
 

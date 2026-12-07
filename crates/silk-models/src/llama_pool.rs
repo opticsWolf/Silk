@@ -130,6 +130,18 @@ pub struct PoolStatus {
     #[serde(rename = "session_affinity")]
     pub affinity: AffinityReport,
     pub in_flight: usize,
+    /// The llama-server process serving this pool, when one is up. Read from
+    /// the live child, so a row for a pool whose server has gone says `None`.
+    pub pid: Option<u32>,
+    /// The `--n-gpu-layers` the server was started with; `None` is llama.cpp's
+    /// own default (offload what fits). `Some(0)` is a pool that has been
+    /// demoted to the CPU (M8's `VramPolicy::DemoteCpu`).
+    pub gpu_layers: Option<i32>,
+    /// What this model is estimated to need — weights plus the KV cache for
+    /// every slot — in MiB, from the file's header and its size
+    /// (`VramEstimate`). An estimate, never a measurement: `None` until the
+    /// file could be read, which is why a row says `None` rather than `0`.
+    pub estimated_vram_mb: Option<u64>,
     /// The last log lines, when the pool failed.
     #[serde(serialize_with = "serialize_tail")]
     pub log_tail: String,
@@ -148,6 +160,41 @@ where
 }
 
 impl PoolStatus {
+    /// Where this pool's weights live: `cpu`, or the accelerator its build
+    /// names (`cuda`, `vulkan`, `metal`, `dml`), or `unknown` when the binary
+    /// has said nothing yet.
+    ///
+    /// Two facts decide it, and both are the pool's own: a server started with
+    /// no offloaded layer is on the CPU whatever its build can do
+    /// (`--n-gpu-layers 0`), and otherwise the backend llama.cpp reported is
+    /// what the file's bytes are in. Nothing here guesses from the model name.
+    pub fn device(&self) -> &'static str {
+        if self.gpu_layers == Some(0) {
+            return "cpu";
+        }
+        let backend = self.backend.to_ascii_lowercase();
+        for (needle, device) in [
+            ("cuda", "cuda"),
+            ("vulkan", "vulkan"),
+            ("metal", "metal"),
+            ("dml", "dml"),
+            ("directml", "dml"),
+            ("rocm", "rocm"),
+            ("hip", "rocm"),
+            ("sycl", "sycl"),
+        ] {
+            if backend.contains(needle) {
+                return device;
+            }
+        }
+        if backend.is_empty() {
+            "unknown"
+        } else {
+            // Every build that is not one of the above is the CPU build.
+            "cpu"
+        }
+    }
+
     /// One line for a status field.
     pub fn describe(&self) -> String {
         let mut text = format!(
@@ -292,6 +339,40 @@ impl LlamaSpec {
         }
         args.extend(self.extra_args.iter().cloned());
         args
+    }
+}
+
+/// What *spec*'s model is estimated to need, in MiB: the file's weight bytes
+/// plus the KV cache every slot holds (M8, `SILK_RUST_PLAN` §20).
+///
+/// `gguf::VramEstimate` is the arithmetic; what this adds is where its two
+/// numbers come from — the file's own length for the weights, and the file's
+/// header for the per-slot cache at the window the spec asked for (or the
+/// file's own when the spec asked for none). A file that cannot be read is
+/// `None`, never `0`: an estimate nobody measured is not a free model, and a
+/// budget that counted it as one would be wrong in the direction that hurts.
+pub fn estimate_vram_mb(spec: &LlamaSpec) -> Option<u64> {
+    let weights_bytes = std::fs::metadata(&spec.model_path).map(|file| file.len()).ok()?;
+    if weights_bytes == 0 {
+        return None;
+    }
+    let meta = crate::gguf::read_gguf_meta(&spec.model_path).ok();
+    let window = spec.context_length.or_else(|| meta.as_ref().and_then(|meta| meta.context_length));
+    let kv_bytes_per_slot = match (meta.as_ref(), window) {
+        (Some(meta), Some(window)) => crate::gguf::kv_bytes_per_slot(meta, window, &spec.cache_type),
+        _ => 0,
+    };
+    let estimate =
+        crate::gguf::VramEstimate { weights_bytes, kv_bytes_per_slot, slots: spec.parallel.max(1) };
+    Some(estimate.total_mib())
+}
+
+/// `--n-gpu-layers` as a person reads it: a number, or `default` for "let
+/// llama.cpp decide what fits".
+fn layers_word(gpu_layers: Option<i32>) -> String {
+    match gpu_layers {
+        Some(layers) => layers.to_string(),
+        None => "default".to_string(),
     }
 }
 
@@ -805,6 +886,11 @@ struct Managed {
     /// The error of the attempt this one retried. Kept so a second failure
     /// still says what the first one said (and with it its log tail).
     previous_error: Option<String>,
+    /// What the model is estimated to need, measured once off the actor when
+    /// the start reported in (`estimate_vram_mb`). `None` until then, and for
+    /// a model file that could not be read: nothing was measured, so nothing
+    /// is claimed.
+    estimated_vram_mb: Option<u64>,
     /// The port the installed `pool` listens on, once a server has come up
     /// on it, and the spec that `Arc` was built from. A restart that lands on
     /// the same port with the same arguments revives that very Arc; anything
@@ -860,6 +946,9 @@ enum Command {
         pool: Arc<LlamaPool>,
         child: Box<ChildHandle>,
         log_path: PathBuf,
+        /// `estimate_vram_mb` of the spec the child was started for, measured
+        /// on the task that spawned it rather than on the actor.
+        estimated_vram_mb: Option<u64>,
     },
     StartFailed {
         id: String,
@@ -874,6 +963,13 @@ enum Command {
     Lookup {
         id: String,
         reply: oneshot::Sender<Option<Arc<LlamaPool>>>,
+    },
+    /// The spec the pool under *id* is running with — what a relaunch with a
+    /// different placement (`--n-gpu-layers`) has to start from. Read-only:
+    /// nothing is started, restarted or stopped by asking.
+    Spec {
+        id: String,
+        reply: oneshot::Sender<Option<LlamaSpec>>,
     },
     Eject {
         id: String,
@@ -1012,6 +1108,44 @@ impl LlamaPoolManager {
         answer.await.unwrap_or_else(|_| Err("the pool manager dropped the request".into()))
     }
 
+    /// The arguments the pool under *id* is running with, without starting,
+    /// stopping or restarting anything.
+    pub async fn spec(&self, id: &str) -> Option<LlamaSpec> {
+        let (reply, answer) = oneshot::channel();
+        self.tx.send(Command::Spec { id: id.to_string(), reply }).await.ok()?;
+        answer.await.ok().flatten()
+    }
+
+    /// Move one pool on or off the GPU: stop the server and start it again on
+    /// the port it had, with `--n-gpu-layers *gpu_layers*` (`None` is
+    /// llama.cpp's own default, `Some(0)` is the CPU).
+    ///
+    /// This is M8's `VramPolicy::{PinGpu, DemoteCpu}` made real, and it is the
+    /// only way a placement changes: nothing here happens on a load that did
+    /// not ask for it, and a pool with no policy set is never touched. The stop
+    /// is the actor's own eject — in-flight streams get their G16 grace, the
+    /// child is reaped before the slot is freed (G19) — so the port is free
+    /// when the replacement starts. The `Ok` string is the sentence a status
+    /// line shows.
+    pub async fn relaunch_with_gpu_layers(
+        &self,
+        id: &str,
+        gpu_layers: Option<i32>,
+    ) -> Result<String, String> {
+        let Some(mut spec) = self.spec(id).await else {
+            return Err(format!("no llama-server pool is running under '{id}'"));
+        };
+        if spec.gpu_layers == gpu_layers {
+            return Ok(format!("{id}: already started with {} GPU layer(s)", layers_word(gpu_layers)));
+        }
+        self.eject(id).await?;
+        spec.gpu_layers = gpu_layers;
+        // The port the old server was on: every client already handed out is
+        // pinned to it, so the replacement has to come up on the same address.
+        self.ensure(spec).await?;
+        Ok(format!("{id}: restarted with {} GPU layer(s)", layers_word(gpu_layers)))
+    }
+
     /// Stop everything (runtime teardown, §4.1: five seconds).
     pub async fn shutdown(&self) {
         let (reply, answer) = oneshot::channel();
@@ -1114,6 +1248,7 @@ async fn actor_with(
                         state: PoolState::Starting,
                         error: None,
                         previous_error: None,
+                        estimated_vram_mb: None,
                         installed: None,
                         watched: Arc::new(AtomicBool::new(true)),
                         generation,
@@ -1124,7 +1259,7 @@ async fn actor_with(
                 );
                 spawn_pool(spec, tx.clone(), generation);
             }
-            Command::Started { id, generation, pool, child, log_path } => {
+            Command::Started { id, generation, pool, child, log_path, estimated_vram_mb } => {
                 let Some(managed) = pools.get_mut(&id) else {
                     child.kill();
                     continue;
@@ -1155,6 +1290,7 @@ async fn actor_with(
                 managed.log_path = log_path.clone();
                 managed.log_temp = managed.spec.log_path.is_none();
                 managed.child = Some(*child);
+                managed.estimated_vram_mb = estimated_vram_mb;
                 managed.state = PoolState::Ready;
                 managed.error = None;
                 managed.previous_error = None;
@@ -1262,6 +1398,13 @@ async fn actor_with(
                     .map(|managed| managed.pool.clone());
                 let _ = reply.send(found);
             }
+            Command::Spec { id, reply } => {
+                let found = pools
+                    .get(&id)
+                    .filter(|managed| managed.state != PoolState::Stopping)
+                    .map(|managed| managed.spec.clone());
+                let _ = reply.send(found);
+            }
             Command::Eject { id, reply } => {
                 let Some(managed) = pools.get_mut(&id) else {
                     let _ = reply.send(Err(format!("no pool '{id}'")));
@@ -1327,6 +1470,9 @@ async fn actor_with(
                         build: managed.pool.build(),
                         affinity: managed.pool.affinity(),
                         in_flight: managed.pool.in_flight(),
+                        pid: managed.child.as_ref().and_then(|child| child.child.id()),
+                        gpu_layers: managed.spec.gpu_layers,
+                        estimated_vram_mb: managed.estimated_vram_mb,
                         log_tail: if managed.state == PoolState::Failed {
                             read_log_tail(&managed.log_path)
                         } else {
@@ -1366,13 +1512,25 @@ fn placeholder_pool(spec: &LlamaSpec) -> Arc<LlamaPool> {
 }
 
 /// Start one pool off the actor's thread and report back.
+///
+/// The VRAM estimate is measured here, on this task, for the same reason: it
+/// reads the model file, and the actor must keep answering while a 30 GB file's
+/// header is on its way in from a slow disk.
 fn spawn_pool(spec: LlamaSpec, tx: mpsc::Sender<Command>, generation: u64) {
     tokio::spawn(async move {
         let id = spec.id.clone();
+        let estimated_vram_mb = estimate_vram_mb(&spec);
         match start_pool(&spec).await {
             Ok((pool, child, log_path)) => {
                 let _ = tx
-                    .send(Command::Started { id, generation, pool, child: Box::new(child), log_path })
+                    .send(Command::Started {
+                        id,
+                        generation,
+                        pool,
+                        child: Box::new(child),
+                        log_path,
+                        estimated_vram_mb,
+                    })
                     .await;
             }
             Err((error, log_path)) => {
@@ -1474,6 +1632,7 @@ fn finish_eject_if_ready(
                 state: PoolState::Starting,
                 error: None,
                 previous_error: None,
+                estimated_vram_mb: None,
                 installed: None,
                 watched: Arc::new(AtomicBool::new(true)),
                 generation,
@@ -1667,6 +1826,117 @@ fn sanitize(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    /// A GGUF file whose header says what it holds, plus *weights* bytes of
+    /// tensor data: what `estimate_vram_mb` reads.
+    fn gguf_file(dir: &Path, weights: usize) -> PathBuf {
+        let path = dir.join("qwen3-8b.gguf");
+        let mut file = std::fs::File::create(&path).unwrap();
+        let kvs = [
+            crate::gguf::pack_kv_int("qwen3.context_length", 8192),
+            crate::gguf::pack_kv_int("qwen3.block_count", 32),
+            crate::gguf::pack_kv_int("qwen3.embedding_length", 4096),
+            crate::gguf::pack_kv_int("qwen3.attention.head_count", 32),
+            crate::gguf::pack_kv_int("qwen3.attention.head_count_kv", 8),
+        ];
+        file.write_all(&crate::gguf::pack_header(0, kvs.len() as u64, 3)).unwrap();
+        for kv in kvs {
+            file.write_all(&kv).unwrap();
+        }
+        file.write_all(&vec![0u8; weights]).unwrap();
+        file.flush().unwrap();
+        path
+    }
+
+    /// The estimate is the file's own numbers: its length for the weights and
+    /// its header for the KV cache, at the spec's window and slot count. An
+    /// unreadable file is `None` — never a zero a budget would read as free.
+    #[test]
+    fn a_models_estimate_comes_from_its_file_and_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = gguf_file(dir.path(), 1_048_576);
+        let mut spec = LlamaSpec::new(&path).with_slots(2);
+        spec.context_length = Some(8192);
+        let meta = crate::gguf::read_gguf_meta(&path).expect("the fixture is a GGUF header");
+        let expected = crate::gguf::VramEstimate {
+            weights_bytes: std::fs::metadata(&path).unwrap().len(),
+            kv_bytes_per_slot: crate::gguf::kv_bytes_per_slot(&meta, 8192, "f16"),
+            slots: 2,
+        };
+        assert_eq!(estimate_vram_mb(&spec), Some(expected.total_mib()));
+        assert!(estimate_vram_mb(&spec).unwrap() >= 1, "at least the weights are counted");
+
+        // No context in the spec: the file's own window is used, not a guess.
+        spec.context_length = None;
+        assert_eq!(estimate_vram_mb(&spec), Some(expected.total_mib()));
+
+        // A file that is not there has no estimate at all.
+        assert_eq!(estimate_vram_mb(&LlamaSpec::new(dir.path().join("missing.gguf"))), None);
+        // An empty one is not a model either.
+        let empty = dir.path().join("empty.gguf");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(estimate_vram_mb(&LlamaSpec::new(&empty)), None);
+    }
+
+    /// Where a pool is, said from its own facts: a server with no offloaded
+    /// layer is on the CPU whatever its build can do, and otherwise the backend
+    /// llama.cpp printed decides. Nothing is inferred from the model's name.
+    #[test]
+    fn a_pools_device_is_its_backend_and_its_offload() {
+        assert_eq!(ready_status().device(), "cuda");
+        assert_eq!(PoolStatus { backend: "Vulkan".into(), ..ready_status() }.device(), "vulkan");
+        assert_eq!(PoolStatus { backend: "Metal".into(), ..ready_status() }.device(), "metal");
+        assert_eq!(PoolStatus { backend: "DML".into(), ..ready_status() }.device(), "dml");
+        assert_eq!(PoolStatus { backend: "DirectML".into(), ..ready_status() }.device(), "dml");
+        assert_eq!(PoolStatus { backend: "CPU".into(), ..ready_status() }.device(), "cpu");
+        assert_eq!(
+            PoolStatus { backend: String::new(), ..ready_status() }.device(),
+            "unknown",
+            "a binary that has said nothing is not a CPU build, it is unanswered"
+        );
+        // Demoted: the backend still says CUDA, the arguments say otherwise.
+        assert_eq!(PoolStatus { gpu_layers: Some(0), ..ready_status() }.device(), "cpu");
+    }
+
+    /// The placement control the VRAM manager drives: nothing is restarted for
+    /// a pool that is not running, and a manager with no such pool is an error
+    /// with a sentence rather than a silent success.
+    #[tokio::test]
+    async fn a_relaunch_that_names_no_pool_is_refused() {
+        let manager = LlamaPoolManager::detached();
+        assert_eq!(manager.spec("gguf:none").await, None);
+        let error = manager.relaunch_with_gpu_layers("gguf:none", Some(0)).await.unwrap_err();
+        assert_eq!(error, "no llama-server pool is running under 'gguf:none'");
+        manager.shutdown().await;
+    }
+
+    /// The spec a pool is running with is readable without touching it: what a
+    /// relaunch starts from is the arguments the server already has.
+    #[tokio::test]
+    async fn the_spec_a_pool_runs_with_can_be_read() {
+        let spec = LlamaSpec::new("C:\\models\\qwen3-8b.gguf").with_slots(3);
+        let mut pools = HashMap::new();
+        pools.insert(spec.id.clone(), seeded(&spec, PoolState::Ready, 1, Some(sleeper_child())));
+        let id = spec.id.clone();
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(actor_with(rx, tx.clone(), pools));
+
+        let (reply, answer) = oneshot::channel();
+        tx.send(Command::Spec { id: id.clone(), reply }).await.unwrap();
+        let read = tokio::time::timeout(Duration::from_millis(500), answer)
+            .await
+            .expect("the actor answers a spec lookup")
+            .expect("a spec reply");
+        assert_eq!(read, Some(spec));
+
+        // A pool that is on its way out has no spec to hand out: the relaunch
+        // that would start from it has to wait for the eject.
+        let (reply, answer) = oneshot::channel();
+        tx.send(Command::Spec { id: "gguf:absent".to_string(), reply }).await.unwrap();
+        assert_eq!(answer.await.unwrap(), None);
+        let _ = tx.send(Command::Shutdown { reply: None }).await;
+    }
 
     #[test]
     fn the_arguments_are_the_ones_llama_cpp_documents() {
@@ -1811,6 +2081,9 @@ mod tests {
             build: Some(4692),
             affinity: AffinityReport { slots: 2, ..Default::default() },
             in_flight: 1,
+            pid: Some(4242),
+            gpu_layers: Some(33),
+            estimated_vram_mb: Some(6144),
             log_tail: String::new(),
             error: None,
         }
@@ -1931,6 +2204,8 @@ mod tests {
             state,
             error: None,
             previous_error: None,
+            // A seeded pool was never spawned here, so nothing measured it.
+            estimated_vram_mb: None,
             installed: if spec.port == 0 {
                 None
             } else {
@@ -2055,6 +2330,7 @@ mod tests {
             pool: started,
             child: Box::new(sleeper_child()),
             log_path: spec.log_path.clone().unwrap(),
+            estimated_vram_mb: None,
         })
         .await
         .unwrap();

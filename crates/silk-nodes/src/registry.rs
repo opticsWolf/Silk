@@ -102,6 +102,9 @@ pub const KINDS: &[KindEntry] = &[
     crate::kinds::document_nodes::EXCEL_ENTRY,
     crate::kinds::document_nodes::JATS_ENTRY,
     crate::kinds::converter_settings::ENTRY,
+    // §20's VRAM manager is the one kind no V6 class replaces: M8 is new work,
+    // so it sits after §15.1's rows rather than inside them.
+    crate::kinds::vram_manager::ENTRY,
 ];
 
 /// §15.1's 40 V6 classes, each with the kind that replaces it.
@@ -184,9 +187,11 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn the_catalog_is_thirty_eight_kinds_in_plan_order() {
+    fn the_catalog_is_thirty_nine_kinds_in_plan_order() {
         let kinds = catalog();
-        assert_eq!(kinds.len(), 38, "§15.1: 38 kinds");
+        // §15.1's 38 rows, plus §20's VRAM manager (M8): one kind no V6
+        // class replaces, which is why it sits last.
+        assert_eq!(kinds.len(), 39, "§15.1's 38 kinds and §20's silk.vram_manager");
         for entry in kinds {
             assert!(entry.id.starts_with("silk."), "{}: not a Silk kind id", entry.id);
             assert_eq!(declaration::kind(&entry.declaration()), Some(entry.id));
@@ -242,15 +247,22 @@ mod tests {
 
     #[test]
     fn the_legacy_table_follows_the_catalogs_order() {
-        // The non-alias rows are the 38 kinds in §15.1 order: the two deprecated
-        // ONNX classes share `silk.onnx_loader` and sit beside it.
+        // The non-alias rows are the 38 kinds in §15.1 order: the two
+        // deprecated ONNX classes share `silk.onnx_loader` and sit beside it. A
+        // kind that replaces no V6 class — §20's `silk.vram_manager` — has no
+        // row here, and is left out of the comparison rather than added to the
+        // table.
         let mut seen = BTreeSet::new();
         let rows: Vec<&str> = LEGACY_V6_CLASSES
             .iter()
             .map(|legacy| legacy.replacement)
             .filter(|replacement| seen.insert(*replacement))
             .collect();
-        let kinds: Vec<&str> = catalog().iter().map(|entry| entry.id).collect();
+        let kinds: Vec<&str> = catalog()
+            .iter()
+            .map(|entry| entry.id)
+            .filter(|id| LEGACY_V6_CLASSES.iter().any(|legacy| legacy.replacement == *id))
+            .collect();
         assert_eq!(rows, kinds, "the legacy table and the catalog disagree about §15.1's order");
     }
 

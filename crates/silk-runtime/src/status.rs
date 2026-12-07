@@ -23,6 +23,7 @@ use silk_core::decision::DecisionRequest;
 use silk_core::toolbox::Grant;
 
 use crate::runs::RunSnapshot;
+use crate::vram::VramSummary;
 
 /// One `llama-server` pool (§10.3).
 #[derive(Clone, Debug, Serialize)]
@@ -35,6 +36,22 @@ pub struct PoolRow {
     pub in_flight: usize,
     pub restarts: usize,
     pub backend: String,
+    /// The server process, when one is up (§20: what an `nvidia-smi` row is
+    /// matched against).
+    pub pid: Option<u32>,
+    /// Where the weights are: `cpu`, or the accelerator the build names
+    /// (`cuda`, `vulkan`, `metal`, `dml`), or `unknown` before a server has
+    /// said anything.
+    pub device: String,
+    /// The `--n-gpu-layers` the server was started with; `Some(0)` is a pool
+    /// that has been demoted to the CPU, `None` llama.cpp's own default.
+    pub gpu_layers: Option<i32>,
+    /// What the model is estimated to need — weights plus every slot's KV
+    /// cache — in MiB. `None` until the file could be read.
+    pub estimated_vram_mb: Option<u64>,
+    /// The policy a person set for this pool (§20), `default` for one nobody
+    /// has spoken about.
+    pub vram_policy: String,
     pub error: Option<String>,
 }
 
@@ -51,6 +68,12 @@ pub struct OkfRow {
     pub leases: Option<u64>,
     pub jobs: Option<u64>,
     pub idle_exit: Option<f64>,
+    /// What its loader reported it holds, in MiB (`SilkRuntime::
+    /// note_vram_estimate`, §20). `None` when nothing reported: a graph owner
+    /// is usually on the CPU, and a zero would read as a measurement.
+    pub estimated_vram_mb: Option<u64>,
+    /// The policy a person set for it (§20).
+    pub vram_policy: String,
 }
 
 /// One MCP server's state (§13).
@@ -78,6 +101,12 @@ pub struct OnnxRow {
     pub engine_version: String,
     /// Views open in the host's own two-tier pool.
     pub views: usize,
+    /// What its loader reported it holds on this device, in MiB (§20). `None`
+    /// when nothing reported it, which is the honest answer for a host Silk
+    /// never asked.
+    pub estimated_vram_mb: Option<u64>,
+    /// The policy a person set for it (§20).
+    pub vram_policy: String,
 }
 
 /// What has been allowed always (D35), so the dock that revokes them can list
@@ -157,6 +186,9 @@ pub struct RuntimeStatus {
     /// The `silk-onnx-serve` processes, one per resolved device (§11.2).
     pub onnx: Vec<OnnxRow>,
     pub okf: Vec<OkfRow>,
+    /// What everything above is estimated to need, and what a person decided
+    /// about it (§20, M8): the totals, the devices, the pins, the budget.
+    pub vram: VramSummary,
     pub mcp: Vec<McpRow>,
     /// The ledger files open right now, sorted (§4.2 `LedgerRegistry`).
     pub ledgers: Vec<String>,
@@ -191,24 +223,31 @@ impl RuntimeStatus {
         ));
         out.push(format!("models: {} pool(s)", self.models.len()));
         for pool in &self.models {
-            out.push(format!("  {} {}", pool.id, pool.state));
+            out.push(format!("  {} {} · {}", pool.id, pool.state, vram_row(pool)));
         }
         out.push(format!("onnx: {} sidecar(s)", self.onnx.len()));
         for sidecar in &self.onnx {
             out.push(format!(
-                "  {} at {} ({}, {} lease(s), {} view(s))",
-                sidecar.device, sidecar.url, sidecar.state, sidecar.leases, sidecar.views
+                "  {} at {} ({}, {} lease(s), {} view(s) · {})",
+                sidecar.device,
+                sidecar.url,
+                sidecar.state,
+                sidecar.leases,
+                sidecar.views,
+                measured(sidecar.estimated_vram_mb, &sidecar.vram_policy)
             ));
         }
         out.push(format!("okf: {} graph(s)", self.okf.len()));
         for daemon in &self.okf {
             out.push(format!(
-                "  {} at {} ({})",
+                "  {} at {} ({}, {})",
                 daemon.db,
                 daemon.url,
-                if daemon.owned { "started by Silk" } else { "found live" }
+                if daemon.owned { "started by Silk" } else { "found live" },
+                measured(daemon.estimated_vram_mb, &daemon.vram_policy)
             ));
         }
+        out.push(format!("vram: {}", self.vram.describe()));
         out.push(format!("mcp: {} server(s)", self.mcp.len()));
         for server in &self.mcp {
             out.push(format!("  {} {}: {}", server.node, server.server, server.state));
@@ -230,5 +269,27 @@ impl RuntimeStatus {
             "
 ",
         )
+    }
+}
+
+/// One pool's VRAM facts, for its line in [`RuntimeStatus::describe`]:
+/// `cuda · 6144 MiB, default · pid 4242`.
+fn vram_row(pool: &PoolRow) -> String {
+    let mut facts = vec![pool.device.clone(), measured(pool.estimated_vram_mb, &pool.vram_policy)];
+    if let Some(pid) = pool.pid {
+        facts.push(format!("pid {pid}"));
+    }
+    facts.join(" · ")
+}
+
+/// An estimate and the policy beside it, as one phrase: `6144 MiB, pin_gpu`
+/// or `unmeasured, default`.
+///
+/// `unmeasured` is a word and not a zero: a sidecar nothing reported is exactly
+/// the thing a budget must not count as free (§20).
+fn measured(estimated_vram_mb: Option<u64>, policy: &str) -> String {
+    match estimated_vram_mb {
+        Some(mb) => format!("{mb} MiB, {policy}"),
+        None => format!("unmeasured, {policy}"),
     }
 }

@@ -284,6 +284,9 @@ mod tests {
             build: Some(4692),
             affinity: silk_models::affinity::AffinityReport { slots: 2, ..Default::default() },
             in_flight: 1,
+            pid: Some(4242),
+            gpu_layers: Some(33),
+            estimated_vram_mb: Some(6144),
             log_tail: String::new(),
             error: None,
         }
