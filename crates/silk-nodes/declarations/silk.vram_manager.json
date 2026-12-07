@@ -1,0 +1,158 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.vram_manager",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "VRAM Manager",
+    "class": "Silk AI",
+    "subclass": "Memory",
+    "description": "Shows what every Silk sidecar holds in VRAM (pid, device, estimated MiB) and puts one decision on it: pin it on the GPU, demote it to the CPU, or mark it evictable and enforce a ceiling. Wire a loader's handle in to decide about that pool, or leave the inputs empty to read the whole machine.",
+    "tags": [
+      "silk",
+      "vram",
+      "gpu",
+      "memory",
+      "budget",
+      "monitor"
+    ],
+    "icon": "memory",
+    "title": "VRAM Manager",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "model_obj",
+      "datatype": "model_handle",
+      "description": "A GGUF loader's handle: the llama-server pool this node decides about."
+    },
+    {
+      "name": "embedder",
+      "datatype": "embedder_model",
+      "description": "An ONNX embedder's handle: the silk-onnx-serve device it names."
+    },
+    {
+      "name": "reranker",
+      "datatype": "reranker_model",
+      "description": "An ONNX reranker's handle."
+    },
+    {
+      "name": "classifier",
+      "datatype": "classifier_model",
+      "description": "A classifier's handle."
+    },
+    {
+      "name": "exec_in",
+      "datatype": "exec",
+      "description": "Wire any agent's 'done' or a trigger here to read the numbers again."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "vram_report",
+      "datatype": "dict",
+      "description": "Every sidecar with its pid, device and estimated MiB, the policies, the budget and what the last enforcement did."
+    },
+    {
+      "name": "total_vram_mb",
+      "datatype": "int",
+      "description": "The estimate for everything Silk holds, in MiB."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "int",
+      "name": "vram_budget_mb",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1048576,
+      "step": 256,
+      "suffix": "MiB",
+      "description": "The ceiling to hold to. 0 is no ceiling: a budget has to be asked for before anything is moved."
+    },
+    {
+      "kind": "choice",
+      "name": "policy_mode",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "observe",
+      "description": "What to do about the wired targets. 'Observe' only reads: every loader keeps its own placement.",
+      "options": [
+        {
+          "label": "Observe only",
+          "value": "observe"
+        },
+        {
+          "label": "Pin on the GPU",
+          "value": "pin_gpu"
+        },
+        {
+          "label": "Demote to the CPU",
+          "value": "demote_cpu"
+        },
+        {
+          "label": "Evictable (largest idle first)",
+          "value": "evict_lru"
+        }
+      ]
+    },
+    {
+      "kind": "bool",
+      "name": "auto_enforce",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Enforce the budget on every evaluation",
+      "description": "Off: only the Enforce button moves anything. On: every evaluation that is over budget demotes and evicts what a person marked."
+    },
+    {
+      "kind": "display",
+      "name": "display_summary",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    },
+    {
+      "kind": "display",
+      "name": "display_sidecars",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "multiline": true,
+      "default": "—"
+    },
+    {
+      "kind": "action",
+      "name": "btn_enforce",
+      "label": "Enforce now",
+      "role": "ACTION",
+      "text": "Enforce now"
+    },
+    {
+      "kind": "action",
+      "name": "btn_refresh",
+      "label": "Refresh",
+      "role": "ACTION",
+      "text": "Refresh"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.vram_manager",
+  "state": {
+    "api": 1
+  }
+}

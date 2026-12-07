@@ -66,7 +66,7 @@ fn the_schema_copy_is_the_bytes_the_digest_names() {
 #[test]
 fn every_registered_kinds_declaration_keeps_the_contract() {
     let kinds = catalog();
-    assert_eq!(kinds.len(), 38, "§15.1: 38 kinds");
+    assert_eq!(kinds.len(), 39, "§15.1's 38 kinds and §20's silk.vram_manager");
     for entry in kinds {
         let problems = violations(&entry.declaration());
         assert!(problems.is_empty(), "{}: {problems:#?}", entry.id);
@@ -177,7 +177,7 @@ const BUILTIN_DATATYPES: &[&str] = &[
     "tuple",
 ];
 
-/// Every control of *kind*, across all 38 declarations, as `(kind id, the
+/// Every control of *kind*, across all 39 declarations, as `(kind id, the
 /// control)`.
 fn controls_of_kind(kind: &str) -> Vec<(String, Value)> {
     let mut out = Vec::new();
@@ -201,7 +201,7 @@ fn controls_of_kind(kind: &str) -> Vec<(String, Value)> {
 #[test]
 fn every_action_control_has_a_human_readable_label() {
     let actions = controls_of_kind("action");
-    assert_eq!(actions.len(), 26, "the 19 kinds with actions declare 26 of them");
+    assert_eq!(actions.len(), 28, "the 20 kinds with actions declare 28 of them");
     let mut unlabelled = Vec::new();
     for (kind, control) in &actions {
         let name = control["name"].as_str().unwrap_or_default();

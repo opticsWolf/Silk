@@ -196,6 +196,11 @@ pub fn lazy_pool_info(path: &Path) -> Value {
         "backend": Value::Null,
         "build": Value::Null,
         "started": false,
+        // §20's telemetry, null until a server is up: no process, no placement
+        // decision and nothing measured yet.
+        "pid": Value::Null,
+        "gpu_layers": Value::Null,
+        "estimated_vram_mb": Value::Null,
         "session_affinity": Value::Null,
         "error": Value::Null,
         "log_tail": Value::Null,
@@ -389,6 +394,9 @@ mod tests {
             build: Some(4692),
             affinity: silk_models::affinity::AffinityReport { slots: 2, ..Default::default() },
             in_flight: 1,
+            pid: Some(4242),
+            gpu_layers: Some(33),
+            estimated_vram_mb: Some(6144),
             log_tail: String::new(),
             error: None,
         }
