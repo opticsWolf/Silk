@@ -366,6 +366,12 @@ impl View {
             revision: self.engine.host.revision.clone(),
             dim: self.dim,
             max_length: Some(self.max_length),
+            // A vision slot's partner ceiling, resolved when this view's engine
+            // was pinned (a request's, the text lease's, or none). It belongs to
+            // the *view's* host and not to `text_partner_space` alone: the
+            // identity a graph pins has to read the same from `/admin/load`,
+            // `/v1/models` and the scoped route.
+            partner_max_length: self.engine.host.partner_max_length,
         }
     }
 
@@ -501,6 +507,11 @@ pub struct ViewRequest {
     pub precision: Option<Precision>,
     pub dim: Option<usize>,
     pub max_length: Option<usize>,
+    /// A vision slot's text-partner ceiling (`/admin/load`'s
+    /// `partner_max_length`): what the image vectors are compared against.
+    /// `None` = the text lease this pool already serves, else the partner's
+    /// registry row.
+    pub partner_max_length: Option<usize>,
     pub need: Need,
 }
 
@@ -514,6 +525,7 @@ impl ViewRequest {
             precision: None,
             dim: None,
             max_length: None,
+            partner_max_length: None,
             need,
         }
     }
@@ -942,12 +954,40 @@ impl Pool {
     /// Resolve a request off the async threads: the registry row, the landed
     /// tier (a device probe) and the snapshot sha (a hub-cache read) all block.
     async fn resolve(&self, request: &ViewRequest) -> Result<Resolved, PoolError> {
-        let host = self.host.clone();
+        // A vision slot's partner ceiling, as the host can see it: the request
+        // pins it, else the text lease this pool already serves pins it, else
+        // `describe()` falls back to the partner's registry row. Reading the
+        // pool's maps is one cheap step, so it happens here rather than on the
+        // blocking thread.
+        let host = Host { partner_max_length: self.partner_ceiling(&request.model_id), ..self.host.clone() };
         let request = request.clone();
         match tokio::task::spawn_blocking(move || resolve(&host, &request)).await {
             Ok(result) => result,
             Err(err) => Err(PoolError::Internal(format!("resolve task failed: {err}"))),
         }
+    }
+
+    /// The ceiling a vision slot's text partner is already served at, when this
+    /// pool holds a lease on it with an explicit ceiling.
+    ///
+    /// The image lane pins both leases itself, and until the vision slot could
+    /// name the text one's ceiling, a vision slot opened beside a 4 096-token
+    /// text lease published the partner's 8 192-token registry row: the image
+    /// vectors then named a space the text vectors were not in. "Explicit"
+    /// means the lease's own `/admin/load` `max_length` or the process's
+    /// `--max-length`, and nothing else — a partner held at its registry
+    /// ceiling keeps publishing that ceiling, byte for byte, as before.
+    fn partner_ceiling(&self, model_id: &str) -> Option<usize> {
+        let row = identity::registry_row(model_id)?;
+        if !identity::shares_text_space(model_id, &row) {
+            return None;
+        }
+        let partner = row.text_partner.as_deref()?;
+        // Load order decides when one host serves two ceilings of one partner:
+        // the oldest pinned lease, and the same one on every call.
+        self.state().ordered_views().into_iter().find_map(|view| {
+            (view.model_id() == partner && view.engine.host.max_length.is_some()).then_some(view.max_length)
+        })
     }
 
     /// Make sure the pool holds a session for *resolved*, opening it on first
@@ -1056,6 +1096,7 @@ fn resolve(host: &Host, request: &ViewRequest) -> Result<Resolved, PoolError> {
         precision: request.precision,
         dim: request.dim,
         max_length: request.max_length,
+        partner_max_length: request.partner_max_length,
     });
     let facts = host.facts(&row);
     check_dim(model_id, &row, host.dim)?;
@@ -1159,6 +1200,7 @@ mod tests {
     use super::*;
 
     const EMBED: &str = "google/embeddinggemma-2";
+    const VISION: &str = "google/embeddinggemma-2-vision";
     const RERANK: &str = "cross-encoder/ms-marco-MiniLM-L-6-v2";
 
     fn host() -> Host {
@@ -1169,6 +1211,7 @@ mod tests {
             revision: None,
             dim: 0,
             max_length: None,
+            partner_max_length: None,
         }
     }
 
@@ -1506,5 +1549,109 @@ mod tests {
         release_tx.send(()).expect("release the embedder");
         let embedder = slow.await.expect("task").expect("the embedder loads after the release");
         assert_eq!(embedder.dim, 512);
+    }
+
+    /// The space a view publishes, as every route publishes it.
+    fn space_of(view: &View) -> serde_json::Value {
+        let described = identity::describe(view.model_id(), view.row(), &view.host(), view.facts());
+        described["space"].clone()
+    }
+
+    /// The partner space a vision view publishes.
+    fn partner_space_of(view: &View) -> String {
+        let described = identity::describe(view.model_id(), view.row(), &view.host(), view.facts());
+        described
+            .get("text_partner_space")
+            .and_then(serde_json::Value::as_str)
+            .expect("a fused vision slot publishes a partner space")
+            .to_string()
+    }
+
+    /// The carry-over this closes: the image lane pins the text lease it will
+    /// compare against at an explicit ceiling, then opens the vision slot
+    /// without naming one. The vision slot has to name the space the text
+    /// lease actually serves, or `ExternalVision` compares image vectors
+    /// against embeddings that are not in the same space.
+    #[tokio::test]
+    async fn a_vision_slot_aligns_to_the_text_lease_it_is_compared_with() {
+        let (pool, _opens) = stub_pool(host());
+        let text = pool
+            .pin(ViewRequest { max_length: Some(4096), ..ViewRequest::defaults(EMBED, Need::Text) })
+            .await
+            .expect("the pinned text lease");
+        assert_eq!(text.max_length, 4096, "the lease's own ceiling");
+
+        let vision = pool.pin(ViewRequest::defaults(VISION, Need::Image)).await.expect("the vision slot");
+        let partner_space = partner_space_of(&vision);
+        assert_eq!(
+            partner_space,
+            space_of(&text).as_str().unwrap_or_default(),
+            "the image lane names a space the text lease does not serve: {partner_space}"
+        );
+        assert!(partner_space.ends_with(":768:4096:text_embed:v1"), "partner space: {partner_space}");
+        // The image identity itself is the vision tower's, ceiling and all.
+        assert!(space_of(&vision).as_str().unwrap_or_default().ends_with(":768:0:vision:v1"));
+    }
+
+    /// A caller that pins the partner itself wins over the lease the pool
+    /// holds: `/admin/load`'s `partner_max_length` is the request's word.
+    #[tokio::test]
+    async fn a_vision_slot_pins_its_own_partner_ceiling_over_the_text_lease() {
+        let (pool, _opens) = stub_pool(host());
+        let text = pool
+            .pin(ViewRequest { max_length: Some(4096), ..ViewRequest::defaults(EMBED, Need::Text) })
+            .await
+            .expect("the pinned text lease");
+        assert_eq!(text.max_length, 4096);
+
+        let vision = pool
+            .pin(ViewRequest { partner_max_length: Some(2048), ..ViewRequest::defaults(VISION, Need::Image) })
+            .await
+            .expect("the vision slot");
+        let partner_space = partner_space_of(&vision);
+        assert!(partner_space.ends_with(":768:2048:text_embed:v1"), "partner space: {partner_space}");
+    }
+
+    /// Nothing pinned anywhere: the partner space is the one this host
+    /// published before `partner_max_length` existed — the partner row's own
+    /// ceiling, and the very same string as the unpinned text view's `space`.
+    #[tokio::test]
+    async fn an_unpinned_vision_slot_names_the_partners_registry_ceiling() {
+        let (pool, _opens) = stub_pool(host());
+        let text = pool.pin(at(EMBED, None, Need::Text)).await.expect("the text lease at its own ceiling");
+        let vision = pool.pin(at(VISION, None, Need::Image)).await.expect("the vision slot");
+        let registry_ceiling =
+            identity::registry_row(EMBED).expect("the text model is in the registry").max_tokens;
+        assert_eq!(text.max_length, registry_ceiling, "the lease serves the registry ceiling");
+        assert_eq!(
+            partner_space_of(&vision),
+            space_of(&text).as_str().unwrap_or_default(),
+            "an unpinned host must publish the partner's own space"
+        );
+        assert!(
+            partner_space_of(&vision).ends_with(&format!(":768:{registry_ceiling}:text_embed:v1")),
+            "partner space: {}",
+            partner_space_of(&vision)
+        );
+    }
+
+    /// An image slot with no fused text tower publishes no partner space, and a
+    /// pinned ceiling there cannot invent one.
+    #[tokio::test]
+    async fn an_unfused_image_slot_ignores_the_text_leases_ceiling() {
+        let (pool, _opens) = stub_pool(host());
+        let jina = "jina-v5-omni-nano-retrieval-vision";
+        let text = "jinaai/jina-embeddings-v5-text-nano-retrieval";
+        pool.pin(ViewRequest { max_length: Some(4096), ..ViewRequest::defaults(text, Need::Text) })
+            .await
+            .expect("the pinned text lease");
+        let vision = pool.pin(at(jina, None, Need::Image)).await.expect("the image slot");
+        assert!(
+            vision.host().partner_max_length.is_none(),
+            "no fused tower, nothing to align: {:?}",
+            vision.host().partner_max_length
+        );
+        let described = identity::describe(vision.model_id(), vision.row(), &vision.host(), vision.facts());
+        assert!(described.get("text_partner_space").is_none(), "{described}");
     }
 }

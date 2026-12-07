@@ -12,12 +12,21 @@
 //!
 //! ```text
 //! ensure_model(req)  ─┬─► the sidecar for req.device (started when none is up)
-//!                     │       POST /admin/load  {model_id, …, dim, max_length}
+//!                     │       POST /admin/load  {model_id, …, dim, max_length,
+//!                     │                          partner_max_length}
 //!                     └─► OnnxModelLease { endpoint, handle_id, space, … }
 //! ensure_converter(d) ────► OnnxConverterLease { base_url, convert_url }
 //! release()          ─┬─► POST /admin/unload { handle_id }
 //!                     └─► the last lease arms the manager's idle timer
 //! ```
+//!
+//! A vision slot's `partner_max_length` is the one field that is *not* its own:
+//! its image vectors are published in its text partner's space, and that space
+//! is only the right one when it is the ceiling the text lease actually serves.
+//! So this manager keeps the pins each host holds (`Pin`) and fills the field
+//! in from the text lease it already pinned when the caller names none —
+//! `/admin/load`'s own auto-alignment then answers a space text and images
+//! share, which is exactly what `ExternalVision` compares against.
 //!
 //! Four rules decide the shape, each from a way it goes wrong:
 //!
@@ -292,6 +301,14 @@ pub struct OnnxModelRequest {
     pub precision: Option<String>,
     pub dim: Option<usize>,
     pub max_length: Option<usize>,
+    /// A vision slot's **text partner** ceiling: the `max_length` of the text
+    /// lease whose vectors the image vectors are compared with.
+    ///
+    /// `/admin/load` publishes it as the vision row's `text_partner_space`, so a
+    /// pin that does not match the text lease names a space no text vector is
+    /// in. Left `None`, the manager aligns it to the text lease it already holds
+    /// on that host, and the host falls back to the partner's registry row.
+    pub partner_max_length: Option<usize>,
 }
 
 impl OnnxModelRequest {
@@ -304,6 +321,7 @@ impl OnnxModelRequest {
             precision: None,
             dim: None,
             max_length: None,
+            partner_max_length: None,
         }
     }
 
@@ -329,6 +347,13 @@ impl OnnxModelRequest {
 
     pub fn max_length(mut self, max_length: usize) -> Self {
         self.max_length = Some(max_length);
+        self
+    }
+
+    /// A vision slot's text-partner ceiling: the `max_length` of the text lease
+    /// its image vectors are compared with.
+    pub fn partner_max_length(mut self, partner_max_length: usize) -> Self {
+        self.partner_max_length = Some(partner_max_length);
         self
     }
 }
@@ -647,6 +672,9 @@ impl Release {
                     self.manager.inner.config.shutdown_timeout,
                 )
                 .await;
+            // The host no longer serves it, so it can no longer be the lease a
+            // vision slot aligns to.
+            self.sidecar.pins.remove(handle_id);
         }
         self.manager.release_lease(&self.sidecar).await;
     }
@@ -762,6 +790,9 @@ struct Sidecar {
     engine_version: String,
     /// Leases this manager holds: one per model pin, one per converter.
     leases: AtomicUsize,
+    /// The model pins this host serves, for the partner alignment a vision
+    /// lease needs (`/admin/load`'s `partner_max_length`).
+    pins: Pins,
     /// The host's own view count, refreshed from `/health`.
     views: AtomicUsize,
     /// The process, taken once by the stop sequence.
@@ -781,6 +812,98 @@ impl Sidecar {
             views: self.views.load(Ordering::SeqCst),
         }
     }
+}
+
+/// What one `/admin/load` pinned on a host: enough for a later vision lease to
+/// find the text lease its image vectors will be compared with.
+#[derive(Clone, Debug)]
+struct Pin {
+    handle_id: String,
+    model_id: String,
+    /// The ceiling the caller named (`req.max_length`), `None` for the model's
+    /// own — the distinction that keeps an unpinned host publishing exactly
+    /// what it published before `partner_max_length` existed.
+    pinned: Option<usize>,
+    /// The ceiling the host resolved and reported (`OnnxModelLease::max_length`).
+    max_length: usize,
+}
+
+/// The pins one host serves, in load order.
+///
+/// It hangs off the `Sidecar` and not the manager because it describes *that
+/// host*: a lease on a CUDA host is no ceiling for a vision slot on a CPU one,
+/// and when the process goes the pins go with it.
+#[derive(Default)]
+struct Pins(std::sync::Mutex<Vec<Pin>>);
+
+impl Pins {
+    /// Record *pin*, replacing any pin of the same handle: one host serves one
+    /// view per handle.
+    fn insert(&self, pin: Pin) {
+        let mut pins = self.lock();
+        pins.retain(|held| held.handle_id != pin.handle_id);
+        pins.push(pin);
+    }
+
+    /// Give *handle_id* back.
+    fn remove(&self, handle_id: &str) {
+        self.lock().retain(|held| held.handle_id != handle_id);
+    }
+
+    /// The ceiling this host serves *model_id*'s fused text partner at, when it
+    /// holds a lease on that partner with an explicit `max_length`.
+    ///
+    /// `None` for everything that is not a fused image model, and for a partner
+    /// held at its registry ceiling: silence there is the answer the host
+    /// itself gives (the partner's own space), so an unchanged identity stays
+    /// unchanged.
+    fn partner_max_length(&self, model_id: &str) -> Option<usize> {
+        let partner = text_partner(model_id)?;
+        // Load order decides when one host serves two ceilings of one partner:
+        // the oldest pinned lease, and the same one on every call.
+        self.lock()
+            .iter()
+            .find(|pin| pin.pinned.is_some() && pin.model_id == partner)
+            .map(|pin| pin.max_length)
+    }
+
+    /// The pins themselves, for tests that assert what a host holds.
+    #[cfg(test)]
+    fn held(&self) -> Vec<Pin> {
+        self.lock().clone()
+    }
+
+    /// A poisoned lock is still consistent: every mutation here is one step, so
+    /// the list is kept rather than taken down with the process.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Pin>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The text model a fused image model's vectors land in, from okfgraph's
+/// registry (OKF-2) — the same table the ONNX Loader and the Knowledge Graph
+/// read, so the manager and the node agree on what a partner is.
+fn text_partner(model_id: &str) -> Option<&'static str> {
+    let model_id = model_id.trim();
+    silk_okf::models::vision_models()
+        .into_iter()
+        .find(|model| model.id == model_id)
+        .map(|model| model.text_partner)
+        .filter(|partner| !partner.is_empty())
+}
+
+/// *req*, with a vision slot's partner ceiling filled in from the text lease
+/// *sidecar* already pins.
+///
+/// A caller that names the ceiling keeps it: `/admin/load`'s field is the
+/// caller's word about the space its graph pins. Everyone else gets the ceiling
+/// of the text lease on the same host, so the image lane publishes exactly the
+/// space its text vectors are in — the mismatch this alignment exists to end.
+fn aligned_to_partner(sidecar: &Sidecar, mut req: OnnxModelRequest) -> OnnxModelRequest {
+    if req.partner_max_length.is_none() {
+        req.partner_max_length = sidecar.pins.partner_max_length(&req.model_id);
+    }
+    req
 }
 
 /// A spawned child and the guarantee that it cannot outlive Silk.
@@ -929,6 +1052,7 @@ impl OnnxSidecarManager {
     /// needs to call it.
     pub async fn ensure_model(&self, req: OnnxModelRequest) -> Result<OnnxModelLease, OnnxError> {
         let sidecar = self.lease_sidecar(req.device).await?;
+        let req = aligned_to_partner(&sidecar, req);
         match self.load(&sidecar, &req).await {
             Ok(answer) => {
                 let handle_id = text(&answer, "handle_id");
@@ -1555,6 +1679,7 @@ impl OnnxSidecarManager {
             requested: policy.as_str(),
             engine_version: engine_version.to_string(),
             leases: AtomicUsize::new(0),
+            pins: Pins::default(),
             views: AtomicUsize::new(views),
             process: Mutex::new(Some(process)),
         }))
@@ -1671,6 +1796,9 @@ impl OnnxSidecarManager {
 
     /// `POST /admin/load`: pin one model (or one width) on the host and answer
     /// its handle.
+    ///
+    /// The pin is recorded with what it asked for, because the next vision
+    /// lease on this host may have to align to it (`Pin`).
     async fn load(&self, sidecar: &Sidecar, req: &OnnxModelRequest) -> Result<Value, OnnxError> {
         let mut body = json!({ "model_id": req.model_id });
         let fields = [
@@ -1678,6 +1806,11 @@ impl OnnxSidecarManager {
             ("precision", req.precision.as_ref().map(|value| json!(value))),
             ("dim", req.dim.map(|value| json!(value))),
             ("max_length", req.max_length.map(|value| json!(value))),
+            // A vision slot's text-partner ceiling: the `max_length` of the text
+            // lease its image vectors are compared with, which the host
+            // publishes as `text_partner_space`. Absent for a caller that names
+            // none, which leaves the body exactly as it was.
+            ("partner_max_length", req.partner_max_length.map(|value| json!(value))),
         ];
         for (key, value) in fields {
             if let Some(value) = value {
@@ -1685,14 +1818,20 @@ impl OnnxSidecarManager {
             }
         }
         let answer = self.admin(sidecar, "/admin/load", body, self.inner.config.load_timeout).await?;
-        let pinned = answer.get("handle_id").and_then(Value::as_str).is_none_or(str::is_empty);
-        if pinned {
+        let handle_id = text(&answer, "handle_id");
+        if handle_id.is_empty() {
             return Err(OnnxError::Admin {
                 call: format!("POST {}/admin/load", sidecar.base_url),
                 status: None,
                 detail: format!("the answer carries no handle_id: {answer}"),
             });
         }
+        sidecar.pins.insert(Pin {
+            handle_id,
+            model_id: req.model_id.clone(),
+            pinned: req.max_length,
+            max_length: number(&answer, "max_length"),
+        });
         Ok(answer)
     }
 
@@ -1978,6 +2117,7 @@ mod tests {
             requested: "auto",
             engine_version: EXPECTED_EMBROIDER_VERSION.to_string(),
             leases: AtomicUsize::new(0),
+            pins: Pins::default(),
             views: AtomicUsize::new(0),
             process: Mutex::new(None),
         })
@@ -2224,5 +2364,132 @@ mod tests {
         // A host that answers no `data` is an empty list, not a failure.
         let empty = FakeHost::start("{}").await;
         assert!(empty.lease().list_models().await.expect("an empty list").is_empty());
+    }
+
+    // -- the vision partner ceiling ---------------------------------------
+
+    const TEXT: &str = "google/embeddinggemma-2";
+    const VISION: &str = "google/embeddinggemma-2-vision";
+    /// Jina's image slot: a partner it does not fuse onto, so no alignment.
+    const JINA: &str = "jina-v5-omni-nano-retrieval-vision";
+
+    /// What `silk-onnx-serve`'s `/admin/load` answers for a text pin.
+    const LOADED_TEXT: &str = "{\"ok\":true,\"handle_id\":\"view-1\",\
+         \"model_id\":\"google/embeddinggemma-2\",\"kind\":\"embed\",\"dim\":768,\
+         \"max_length\":4096,\"precision\":\"fp32\",\"revision\":\"abc\",\"device\":\"cpu\",\
+         \"space\":\"embroider/google/embeddinggemma-2@abc:fp32:768:4096:text_embed:v1\"}";
+
+    /// What it answers for a vision pin: a vision slot's own ceiling is the
+    /// prompt budget, not a token count.
+    const LOADED_VISION: &str = "{\"ok\":true,\"handle_id\":\"view-2\",\
+         \"model_id\":\"google/embeddinggemma-2-vision\",\"kind\":\"vision\",\"dim\":768,\
+         \"max_length\":0,\"precision\":\"fp32\",\"revision\":\"abc\",\"device\":\"cpu\",\
+         \"space\":\"embroider/google/embeddinggemma-2-vision@abc:fp32:768:0:vision:v1\"}";
+
+    /// A pin as one `/admin/load` records it.
+    fn pin(handle_id: &str, model_id: &str, pinned: Option<usize>, max_length: usize) -> Pin {
+        Pin { handle_id: handle_id.to_string(), model_id: model_id.to_string(), pinned, max_length }
+    }
+
+    /// `/admin/load`'s `partner_max_length` is forwarded, and the pin it leaves
+    /// behind is what a later vision lease aligns to.
+    #[tokio::test]
+    async fn a_pinned_partner_ceiling_travels_in_the_load_body() {
+        let host = FakeHost::start(LOADED_VISION).await;
+        let manager = OnnxSidecarManager::new(Duration::from_secs(600));
+        let sidecar = self::host(OnnxDevice::Cpu, &host.base);
+
+        let request = OnnxModelRequest::new(VISION).partner_max_length(4096);
+        let answer = manager.load(&sidecar, &request).await.expect("the host pins the slot");
+        assert_eq!(text(&answer, "handle_id"), "view-2");
+        let asked = host.asked(0);
+        assert!(asked.starts_with("POST /admin/load HTTP/1.1"), "{asked}");
+        assert!(asked.contains("\"partner_max_length\":4096"), "the ceiling did not travel: {asked}");
+        let held = sidecar.pins.held();
+        assert_eq!(held.len(), 1, "one pin per handle");
+        assert_eq!(
+            (held[0].handle_id.as_str(), held[0].model_id.as_str(), held[0].pinned, held[0].max_length),
+            ("view-2", VISION, None, 0),
+            "the pin records the vision view the host opened"
+        );
+    }
+
+    /// A caller that names no partner ceiling sends the body it always sent.
+    #[tokio::test]
+    async fn a_load_without_a_partner_ceiling_sends_the_body_it_always_sent() {
+        let host = FakeHost::start(LOADED_TEXT).await;
+        let manager = OnnxSidecarManager::new(Duration::from_secs(600));
+        let sidecar = self::host(OnnxDevice::Cpu, &host.base);
+
+        let request = OnnxModelRequest::new(TEXT).max_length(4096);
+        manager.load(&sidecar, &request).await.expect("the host pins the text lease");
+        let asked = host.asked(0);
+        assert!(asked.contains("\"max_length\":4096"), "{asked}");
+        assert!(!asked.contains("partner_max_length"), "an unnamed ceiling must not travel: {asked}");
+        let held = sidecar.pins.held();
+        assert_eq!(held.len(), 1);
+        assert_eq!(
+            (held[0].handle_id.as_str(), held[0].model_id.as_str(), held[0].pinned, held[0].max_length),
+            ("view-1", TEXT, Some(4096), 4096)
+        );
+    }
+
+    /// The alignment itself: a vision request that names no partner ceiling
+    /// takes the one the text lease on the same host already serves, so the
+    /// image lane publishes exactly the space its text vectors are in.
+    #[test]
+    fn a_vision_request_aligns_to_the_text_lease_the_host_already_pins() {
+        let sidecar = host(OnnxDevice::Cpu, "http://127.0.0.1:9");
+        // The image lane pinned the text lease it compares against at 4096.
+        sidecar.pins.insert(pin("view-1", TEXT, Some(4096), 4096));
+        assert_eq!(
+            aligned_to_partner(&sidecar, OnnxModelRequest::new(VISION)).partner_max_length,
+            Some(4096),
+            "the image lane must align to the text lease it will be compared with"
+        );
+
+        // A caller that names the ceiling keeps it: `/admin/load`'s field is
+        // that caller's word about the space its graph pins.
+        assert_eq!(
+            aligned_to_partner(&sidecar, OnnxModelRequest::new(VISION).partner_max_length(2048))
+                .partner_max_length,
+            Some(2048)
+        );
+    }
+
+    /// The lookup is the image model's *own* registry partner, and it only
+    /// follows a lease that pinned a ceiling: a text lease at its registry
+    /// ceiling, or a pin on another family's text model, aligns nothing.
+    #[test]
+    fn a_text_lease_at_its_own_ceiling_aligns_nothing() {
+        let sidecar = host(OnnxDevice::Cpu, "http://127.0.0.1:9");
+        sidecar.pins.insert(pin("view-1", TEXT, None, 8192));
+        assert_eq!(aligned_to_partner(&sidecar, OnnxModelRequest::new(VISION)).partner_max_length, None);
+
+        // A host with no pins at all: nothing to align.
+        let bare = host(OnnxDevice::Cpu, "http://127.0.0.1:10");
+        assert_eq!(aligned_to_partner(&bare, OnnxModelRequest::new(VISION)).partner_max_length, None);
+        assert_eq!(text_partner(TEXT), None, "a text model has no partner");
+
+        // Jina's image slot fuses onto its own nano text tower, so
+        // EmbeddingGemma's pinned lease is not its ceiling — its own is. (The
+        // host publishes no `text_partner_space` for it: only the fused Gemma
+        // slot does.)
+        assert_eq!(text_partner(JINA), Some("jinaai/jina-embeddings-v5-text-nano-retrieval"));
+        assert_eq!(aligned_to_partner(&sidecar, OnnxModelRequest::new(JINA)).partner_max_length, None);
+        sidecar.pins.insert(pin("view-2", "jinaai/jina-embeddings-v5-text-nano-retrieval", Some(4096), 4096));
+        assert_eq!(aligned_to_partner(&sidecar, OnnxModelRequest::new(JINA)).partner_max_length, Some(4096));
+    }
+
+    /// A pin a host no longer serves is no ceiling: the release path drops it,
+    /// so a vision lease opened after the text lease ended aligns to nothing.
+    #[test]
+    fn a_released_pin_is_no_longer_a_ceiling() {
+        let sidecar = host(OnnxDevice::Cpu, "http://127.0.0.1:9");
+        sidecar.pins.insert(pin("view-1", TEXT, Some(4096), 4096));
+        assert_eq!(sidecar.pins.partner_max_length(VISION), Some(4096));
+        sidecar.pins.remove("view-1");
+        assert!(sidecar.pins.held().is_empty(), "the released pin is gone");
+        assert_eq!(sidecar.pins.partner_max_length(VISION), None);
     }
 }

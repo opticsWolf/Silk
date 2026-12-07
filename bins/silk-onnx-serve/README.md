@@ -32,7 +32,7 @@ gracefully, and so does `POST /admin/shutdown`.
 | `GET /views/{handle_id}/v1/models` (and `/models`) | one view | `{"object":"list","data":[…]}` — exactly one row: that view's own identity |
 | `POST /views/{handle_id}/v1/embeddings`, `/v1/images/embeddings`, `/v1/rerank`, `/v1/systemone` | one view | the same wire as the unscoped routes, pinned to one loaded (model, revision, precision, width, max_length) |
 | `POST /views/{handle_id}/tokenize` | one view | `{tokens, count}` from that view's tokenizer, capped at the view's ceiling |
-| `POST /admin/load` | — | `{model_id, revision?, precision?, dim?, max_length?}` → `{ok, handle_id, model_id, kind, dim, max_length, precision, revision, device, space, refcount, engine_refcount, endpoint}` |
+| `POST /admin/load` | — | `{model_id, revision?, precision?, dim?, max_length?, partner_max_length?}` → `{ok, handle_id, model_id, kind, dim, max_length, precision, revision, device, space, refcount, engine_refcount, endpoint}` |
 | `POST /admin/unload` | — | `{handle_id}` (or the `{model_id, …}` the load took) → `{ok, unloaded, view_refcount, engine_dropped}` |
 | `POST /admin/shutdown` | — | `{ok, shutting_down: true}`; the server stops after answering |
 
@@ -59,6 +59,15 @@ under a vision handle breaks it. So the image lane takes its **own**
 `.../views/<vision_handle>/v1`; the vision row names the text model it shares
 a vector space with (`text_partner`, `text_partner_space`), which is what the
 image client checks against the graph's text space.
+
+That partner space has to be the one the text lease *serves*, so a vision
+slot's `/admin/load` accepts `partner_max_length`: the ceiling of the text
+lease its images will be compared with. Omitted, the host aligns to the text
+lease it already serves for the partner when that lease pinned a ceiling, and
+otherwise falls back to the partner's registry row — which is exactly what an
+unpinned host published before the field existed. `silk-runtime`'s
+`OnnxSidecarManager` fills the field in itself from the pins it holds, so a
+graph that pins both leases through Silk never has to.
 
 The `space` string in an identity is the vector-space pin
 (`embroider/<model>@<revision>:<precision>:<dim>:<max_length>:<tuning>:v1`).
