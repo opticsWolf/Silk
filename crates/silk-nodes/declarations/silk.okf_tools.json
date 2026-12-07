@@ -1,0 +1,128 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.okf_tools",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Knowledge Tools",
+    "class": "Silk AI",
+    "subclass": "Knowledge",
+    "description": "Gives an agent the knowledge graph's own tools: search, read and (only if a person allows it) ingest. The three toggles decide what the toolset carries, the approval floor decides what a call costs, and the emitted toolset is what a Silk toolbox or agent accepts on its toolset wire.",
+    "tags": [
+      "silk",
+      "knowledge",
+      "okfgraph",
+      "tools",
+      "agent"
+    ],
+    "icon": "tools",
+    "title": "Knowledge Tools",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "knowledge_graph",
+      "datatype": "okf_graph",
+      "description": "The graph the tools act on. Without it the toolset names the database below instead, and the tools refuse rather than guess."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "toolset",
+      "datatype": "silk_toolset",
+      "description": "The descriptor a toolbox or an agent accepts: a recipe whose one entry is the graph, the tools this node exposes, and the approval floor they are held to."
+    },
+    {
+      "name": "tools",
+      "datatype": "list",
+      "description": "The tool names this node exposes, in the order they are offered."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "path",
+      "name": "db_path",
+      "role": "BIDIRECTIONAL",
+      "datatype": "filepath",
+      "persisted": true,
+      "default": "",
+      "mode": "save_file",
+      "filters": [
+        "Knowledge DB (*.db)",
+        "All Files (*)"
+      ],
+      "history": 10,
+      "description": "The database the tools act on when no graph is wired."
+    },
+    {
+      "kind": "bool",
+      "name": "allow_search",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": true,
+      "text": "Search",
+      "description": "Offer okf_search: the graph's own search, read-only."
+    },
+    {
+      "kind": "bool",
+      "name": "allow_read",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": true,
+      "text": "Read a concept",
+      "description": "Offer okf_read: one concept, by id, read-only."
+    },
+    {
+      "kind": "bool",
+      "name": "allow_ingest",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Ingest",
+      "description": "Offer okf_ingest: this writes to the graph, so it is off until a person turns it on, and it raises the floor to write on its own."
+    },
+    {
+      "kind": "choice",
+      "name": "approval_floor",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "read",
+      "options": [
+        {
+          "label": "Read (a call changes nothing)",
+          "value": "read"
+        },
+        {
+          "label": "Write (a call may change the graph)",
+          "value": "write"
+        }
+      ],
+      "description": "What every call through this toolset costs. Ingest cannot be offered below write: the floor is raised to it rather than a write being let through at read."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.okf_tools",
+  "state": {
+    "api": 1
+  }
+}

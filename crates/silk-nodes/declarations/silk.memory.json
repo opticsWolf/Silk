@@ -1,0 +1,112 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.memory",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Memory",
+    "class": "Silk AI",
+    "subclass": "Memory",
+    "description": "Durable memory for an agent: what a run learns is written to one append-only file under the namespace it was given, and read back on the next run, on another node, or in another process. It also emits the three memory tools a toolbox or agent can offer, so a model can write and search its own memory.",
+    "tags": [
+      "silk",
+      "memory",
+      "agent",
+      "persistent",
+      "tools"
+    ],
+    "icon": "brain",
+    "title": "Memory",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "write_entries",
+      "datatype": "json",
+      "description": "What to remember: one entry, or a list of them. A string is its own text; a map carries at least a text or a key, and may carry tags and metadata. Empty writes nothing."
+    },
+    {
+      "name": "query",
+      "datatype": "string",
+      "description": "What to recall. Empty recalls the newest entries, which is what makes a fresh evaluation read the memory without asking anything."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "memories",
+      "datatype": "list",
+      "description": "The entries that matched, newest first: key, text, tags and when each was written."
+    },
+    {
+      "name": "context_text",
+      "datatype": "string",
+      "description": "Those entries as one block an agent can read, oldest line last, with the keys kept out of the prose."
+    },
+    {
+      "name": "toolset",
+      "datatype": "silk_toolset",
+      "description": "A descriptor offering memory_read, memory_write and memory_search over this namespace, for a toolbox or an agent to narrow."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "path",
+      "name": "db_path",
+      "role": "BIDIRECTIONAL",
+      "datatype": "filepath",
+      "persisted": true,
+      "default": "",
+      "mode": "save_file",
+      "filters": [
+        "Memory store (*.memory)",
+        "JSON Lines (*.jsonl)",
+        "All Files (*)"
+      ],
+      "history": 10,
+      "description": "The file to keep this memory in. Empty means <runtime root>/memory/<namespace>.jsonl, which is what makes a memory survive a restart without anyone naming a path."
+    },
+    {
+      "kind": "text",
+      "name": "namespace",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "default",
+      "placeholder": "default",
+      "description": "Which memory this is. One namespace is one file, so two agents that share a namespace share what they remember, and two that do not never see each other's."
+    },
+    {
+      "kind": "int",
+      "name": "max_entries",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 1000,
+      "minimum": 1,
+      "maximum": 100000,
+      "step": 100,
+      "description": "How many entries the file keeps. A write past the ceiling rewrites the file without its oldest lines, so a memory left running for months stays a file a person can read."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.memory",
+  "state": {
+    "api": 1
+  }
+}

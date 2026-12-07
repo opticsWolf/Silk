@@ -1,0 +1,132 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.tool_loader",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "WASM Tool Loader",
+    "class": "Silk AI",
+    "subclass": "Tools",
+    "description": "Loads one sandboxed WASI Preview 2 component as a set of agent tools. It reads the bytes, checks them against the SHA-256 a person pinned, refuses anything unpinned, missing or changed, and only then binds the weave:fn functions into a toolset. Nothing here runs on load: the functions are named and offered, and each call is what the sandbox allows.",
+    "tags": [
+      "silk",
+      "wasm",
+      "tools",
+      "sandbox",
+      "pin"
+    ],
+    "icon": "package",
+    "title": "WASM Tool Loader",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "permissions",
+      "datatype": "file_permissions",
+      "description": "The directories the component's calls may see. Empty means its calls see no directories at all, which is the narrowest thing that still lets it load: a component does not need the folder it was loaded from to run."
+    },
+    {
+      "name": "exec_in",
+      "datatype": "exec",
+      "description": "Wire a trigger here to inspect the component again, after a person approved or replaced it."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "toolset",
+      "datatype": "silk_toolset",
+      "description": "The descriptor a toolbox or an agent accepts, naming the component, its digest and its functions. Empty when the component was refused, because a refusal offers no tools."
+    },
+    {
+      "name": "tools",
+      "datatype": "list",
+      "description": "The functions the component exports, in the order the component lists them: name, summary and argument schema."
+    },
+    {
+      "name": "status",
+      "datatype": "str",
+      "description": "What happened in one line: loaded, or the sentence that says why it was not."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "path",
+      "name": "component_path",
+      "role": "BIDIRECTIONAL",
+      "datatype": "filepath",
+      "persisted": true,
+      "default": "",
+      "mode": "file",
+      "filters": [
+        "WebAssembly component (*.wasm)",
+        "All Files (*)"
+      ],
+      "history": 10,
+      "description": "The .wasm component to load. It must speak weave:fn@1.0, and its file name is what a pin is filed under."
+    },
+    {
+      "kind": "choice",
+      "name": "approval_floor",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "exec",
+      "options": [
+        {
+          "label": "Read (a call changes nothing)",
+          "value": "read"
+        },
+        {
+          "label": "Write (a call may change files)",
+          "value": "write"
+        },
+        {
+          "label": "Exec (a call runs code)",
+          "value": "exec"
+        }
+      ],
+      "description": "What every call through this toolset costs the run. A component is code, so the floor starts at exec and a person may lower it only on purpose."
+    },
+    {
+      "kind": "bool",
+      "name": "require_pin",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": true,
+      "text": "Require a pinned digest",
+      "description": "Off means a component whose bytes nobody approved may load. It stays on unless a person turns it off, because a WASM call is side-effecting code and an unpinned one is exactly what a pin exists to stop."
+    },
+    {
+      "kind": "text",
+      "name": "expected_sha256",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "the 64 hex digits of the bytes you approved",
+      "description": "The digest the file must have, checked before anything is bound. Empty takes the byte count from the runtime's pin store alone; filling it in checks both, and a disagreement refuses the load."
+    },
+    {
+      "kind": "display",
+      "name": "display_status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.tool_loader",
+  "state": {
+    "api": 1
+  }
+}

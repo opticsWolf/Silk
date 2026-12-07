@@ -105,6 +105,14 @@ pub const KINDS: &[KindEntry] = &[
     // §20's VRAM manager is the one kind no V6 class replaces: M8 is new work,
     // so it sits after §15.1's rows rather than inside them.
     crate::kinds::vram_manager::ENTRY,
+    // §20's M-S10 group: the three knowledge-graph kinds, the persistent memory
+    // and the WASM tool loader. They are new work like the VRAM manager, so they
+    // follow §15.1's rows rather than being threaded through them.
+    crate::kinds::okf_ingest::ENTRY,
+    crate::kinds::okf_query::ENTRY,
+    crate::kinds::okf_tools::ENTRY,
+    crate::kinds::memory::ENTRY,
+    crate::kinds::tool_loader::ENTRY,
 ];
 
 /// §15.1's 40 V6 classes, each with the kind that replaces it.
@@ -187,11 +195,12 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn the_catalog_is_thirty_nine_kinds_in_plan_order() {
+    fn the_catalog_is_forty_four_kinds_in_plan_order() {
         let kinds = catalog();
-        // §15.1's 38 rows, plus §20's VRAM manager (M8): one kind no V6
-        // class replaces, which is why it sits last.
-        assert_eq!(kinds.len(), 39, "§15.1's 38 kinds and §20's silk.vram_manager");
+        // §15.1's 38 rows, plus §20's six: the VRAM manager (M8) and M-S10's
+        // three graph kinds, the memory and the WASM tool loader — every one of
+        // them new work no V6 class replaces, which is why they sit last.
+        assert_eq!(kinds.len(), 44, "§15.1's 38 kinds and §20's six: silk.vram_manager and M-S10's five");
         for entry in kinds {
             assert!(entry.id.starts_with("silk."), "{}: not a Silk kind id", entry.id);
             assert_eq!(declaration::kind(&entry.declaration()), Some(entry.id));

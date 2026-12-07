@@ -1,0 +1,128 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.okf_query",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Knowledge Query",
+    "class": "Silk AI",
+    "subclass": "Knowledge",
+    "description": "Asks one OKFgraph knowledge graph a question and hands back both the hits and the text an agent can read: hybrid, vector, keyword or graph mode, top_k hits, one context block. Wire a Knowledge Graph node's handle in, or name a database that is already served.",
+    "tags": [
+      "silk",
+      "knowledge",
+      "okfgraph",
+      "search",
+      "memory"
+    ],
+    "icon": "search",
+    "title": "Knowledge Query",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "knowledge_graph",
+      "datatype": "okf_graph",
+      "description": "The graph to ask: wire a Knowledge Graph node's handle here and its database, lane and space are the ones searched. Empty means the db_path below is the graph."
+    },
+    {
+      "name": "query",
+      "datatype": "string",
+      "description": "What to look for. Wire a prompt or a worker's question here."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "results",
+      "datatype": "list",
+      "description": "The hits, in the graph's own order: id, title, type, score and the chunk text each one matched on."
+    },
+    {
+      "name": "context_text",
+      "datatype": "string",
+      "description": "The hits as one block an agent can read, each under its title, with the scores kept out of the prose."
+    },
+    {
+      "name": "count",
+      "datatype": "int",
+      "description": "How many hits came back."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "path",
+      "name": "db_path",
+      "role": "BIDIRECTIONAL",
+      "datatype": "filepath",
+      "persisted": true,
+      "default": "",
+      "mode": "save_file",
+      "filters": [
+        "Knowledge DB (*.db)",
+        "All Files (*)"
+      ],
+      "history": 10,
+      "description": "The database to query when no graph is wired. It must already be served, or be one this machine can serve: a query never creates a graph."
+    },
+    {
+      "kind": "choice",
+      "name": "mode",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "hybrid",
+      "options": [
+        {
+          "label": "Hybrid (vector and keyword)",
+          "value": "hybrid"
+        },
+        {
+          "label": "Vector only",
+          "value": "vector"
+        },
+        {
+          "label": "Keyword only",
+          "value": "keyword"
+        },
+        {
+          "label": "Graph neighbourhood",
+          "value": "graph"
+        }
+      ],
+      "description": "Which arm of the graph to ask. Hybrid is the graph's own default; graph walks the links out from the best hit."
+    },
+    {
+      "kind": "int",
+      "name": "top_k",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 8,
+      "minimum": 1,
+      "maximum": 100,
+      "step": 1,
+      "description": "How many hits to ask for."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.okf_query",
+  "state": {
+    "api": 1
+  }
+}
