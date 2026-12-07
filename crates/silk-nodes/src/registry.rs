@@ -105,10 +105,10 @@ pub const KINDS: &[KindEntry] = &[
     // §20's VRAM manager is the one kind no V6 class replaces: M8 is new work,
     // so it sits after §15.1's rows rather than inside them.
     crate::kinds::vram_manager::ENTRY,
-    // §20's M-S10 group: the three knowledge-graph kinds, the persistent memory
-    // and the WASM tool loader, followed by the eight multi-agent topologies and
-    // the model router. They are new work like the VRAM manager, so they follow
-    // §15.1's rows rather than being threaded through them.
+    // §20's M-S10 group: the three knowledge-graph kinds, the persistent memory,
+    // the WASM tool loader, the eight multi-agent topologies and model router,
+    // and the external ACP worker. They are new work like the VRAM manager, so
+    // they follow §15.1's rows rather than being threaded through them.
     crate::kinds::okf_ingest::ENTRY,
     crate::kinds::okf_query::ENTRY,
     crate::kinds::okf_tools::ENTRY,
@@ -122,6 +122,7 @@ pub const KINDS: &[KindEntry] = &[
     crate::kinds::debate::ENTRY,
     crate::kinds::contract_net::ENTRY,
     crate::kinds::model_router::ENTRY,
+    crate::kinds::acp_agent::ENTRY,
 ];
 
 /// §15.1's 40 V6 classes, each with the kind that replaces it.
@@ -204,12 +205,12 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn the_catalog_is_fifty_two_kinds_in_plan_order() {
+    fn the_catalog_is_fifty_three_kinds_in_plan_order() {
         let kinds = catalog();
-        // §15.1's 38 rows, plus §20's 14 new kinds so far: the VRAM manager (M8),
-        // M-S10's five knowledge/memory/tool-loader kinds, and M-S10's eight
-        // multi-agent topologies and model router.
-        assert_eq!(kinds.len(), 52, "§15.1's 38 kinds + M8 vram_manager + 13 M-S10 kinds");
+        // §15.1's 38 rows, plus §20's 15 new kinds: M8's VRAM manager and
+        // M-S10's 14 kinds (five knowledge/memory/tool-loader, eight
+        // topologies/router, and the external ACP worker).
+        assert_eq!(kinds.len(), 53, "§15.1's 38 kinds + M8 vram_manager + 14 M-S10 kinds");
         for entry in kinds {
             assert!(entry.id.starts_with("silk."), "{}: not a Silk kind id", entry.id);
             assert_eq!(declaration::kind(&entry.declaration()), Some(entry.id));

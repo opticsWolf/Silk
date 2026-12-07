@@ -19,6 +19,7 @@
 
 use serde_json::Value;
 
+pub mod acp_agent;
 pub mod agent;
 pub mod chat_display;
 pub mod classifier;

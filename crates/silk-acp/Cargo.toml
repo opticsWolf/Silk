@@ -20,9 +20,23 @@ serde_json.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 similar.workspace = true
-agent-client-protocol.workspace = true
+# `process`: the client half of §20 M-S10 launches an external ACP agent as a
+# child over its stdio (`AcpAgent`), with the SDK's own shutdown: stdin closed,
+# a grace period, then the process killed.
+agent-client-protocol = { workspace = true, features = ["process"] }
 tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
 
 [dev-dependencies]
+# `stdio`: the end-to-end test runs Silk's own ACP server (`serve`) as the
+# external agent it drives, in a child process of the test binary.
+agent-client-protocol = { workspace = true, features = ["stdio", "process"] }
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros"] }
 tempfile.workspace = true
+
+# M-S10's end-to-end gate drives a live external agent, which is this same
+# binary run with `--acp-peer`: a harness would put libtest's banner on the
+# stdout the protocol needs, so this target dispatches on its own arguments.
+[[test]]
+name = "acp_client"
+path = "tests/acp_client.rs"
+harness = false

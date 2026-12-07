@@ -1,0 +1,155 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.acp_agent",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Silk ACP Agent",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "Runs one turn on an external Agent Client Protocol agent (silk-cli acp, Claude Code, Codex, a Zed external agent) over its stdio: the prompt goes out, its session/update notifications stream back on 'events', and every permission it asks is answered by Silk's own decision inbox. One connection and one session are kept between evaluations, and the same prompt twice answers with the turn it already ran.",
+    "tags": [
+      "silk",
+      "agent",
+      "acp",
+      "external",
+      "llm"
+    ],
+    "icon": "plug",
+    "title": "Silk ACP Agent",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "prompt",
+      "datatype": "string",
+      "description": "What to ask the external agent. One turn per prompt: the same text again answers with the turn it already ran rather than asking twice."
+    },
+    {
+      "name": "cwd",
+      "datatype": "dirpath",
+      "description": "The session's directory, and the root the external agent's file tools are granted. Empty means this process's own directory."
+    },
+    {
+      "name": "command",
+      "datatype": "string",
+      "description": "The agent to launch: a program name on PATH, or a path. Empty means silk-cli."
+    },
+    {
+      "name": "args",
+      "datatype": "string",
+      "description": "Its arguments, whitespace separated. Empty means 'acp', which is how Silk starts silk-cli as an ACP agent."
+    },
+    {
+      "name": "env_passthrough",
+      "datatype": "string",
+      "description": "Environment variable names copied from this process to the child, e.g. ANTHROPIC_API_KEY. Names only, never values."
+    },
+    {
+      "name": "timeout_s",
+      "datatype": "int",
+      "description": "The ceiling on one turn. On expiry the turn is cancelled and the node reports it."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "response",
+      "datatype": "str",
+      "description": "The agent's answer, exactly as it streamed."
+    },
+    {
+      "name": "session_id",
+      "datatype": "str",
+      "description": "The ACP session this node keeps with that agent."
+    },
+    {
+      "name": "events",
+      "datatype": "events",
+      "description": "Every session/update the turn sent, in order: the agent's words, its tool calls and their results, and the turn's own summary last."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "text",
+      "name": "prompt",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "multiline": true,
+      "placeholder": "What the external agent should do"
+    },
+    {
+      "kind": "path",
+      "name": "cwd",
+      "role": "BIDIRECTIONAL",
+      "datatype": "dirpath",
+      "persisted": true,
+      "default": "",
+      "mode": "folder",
+      "history": 10,
+      "description": "The session's directory. Empty is this process's directory."
+    },
+    {
+      "kind": "text",
+      "name": "command",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "silk-cli",
+      "placeholder": "silk-cli"
+    },
+    {
+      "kind": "text",
+      "name": "args",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "acp",
+      "placeholder": "acp"
+    },
+    {
+      "kind": "text",
+      "name": "env_passthrough",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "ANTHROPIC_API_KEY, GH_TOKEN (names, never values)"
+    },
+    {
+      "kind": "int",
+      "name": "timeout_s",
+      "role": "BIDIRECTIONAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 600,
+      "minimum": 1,
+      "maximum": 86400,
+      "step": 30,
+      "suffix": "s",
+      "description": "The ceiling on one turn; on expiry the turn is cancelled."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Not connected."
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.acp_agent",
+  "state": {
+    "api": 1
+  }
+}

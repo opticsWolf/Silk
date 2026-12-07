@@ -7,6 +7,11 @@
 //! `silk-cli acp` binary serves it on stdio, which is how Zed starts an
 //! external agent.
 //!
+//! [`client::AcpClient`] is the other side of the same protocol (§20 M-S10): it
+//! launches an external ACP agent on its stdio, shakes its hand, streams one
+//! turn's `session/update`s and bridges the permissions it asks to a
+//! [`silk_core::Answerer`]. `silk.acp_agent` is the graph node over it.
+//!
 //! | ACP | Silk |
 //! |---|---|
 //! | `initialize` | `loadSession: true`; text and resource-link prompts |
@@ -29,6 +34,7 @@
 //! run is registered in `runtime.runs`, which is what lets a teardown
 //! force-stop an in-flight prompt.
 
+pub mod client;
 pub mod updates;
 
 use std::collections::HashMap;

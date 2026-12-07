@@ -66,7 +66,7 @@ fn the_schema_copy_is_the_bytes_the_digest_names() {
 #[test]
 fn every_registered_kinds_declaration_keeps_the_contract() {
     let kinds = catalog();
-    assert_eq!(kinds.len(), 52, "§15.1's 38 kinds + M8 vram_manager + 13 M-S10 kinds");
+    assert_eq!(kinds.len(), 53, "§15.1's 38 kinds + M8 vram_manager + 14 M-S10 kinds");
     for entry in kinds {
         let problems = violations(&entry.declaration());
         assert!(problems.is_empty(), "{}: {problems:#?}", entry.id);
