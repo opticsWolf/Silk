@@ -17,15 +17,24 @@ silk-acp.workspace = true
 silk-core.workspace = true
 silk-sandbox.workspace = true
 silk-runtime.workspace = true
+# §10.1: the model clients a live `--model` runs on, and the endpoint presets
+# its provider key names. `silk-runtime` holds them; this binary only asks.
+silk-models.workspace = true
 silk-wire.workspace = true
 silk-mcp.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true
+# The `AgentEngine` a live model runs through returns a `BoxStream`.
+futures.workspace = true
+# `acp.toml`: a schema with defaults and no hand-rolled parser.
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 agent-client-protocol = { workspace = true, features = ["stdio"] }
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros", "signal", "io-std", "io-util"] }
 
 [dev-dependencies]
 agent-client-protocol = { workspace = true, features = ["process"] }
-tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros"] }
+# `net` for the mock OpenAI server the live tests speak to.
+tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros", "net", "io-util"] }
 tempfile.workspace = true
 serde_json.workspace = true

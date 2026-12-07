@@ -9429,15 +9429,19 @@ version = "0.2.1"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
+ "futures",
+ "serde",
  "serde_json",
  "silk-acp",
  "silk-core",
  "silk-mcp",
+ "silk-models",
  "silk-runtime",
  "silk-sandbox",
  "silk-wire",
  "tempfile",
  "tokio",
+ "toml 0.8.23",
 ]
 
 [[package]]
