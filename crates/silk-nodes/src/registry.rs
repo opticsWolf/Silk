@@ -105,6 +105,18 @@ pub const KINDS: &[KindEntry] = &[
     // §20's VRAM manager is the one kind no V6 class replaces: M8 is new work,
     // so it sits after §15.1's rows rather than inside them.
     crate::kinds::vram_manager::ENTRY,
+    // §20's multi-agent topologies (M-S10), for the same reason: no V6 class
+    // replaces a kind that never existed there, so they follow §15.1's rows.
+    // `silk.model_router` is the one of the eight that sits with the models
+    // rather than the topologies, and it is listed where §20 lists it.
+    crate::kinds::sub_agent::ENTRY,
+    crate::kinds::graph_invoke::ENTRY,
+    crate::kinds::map::ENTRY,
+    crate::kinds::verify_gate::ENTRY,
+    crate::kinds::human_gate::ENTRY,
+    crate::kinds::debate::ENTRY,
+    crate::kinds::contract_net::ENTRY,
+    crate::kinds::model_router::ENTRY,
 ];
 
 /// §15.1's 40 V6 classes, each with the kind that replaces it.
@@ -187,11 +199,12 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn the_catalog_is_thirty_nine_kinds_in_plan_order() {
+    fn the_catalog_is_forty_seven_kinds_in_plan_order() {
         let kinds = catalog();
-        // §15.1's 38 rows, plus §20's VRAM manager (M8): one kind no V6
-        // class replaces, which is why it sits last.
-        assert_eq!(kinds.len(), 39, "§15.1's 38 kinds and §20's silk.vram_manager");
+        // §15.1's 38 rows, plus §20's VRAM manager (M8) and its eight
+        // multi-agent topologies (M-S10): nine kinds no V6 class replaces,
+        // which is why they sit last.
+        assert_eq!(kinds.len(), 47, "§15.1's 38 kinds, §20's VRAM manager and its eight topologies");
         for entry in kinds {
             assert!(entry.id.starts_with("silk."), "{}: not a Silk kind id", entry.id);
             assert_eq!(declaration::kind(&entry.declaration()), Some(entry.id));

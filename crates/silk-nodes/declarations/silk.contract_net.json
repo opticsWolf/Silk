@@ -1,0 +1,102 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.contract_net",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Contract Net",
+    "class": "Silk AI",
+    "subclass": "Topology",
+    "description": "Announces a task to the bidders, collects one bid from each and awards the contract: with a model wired every bidder's offer is written by it, and without one a capability score decides — the bidders whose skills the task names, minus what they cost.",
+    "tags": [
+      "silk",
+      "contract-net",
+      "bids",
+      "auction",
+      "topology"
+    ],
+    "icon": "handshake",
+    "title": "Contract Net",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "task",
+      "datatype": "str",
+      "description": "What is being contracted out. Its words are what the capability score reads."
+    },
+    {
+      "name": "bidders",
+      "datatype": "list",
+      "description": "Who may bid: a name, or `{name, capabilities, cost}` where `capabilities` is a list of skill words and `cost` is what they charge."
+    },
+    {
+      "name": "model_obj",
+      "datatype": "model_handle",
+      "description": "The model that writes the offers and the winner's answer. Unwired, the award is the capability score alone."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "winner",
+      "datatype": "str",
+      "description": "The bidder the contract went to. Empty when nobody bid."
+    },
+    {
+      "name": "bids",
+      "datatype": "list",
+      "description": "Every bid, in the order the bidders were listed: `{bidder, capabilities, cost, score, offer}`."
+    },
+    {
+      "name": "result",
+      "datatype": "str",
+      "description": "What the winner delivered: its answer when a model is wired, its offer when none is."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "int",
+      "name": "max_bidders",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 8,
+      "minimum": 1,
+      "maximum": 32,
+      "step": 1,
+      "description": "How many bidders the call is announced to. The rest are ignored, in list order."
+    },
+    {
+      "kind": "text",
+      "name": "system_prompt",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "multiline": true,
+      "default": "",
+      "placeholder": "What every bidder is told before it bids",
+      "description": "What the model is told before each bidder's announcement."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.contract_net",
+  "state": {
+    "api": 1
+  }
+}

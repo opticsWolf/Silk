@@ -1,0 +1,141 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.sub_agent",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Sub-Agent",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "description": "Runs one agent turn on a wired model and keeps the conversation under a session id, so wiring that session back in continues where the last turn left off instead of starting from scratch.",
+    "tags": [
+      "silk",
+      "agent",
+      "sub-agent",
+      "session",
+      "continuable",
+      "topology"
+    ],
+    "icon": "agent",
+    "title": "Sub-Agent",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "prompt",
+      "datatype": "str",
+      "description": "What to ask this sub-agent."
+    },
+    {
+      "name": "model_obj",
+      "datatype": "model_handle",
+      "description": "The model it generates with: a pool, an endpoint or a chain."
+    },
+    {
+      "name": "role",
+      "datatype": "silk_role",
+      "description": "Instructions and limits for this sub-agent. A wired role's own `max_rounds` wins over the control."
+    },
+    {
+      "name": "toolset",
+      "datatype": "silk_toolset",
+      "description": "A `silk_toolset`: the tools this turn may use. The node mounts no tool box of its own, so what it honours is the set — it narrows the role, and the status line says how many it was given."
+    },
+    {
+      "name": "session",
+      "datatype": "str",
+      "description": "Continue this session: the turns it holds are restored before the prompt is sent."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "response",
+      "datatype": "str",
+      "description": "The sub-agent's answer."
+    },
+    {
+      "name": "session_id",
+      "datatype": "str",
+      "description": "The session that holds this conversation. Wire it into another sub-agent's `session` to continue the same conversation there."
+    },
+    {
+      "name": "transcript",
+      "datatype": "list",
+      "description": "Every turn the session holds, oldest first, as `{role, content}`."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "text",
+      "name": "session_id",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "",
+      "description": "The conversation to continue. Blank starts a new session, and the node reports the id it made on `session_id`."
+    },
+    {
+      "kind": "text",
+      "name": "system_prompt",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "multiline": true,
+      "default": "",
+      "placeholder": "Standing instructions for this sub-agent",
+      "description": "What the model is told before the conversation. A wired role's instructions come first and this follows them."
+    },
+    {
+      "kind": "int",
+      "name": "max_rounds",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 4,
+      "minimum": 1,
+      "maximum": 64,
+      "step": 1,
+      "description": "Model requests this turn may make. A wired role's own limit wins."
+    },
+    {
+      "kind": "bool",
+      "name": "reset",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Start this session over",
+      "description": "Forget the turns this session holds before the prompt is sent, so the next evaluation begins a fresh conversation under the same id."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    },
+    {
+      "kind": "display",
+      "name": "display_transcript",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "multiline": true,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.sub_agent",
+  "state": {
+    "api": 1
+  }
+}

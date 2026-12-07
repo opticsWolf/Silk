@@ -1,0 +1,149 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.verify_gate",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Verify Gate",
+    "class": "Silk AI",
+    "subclass": "Topology",
+    "description": "Checks a candidate against a criteria prompt and retries with the critique it got: a model judges and revises, or a deterministic rule (non-empty, pattern, JSON) decides for nothing. The verdict, the candidate as it ended up and the attempts it took all come out.",
+    "tags": [
+      "silk",
+      "verify",
+      "gate",
+      "retry",
+      "topology"
+    ],
+    "icon": "check",
+    "title": "Verify Gate",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "candidate",
+      "datatype": "any",
+      "description": "What to check: text, or anything whose JSON spelling the rule reads."
+    },
+    {
+      "name": "criteria",
+      "datatype": "str",
+      "description": "What the candidate must satisfy, in the words the judge model reads."
+    },
+    {
+      "name": "model_obj",
+      "datatype": "model_handle",
+      "description": "The model that judges and revises. Only the `model` rule needs it."
+    },
+    {
+      "name": "exec_in",
+      "datatype": "exec",
+      "description": "Wire any agent's 'done' here to check what it wrote."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "passed",
+      "datatype": "bool",
+      "description": "Whether the candidate satisfied the criteria within the retries allowed."
+    },
+    {
+      "name": "result",
+      "datatype": "str",
+      "description": "The candidate as it ended up: the one that was wired in, or the last revision the judge asked for."
+    },
+    {
+      "name": "feedback",
+      "datatype": "str",
+      "description": "Why it did not pass. Empty when it did."
+    },
+    {
+      "name": "attempts",
+      "datatype": "int",
+      "description": "How many times the candidate was checked."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "choice",
+      "name": "mode",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "non_empty",
+      "description": "How the candidate is checked. The three rules cost nothing and need no model; the judge asks the wired one.",
+      "options": [
+        {
+          "label": "Not empty",
+          "value": "non_empty"
+        },
+        {
+          "label": "Contains a pattern",
+          "value": "contains"
+        },
+        {
+          "label": "Valid JSON",
+          "value": "json"
+        },
+        {
+          "label": "Judge model + retries",
+          "value": "model"
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "name": "pattern",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "",
+      "placeholder": "\"verdict\": or a*b*c",
+      "description": "What the candidate must contain for the `contains` rule. `*` matches any run of characters, so `a*b` is \"starts with a, then b somewhere later\"."
+    },
+    {
+      "kind": "int",
+      "name": "max_retries",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 2,
+      "minimum": 0,
+      "maximum": 10,
+      "step": 1,
+      "description": "How many revisions the judge may ask for after a failed check. 0 checks once and reports."
+    },
+    {
+      "kind": "text",
+      "name": "system_prompt",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "multiline": true,
+      "default": "",
+      "placeholder": "How the judge should read the criteria",
+      "description": "What the judge model is told before the criteria."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.verify_gate",
+  "state": {
+    "api": 1
+  }
+}

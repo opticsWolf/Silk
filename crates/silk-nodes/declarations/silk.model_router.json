@@ -1,0 +1,150 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.model_router",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Model Router",
+    "class": "Silk AI",
+    "subclass": "Models",
+    "description": "Picks one model out of the pool a person wired — by window, by length, by keyword, by price or in turn — and says which one it picked, so one downstream agent can serve a cheap prompt with a fast model and a hard one with a reasoning model without a second graph.",
+    "tags": [
+      "silk",
+      "router",
+      "model",
+      "routing",
+      "strategy"
+    ],
+    "icon": "route",
+    "title": "Model Router",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "prompt",
+      "datatype": "str",
+      "description": "What is about to be asked of the model. The strategies read its length, its words and its size."
+    },
+    {
+      "name": "primary",
+      "datatype": "model_handle",
+      "description": "The model that answers everything the strategy does not route away."
+    },
+    {
+      "name": "fast",
+      "datatype": "model_handle",
+      "description": "The cheap, quick model: what the length strategy picks for a short prompt."
+    },
+    {
+      "name": "reasoning",
+      "datatype": "model_handle",
+      "description": "The careful model: what the keyword and length strategies pick when a prompt is hard."
+    },
+    {
+      "name": "models",
+      "datatype": "list",
+      "description": "More candidates, after the three named ones, as a list of model handles."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "model",
+      "datatype": "model_handle",
+      "description": "The model the strategy picked. Wire it into the agent downstream."
+    },
+    {
+      "name": "selected_route",
+      "datatype": "str",
+      "description": "What was chosen and why, in one line: `keyword → reasoning:qwen3-32b`."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "choice",
+      "name": "strategy",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "rule",
+      "description": "How the pool is read. Every strategy falls back to the primary model when the pool cannot answer it.",
+      "options": [
+        {
+          "label": "Rule: the window that fits",
+          "value": "rule"
+        },
+        {
+          "label": "Length: short or long",
+          "value": "length"
+        },
+        {
+          "label": "Keyword: hard prompts go to reasoning",
+          "value": "keyword"
+        },
+        {
+          "label": "Cost cap: the cheapest that fits",
+          "value": "cost_cap"
+        },
+        {
+          "label": "Round robin",
+          "value": "round_robin"
+        }
+      ]
+    },
+    {
+      "kind": "int",
+      "name": "long_prompt_chars",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 2000,
+      "minimum": 1,
+      "maximum": 1000000,
+      "step": 100,
+      "suffix": "chars",
+      "description": "Above this many characters the length strategy picks the reasoning model."
+    },
+    {
+      "kind": "text",
+      "name": "keywords",
+      "role": "INTERNAL",
+      "datatype": "str",
+      "persisted": true,
+      "default": "prove,analyse,analyze,derive,debug,design",
+      "placeholder": "prove,analyse,debug",
+      "description": "Comma-separated words that send a prompt to the reasoning model under the keyword strategy."
+    },
+    {
+      "kind": "float",
+      "name": "cost_cap",
+      "role": "INTERNAL",
+      "datatype": "float",
+      "persisted": true,
+      "default": 0.0,
+      "minimum": 0.0,
+      "maximum": 1000.0,
+      "step": 0.5,
+      "description": "The most a model may cost per million tokens under the cost cap strategy. 0 has no ceiling and picks the cheapest quoted model."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.model_router",
+  "state": {
+    "api": 1
+  }
+}
