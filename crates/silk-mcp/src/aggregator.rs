@@ -56,10 +56,20 @@ impl CatalogRow {
     }
 }
 
-/// Every tool on one wire, grouped by server for the tree.
+/// Every tool on one wire, grouped by server for the tree, plus the
+/// resources and prompts the servers offer (M-S10).
+///
+/// The resources and prompts are **not** tools and are not checkable: a
+/// person can switch a whole server off, and unticking a tool drops that
+/// tool, but a resource is a thing a model reads rather than a surface it
+/// calls. They are catalogued so the Aggregator's tree can show what each
+/// server hands over, in a stable order that does not depend on the order
+/// the nodes happened to evaluate in.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Catalog {
     rows: Vec<CatalogRow>,
+    resources: Vec<ResourceRow>,
+    prompts: Vec<PromptRow>,
 }
 
 impl Catalog {
@@ -77,6 +87,83 @@ impl Catalog {
             tags: vec!["mcp".to_string(), reference.server_id.clone()],
             risk: CatalogRow::risk_for(entry.floor),
         });
+    }
+
+    /// Add one resource of one server, in `(server, uri)` order (D20's
+    /// stable tree, M-S10's roster).
+    pub fn push_resource(&mut self, reference: &McpSessionRef, resource: &rmcp::model::Resource) {
+        self.insert_resource(ResourceRow {
+            uri: resource.uri.clone(),
+            name: resource.name.clone(),
+            server_id: reference.server_id.clone(),
+            node_uid: reference.node_uid.clone(),
+            description: resource.description.clone().unwrap_or_default(),
+            mime_type: resource.mime_type.clone(),
+            is_template: false,
+            category: format!("mcp:{}", reference.server_id),
+        });
+    }
+
+    /// Add one URI template of one server.
+    pub fn push_resource_template(
+        &mut self,
+        reference: &McpSessionRef,
+        template: &rmcp::model::ResourceTemplate,
+    ) {
+        self.insert_resource(ResourceRow {
+            uri: template.uri_template.clone(),
+            name: template.name.clone(),
+            server_id: reference.server_id.clone(),
+            node_uid: reference.node_uid.clone(),
+            description: template.description.clone().unwrap_or_default(),
+            mime_type: template.mime_type.clone(),
+            is_template: true,
+            category: format!("mcp:{}", reference.server_id),
+        });
+    }
+
+    /// Add one prompt of one server, in `(server, name)` order.
+    pub fn push_prompt(&mut self, reference: &McpSessionRef, prompt: &rmcp::model::Prompt) {
+        let arguments = prompt
+            .arguments
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|argument| (argument.name.clone(), argument.required.unwrap_or(true)))
+            .collect();
+        let row = PromptRow {
+            name: prompt.name.clone(),
+            server_id: reference.server_id.clone(),
+            node_uid: reference.node_uid.clone(),
+            description: prompt.description.clone().unwrap_or_default(),
+            arguments,
+            category: format!("mcp:{}", reference.server_id),
+        };
+        let at = self.prompts.partition_point(|existing| {
+            (existing.server_id.as_str(), existing.name.as_str())
+                <= (row.server_id.as_str(), row.name.as_str())
+        });
+        self.prompts.insert(at, row);
+    }
+
+    /// Every resource on the wire, sorted by server and URI.
+    pub fn resources(&self) -> &[ResourceRow] {
+        &self.resources
+    }
+
+    /// Every prompt on the wire, sorted by server and name.
+    pub fn prompts(&self) -> &[PromptRow] {
+        &self.prompts
+    }
+
+    fn insert_resource(&mut self, row: ResourceRow) {
+        // Insertion keeps the order, so `resources()` is sorted however the
+        // servers arrived: a tree that reshuffles on every evaluation is a
+        // tree nobody can click twice in the same place.
+        let at = self.resources.partition_point(|existing| {
+            (existing.server_id.as_str(), existing.uri.as_str()) <= (row.server_id.as_str(), row.uri.as_str())
+        });
+        self.resources.insert(at, row);
     }
 
     pub fn rows(&self) -> &[CatalogRow] {
@@ -154,6 +241,55 @@ impl Group {
     /// `github (3/5)`, as a category row renders.
     pub fn line(&self) -> String {
         format!("{} ({}/{})", self.label, self.checked, self.tools.len())
+    }
+}
+
+/// One resource — or one URI template — as the tree shows it (M-S10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceRow {
+    /// The resource's URI, or the template when [`Self::is_template`].
+    pub uri: String,
+    pub name: String,
+    pub server_id: String,
+    pub node_uid: String,
+    pub description: String,
+    pub mime_type: Option<String>,
+    /// The row came from `resources/templates/list`: [`Self::uri`] has
+    /// variables in it and is not itself readable.
+    pub is_template: bool,
+    /// `mcp:<server_id>`: the tree's category key.
+    pub category: String,
+}
+
+impl ResourceRow {
+    /// `notes/{path} (template)`, or `hello.txt`, as a leaf renders.
+    pub fn label(&self) -> String {
+        if self.is_template {
+            format!("{} (template)", self.name)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// One prompt, as the tree shows it (M-S10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptRow {
+    pub name: String,
+    pub server_id: String,
+    pub node_uid: String,
+    pub description: String,
+    /// `(name, required)`, in the order the server declared them.
+    pub arguments: Vec<(String, bool)>,
+    /// `mcp:<server_id>`: the tree's category key.
+    pub category: String,
+}
+
+impl PromptRow {
+    /// `greet(who)`: the row's leaf label, an optional argument marked `?`,
+    /// spelled the way a prompt tool spells it.
+    pub fn signature(&self) -> String {
+        crate::prompts::signature(&self.name, &self.arguments)
     }
 }
 

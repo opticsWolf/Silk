@@ -34,6 +34,12 @@ pub enum McpError {
     NotConnected { server: String, message: String },
     /// The tool ran and failed. The text is what the model reads.
     Tool { tool: String, message: String },
+    /// A `resources/read` failed: an unknown URI, a server that does not
+    /// offer resources, a resource it refuses to hand over.
+    Resource { uri: String, message: String },
+    /// A `prompts/get` failed: an unknown prompt, a missing argument, a
+    /// server that does not offer prompts.
+    Prompt { name: String, message: String },
     /// The session was closed on purpose (node deleted, config changed).
     Closed(String),
 }
@@ -73,6 +79,8 @@ impl fmt::Display for McpError {
                 write!(f, "MCP server '{server}' is not connected: {message}")
             }
             McpError::Tool { tool, message } => write!(f, "MCP tool '{tool}' failed: {message}"),
+            McpError::Resource { uri, message } => write!(f, "MCP resource '{uri}' failed: {message}"),
+            McpError::Prompt { name, message } => write!(f, "MCP prompt '{name}' failed: {message}"),
             McpError::Closed(s) => write!(f, "{s}"),
         }
     }
@@ -95,7 +103,13 @@ mod tests {
         assert!(McpError::Transport("pipe closed".into()).is_transport());
         assert!(McpError::NotConnected { server: "mcp".into(), message: "closed".into() }.is_transport());
         assert!(!McpError::Tool { tool: "mcp__x".into(), message: "no such row".into() }.is_transport());
-        assert!(!McpError::Config("no command".into()).is_transport());
+        // A resource or a prompt that failed is the server's refusal, not a
+        // reason to reconnect.
+        let resource = McpError::Resource { uri: "file:///a".into(), message: "no such resource".into() };
+        assert!(!resource.is_transport());
+        assert!(!McpError::Prompt { name: "greet".into(), message: "no such prompt".into() }.is_transport());
+        assert!(resource.to_string().contains("file:///a"), "{resource}");
+        assert!(McpError::Config("no command".into()).to_string().contains("no command"));
     }
 
     #[test]

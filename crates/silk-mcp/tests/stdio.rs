@@ -100,14 +100,78 @@ async fn a_wedged_call_is_abandoned_at_its_timeout() {
 }
 
 #[tokio::test]
-async fn resources_and_prompts_are_listed_and_read_over_stdio() {
+async fn every_resource_and_prompt_roster_is_read_across_its_pages_over_stdio() {
     let session = McpSession::connect(spec(&[]), &Secrets::environment_only()).await.unwrap();
-    assert_eq!(session.resources().len(), 1);
-    assert_eq!(session.resources()[0].uri, "file:///hello.txt");
-    assert_eq!(session.read_resource("file:///hello.txt").await.unwrap(), "hello");
-    assert_eq!(session.prompts().len(), 1);
-    let prompt = session.get_prompt("greet", args(serde_json::json!({"who": "Silk"}))).await.unwrap();
-    assert_eq!(prompt, "Hello Silk");
+    // One entry per page, two pages each: a client that ignored the cursor
+    // would report half a server.
+    let uris: Vec<&str> = session.resources().iter().map(|r| r.uri.as_str()).collect();
+    assert_eq!(uris, ["file:///hello.txt", "file:///logo.png"]);
+    let templates: Vec<&str> = session.resource_templates().iter().map(|t| t.uri_template.as_str()).collect();
+    assert_eq!(templates, ["file:///notes/{path}", "file:///logs/{date}"]);
+    let prompts: Vec<&str> = session.prompts().iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(prompts, ["greet", "pair"]);
+    assert!(session.listing_notes().is_empty(), "{:?}", session.listing_notes());
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_text_resource_is_its_text_and_a_blob_is_described() {
+    let session = McpSession::connect(spec(&[]), &Secrets::environment_only()).await.unwrap();
+    let hello = session.read_resource("file:///hello.txt").await.unwrap();
+    assert_eq!(hello.text, "hello");
+    assert_eq!(hello.mime_type.as_deref(), Some("text/plain"));
+    assert!(!hello.has_blob);
+    // A template instance is read by the URI it names.
+    assert_eq!(session.read_resource("file:///notes/today.md").await.unwrap().text, "today's notes");
+    let logo = session.read_resource("file:///logo.png").await.unwrap();
+    assert!(logo.has_blob);
+    assert!(logo.text.contains("image/png") && logo.text.contains("bytes of base64"), "{}", logo.text);
+    assert!(!logo.text.contains("AAAA"), "{}", logo.text);
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_parameterized_prompt_renders_with_its_arguments_over_stdio() {
+    let session = McpSession::connect(spec(&[]), &Secrets::environment_only()).await.unwrap();
+    let prompt = session.get_prompt("greet", Some(args(serde_json::json!({"who": "Silk"})))).await.unwrap();
+    assert_eq!(prompt.text, "Hello Silk");
+    assert_eq!(prompt.description.as_deref(), Some("A greeting"));
+    assert_eq!(prompt.messages.len(), 1);
+    // A prompt with no arguments, asked with none, keeps both messages.
+    let pair = session.get_prompt("pair", None).await.unwrap();
+    assert_eq!(pair.messages.len(), 2);
+    assert_eq!(pair.messages[1].role, "assistant");
+    session.close().await;
+}
+
+#[tokio::test]
+async fn an_unknown_uri_and_an_unknown_prompt_name_their_subject() {
+    let session = McpSession::connect(spec(&[]), &Secrets::environment_only()).await.unwrap();
+    let error = session.read_resource("file:///nowhere.txt").await.unwrap_err();
+    assert!(matches!(error, McpError::Resource { .. }), "{error}");
+    assert!(error.to_string().contains("file:///nowhere.txt"), "{error}");
+    let error = session.get_prompt("explode", None).await.unwrap_err();
+    assert!(matches!(error, McpError::Prompt { .. }), "{error}");
+    assert!(error.to_string().contains("explode"), "{error}");
+    assert!(error.to_string().contains("no such prompt"), "{error}");
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_roster_that_fails_to_list_is_a_note_not_an_empty_server() {
+    let session = McpSession::connect(spec(&[("SILK_FAKE_FAIL_PROMPTS", "1")]), &Secrets::environment_only())
+        .await
+        .unwrap();
+    // The session is fine and its resources survived…
+    assert_eq!(session.tools().len(), 10);
+    assert_eq!(session.resources().len(), 2);
+    assert!(session.prompts().is_empty());
+    // …and what could not be listed is said out loud rather than shown as
+    // "this server has no prompts".
+    let notes = session.listing_notes();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("prompts"), "{notes:?}");
+    assert!(notes[0].contains("unavailable"), "{notes:?}");
     session.close().await;
 }
 
@@ -149,8 +213,9 @@ async fn a_server_without_tools_connects_and_still_lists_its_resources() {
         .unwrap();
     assert_eq!(session.tools().len(), 0, "it never claimed tools");
     assert!(!session.server().has_tools);
-    assert_eq!(session.resources().len(), 1, "and its resources are still listed");
-    assert_eq!(session.prompts().len(), 1);
+    assert_eq!(session.resources().len(), 2, "and its resources are still listed");
+    assert_eq!(session.resource_templates().len(), 2);
+    assert_eq!(session.prompts().len(), 2);
     assert_eq!(session.status(), "fake: connected, 0 tool(s)");
     session.close().await;
 }

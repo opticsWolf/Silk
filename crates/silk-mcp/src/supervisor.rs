@@ -40,7 +40,7 @@ use tokio::time::Instant;
 use crate::content::Rendered;
 use crate::error::McpError;
 use crate::reach::ReachReport;
-use crate::session::McpSession;
+use crate::session::{McpSession, RenderedPrompt, RenderedResource};
 use crate::spec::{McpServerSpec, McpSessionRef};
 
 /// `(node_uid, server_id)` — the supervisor's key (D19).
@@ -368,6 +368,50 @@ impl McpSupervisor {
         let (reply, answer) = oneshot::channel();
         self.send(Command::Call { key: key.clone(), tool: tool.to_string(), args, reply }).await?;
         answer.await.map_err(|_| McpError::Closed("the MCP supervisor stopped".into()))?
+    }
+
+    /// The live session for a key, or the failure a read reports.
+    async fn live(&self, key: &SessionKey) -> Result<Arc<McpSession>, McpError> {
+        match self.session(key).await {
+            Some(session) => Ok(session),
+            None => Err(McpError::NotConnected {
+                server: key.1.clone(),
+                message: "it has no live session, so there is nothing to answer from".to_string(),
+            }),
+        }
+    }
+
+    /// Tell the actor a session died, so its retry policy applies. The same
+    /// rule a tool call follows: only a transport failure asks for a
+    /// reconnect, a server that refused does not.
+    async fn note_failure<T>(&self, key: &SessionKey, result: &Result<T, McpError>) {
+        if let Err(error) = result {
+            if error.is_transport() {
+                let _ = self.send(Command::Died { key: key.clone(), message: error.to_string() }).await;
+            }
+        }
+    }
+
+    /// Read one resource of one server (M-S10).
+    pub async fn read_resource(&self, key: &SessionKey, uri: &str) -> Result<RenderedResource, McpError> {
+        let session = self.live(key).await?;
+        let result = session.read_resource(uri).await;
+        self.note_failure(key, &result).await;
+        result
+    }
+
+    /// Render one prompt of one server, with the arguments it declares
+    /// (M-S10).
+    pub async fn get_prompt(
+        &self,
+        key: &SessionKey,
+        name: &str,
+        arguments: Option<JsonMap<String, J>>,
+    ) -> Result<RenderedPrompt, McpError> {
+        let session = self.live(key).await?;
+        let result = session.get_prompt(name, arguments).await;
+        self.note_failure(key, &result).await;
+        result
     }
 
     /// Close one session (its node was deleted).

@@ -60,8 +60,8 @@ async fn a_session_survives_a_re_evaluation() {
     let first = supervisor.session(&("node1".into(), "mcp".into())).await.unwrap();
     let status = wait_for(&supervisor, "node1", |s| s.state.is_ready()).await;
     assert_eq!(status.tools, 5);
-    assert_eq!(status.resources, 1);
-    assert_eq!(status.prompts, 1);
+    assert_eq!(status.resources, 2, "every page of the roster is counted");
+    assert_eq!(status.prompts, 2);
     assert!(status.notice.contains("write_file"), "{}", status.notice);
 
     // D19: evaluating the node again must not re-handshake.
@@ -85,8 +85,10 @@ async fn a_changed_description_closes_the_old_session_and_opens_a_new_one() {
 
     // …and a changed one is not (D19: "it closes when its config changes").
     supervisor.reconcile("node1", vec![spec(&[("A", "2")])]).await;
-    let second = supervisor.session(&("node1".into(), "mcp".into())).await.unwrap();
+    // A reconcile starts the new connect in its own task, so the session
+    // exists once the state says it is ready.
     wait_for(&supervisor, "node1", |s| s.state.is_ready()).await;
+    let second = supervisor.session(&("node1".into(), "mcp".into())).await.unwrap();
     assert!(!Arc::ptr_eq(&first, &second), "a config change is a new session");
     assert!(first.is_closed(), "the old session is closed, not leaked");
     assert_eq!(connector.connects(), 2);

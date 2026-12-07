@@ -17,13 +17,21 @@
 //! fresh `asyncio.run`. Here there is one runtime and `Peer` is `Clone` and
 //! `Send`, so a session is just a value: no thread, no loop ownership
 //! question.
+//!
+//! What it lists is three different things. Tools are why the session
+//! exists. Resources (with their URI templates) and prompts are what the
+//! server can hand over without being called (M-S10): a roster each, read
+//! under the same budget as a call, and rendered by
+//! [`crate::content`]'s rules — text as text, a blob as a line saying what
+//! it is, a prompt message by message.
 
 use std::sync::Mutex;
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation,
-    PaginatedRequestParams, Prompt, Resource, ResourceContents, ToolAnnotations,
+    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, GetPromptResult, Implementation,
+    PaginatedRequestParams, Prompt, ReadResourceRequestParams, ReadResourceResult, Resource,
+    ResourceContents, ResourceTemplate, ToolAnnotations,
 };
 use rmcp::service::{Peer, RoleClient, RunningService, ServiceError};
 use rmcp::transport::IntoTransport;
@@ -71,6 +79,123 @@ impl ToolEntry {
     }
 }
 
+/// One `resources/read` answer, ready for the model (M-S10).
+///
+/// A resource is bytes plus a MIME type, and the model reads text. The
+/// rendering rule is the one [`crate::content`] already applies to an
+/// embedded resource: text is its text, a blob is a line saying what it is
+/// (`[application/octet-stream resource file:///a.bin: 4 bytes of base64]`),
+/// never a hundred kilobytes of base64 in the transcript.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderedResource {
+    /// The URI that was read: the server's own echo when it sent one.
+    pub uri: String,
+    /// The MIME type the server declared, when it declared one.
+    pub mime_type: Option<String>,
+    /// One entry per content block, already rendered.
+    pub parts: Vec<String>,
+    /// At least one block was a blob, so what the model reads describes the
+    /// bytes rather than carrying them.
+    pub has_blob: bool,
+    /// The parts joined by a blank line: what the model reads.
+    pub text: String,
+    /// The rendering was cut at [`crate::content::CONTENT_CAP`].
+    pub truncated: bool,
+}
+
+impl RenderedResource {
+    /// Render one `resources/read` result.
+    pub fn render(result: &ReadResourceResult, requested: &str) -> RenderedResource {
+        let mut parts: Vec<String> = Vec::with_capacity(result.contents.len());
+        let mut has_blob = false;
+        for contents in &result.contents {
+            if matches!(contents, ResourceContents::BlobResourceContents { .. }) {
+                has_blob = true;
+            }
+            parts.push(content::resource_text(contents));
+        }
+        // The server's echo wins: it may have served a template, so the URI
+        // it read is not always the one that was asked for.
+        let uri = result.contents.first().map(contents_uri).unwrap_or(requested).to_string();
+        let mime_type = result.contents.first().and_then(contents_mime).map(str::to_string);
+        let joined = parts.join("\n\n");
+        let (text, truncated) = content::capped(joined);
+        RenderedResource { uri, mime_type, parts, has_blob, text, truncated }
+    }
+
+    /// Whether the server answered with nothing at all.
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+}
+
+fn contents_uri(contents: &ResourceContents) -> &str {
+    match contents {
+        ResourceContents::TextResourceContents { uri, .. }
+        | ResourceContents::BlobResourceContents { uri, .. } => uri,
+        _ => "",
+    }
+}
+
+fn contents_mime(contents: &ResourceContents) -> Option<&str> {
+    match contents {
+        ResourceContents::TextResourceContents { mime_type, .. }
+        | ResourceContents::BlobResourceContents { mime_type, .. } => mime_type.as_deref(),
+        _ => None,
+    }
+}
+
+/// One message of a rendered prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedMessage {
+    /// `user` or `assistant`: the role the server gave the message.
+    pub role: String,
+    /// The message's content, block by block.
+    pub text: String,
+}
+
+/// One `prompts/get` answer, ready for the model (M-S10).
+///
+/// A prompt is a sequence of messages, not a result: the roles are kept so a
+/// caller can tell an instruction from an example answer, and the messages
+/// are joined into the text a person would paste.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderedPrompt {
+    /// The prompt's name, as the server spells it.
+    pub name: String,
+    pub description: Option<String>,
+    /// Every message, in the order the server sent them.
+    pub messages: Vec<RenderedMessage>,
+    /// The messages joined by a blank line; a server that sent none but
+    /// described itself gets its description here.
+    pub text: String,
+}
+
+impl RenderedPrompt {
+    /// Render one `prompts/get` result.
+    pub fn render(result: &GetPromptResult, name: &str) -> RenderedPrompt {
+        let messages: Vec<RenderedMessage> = result
+            .messages
+            .iter()
+            .map(|message| RenderedMessage {
+                role: role_name(&message.role).to_string(),
+                text: content::render_prompt_content(&message.content),
+            })
+            .collect();
+        let joined = messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>().join("\n\n");
+        let text =
+            if joined.trim().is_empty() { result.description.clone().unwrap_or_default() } else { joined };
+        RenderedPrompt { name: name.to_string(), description: result.description.clone(), messages, text }
+    }
+}
+
+fn role_name(role: &rmcp::model::Role) -> &'static str {
+    match role {
+        rmcp::model::Role::User => "user",
+        rmcp::model::Role::Assistant => "assistant",
+    }
+}
+
 /// What a server said about itself in the handshake.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ServerView {
@@ -95,7 +220,13 @@ pub struct McpSession {
     server: ServerView,
     tools: Vec<ToolEntry>,
     resources: Vec<Resource>,
+    /// The URI templates the server offers (M-S10): what can be read but is
+    /// not enumerable. Listed with [`McpSession::resources`].
+    resource_templates: Vec<ResourceTemplate>,
     prompts: Vec<Prompt>,
+    /// What the last [`McpSession::refresh`] could not list, said once: an
+    /// empty roster is not the same as a server that has none (M-S10).
+    listing_notes: Vec<String>,
     /// What a stdio child wrote on stderr, for `mcp-check` and for the
     /// message a person reads when it died before `initialize`.
     stderr: Option<crate::transports::StderrTail>,
@@ -174,7 +305,9 @@ impl McpSession {
             server: server_view,
             tools: Vec::new(),
             resources: Vec::new(),
+            resource_templates: Vec::new(),
             prompts: Vec::new(),
+            listing_notes: Vec::new(),
             stderr: None,
         };
         session.refresh().await?;
@@ -203,8 +336,21 @@ impl McpSession {
         &self.resources
     }
 
+    /// The URI templates this server offers, listed when it advertises
+    /// `resources` (M-S10). A template is a resource that cannot be
+    /// enumerated, only constructed: `file:///notes/{path}`.
+    pub fn resource_templates(&self) -> &[ResourceTemplate] {
+        &self.resource_templates
+    }
+
     pub fn prompts(&self) -> &[Prompt] {
         &self.prompts
+    }
+
+    /// What the last refresh could not list, one sentence each. Empty when
+    /// every roster was read.
+    pub fn listing_notes(&self) -> &[String] {
+        &self.listing_notes
     }
 
     /// What the child wrote on stderr, when it is a child and it wrote
@@ -235,9 +381,16 @@ impl McpSession {
         )
     }
 
-    /// Re-read the tool, resource and prompt lists. A server that changed
-    /// its tools under us is not an error: the next round sees the new
-    /// roster.
+    /// Re-read the tool, resource, template and prompt lists. A server that
+    /// changed its roster under us is not an error: the next round sees the
+    /// new one.
+    ///
+    /// What a listing failure means depends on which list it was. Tools are
+    /// the reason the session exists, so a server that claimed them and
+    /// cannot list them is reported. Resources, templates and prompts are
+    /// listed for the model (M-S10): a server that fails to list them, or
+    /// takes longer than its call budget to, keeps an empty roster and an
+    /// otherwise working session.
     pub async fn refresh(&mut self) -> Result<(), McpError> {
         // A tools-less server (resources or prompts only) is a normal
         // server: asking a capability it never claimed is what turns a
@@ -257,16 +410,27 @@ impl McpSession {
                 }
             };
         }
-        // Resources and prompts are listed read-only, for the node's
-        // display (M-S10 exposes them to the model). A server that does not
-        // offer them is a normal server, not a failure.
-        self.resources = if self.server.has_resources {
-            self.list_resources().await.unwrap_or_default()
+        let mut notes: Vec<String> = Vec::new();
+        let budget = self.spec.call_timeout();
+        let resources = if self.server.has_resources {
+            rosters(budget, "resources", self.list_resources(), &mut notes).await
         } else {
             Vec::new()
         };
-        self.prompts =
-            if self.server.has_prompts { self.list_prompts().await.unwrap_or_default() } else { Vec::new() };
+        let templates = if self.server.has_resources {
+            rosters(budget, "resource templates", self.list_resource_templates(), &mut notes).await
+        } else {
+            Vec::new()
+        };
+        let prompts = if self.server.has_prompts {
+            rosters(budget, "prompts", self.list_prompts(), &mut notes).await
+        } else {
+            Vec::new()
+        };
+        self.resources = resources;
+        self.resource_templates = templates;
+        self.prompts = prompts;
+        self.listing_notes = notes;
         Ok(())
     }
 
@@ -308,6 +472,25 @@ impl McpSession {
             let params = cursor.clone().map(|c| PaginatedRequestParams::default().with_cursor(Some(c)));
             let page = self.peer.list_resources(params).await.map_err(protocol(&self.spec.id))?;
             out.extend(page.resources);
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The URI templates, page by page, the same way every other roster is
+    /// read (M-S10). A server that does not implement
+    /// `resources/templates/list` is a server with no templates, not a
+    /// broken session.
+    async fn list_resource_templates(&self) -> Result<Vec<ResourceTemplate>, McpError> {
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let params = cursor.clone().map(|c| PaginatedRequestParams::default().with_cursor(Some(c)));
+            let page = self.peer.list_resource_templates(params).await.map_err(protocol(&self.spec.id))?;
+            out.extend(page.resource_templates);
             cursor = page.next_cursor;
             if cursor.is_none() {
                 break;
@@ -362,17 +545,26 @@ impl McpSession {
     }
 
     /// Read one resource (read-only; M-S10 gives the model a tool for it).
-    pub async fn read_resource(&self, uri: &str) -> Result<String, McpError> {
-        let params = rmcp::model::ReadResourceRequestParams::new(uri.to_string());
+    ///
+    /// A server that never claimed `resources` is answered here rather than
+    /// with a method-not-found: the person reading the error wants to know
+    /// the server does not offer resources, not which JSON-RPC code it uses
+    /// for that.
+    pub async fn read_resource(&self, uri: &str) -> Result<RenderedResource, McpError> {
+        if !self.server.has_resources {
+            return Err(McpError::Resource {
+                uri: uri.to_string(),
+                message: format!(
+                    "'{}' does not advertise the resources capability, so there is nothing to read.",
+                    self.spec.id
+                ),
+            });
+        }
+        let params = ReadResourceRequestParams::new(uri.to_string());
         let budget = self.spec.call_timeout();
         match tokio::time::timeout(budget, self.peer.read_resource(params)).await {
-            Ok(Ok(result)) => Ok(result
-                .contents
-                .iter()
-                .map(|c: &ResourceContents| content::resource_text(c))
-                .collect::<Vec<_>>()
-                .join("\n\n")),
-            Ok(Err(error)) => Err(map_service_error(&self.spec.id, uri, error)),
+            Ok(Ok(result)) => Ok(RenderedResource::render(&result, uri)),
+            Ok(Err(error)) => Err(self.resource_error(uri, error)),
             Err(_) => Err(McpError::Timeout {
                 what: format!("Reading '{uri}' from '{}'", self.spec.id),
                 seconds: budget.as_secs_f64(),
@@ -380,25 +572,69 @@ impl McpSession {
         }
     }
 
-    /// Get one prompt, as the text a person would paste.
-    pub async fn get_prompt(&self, name: &str, arguments: JsonMap<String, J>) -> Result<String, McpError> {
-        let params = rmcp::model::GetPromptRequestParams::new(name.to_string()).with_arguments(arguments);
+    /// Render one prompt, with the arguments the server declared.
+    ///
+    /// `arguments` is optional because most prompts take none: sending `{}`
+    /// to such a server is harmless, but sending nothing says what the
+    /// caller meant.
+    pub async fn get_prompt(
+        &self,
+        name: &str,
+        arguments: Option<JsonMap<String, J>>,
+    ) -> Result<RenderedPrompt, McpError> {
+        if !self.server.has_prompts {
+            return Err(McpError::Prompt {
+                name: name.to_string(),
+                message: format!(
+                    "'{}' does not advertise the prompts capability, so it has no prompts to render.",
+                    self.spec.id
+                ),
+            });
+        }
+        let params = match arguments {
+            Some(arguments) => {
+                rmcp::model::GetPromptRequestParams::new(name.to_string()).with_arguments(arguments)
+            }
+            None => rmcp::model::GetPromptRequestParams::new(name.to_string()),
+        };
         let budget = self.spec.call_timeout();
         match tokio::time::timeout(budget, self.peer.get_prompt(params)).await {
-            Ok(Ok(result)) => {
-                let text = result
-                    .messages
-                    .iter()
-                    .map(|m| content::render_prompt_content(&m.content))
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                Ok(if text.trim().is_empty() { result.description.unwrap_or_default() } else { text })
-            }
-            Ok(Err(error)) => Err(map_service_error(&self.spec.id, name, error)),
+            Ok(Ok(result)) => Ok(RenderedPrompt::render(&result, name)),
+            Ok(Err(error)) => Err(self.prompt_error(name, error)),
             Err(_) => Err(McpError::Timeout {
                 what: format!("Getting prompt '{name}' from '{}'", self.spec.id),
                 seconds: budget.as_secs_f64(),
             }),
+        }
+    }
+
+    /// A failed `resources/read`, with the URI the person asked about.
+    fn resource_error(&self, uri: &str, error: ServiceError) -> McpError {
+        match error {
+            ServiceError::TransportClosed | ServiceError::TransportSend(_) => McpError::Transport(format!(
+                "MCP server '{}' closed the connection while reading '{uri}'",
+                self.spec.id
+            )),
+            ServiceError::Timeout { timeout } => McpError::Timeout {
+                what: format!("Reading '{uri}' from '{}'", self.spec.id),
+                seconds: timeout.as_secs_f64(),
+            },
+            other => McpError::Resource { uri: uri.to_string(), message: other.to_string() },
+        }
+    }
+
+    /// A failed `prompts/get`, with the prompt the person asked about.
+    fn prompt_error(&self, name: &str, error: ServiceError) -> McpError {
+        match error {
+            ServiceError::TransportClosed | ServiceError::TransportSend(_) => McpError::Transport(format!(
+                "MCP server '{}' closed the connection while rendering prompt '{name}'",
+                self.spec.id
+            )),
+            ServiceError::Timeout { timeout } => McpError::Timeout {
+                what: format!("Getting prompt '{name}' from '{}'", self.spec.id),
+                seconds: timeout.as_secs_f64(),
+            },
+            other => McpError::Prompt { name: name.to_string(), message: other.to_string() },
         }
     }
 
@@ -472,6 +708,32 @@ fn map_service_error(server: &str, what: &str, error: ServiceError) -> McpError 
             McpError::Timeout { what: what.to_string(), seconds: timeout.as_secs_f64() }
         }
         other => McpError::Tool { tool: what.to_string(), message: other.to_string() },
+    }
+}
+
+/// Read one roster under the call budget.
+///
+/// A listing that fails or times out keeps an empty roster and is recorded
+/// in the session's notes: a server that cannot list its prompts is still a
+/// server whose tools work, but it must not read as a server that has none
+/// (M-S10).
+async fn rosters<T, F>(budget: Duration, what: &str, listing: F, notes: &mut Vec<String>) -> Vec<T>
+where
+    F: std::future::Future<Output = Result<Vec<T>, McpError>>,
+{
+    match tokio::time::timeout(budget, listing).await {
+        Ok(Ok(list)) => list,
+        Ok(Err(error)) => {
+            notes.push(format!("Listing the {what} of this server failed: {error}"));
+            Vec::new()
+        }
+        Err(_) => {
+            notes.push(format!(
+                "Listing the {what} of this server did not answer within {:.1}s.",
+                budget.as_secs_f64()
+            ));
+            Vec::new()
+        }
     }
 }
 

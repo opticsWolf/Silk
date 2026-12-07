@@ -41,9 +41,23 @@ async fn mcp_check_lists_the_tools_the_floors_and_the_reach_of_one_server() {
     assert_eq!(probe.tool, "fake__echo");
     assert!(probe.ok, "{probe:?}");
     assert_eq!(probe.text, "hi");
-    // Resources and prompts are listed read-only.
-    assert_eq!(report.resources, vec![("file:///hello.txt".to_string(), "hello.txt".to_string())]);
-    assert_eq!(report.prompts.len(), 1);
+    // Resources, templates and prompts are listed read-only (M-S10).
+    assert_eq!(
+        report.resources,
+        vec![
+            ("file:///hello.txt".to_string(), "hello.txt".to_string()),
+            ("file:///logo.png".to_string(), "logo.png".to_string())
+        ]
+    );
+    assert_eq!(
+        report.resource_templates,
+        vec![
+            ("file:///notes/{path}".to_string(), "notes".to_string()),
+            ("file:///logs/{date}".to_string(), "logs".to_string())
+        ]
+    );
+    assert_eq!(report.prompts.len(), 2);
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
     // And what it can reach is said out loud.
     let text = render(&report);
     assert!(text.contains("MCP server 'fake' (stdio)"), "{text}");
@@ -51,6 +65,8 @@ async fn mcp_check_lists_the_tools_the_floors_and_the_reach_of_one_server() {
     assert!(text.contains("reach:"), "{text}");
     assert!(text.contains("write_file"), "{text}");
     assert!(text.contains("do not apply"), "{text}");
+    assert!(text.contains("resource templates (2)"), "{text}");
+    assert!(text.contains("notes — file:///notes/{path}"), "{text}");
 }
 
 #[tokio::test]
@@ -61,6 +77,24 @@ async fn a_probe_that_does_not_need_a_name_picks_one_that_requires_no_arguments(
     assert_eq!(probe.tool, "fake__boom");
     assert!(!probe.ok);
     assert!(probe.text.contains("does not exist"), "{probe:?}");
+}
+
+#[tokio::test]
+async fn a_roster_that_fails_to_list_is_printed_as_a_note() {
+    let report = check(
+        McpServerSpec { env: [("SILK_FAKE_FAIL_PROMPTS".to_string(), "1".to_string())].into(), ..spec() },
+        &Secrets::environment_only(),
+        Some("echo"),
+        Some(json!({"text": "hi"})),
+    )
+    .await
+    .unwrap();
+    // The tools worked; the prompts could not be listed, and the report says
+    // which of those two things happened.
+    assert_eq!(report.tools.len(), 10);
+    assert!(report.prompts.is_empty());
+    assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+    assert!(render(&report).contains("note: Listing the prompts"), "{}", render(&report));
 }
 
 #[tokio::test]
