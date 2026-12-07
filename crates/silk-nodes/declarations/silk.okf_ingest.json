@@ -1,0 +1,114 @@
+{
+  "format": "weave-declaration-1",
+  "kind": "silk.okf_ingest",
+  "module": "silk-nodes",
+  "language": "rust",
+  "provider": "native",
+  "source": "native",
+  "meta": {
+    "name": "Knowledge Ingest",
+    "class": "Silk AI",
+    "subclass": "Knowledge",
+    "description": "Puts sources into one OKFgraph knowledge graph: file paths become imports, raw text becomes a concept, and the tags and namespace it was told decide where they land. Wire a Knowledge Graph node's handle in to write through the graph someone else serves, or name a database to write to on its own.",
+    "tags": [
+      "silk",
+      "knowledge",
+      "okfgraph",
+      "ingest",
+      "memory"
+    ],
+    "icon": "database-import",
+    "title": "Knowledge Ingest",
+    "version": 1
+  },
+  "execution": "native",
+  "inputs": [
+    {
+      "name": "knowledge_graph",
+      "datatype": "okf_graph",
+      "description": "The graph to write to: wire a Knowledge Graph node's handle here and its database, lane and space are the ones used. Empty means the db_path below is the graph."
+    },
+    {
+      "name": "sources",
+      "datatype": "list",
+      "description": "What to ingest: each item is a path to a file that exists (imported as it is), a path that does not (reported, never invented), or text to store as a concept. A map item is one concept, with title, text and tags."
+    },
+    {
+      "name": "exec_in",
+      "datatype": "exec",
+      "description": "Wire an agent's 'done' or a trigger here to ingest again."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "ingested_count",
+      "datatype": "int",
+      "description": "How many sources the graph took. A dry run writes nothing, so it counts 0."
+    },
+    {
+      "name": "job_report",
+      "datatype": "dict",
+      "description": "One row per source: what it was (file or text), where it went, and what the graph answered."
+    },
+    {
+      "name": "knowledge_graph",
+      "datatype": "okf_graph",
+      "description": "The same graph handle, so the graph can be queried downstream of the write."
+    }
+  ],
+  "controls": [
+    {
+      "kind": "path",
+      "name": "db_path",
+      "role": "BIDIRECTIONAL",
+      "datatype": "filepath",
+      "persisted": true,
+      "default": "",
+      "mode": "save_file",
+      "filters": [
+        "Knowledge DB (*.db)",
+        "All Files (*)"
+      ],
+      "history": 10,
+      "description": "The database to write to when no graph is wired. It must already exist: creating a graph is the Knowledge Graph node's job, not this one's."
+    },
+    {
+      "kind": "text",
+      "name": "tags",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "project, meeting-notes",
+      "description": "Comma-separated tags every concept from this node carries."
+    },
+    {
+      "kind": "text",
+      "name": "namespace",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "team/notes",
+      "description": "The folder concepts are filed under, for a source whose own path says nothing. Empty files them at the graph root."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    }
+  ],
+  "structure": {
+    "keys": [],
+    "dynamic": false
+  },
+  "capabilities": [],
+  "examples": [],
+  "native_kernel": "silk.okf_ingest",
+  "state": {
+    "api": 1
+  }
+}
