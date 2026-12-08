@@ -315,16 +315,36 @@ fn compare_okfgraph(
     (problems, notes)
 }
 
-fn weave_lock(arg: Option<String>) -> Option<PathBuf> {
+/// CI (but not an offline build) must not skip a check it only passes because
+/// two checkouts happen to sit next to each other.
+fn sibling_checkout_required() -> bool {
+    std::env::var_os("CI").is_some() && std::env::var("SILK_OFFLINE").as_deref() != Ok("1")
+}
+
+/// The Weave lock file the shared pins are compared against: `--weave`,
+/// `WEAVE_LOCK`, or the sibling `Weave` checkout's. `None` means Silk is alone
+/// on this machine and not in CI; `Err` means CI found no Weave lock file,
+/// which is a failure rather than a silently skipped check.
+fn weave_lock(arg: Option<String>) -> Result<Option<PathBuf>, String> {
     if let Some(p) = arg {
-        return Some(PathBuf::from(p));
+        return Ok(Some(PathBuf::from(p)));
     }
     if let Some(p) = std::env::var_os("WEAVE_LOCK") {
-        return Some(PathBuf::from(p));
+        return Ok(Some(PathBuf::from(p)));
     }
-    // Weave/weave/plugins/silk -> Weave/rust/Cargo.lock
-    let next_door = repo_root().join("../../../rust/Cargo.lock");
-    next_door.is_file().then_some(next_door)
+    // Silk/ and Weave/ are checkouts side by side, so Silk/../Weave/Cargo.lock.
+    let next_door = repo_root().join("../Weave/Cargo.lock");
+    if next_door.is_file() {
+        return Ok(Some(next_door));
+    }
+    if sibling_checkout_required() {
+        return Err(format!(
+            "no Weave Cargo.lock at {}: CI compares the shared pins, so pass --weave <path> or \
+             set WEAVE_LOCK (SILK_OFFLINE=1 skips it)",
+            next_door.display()
+        ));
+    }
+    Ok(None)
 }
 
 /// Everything *root* depends on, directly or through any other package: the
@@ -453,7 +473,7 @@ fn pins(weave: Option<String>, okfgraph: Option<String>) -> Result<Vec<String>, 
             ));
         }
     }
-    match weave_lock(weave) {
+    match weave_lock(weave)? {
         None => println!(
             "pins: no Weave Cargo.lock found (pass --weave or set WEAVE_LOCK); shared pins not checked"
         ),
@@ -517,7 +537,7 @@ fn main() -> ExitCode {
         },
         _ => {
             eprintln!(
-                "usage: cargo xtask pins [--weave <path to Weave's rust/Cargo.lock>] \
+                "usage: cargo xtask pins [--weave <path to Weave's Cargo.lock>] \
                  [--okfgraph <path to OKFgraph's Cargo.toml or Cargo.lock>]"
             );
             ExitCode::FAILURE

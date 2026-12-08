@@ -21,7 +21,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # The Weave branch the Rust port tracks.
-  WEAVE_REF: dev_rustify
+  WEAVE_REF: main
   # The OKFgraph release Silk pins (OKFGRAPH_INTEGRATION_PLAN.md, OKF-11).
   OKFGRAPH_REF: v0.18.1
 
@@ -33,15 +33,14 @@ jobs:
 
       - name: Fetch Weave's lock file and contracts
         id: weave
-        continue-on-error: true
         uses: actions/checkout@v4
         with:
           repository: opticsWolf/Weave
           ref: ${{ env.WEAVE_REF }}
           path: weave-src
           sparse-checkout: |
-            rust/Cargo.lock
-            rust/crates/weave-contracts/contracts
+            Cargo.lock
+            crates/weave-contracts/contracts
           sparse-checkout-cone-mode: false
 
       - name: Fetch OKFgraph's manifest
@@ -78,17 +77,34 @@ jobs:
 
       - name: tests
         env:
-          WEAVE_CONTRACTS: ${{ github.workspace }}/weave-src/rust/crates/weave-contracts/contracts
+          WEAVE_CONTRACTS: ${{ github.workspace }}/weave-src/crates/weave-contracts/contracts
         run: cargo test --workspace
 
       - name: pins
         run: |
-          if [ -f weave-src/rust/Cargo.lock ]; then
-            cargo xtask pins --weave weave-src/rust/Cargo.lock
-          else
-            echo "::warning::Weave's lock file could not be fetched; checking bans only"
-            cargo xtask pins
-          fi
+          test -f weave-src/Cargo.lock
+          cargo xtask pins --weave weave-src/Cargo.lock
+
+      # §3.3 invariant 2, asserted on the resolved tree rather than the lock
+      # (xtask's `pins` walks the lock): the runtime and the node crate link
+      # no ONNX Runtime, GPUI/Lace, PyO3, LadybugDB/SQLite or llama.cpp
+      # binding. silk-onnx-serve is the process boundary that may.
+      - name: dependency hygiene
+        run: |
+          banned='^(ort|ort-.*|gpui|gpui-.*|lace|lace-.*|pyo3|pyo3-.*|lbug|rusqlite|libsqlite3-sys|llama.*)$'
+          status=0
+          for pkg in silk-runtime silk-nodes; do
+            found=$(cargo tree -p "$pkg" -e normal --target all --prefix none |
+              awk '{print $1}' | grep -E "$banned" | sort -u || true)
+            if [ -n "$found" ]; then
+              offenders=${found//$'\n'/, }
+              echo "::error::$pkg links $offenders — §3.3 invariant 2 keeps them out of the runtime and its nodes"
+              status=1
+            else
+              echo "$pkg links no ort*/gpui*/lace*/pyo3*/lbug/rusqlite/libsqlite3-sys/llama* crate"
+            fi
+          done
+          exit "$status"
 
       # The pins Silk and OKFgraph share (OKF-11): embroider, ort, bobine,
       # mordant, rmcp and image, compared with what Silk resolves. OKFgraph

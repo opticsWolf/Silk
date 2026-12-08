@@ -4,7 +4,7 @@
 //! The vendored Weave contract files are the bytes their digests name.
 //!
 //! When this fails after a Weave change, copy the new revision's file from
-//! Weave's `rust/crates/weave-contracts/contracts/` and update the digest in
+//! Weave's `crates/weave-contracts/contracts/` and update the digest in
 //! `src/contracts.rs`; never edit the copy by hand.
 
 use std::path::PathBuf;
@@ -53,14 +53,32 @@ fn the_function_contract_is_weave_fn_1_0() {
     assert!(text.contains("world tool-component"), "the world");
 }
 
-/// When this checkout sits inside a Weave checkout (Weave's
-/// `weave/plugins/silk` submodule), the copies match Weave's own files.
+/// When a Weave checkout sits next door (Silk's `../Weave`, or wherever
+/// `WEAVE_CONTRACTS` points), the vendored copies are Weave's own bytes. A
+/// CI run that cannot find Weave fails here instead of skipping: the whole
+/// point of the check is that nobody merges a stale copy.
 #[test]
 fn the_copies_match_weave_when_weave_is_next_door() {
-    let weave = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../../rust/crates/weave-contracts/contracts");
-    let weave = std::env::var_os("WEAVE_CONTRACTS").map(PathBuf::from).unwrap_or(weave);
+    let next_door =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../Weave/crates/weave-contracts/contracts");
+    let configured = std::env::var_os("WEAVE_CONTRACTS").map(PathBuf::from);
+    let weave = configured.clone().unwrap_or(next_door);
     if !weave.is_dir() {
+        if let Some(set) = configured {
+            panic!(
+                "WEAVE_CONTRACTS={} does not exist: point it at Weave's \
+                 crates/weave-contracts/contracts",
+                set.display()
+            );
+        }
+        if std::env::var_os("CI").is_some() && std::env::var("SILK_OFFLINE").as_deref() != Ok("1") {
+            panic!(
+                "no Weave checkout at {}: CI compares the vendored contract files, so set \
+                 WEAVE_CONTRACTS to Weave's crates/weave-contracts/contracts (or SILK_OFFLINE=1 \
+                 to skip it on purpose)",
+                weave.display()
+            );
+        }
         eprintln!("no Weave checkout at {}; skipped", weave.display());
         return;
     }
