@@ -120,7 +120,7 @@ fn every_kind_this_gate_covers_keeps_the_declaration_contract() {
     for id in KINDS {
         assert!(registered.contains(&id), "{id} is declared but not in the registry");
     }
-    assert_eq!(registered.len(), 44, "§15.1's 38 kinds and §20's six");
+    assert_eq!(registered.len(), 53, "§15.1's 38 kinds + M8 vram_manager + 14 M-S10 kinds");
 }
 
 #[test]

@@ -85,9 +85,13 @@ one there.
 
 ## The three counts
 
-All **39 kinds** are registered (29 form D + 7 form C + 3 form R: §15.1 rows 1, 2
+All **53 kinds** are registered (43 form D + 7 form C + 3 form R: §15.1 rows 1, 2
 and 4 — `silk.agent`, `silk.orchestrator`, `silk.prompt`). 38 of them are §15.1's
-rows; the thirty-ninth is §20's `silk.vram_manager` (M8), which replaces no V6
+rows; 15 are §20's new kinds (`silk.vram_manager` in M8 plus M-S10's 14 kinds:
+`silk.okf_ingest`, `silk.okf_query`, `silk.okf_tools`, `silk.memory`,
+`silk.tool_loader`, `silk.sub_agent`, `silk.graph_invoke`, `silk.map`,
+`silk.verify_gate`, `silk.human_gate`, `silk.debate`, `silk.contract_net`,
+`silk.model_router`, and `silk.acp_agent`), none of which replace a V6 class.
 class and so has no row in `LEGACY_V6_CLASSES`. Every one of the **40 V6
 classes** has a replacement there. **Zero `widget_class` controls** remain:
 `git grep '"widget_class"' declarations/` is empty, and `tests/contract.rs` fails

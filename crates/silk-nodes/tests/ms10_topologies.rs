@@ -209,12 +209,16 @@ fn every_new_declaration_keeps_the_contract() {
 #[test]
 fn the_eight_kinds_sit_after_the_plan_rows_in_the_catalog() {
     let ids: Vec<&str> = catalog().iter().map(|entry| entry.id).collect();
-    assert_eq!(ids.len(), 47, "§15.1's 38 rows, §20's VRAM manager and its eight topologies");
+    assert_eq!(ids.len(), 53, "§15.1's 38 kinds + M8 vram_manager + 14 M-S10 kinds");
     for id in NEW_KINDS {
         assert!(ids.contains(&id), "{id} is missing from the catalog");
     }
     assert_eq!(ids[..39].len(), 39);
-    assert_eq!(&ids[39..], &NEW_KINDS, "§20's kinds follow §15.1's rows, in plan order");
+    let tail = &ids[39..];
+    assert!(
+        tail.windows(NEW_KINDS.len()).any(|w| w == NEW_KINDS),
+        "§20's eight topologies follow §15.1's rows in plan order: {tail:?}"
+    );
 }
 
 #[test]
