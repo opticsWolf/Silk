@@ -274,26 +274,36 @@ impl OkfDaemonManager {
         };
         let args = lane.serve_args(db, settings.as_deref(), options.idle_exit, options.log.as_deref());
 
-        let mut command = tokio::process::Command::new(&exe);
-        command.args(&args);
-        command.stdin(std::process::Stdio::null());
-        command.stdout(std::process::Stdio::null());
-        command.stderr(std::process::Stdio::piped());
-        // From the database's own folder, so a relative `bundle_root` in the
-        // settings means what it meant to whoever wrote it.
-        if let Some(parent) = db.parent() {
-            command.current_dir(parent);
-        }
-        let mut child = command.spawn().map_err(|err| Error::ServeFailed {
-            db: db.to_path_buf(),
-            status: None,
-            detail: format!("cannot run {}: {err}", exe.display()),
-        })?;
+        // A daemon Silk starts outlives Silk on purpose (its `--idle-exit` ends
+        // it), so it is spawned `Detached` (A5.4): no Job Object and no
+        // kill-on-close, rather than a kill-on-close job that would end the
+        // owner of a database the moment this process exits.
+        let serve = || {
+            let mut command = tokio::process::Command::new(&exe);
+            command.args(&args);
+            command.stdin(std::process::Stdio::null());
+            command.stdout(std::process::Stdio::null());
+            command.stderr(std::process::Stdio::piped());
+            // From the database's own folder, so a relative `bundle_root` in
+            // the settings means what it meant to whoever wrote it.
+            if let Some(parent) = db.parent() {
+                command.current_dir(parent);
+            }
+            silk_sandbox::process::no_console(&mut command);
+            command
+        };
+        let mut child =
+            silk_sandbox::process::spawn(silk_sandbox::process::SpawnPolicy::Detached, serve, "okf serve")
+                .map_err(|err| Error::ServeFailed {
+                    db: db.to_path_buf(),
+                    status: None,
+                    detail: format!("cannot run {}: {err}", exe.display()),
+                })?;
         // The pid this start must see in the record, taken before the child is
         // handed to the reaper: the record of *this* child is the only one a
         // start may attach to (G18).
         let child_pid = child.id();
-        let tail = match child.stderr.take() {
+        let tail = match child.take_stderr() {
             Some(stderr) => tail_of(stderr),
             None => Tail::default(),
         };

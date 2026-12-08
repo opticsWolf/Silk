@@ -31,7 +31,7 @@ use std::time::Duration;
 use serde_json::{json, Value as J};
 use silk_core::{Floor, FnTool, RunControl, Tool};
 use silk_sandbox::pins::digest_file;
-use silk_sandbox::process::{self, ChildSpec};
+use silk_sandbox::process::{self, ChildSpec, SpawnPolicy};
 use silk_sandbox::{PathLocks, PinStore};
 
 use crate::graph::GraphSlot;
@@ -335,7 +335,9 @@ async fn weave_dev(
     control: &RunControl,
     timeout: Duration,
 ) -> Result<process::ChildOutput, String> {
-    let mut child = ChildSpec::new(&env.weave_dev, args, &env.workspace);
+    // An agent asked for this command (A5.4): if the platform cannot put it in
+    // its own tree, it does not run at all, rather than run unguarded.
+    let mut child = ChildSpec::new(&env.weave_dev, args, &env.workspace).with_policy(SpawnPolicy::FailClosed);
     child.timeout = timeout;
     std::fs::create_dir_all(&env.workspace).map_err(|e| e.to_string())?;
     let out = process::run(&child, forced(control.clone())).await?;

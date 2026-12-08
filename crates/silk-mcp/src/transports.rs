@@ -124,16 +124,11 @@ pub fn stdio_child(
     if !spec.cwd.trim().is_empty() {
         command.current_dir(&spec.cwd);
     }
-    // No console window for a server started from a GUI.
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
-    // One wrapper for the whole tree on both platforms: a Job Object on
-    // Windows, a process group on Unix.
-    let mut wrapped = process_wrap::tokio::CommandWrap::from(command);
-    #[cfg(windows)]
-    wrapped.wrap(process_wrap::tokio::JobObject);
-    #[cfg(unix)]
-    wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());
+    // The one wrapper every Silk child gets (A5.4): a Job Object created
+    // before the child runs on Windows, its own process group on Unix, and no
+    // console window. rmcp spawns it, so an assignment that fails is an error
+    // from `spawn` — which is this transport's fail-closed answer.
+    let wrapped = silk_sandbox::process::wrap(command);
 
     let (transport, stderr) =
         TokioChildProcess::builder(wrapped).stderr(Stdio::piped()).spawn().map_err(|e| {

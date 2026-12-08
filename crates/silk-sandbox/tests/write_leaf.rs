@@ -1,9 +1,13 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Leaf escapes on the write path (W1.4): a link at the leaf must never
-//! create, truncate or delete anything, and a check that fails after the open
-//! must never touch a file the call did not make.
+//! Leaf escapes on the write path (W1.4) and parent-directory swaps (W4.4).
+//!
+//! The write paths walk the grant from a directory handle, one component at a
+//! time, refusing to follow a link at any of them. So a link at the leaf must
+//! neither create nor truncate anything, and a parent directory swapped for a
+//! link between the check and the write must leave **nothing at all** outside
+//! the grant — not a written file, not a temporary one, not an empty shell.
 //!
 //! Every case resolves the path *before* the swap, because that is the race
 //! being closed: resolving afterwards already refuses the path. A case the
@@ -90,6 +94,26 @@ fn mklink_junction(link: &Path, target: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Every entry under *dir*, relative and with forward slashes: what "nothing
+/// outside the grant" means, exactly.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        for entry in fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let rel = path.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
+            out.push(rel);
+            if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 /// A dangling link at the leaf: `create(true)` would have made its target
 /// outside the grant, and the delete-on-failure would then have been aimed at
 /// whatever the path pointed to.
@@ -123,11 +147,11 @@ fn open_write_rejects_live_symlink_without_truncating_or_deleting_victim() {
     assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
 }
 
-/// The parent swapped for a link after the check: the open lands on a file
-/// outside the grant, the handle check catches it, and the file that was
-/// already there is neither truncated nor deleted.
+/// The parent swapped for a link after the check, then `open_write`: the walk
+/// refuses the link at `sub`, so nothing is created anywhere — the victim keeps
+/// its bytes and no file of ours appears beside it (W4.4).
 #[test]
-fn open_write_parent_swap_preserves_preexisting_victim() {
+fn open_write_parent_swap_leaves_nothing_outside_the_grant() {
     let r = rig();
     let sb = sandbox(&r);
     let resolved = sb.resolve("sub/keep.txt", Access::Write).unwrap();
@@ -137,30 +161,43 @@ fn open_write_parent_swap_preserves_preexisting_victim() {
         return;
     }
     let err = sb.open_write(&resolved).unwrap_err();
-    assert!(err.contains("changed while it was being opened"), "{err}");
+    assert!(err.contains("no path component of a write is followed"), "{err}");
     assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    assert_eq!(entries(&r.b), vec!["keep.txt"], "nothing may be created outside the grant");
 }
 
-/// Windows has to open the leaf before it can ask what it is, so the file the
-/// two-phase open made through a swapped parent is discarded through that
-/// handle, never by path (a path would name the victim above).
-///
-/// Unix has no handle mark and leaves the empty file where it made it, which
-/// is what W4.4's directory-handle write path closes.
-#[cfg(windows)]
+/// The same swap on the atomic path: the temp file and the rename both happen
+/// inside the verified directory handle, so a swapped parent leaves nothing
+/// behind — no target, no `.tmp`, no empty file.
 #[test]
-fn open_write_parent_swap_discards_the_file_it_made() {
+fn write_atomic_parent_swap_leaves_nothing_outside_the_grant() {
     let r = rig();
     let sb = sandbox(&r);
     let resolved = sb.resolve("sub/new.txt", Access::Write).unwrap();
+    let victim = r.b.join("keep.txt");
+    fs::write(&victim, "keep").unwrap();
     if !dir_link(&r.b, &r.a.join("sub")) {
         return;
     }
-    assert!(sb.open_write(&resolved).is_err());
-    assert!(
-        !r.b.join("new.txt").exists(),
-        "the file this call made beyond the grant is discarded through its handle"
-    );
+    let err = sb.write_atomic(&resolved, b"pwned").unwrap_err();
+    assert!(err.contains("no path component of a write is followed"), "{err}");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    assert_eq!(entries(&r.b), vec!["keep.txt"], "no target and no temp file outside the grant");
+    assert_eq!(entries(&r.a), vec!["sub"], "nothing was written inside the grant either");
+}
+
+/// Making a parent for a write does not follow a link either, so a grant that
+/// is reached through one cannot be written through.
+#[test]
+fn ensure_parent_refuses_a_swapped_directory() {
+    let r = rig();
+    let sb = sandbox(&r);
+    let resolved = sb.resolve("sub/deep/new.txt", Access::Write).unwrap();
+    if !dir_link(&r.b, &r.a.join("sub")) {
+        return;
+    }
+    assert!(sb.ensure_parent(&resolved).is_err());
+    assert_eq!(entries(&r.b), Vec::<String>::new(), "no directory may be made outside the grant");
 }
 
 /// The append path gets the same leaf refusal, so a resume cannot be taken

@@ -10,12 +10,15 @@
 //!   paths) and resolution on disk.
 //! * [`handle`]: what an open handle really is, to close the gap between
 //!   checking a path and opening it.
+//! * [`dirfd`]: directory handles, so a write is resolved relative to the
+//!   grant it was checked against rather than by its path.
 //! * [`sandbox`]: the checks file tools go through.
 //! * [`locks`]: per-path and per-root locks.
 //! * [`process`]: scrubbed, bounded, killable child processes.
 //! * [`pins`]: approvals frozen to bytes.
 //! * [`reach`]: a sandbox as WASI preopens.
 
+pub mod dirfd;
 pub mod grant_store;
 pub mod grants;
 pub mod handle;

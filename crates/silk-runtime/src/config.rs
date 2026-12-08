@@ -34,15 +34,18 @@ pub const RUNS_SHUTDOWN: Duration = Duration::from_secs(2);
 pub const DECISIONS_SHUTDOWN: Duration = Duration::from_secs(1);
 /// §4.1: 2 s for MCP.
 pub const MCP_SHUTDOWN: Duration = Duration::from_secs(2);
-/// §4.1: 5 s for sidecars (`llama-server` pools and `okf serve` owners).
-pub const SIDECARS_SHUTDOWN: Duration = Duration::from_secs(5);
+/// §4.1: 5 s for sidecars (`llama-server` pools and `okf serve` owners). The
+/// ONNX manager's own teardown reads the same number from beside itself
+/// (`silk_models::onnx::SIDECARS_SHUTDOWN`), so the bound is one value.
+pub use silk_models::onnx::SIDECARS_SHUTDOWN;
 /// Flushing every ledger is one `macrame` close per file; 5 s covers a large
 /// transcript on a slow disk.
 pub const LEDGERS_SHUTDOWN: Duration = Duration::from_secs(5);
 /// §4.1: how long a warm `silk-onnx-serve` with no lease stays up. Ten
 /// minutes: long enough that two nodes in one graph share a process, short
-/// enough that a desk that stops using ONNX gives the VRAM back.
-pub const ONNX_IDLE: Duration = Duration::from_secs(600);
+/// enough that a desk that stops using ONNX gives the VRAM back. Defined
+/// beside the manager that arms it.
+pub use silk_models::onnx::ONNX_IDLE;
 
 /// Where Silk keeps its state when the home directory cannot be found: the
 /// system temporary directory, so a sandboxed test or a CI run still has a

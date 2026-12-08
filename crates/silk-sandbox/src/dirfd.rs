@@ -1,0 +1,314 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Directory handles for the sandbox's write paths (A2.3, W4.4).
+//!
+//! A path check is a statement about a name; a write is an operation on a
+//! directory entry. Between the two, a name can be made to point somewhere
+//! else — that is the whole of the parent-swap race, and it cannot be closed
+//! by re-checking the path more carefully.
+//!
+//! So the write paths do not use paths after the check. They open the grant's
+//! root directory **once**, then walk it one component at a time with
+//! [`cap_std::fs::Dir`]:
+//!
+//! * every step is relative to the previous *handle*, so renaming a checked
+//!   directory cannot redirect the next step — the handle is the directory,
+//!   not a name for it;
+//! * every step refuses to follow a link (`openat` with `O_NOFOLLOW |
+//!   O_DIRECTORY` on Unix, a handle-relative open plus a reparse-point check
+//!   on Windows), so a junction swapped into the path is refused rather than
+//!   traversed;
+//! * the leaf is created and written through its own handle in that verified
+//!   directory, and a temporary file is renamed over it *within the same
+//!   handle*, so `write_atomic` cannot be redirected either;
+//! * a file this code created and then refused is removed through the
+//!   directory handle (or, on Windows, through the file handle), never by
+//!   path — so a failed check cannot delete or strand somebody else's file.
+//!
+//! The handle is also asked where it is, on the platforms that can say
+//! ([`crate::handle::final_path`]): a grant root that was replaced by a link
+//! before the traversal began is caught before anything is written.
+
+use std::fs::File;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use cap_std::ambient_authority;
+use cap_std::fs::{Dir, OpenOptions};
+
+use crate::handle;
+use crate::path;
+
+/// The directory a write lands in, as a handle.
+pub struct Parent {
+    pub dir: Dir,
+    /// The same directory's canonical path, for messages and policy.
+    pub path: PathBuf,
+}
+
+/// Open *dir* as a handle and make sure the handle is that directory.
+pub fn open(dir: &Path) -> Result<Dir, String> {
+    let opened = Dir::open_ambient_dir(dir, ambient_authority())
+        .map_err(|e| format!("cannot open the directory '{}': {e}", display(dir)))?;
+    // A handle cannot be re-pointed, but the *open* could have been: ask it
+    // where it is. `None` (a platform that cannot say) is not a refusal.
+    if let Some(real) = asked_where(&opened) {
+        if !path::same(&real, dir) {
+            return Err(format!(
+                "'{}' changed while it was being opened (it now leads to '{}'); refused.",
+                display(dir),
+                display(&real)
+            ));
+        }
+    }
+    Ok(opened)
+}
+
+/// Walk *rest* from *base*, creating the directories that are missing.
+///
+/// `on_missing` is asked about each directory that has to be created (the
+/// sandbox checks the grant and the switches there); an existing directory is
+/// only opened, and a link in the way is refused rather than followed.
+pub fn descend(
+    base: &Path,
+    rest: &[String],
+    on_missing: impl Fn(&Path) -> Result<(), String>,
+) -> Result<Parent, String> {
+    let mut dir = open(base)?;
+    let mut here = base.to_path_buf();
+    for name in rest {
+        here.push(name);
+        dir = match dir.open_dir(name) {
+            Ok(child) => child,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                on_missing(&here)?;
+                dir.create_dir(name)
+                    .or_else(|e| {
+                        // Another writer made it first; that is not a failure, and
+                        // the open below still refuses a link.
+                        if here.is_dir() {
+                            Ok(())
+                        } else {
+                            Err(e)
+                        }
+                    })
+                    .map_err(|e| format!("cannot create '{}': {e}", display(&here)))?;
+                dir.open_dir(name).map_err(|e| not_a_directory(&here, &e))?
+            }
+            Err(e) => return Err(not_a_directory(&here, &e)),
+        };
+    }
+    Ok(Parent { dir, path: here })
+}
+
+/// Create *name* under *dir*, refusing to land on anything already there.
+pub fn create_new(dir: &Dir, name: &str) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    leaf_flags(&mut options);
+    #[cfg(windows)]
+    delete_access(&mut options);
+    dir.open_with(name, &options).map(|f| f.into_std())
+}
+
+/// Open *name* under *dir* for writing as it is: no truncation, and never
+/// through a link at the name.
+pub fn open_existing(dir: &Dir, name: &str) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(false).truncate(false);
+    leaf_flags(&mut options);
+    #[cfg(windows)]
+    delete_access(&mut options);
+    dir.open_with(name, &options).map(|f| f.into_std())
+}
+
+/// Open *name* under *dir* for appending: it must already exist, and a link at
+/// the name is refused rather than followed.
+pub fn open_append(dir: &Dir, name: &str) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.append(true);
+    leaf_flags(&mut options);
+    dir.open_with(name, &options).map(|f| f.into_std())
+}
+
+/// Replace *to* with *from* inside one directory: `renameat`, so the rename
+/// cannot leave the directory the handle names.
+pub fn rename(dir: &Dir, from: &str, to: &str) -> std::io::Result<()> {
+    dir.rename(from, dir, to)
+}
+
+/// Remove *name* from *dir* through the handle.
+pub fn remove(dir: &Dir, name: &str) {
+    let _ = dir.remove_file(name);
+}
+
+/// Refuse a leaf that is itself a link.
+///
+/// Unix refused it in the open (`O_NOFOLLOW`). Windows had to open the
+/// reparse point to ask what it is, so it is asked here — the handle was
+/// opened without truncation and without write-through, so nothing has been
+/// created, emptied or written yet.
+pub fn refuse_link(file: &File, rel: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        match leaf::is_reparse_point(file) {
+            Ok(true) => {
+                return Err(format!(
+                    "refusing '{rel}': it is a symlink or reparse point, not a file to write through."
+                ));
+            }
+            Ok(false) => {}
+            Err(e) => return Err(format!("cannot inspect '{rel}' handle attributes: {e}")),
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (file, rel);
+    Ok(())
+}
+
+/// Throw away a file this call made, and only ever a file this call made.
+///
+/// Windows marks it for deletion through its own handle (no name, no path);
+/// Unix unlinks it through the parent's handle, which names exactly the entry
+/// this call created in exactly the directory it was created in.
+pub fn discard(dir: &Dir, name: &str, file: &File, rel: &str) {
+    #[cfg(windows)]
+    if leaf::delete_on_close(file) {
+        return;
+    }
+    remove(dir, name);
+    #[cfg(windows)]
+    eprintln!("Silk: '{rel}' could not be marked for deletion; it was unlinked by name instead.");
+}
+
+/// Refuse a handle that is not the entry the sandbox checked.
+pub fn verify(file: &File, parent: &Path, name: &str, rel: &str) -> Result<(), String> {
+    let expected = parent.join(name);
+    if let Some(real) = handle::final_path(file) {
+        if !path::same(&real, &expected) {
+            return Err(format!(
+                "'{rel}' changed while it was being opened (it now leads to '{}'); refused.",
+                display(&real)
+            ));
+        }
+    }
+    let is_file = file.metadata().is_ok_and(|m| m.is_file());
+    if is_file && handle::link_count(file).is_some_and(|n| n > 1) {
+        return Err(format!(
+            "'{rel}' has more than one hard link; its other names may lie outside the sandbox, so it is refused."
+        ));
+    }
+    Ok(())
+}
+
+/// A path for a message: forward slashes, as the model sees them.
+fn display(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+fn not_a_directory(here: &Path, e: &std::io::Error) -> String {
+    format!(
+        "refusing '{}': it is a link or not a directory ({e}); no path component of a write is \
+         followed.",
+        display(here)
+    )
+}
+
+/// Ask the handle where it is, on the platforms that can answer.
+fn asked_where(dir: &Dir) -> Option<PathBuf> {
+    let clone = dir.try_clone().ok()?;
+    handle::final_path(&clone.into_std_file())
+}
+
+/// This platform's "do not follow a link at the leaf" flag.
+fn leaf_flags(options: &mut OpenOptions) {
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(leaf::NOFOLLOW);
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = options;
+}
+
+/// Ask for `DELETE` beside the write access: marking a handle's file for
+/// deletion needs it, and a plain write does not.
+#[cfg(windows)]
+fn delete_access(options: &mut OpenOptions) {
+    use cap_std::fs::OpenOptionsExt;
+    options.access_mode(leaf::GENERIC_WRITE | leaf::DELETE);
+}
+
+#[cfg(windows)]
+mod leaf {
+    use std::fs::File;
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, FileDispositionInfoEx, GetFileInformationByHandle, SetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    pub use windows_sys::Win32::Foundation::GENERIC_WRITE;
+    pub use windows_sys::Win32::Storage::FileSystem::DELETE;
+
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`: open a leaf link as itself, never what
+    /// it points at.
+    pub const NOFOLLOW: u32 = FILE_FLAG_OPEN_REPARSE_POINT;
+
+    /// Whether the open handle is itself a reparse point (a symlink, or a
+    /// junction left at the leaf). Fails closed if the OS query fails.
+    pub fn is_reparse_point(file: &File) -> std::io::Result<bool> {
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is live and owned by `file`; `info` is a valid out
+        // pointer of exactly the size the call expects.
+        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+
+    /// Mark *file* to be deleted when its last handle closes, through that
+    /// handle: no path is named, so no swapped parent can redirect it.
+    pub fn delete_on_close(file: &File) -> bool {
+        let h = file.as_raw_handle();
+        let ex = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        };
+        // SAFETY: as above; `ex` is alive for the call and its exact size is
+        // passed.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                h,
+                FileDispositionInfoEx,
+                std::ptr::from_ref(&ex).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        };
+        if ok != 0 {
+            return true;
+        }
+        // `FileDispositionInfoEx` needs Windows 10 1709; older kernels only
+        // know the plain form.
+        let plain = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: as above.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                h,
+                FileDispositionInfo,
+                std::ptr::from_ref(&plain).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        ok != 0
+    }
+}

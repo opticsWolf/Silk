@@ -1259,6 +1259,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cap-std"
+version = "4.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1ec78e242cfa2cfe276807ac2ecc00315a6c97786977414bcd1c3963b6c91b8"
+dependencies = [
+ "cap-primitives",
+ "io-extras",
+ "io-lifetimes 3.0.1",
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "castaway"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9493,7 +9505,6 @@ dependencies = [
  "axum",
  "futures",
  "http",
- "process-wrap",
  "reqwest 0.13.5",
  "rmcp",
  "serde",
@@ -9514,17 +9525,17 @@ dependencies = [
  "chrono",
  "eventsource-stream",
  "futures",
- "libc",
  "regex",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "silk-core",
+ "silk-okf",
+ "silk-sandbox",
  "silk-wire",
  "tempfile",
  "tokio",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9557,6 +9568,7 @@ dependencies = [
  "okfgraph",
  "serde",
  "serde_json",
+ "silk-sandbox",
  "tempfile",
  "tokio",
 ]
@@ -9585,7 +9597,6 @@ dependencies = [
  "reqwest 0.13.5",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "silk-core",
  "silk-ledger",
  "silk-mcp",
@@ -9602,13 +9613,16 @@ dependencies = [
 name = "silk-sandbox"
 version = "0.3.0"
 dependencies = [
+ "cap-std",
  "libc",
+ "process-wrap",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "silk-core",
  "tempfile",
  "tokio",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
 
