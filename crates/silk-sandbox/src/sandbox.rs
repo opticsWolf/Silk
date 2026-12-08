@@ -563,10 +563,16 @@ fn leaf_create(path: &Path) -> std::io::Result<File> {
 fn refuse_leaf_link(f: &File, rel: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
-        if leaf::is_reparse_point(f) {
-            return Err(format!(
-                "refusing '{rel}': it is a symlink or reparse point, not a file to write through."
-            ));
+        match leaf::is_reparse_point(f) {
+            Ok(true) => {
+                return Err(format!(
+                    "refusing '{rel}': it is a symlink or reparse point, not a file to write through."
+                ));
+            }
+            Ok(false) => {}
+            Err(e) => {
+                return Err(format!("cannot inspect '{rel}' handle attributes: {e}"));
+            }
         }
     }
     #[cfg(not(windows))]
@@ -623,13 +629,16 @@ mod leaf {
     }
 
     /// Whether the open handle is itself a reparse point (a symlink, or a
-    /// junction left at the leaf).
-    pub fn is_reparse_point(file: &File) -> bool {
+    /// junction left at the leaf). Fails closed if the OS query fails.
+    pub fn is_reparse_point(file: &File) -> std::io::Result<bool> {
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: the handle is live and owned by `file`; `info` is a valid out
         // pointer of exactly the size the call expects.
         let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
-        ok != 0 && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0)
     }
 
     /// Mark *file* to be deleted when its last handle closes, through that
