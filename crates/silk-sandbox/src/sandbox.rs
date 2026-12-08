@@ -15,7 +15,7 @@
 //! (D18): there is no way to make one that reaches outside its rules.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -385,21 +385,49 @@ impl Sandbox {
         result
     }
 
-    /// Open a checked path for writing from the start, creating it. The
-    /// file is truncated only after the handle is verified, so a link
-    /// swapped in never truncates what it points at.
+    /// Open a checked path for writing from the start, creating it.
+    ///
+    /// Both attempts open the leaf without following a link at its name, the
+    /// file is made by this call before anything else touches it
+    /// (`create_new`, so an existing file is never created *or* truncated),
+    /// and it is emptied only after the handle is verified. A link swapped in
+    /// after the check therefore neither creates nor truncates what it
+    /// points at, and a failed check only ever discards a file this call
+    /// made — through its handle on Windows, never by path.
     pub fn open_write(&self, r: &Resolved) -> Result<File, String> {
         if r.path.is_dir() {
             return Err(format!("'{}' is a directory.", r.rel));
         }
         self.ensure_parent(r)?;
-        let f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&r.path)
-            .map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
-        self.verify(&f, r)?;
+        // A: make the leaf ourselves. `create_new` cannot land on a file that
+        // was already there, so nothing pre-existing is touched.
+        let (f, created_by_us) = match leaf_create(&r.path) {
+            Ok(f) => (f, true),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                // B: it is there already. Open it as it is — still without
+                // following a link at the leaf, and without truncating.
+                let mut existing = OpenOptions::new();
+                existing.write(true).create(false).truncate(false);
+                let f = leaf_open(&r.path, &mut existing)
+                    .map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
+                (f, false)
+            }
+            Err(e) => return Err(format!("cannot write '{}': {e}", r.rel)),
+        };
+        // C: a leaf that is itself a link. Unix refuses it in the open
+        // (`O_NOFOLLOW`); Windows had to open the reparse point to ask what
+        // it is, and it is closed here before anything is written.
+        refuse_leaf_link(&f, &r.rel)?;
+        // D: the handle must be the path that was checked. A file that was
+        // already there is never touched; only one this call made is
+        // discarded, and only through its handle.
+        if let Err(e) = self.verify(&f, r) {
+            if created_by_us {
+                discard_created(&f, &r.rel);
+            }
+            return Err(e);
+        }
+        // E: only now, with the handle verified, is the file emptied.
         f.set_len(0).map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
         Ok(f)
     }
@@ -407,14 +435,16 @@ impl Sandbox {
     /// Open an existing checked path for appending, verifying the opened handle
     /// against the sandbox ceiling (same TOCTOU guard as [`open_write`](Self::open_write),
     /// without the text tools' `max_write_bytes` cap so large download resumes work).
+    /// The leaf is opened without following a link at its name, so a link
+    /// swapped in after the check cannot take the append outside the grant.
     pub fn open_append(&self, r: &Resolved) -> Result<File, String> {
         if r.path.is_dir() {
             return Err(format!("'{}' is a directory.", r.rel));
         }
-        let f = OpenOptions::new()
-            .append(true)
-            .open(&r.path)
-            .map_err(|e| format!("cannot open '{}': {e}", r.rel))?;
+        let mut options = OpenOptions::new();
+        options.append(true);
+        let f = leaf_open(&r.path, &mut options).map_err(|e| format!("cannot open '{}': {e}", r.rel))?;
+        refuse_leaf_link(&f, &r.rel)?;
         self.verify(&f, r)?;
         Ok(f)
     }
@@ -495,6 +525,146 @@ impl Sandbox {
             lines.push(format!("Allowed extensions: {}", ext.join(", ")));
         }
         lines.join("\n")
+    }
+}
+
+/// Open *path* with *options*, plus this platform's leaf non-follow flag: the
+/// leaf is opened as itself, never what a link at its name points at.
+fn leaf_open(path: &Path, options: &mut OpenOptions) -> std::io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(leaf::NOFOLLOW);
+    }
+    options.open(path)
+}
+
+/// Open *path* to create it ourselves (`create_new`, so an existing file is
+/// refused rather than reopened). On Windows the handle also asks for
+/// `DELETE`, which is what lets a file this call made be discarded through
+/// the handle alone after a failed check.
+fn leaf_create(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    leaf::write_and_delete(&mut options);
+    leaf_open(path, &mut options)
+}
+
+/// Refuse a leaf that is itself a link. Unix already refused it in the open;
+/// Windows had to open the reparse point behind `FILE_FLAG_OPEN_REPARSE_POINT`
+/// to ask what it is, so it is asked here and closed — never truncated,
+/// written or deleted.
+fn refuse_leaf_link(f: &File, rel: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if leaf::is_reparse_point(f) {
+            return Err(format!(
+                "refusing '{rel}': it is a symlink or reparse point, not a file to write through."
+            ));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (f, rel);
+    }
+    Ok(())
+}
+
+/// Throw away a file a failed check left behind — and only ever a file this
+/// call made.
+///
+/// Windows marks it for deletion through the open handle, so no path is named
+/// and a swapped parent directory cannot point the delete at somebody else's
+/// file. Unix has no such handle mark, and unlinking by path after a failed
+/// check is exactly the bug this guards against (a swapped parent would name a
+/// victim outside the grant), so the empty file this call made is left where
+/// it was created. That residue — an empty file outside the grant, never a
+/// changed or deleted one — is closed completely by the directory-handle
+/// (`openat`/`cap-std`) write path in W4.4.
+fn discard_created(f: &File, rel: &str) {
+    #[cfg(windows)]
+    if !leaf::delete_on_close(f) {
+        eprintln!("Silk: '{rel}' was made but could not be marked for deletion; it is left empty.");
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (f, rel);
+    }
+}
+
+#[cfg(windows)]
+mod leaf {
+    use std::fs::{File, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Foundation::GENERIC_WRITE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, FileDispositionInfoEx, GetFileInformationByHandle, SetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`: open a leaf link as itself, never what
+    /// it points at.
+    pub const NOFOLLOW: u32 = FILE_FLAG_OPEN_REPARSE_POINT;
+
+    /// Ask for `DELETE` beside `GENERIC_WRITE`: marking a handle's file for
+    /// deletion needs it, and plain `write(true)` does not ask for it.
+    pub fn write_and_delete(options: &mut OpenOptions) {
+        options.access_mode(GENERIC_WRITE | DELETE);
+    }
+
+    /// Whether the open handle is itself a reparse point (a symlink, or a
+    /// junction left at the leaf).
+    pub fn is_reparse_point(file: &File) -> bool {
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is live and owned by `file`; `info` is a valid out
+        // pointer of exactly the size the call expects.
+        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+        ok != 0 && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+
+    /// Mark *file* to be deleted when its last handle closes, through that
+    /// handle: no path is named, so no swapped parent can redirect it.
+    pub fn delete_on_close(file: &File) -> bool {
+        let h = file.as_raw_handle();
+        let ex = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        };
+        // SAFETY: as above; `ex` is alive for the call and its exact size is
+        // passed.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                h,
+                FileDispositionInfoEx,
+                std::ptr::from_ref(&ex).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        };
+        if ok != 0 {
+            return true;
+        }
+        // `FileDispositionInfoEx` needs Windows 10 1709; older kernels only
+        // know the plain form.
+        let plain = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: as above.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                h,
+                FileDispositionInfo,
+                std::ptr::from_ref(&plain).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        ok != 0
     }
 }
 
