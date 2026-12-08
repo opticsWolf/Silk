@@ -60,7 +60,6 @@
 
 pub mod config;
 pub mod decisions;
-pub mod onnx;
 pub mod runs;
 pub mod runtime;
 pub mod status;
@@ -69,14 +68,18 @@ pub mod vram;
 
 pub use config::{Limits, RuntimeConfig, BLOCKING_THREADS, MAX_WORKERS, ONNX_IDLE};
 pub use decisions::{DecisionRegistry, DecisionTicket};
-pub use onnx::{
-    ConvertRequest, ConvertResponse, OnnxConfig, OnnxConverterLease, OnnxDevice, OnnxDevicePolicy, OnnxError,
-    OnnxModelLease, OnnxModelRequest, OnnxSidecarManager, OnnxSidecarStatus, EXPECTED_EMBROIDER_VERSION,
-};
+// A5.4: both sidecar managers live in silk-models now (next to the pool that
+// starts a ), re-exported here so
+// and friends keep naming them from the one place Silk constructs them.
 pub use runs::{RunError, RunHandle, RunRegistration, RunRegistry, RunSnapshot, RunSpec, RunTask};
 pub use runtime::{
     RuntimeBuilder, RuntimeError, ShutdownReport, ShutdownStep, SilkRuntime, StepOutcome, StepReport,
     CRATE_VERSION,
+};
+pub use silk_models::onnx;
+pub use silk_models::onnx::{
+    ConvertRequest, ConvertResponse, OnnxConfig, OnnxConverterLease, OnnxDevice, OnnxDevicePolicy, OnnxError,
+    OnnxModelLease, OnnxModelRequest, OnnxSidecarManager, OnnxSidecarStatus, EXPECTED_EMBROIDER_VERSION,
 };
 pub use status::{
     BoundsRow, GrantsRow, McpRow, OkfRow, OnnxRow, PoolRow, RuntimeStatus, ThreadsRow, ToolsRow, WeaveRow,

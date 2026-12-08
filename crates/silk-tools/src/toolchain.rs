@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value as J};
 
 use silk_core::{Floor, FnTool, RunControl, StopLevel, Tool};
-use silk_sandbox::process::{self, ChildSpec};
+use silk_sandbox::process::{self, ChildSpec, SpawnPolicy};
 use silk_sandbox::{Access, PathLocks, Sandbox};
 
 use crate::util::Args;
@@ -98,7 +98,9 @@ pub async fn probe(kind: &str, executable: Option<&str>) -> Result<ToolchainEnv,
             .ok_or_else(|| format!("'{kind}' not found on PATH — set an explicit executable."))?,
     };
     let args: Vec<String> = version_args.iter().map(|s| s.to_string()).collect();
-    let mut spec = ChildSpec::new(&exe, args.clone(), std::env::temp_dir());
+    // Fail-closed: a probe is still a command an agent's run started (A5.4).
+    let mut spec =
+        ChildSpec::new(&exe, args.clone(), std::env::temp_dir()).with_policy(SpawnPolicy::FailClosed);
     spec.timeout = Duration::from_secs(10);
     let out = process::run(&spec, std::future::pending())
         .await
@@ -341,7 +343,8 @@ pub fn toolchain_tools(sb: Arc<Sandbox>, envs: &[ToolchainEnv], taken: &[String]
                 let (sb, env, spec) = (sb.clone(), env.clone(), spec2.clone());
                 async move {
                     let argv = build_argv(&spec, &a, &sb)?;
-                    let mut child = ChildSpec::new(&env.executable, argv, sb.root());
+                    let mut child =
+                        ChildSpec::new(&env.executable, argv, sb.root()).with_policy(SpawnPolicy::FailClosed);
                     child.secrets = env.env.clone();
                     child.timeout = Duration::from_secs_f64(spec.timeout_s);
                     let _gate = if spec.writes_files {

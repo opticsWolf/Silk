@@ -39,10 +39,10 @@ use futures::StreamExt;
 use serde_json::json;
 use silk_core::{AgentLoop, RetryPolicy, RunEvent, RunInput, RunOutcome, ToolBox};
 use silk_models::client::{ChatClient, ChatRequest, ModelDelta, WireMessage};
-use silk_models::job::{configure_command, ProcessGroup};
 use silk_models::llama_pool::{find_free_port, LlamaSpec, MIN_BUILD};
 use silk_models::openai::llama_capabilities;
 use silk_models::{GraphEngine, OpenAiCompat, ResolvedModel};
+use silk_sandbox::process::{self, Child, SpawnPolicy};
 
 // -- environment ------------------------------------------------------------
 
@@ -87,8 +87,8 @@ fn skip(what: &str, needed: &[&str]) {
 
 /// A llama-server the test owns. Killed on drop, never adopted.
 struct GateServer {
-    child: Option<tokio::process::Child>,
-    group: Option<ProcessGroup>,
+    /// The server's own process tree: dropping the handle kills it.
+    child: Option<Child>,
     base: String,
     model: String,
     log: PathBuf,
@@ -99,10 +99,24 @@ impl Drop for GateServer {
         if let Some(child) = self.child.as_mut() {
             let _ = child.start_kill();
         }
-        if let Some(group) = &self.group {
-            group.kill();
-        }
     }
+}
+
+/// The server command, built on demand: a guarded spawn may build it twice.
+fn gate_command(binary: &Path, spec: &LlamaSpec, port: u16, log: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(binary);
+    command.args(spec.args(port)).stdin(Stdio::null()).stdout(Stdio::null());
+    match std::fs::File::create(log) {
+        Ok(file) => command.stderr(Stdio::from(file)),
+        Err(_) => command.stderr(Stdio::null()),
+    };
+    // The backend needs its sibling DLLs, so it runs from its own directory
+    // (Windows loader rule, not ours).
+    if let Some(parent) = binary.parent() {
+        command.current_dir(parent);
+    }
+    process::no_console(&mut command);
+    command
 }
 
 impl GateServer {
@@ -116,21 +130,18 @@ impl GateServer {
             .or_else(binary)
             .ok_or_else(|| "no llama-server binary: set SILK_LLAMA_SERVER".to_string())?;
         let log = std::env::temp_dir().join(format!("silk-gate-{}-{port}.log", std::process::id()));
-        let file = std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
-        let mut command = tokio::process::Command::new(&binary);
-        command.args(spec.args(port)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(file));
-        configure_command(&mut command);
-        // The backend needs its sibling DLLs, so it runs from its own
-        // directory (Windows loader rule, not ours).
-        if let Some(parent) = binary.parent() {
-            command.current_dir(parent);
-        }
-        let child = command.spawn().map_err(|e| format!("{}: {e}", binary.display()))?;
-        let group = ProcessGroup::attach(&child).ok();
+        std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+        // The same guarded spawn every Silk child gets: a gate that leaks a
+        // `llama-server` keeps the card and the port for the next run.
+        let child = process::spawn(
+            SpawnPolicy::FailClosed,
+            || gate_command(&binary, spec, port, &log),
+            "llama-server",
+        )
+        .map_err(|e| format!("{}: {e}", binary.display()))?;
         let base = format!("http://127.0.0.1:{port}");
         let mut server = GateServer {
             child: Some(child),
-            group,
             base,
             model: spec.model_path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
             log,
@@ -202,13 +213,7 @@ async fn chat_server() -> Option<GateServer> {
         .await
         {
             Ok(connected) => {
-                return Some(GateServer {
-                    child: None,
-                    group: None,
-                    base,
-                    model: connected.model,
-                    log: PathBuf::new(),
-                })
+                return Some(GateServer { child: None, base, model: connected.model, log: PathBuf::new() })
             }
             Err(error) => panic!("SILK_TEST_LLAMA_URL is set but unusable: {error}"),
         }
@@ -511,11 +516,7 @@ impl DropNow for GateServer {
         if let Some(child) = self.child.as_mut() {
             let _ = child.start_kill();
         }
-        if let Some(group) = &self.group {
-            group.kill();
-        }
         self.child = None;
-        self.group = None;
     }
 }
 

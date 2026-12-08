@@ -14,14 +14,23 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time", "process", "io-util", "macros"] }
+# A5.4: the Job Object / process group every child joins, assigned before the
+# child runs (see `src/process.rs`).
+process-wrap.workspace = true
+# A2.3: directory handles for the write path.
+cap-std.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# Only for `process_wrap::tokio::CreationFlags`, which takes the flag type of
+# the `windows` crate process-wrap itself links (so the two unify to one
+# version): it replaces the command's creation flags, so `CREATE_NO_WINDOW`
+# has to be handed over through it.
+windows = { version = "0.62", default-features = false, features = ["Win32_System_Threading"] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
-    "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
 

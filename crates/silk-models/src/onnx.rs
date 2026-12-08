@@ -7,8 +7,9 @@
 //! `silk-onnx-serve` is the only process in the stack that links ONNX Runtime,
 //! so this manager owns its lifetime the way `LlamaPoolManager` owns a
 //! `llama-server`'s: nothing else spawns one, and a sidecar never outlives the
-//! Silk that started it (the child joins a Job Object on Windows and a process
-//! group elsewhere, `silk_models::job`).
+//! Silk that started it: the child is created suspended, put in a Job Object on
+//! Windows or its own process group elsewhere and only then resumed
+//! (`silk_sandbox::process`, A5.4), so nothing it forks can escape the tree.
 //!
 //! ```text
 //! ensure_model(req)  ─┬─► the sidecar for req.device (started when none is up)
@@ -82,9 +83,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use silk_models::job::{configure_command, ProcessGroup};
+use silk_sandbox::process::{self, Child, SpawnPolicy};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-use tokio::process::Child;
 use tokio::runtime::Handle;
 use tokio::sync::{watch, Mutex};
 
@@ -110,11 +110,15 @@ pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
 /// bound that is too short turns a conversion into a failure.
 pub const CONVERT_TIMEOUT: Duration = Duration::from_secs(1800);
 
-/// `CREATE_NO_WINDOW`: a sidecar is a server, never a window on somebody's
-/// desktop. Windows only: everywhere else this would be a constant no code
-/// path can read, which `-D warnings` turns into a build failure.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// The time a sidecar teardown step gets (§4.1). The number lives here, beside
+/// the manager that spends it; `silk-runtime`'s `Limits` re-exports it so the
+/// workspace still has one bound and not two.
+pub const SIDECARS_SHUTDOWN: Duration = Duration::from_secs(5);
+
+/// How long a host may sit with no lease before the manager stops it. The
+/// manager owns the idle timer — a host started with `--idle 0` never unloads
+/// on its own — so this is the only place the number is read.
+pub const ONNX_IDLE: Duration = Duration::from_secs(600);
 
 /// How often a start looks for `/health` before its bound runs out.
 const POLL: Duration = Duration::from_millis(20);
@@ -261,7 +265,7 @@ impl Default for OnnxConfig {
             start_timeout: START_TIMEOUT,
             probe_timeout: PROBE_TIMEOUT,
             load_timeout: LOAD_TIMEOUT,
-            shutdown_timeout: crate::config::SIDECARS_SHUTDOWN,
+            shutdown_timeout: SIDECARS_SHUTDOWN,
         }
     }
 }
@@ -907,9 +911,13 @@ fn aligned_to_partner(sidecar: &Sidecar, mut req: OnnxModelRequest) -> OnnxModel
 }
 
 /// A spawned child and the guarantee that it cannot outlive Silk.
+///
+/// The guarantee is `silk_sandbox::process`'s (A5.4): the host is created
+/// suspended, put in its job or process group, and only then resumed, so it
+/// cannot fork its way out between the spawn and the assignment. Dropping the
+/// handle kills the tree.
 struct Process {
     child: Child,
-    group: Option<ProcessGroup>,
     /// The child's stdin: the token line goes here, and the pipe then stays
     /// open for the child's whole life.
     ///
@@ -984,7 +992,7 @@ impl Incoming {
 
 impl Default for OnnxSidecarManager {
     fn default() -> Self {
-        OnnxSidecarManager::new(crate::config::ONNX_IDLE)
+        OnnxSidecarManager::new(ONNX_IDLE)
     }
 }
 
@@ -1180,11 +1188,7 @@ impl OnnxSidecarManager {
             slot.changed.send_modify(|generation| *generation += 1);
             let Some(sidecar) = sidecar else { continue };
             let Some(mut process) = sidecar.process.lock().await.take() else { continue };
-            if let Some(group) = &process.group {
-                group.kill();
-            }
-            let _ = process.child.kill().await;
-            let _ = process.child.wait().await;
+            process.child.kill_and_wait().await;
             killed += 1;
         }
         killed
@@ -1532,11 +1536,7 @@ impl OnnxSidecarManager {
         if !exited {
             // The host did not go on its own: the job (or the process group)
             // takes it, and the child is reaped so no zombie is left.
-            if let Some(group) = &process.group {
-                group.kill();
-            }
-            let _ = process.child.kill().await;
-            let _ = process.child.wait().await;
+            process.child.kill_and_wait().await;
         }
     }
 
@@ -1547,43 +1547,48 @@ impl OnnxSidecarManager {
     async fn start(&self, policy: OnnxDevicePolicy) -> Result<Arc<Sidecar>, OnnxError> {
         let exe = self.executable().await?;
         let token = self.token();
-        let mut command = tokio::process::Command::new(&exe);
-        command.arg("--listen").arg("127.0.0.1:0");
-        // The manager owns the idle timer: a host that unloaded a view or
-        // exited on its own would take a lease's pin with it.
-        command.arg("--idle").arg("0");
-        command.arg("--device").arg(policy.as_str());
-        if let Some(cache) = &self.inner.config.cache_dir {
-            command.arg("--cache-dir").arg(cache);
-        }
-        // The token arrives on stdin, never on a command line every process
-        // can read.
-        command.arg("--token-stdin");
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        if let Some(parent) = exe.parent() {
-            command.current_dir(parent);
-        }
-        command.kill_on_drop(true);
-        configure_command(&mut command);
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
+        let cache = self.inner.config.cache_dir.clone();
+        let launch = exe.clone();
+        let build = move || {
+            let mut command = tokio::process::Command::new(&launch);
+            command.arg("--listen").arg("127.0.0.1:0");
+            // The manager owns the idle timer: a host that unloaded a view or
+            // exited on its own would take a lease's pin with it.
+            command.arg("--idle").arg("0");
+            command.arg("--device").arg(policy.as_str());
+            if let Some(cache) = &cache {
+                command.arg("--cache-dir").arg(cache);
+            }
+            // The token arrives on stdin, never on a command line every
+            // process can read.
+            command.arg("--token-stdin");
+            command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            if let Some(parent) = launch.parent() {
+                command.current_dir(parent);
+            }
+            command.kill_on_drop(true);
+            process::no_console(&mut command);
+            command
+        };
         let exe_name = exe.display().to_string();
-        let mut child = command.spawn().map_err(|err| OnnxError::Start {
-            exe: exe_name.clone(),
-            detail: format!("cannot run it: {err}"),
-        })?;
+        // A managed local sidecar: if this platform cannot guard it, say so
+        // once and keep serving vectors (`SpawnPolicy::LogAndContinue`) rather
+        // than refuse to start the model (A5.4).
+        let mut child =
+            process::spawn(SpawnPolicy::LogAndContinue, build, "silk-onnx-serve").map_err(|err| {
+                OnnxError::Start { exe: exe_name.clone(), detail: format!("cannot run it: {err}") }
+            })?;
         let pid = child.id();
-        let group = ProcessGroup::attach(&child).ok();
-        let tail = Tail::drain(child.stderr.take());
+        let tail = Tail::drain(child.take_stderr());
         // The token first, and the pipe *stays open*: the host reads one line
         // and then watches the rest of stdin, where EOF is this process
         // closing — or dying (H2).
-        let mut stdin = child.stdin.take();
+        let mut stdin = child.take_stdin();
         if let Some(stdin) = stdin.as_mut() {
             let _ = stdin.write_all(format!("{token}\n").as_bytes()).await;
             let _ = stdin.flush().await;
         }
-        let mut process = Process { child, group, stdin };
+        let mut process = Process { child, stdin };
         let bound = self.inner.config.start_timeout;
         let announcement = tokio::select! {
             biased;
@@ -1593,7 +1598,7 @@ impl OnnxSidecarManager {
             _ = self.closing_signal() => {
                 return Err(self.failed_as(OnnxError::ShuttingDown, process).await)
             }
-            announcement = tokio::time::timeout(bound, read_announcement(process.child.stdout.take())) => {
+            announcement = tokio::time::timeout(bound, read_announcement(process.child.take_stdout())) => {
                 match announcement {
                     Ok(Ok((line, _printed))) => line,
                     Ok(Err(err)) => {
@@ -1695,12 +1700,8 @@ impl OnnxSidecarManager {
     /// shutdown that cancelled the start still owes the machine its process
     /// back.
     async fn failed_as(&self, err: OnnxError, process: Process) -> OnnxError {
-        let Process { mut child, group, .. } = process;
-        if let Some(group) = &group {
-            group.kill();
-        }
-        let _ = child.start_kill();
-        let _ = child.wait().await;
+        let Process { mut child, .. } = process;
+        child.kill_and_wait().await;
         err
     }
 
@@ -1925,22 +1926,25 @@ impl OnnxSidecarManager {
     /// `<bin> --version` must name the embroider this Silk pins: a host built
     /// against another one serves other vectors.
     async fn probe(&self, exe: &Path) -> Result<(), OnnxError> {
-        let mut command = tokio::process::Command::new(exe);
-        command.arg("--version");
-        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        command.kill_on_drop(true);
-        configure_command(&mut command);
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
-        let child = command.spawn().map_err(|err| OnnxError::Start {
-            exe: exe.display().to_string(),
-            detail: format!("cannot run it (--version): {err}"),
+        let build = || {
+            let mut command = tokio::process::Command::new(exe);
+            command.arg("--version");
+            command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            command.kill_on_drop(true);
+            process::no_console(&mut command);
+            command
+        };
+        let child = process::spawn(SpawnPolicy::LogAndContinue, build, "silk-onnx-serve").map_err(|err| {
+            OnnxError::Start {
+                exe: exe.display().to_string(),
+                detail: format!("cannot run it (--version): {err}"),
+            }
         })?;
-        let group = ProcessGroup::attach(&child).ok();
-        let probed = tokio::time::timeout(self.inner.config.probe_timeout, child.wait_with_output()).await;
-        if let Some(group) = group {
-            group.kill();
-        }
+        let probed = tokio::time::timeout(
+            self.inner.config.probe_timeout,
+            child.wait_with_output(process::OUTPUT_CAP),
+        )
+        .await;
         let output = match probed {
             Ok(Ok(output)) => output,
             Ok(Err(err)) => {

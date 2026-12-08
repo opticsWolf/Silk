@@ -19,6 +19,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::dirfd;
 use crate::grants::{FileGrants, Mode};
 use crate::handle;
 use crate::locks::PathLocks;
@@ -83,6 +84,14 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn display(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
+}
+
+/// The name a checked write target ends in.
+fn leaf_name(r: &Resolved) -> Result<String, String> {
+    r.path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("'{}' names no file to write.", r.rel))
 }
 
 /// A path resolved as far as it exists, without refusing a path that does
@@ -325,31 +334,78 @@ impl Sandbox {
     /// Make the parent directories of a checked write target, each checked
     /// for writing as it is made.
     pub fn ensure_parent(&self, r: &Resolved) -> Result<(), String> {
-        let Some(parent) = r.path.parent() else { return Ok(()) };
-        let mut missing = Vec::new();
-        let mut cur = parent.to_path_buf();
-        while !cur.exists() {
-            missing.push(cur.clone());
-            if !cur.pop() {
-                break;
-            }
+        self.write_parent(r).map(|_| ())
+    }
+
+    /// The directory a write to *r* lands in, as a handle, with every missing
+    /// parent made (A2.3).
+    ///
+    /// The handle is opened on the deepest granted directory that contains the
+    /// target — canonical, and asked where it is — and the rest of the path is
+    /// walked one component at a time relative to it. After that first open
+    /// nothing here touches a path again: a directory renamed or replaced by a
+    /// link mid-write cannot redirect a step, because a step is taken from a
+    /// handle, and the walk refuses to follow a link at any component.
+    fn write_parent(&self, r: &Resolved) -> Result<dirfd::Parent, String> {
+        let parent = r.path.parent().ok_or_else(|| format!("'{}' has no parent", r.rel))?;
+        let base = self.write_base(parent, &r.rel)?;
+        let rest: Vec<String> = path::relative(parent, &base)
+            .filter(|rel| rel != ".")
+            .map(|rel| rel.split('/').map(str::to_string).collect())
+            .unwrap_or_default();
+        dirfd::descend(&base, &rest, |made| self.check_new_dir(made))
+    }
+
+    /// Where the write walk starts: the deepest rule (or the sandbox root)
+    /// that contains *target* and exists as a directory.
+    fn write_base(&self, target: &Path, rel: &str) -> Result<PathBuf, String> {
+        let mut anchors: Vec<&PathBuf> =
+            self.rules.iter().map(|(p, _)| p).filter(|p| path::under(target, p)).collect();
+        if path::under(target, &self.root) && !anchors.iter().any(|p| path::same(p, &self.root)) {
+            anchors.push(&self.root);
         }
-        for dir in missing.into_iter().rev() {
-            let checked = self.resolve(&dir.to_string_lossy(), Access::Write)?;
-            std::fs::create_dir(&checked.path).or_else(|e| {
-                if checked.path.is_dir() {
-                    Ok(())
-                } else {
-                    Err(format!("cannot create '{}': {e}", checked.rel))
-                }
-            })?;
-            self.verify_dir(&checked)?;
+        anchors.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+        if let Some(anchor) = anchors.into_iter().find(|p| p.is_dir()) {
+            return Ok(anchor.clone());
+        }
+        // No granted directory exists yet (a grant may name a directory that is
+        // created later): begin at the deepest existing ancestor. Every
+        // component the walk then has to make is checked by `check_new_dir`, so
+        // this widens nothing.
+        match target.ancestors().find(|p| p.is_dir()) {
+            Some(dir) => Ok(dir.to_path_buf()),
+            None => Err(format!("cannot write '{rel}': it has no existing ancestor directory")),
+        }
+    }
+
+    /// Whether a directory the walk had to create may be created: the grant and
+    /// the switches decide, exactly as they do for the file itself.
+    fn check_new_dir(&self, made: &Path) -> Result<(), String> {
+        if self.is_protected(made) {
+            return Err(format!(
+                "Path '{}' is Silk's own state (grants, pins, secrets); no tool reads or writes it, whatever is granted.",
+                display(made)
+            ));
+        }
+        if !self.limits.write_enabled {
+            return Err("Write operations are disabled by sandbox policy.".into());
+        }
+        if !self.mode_of(made).writable() {
+            return Err(format!(
+                "Path '{}' is read-only under the current sandbox policy (no read+write grant covers it).",
+                display(made)
+            ));
         }
         Ok(())
     }
 
-    /// Write *bytes* to a checked path atomically: a temp file next to it,
-    /// verified, then renamed over it.
+    /// Write *bytes* to a checked path atomically: a temp file beside it, in
+    /// the same verified directory handle, then renamed over it there.
+    ///
+    /// Both halves are relative to the handle, so neither the temp file nor the
+    /// rename can land outside the grant: a parent directory swapped for a link
+    /// between the check and the write is refused by the walk, and one swapped
+    /// after the handle is open is not the directory the handle names.
     pub fn write_atomic(&self, r: &Resolved, bytes: &[u8]) -> Result<(), String> {
         if bytes.len() as u64 > self.limits.max_write_bytes {
             return Err(format!(
@@ -361,92 +417,100 @@ impl Sandbox {
         if r.path.is_dir() {
             return Err(format!("'{}' is a directory.", r.rel));
         }
-        self.ensure_parent(r)?;
-        let parent = r.path.parent().ok_or_else(|| format!("'{}' has no parent", r.rel))?;
-        let name = r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let parent = self.write_parent(r)?;
+        let name = leaf_name(r)?;
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".{name}.silk-{}-{seq}.tmp", std::process::id()));
-        let tmp_checked = Resolved { path: tmp.clone(), mode: r.mode, rel: self.rel(&tmp) };
-        let result = (|| {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-                .map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
-            self.verify(&f, &tmp_checked)?;
-            f.write_all(bytes).map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
-            f.sync_all().ok();
-            drop(f);
-            std::fs::rename(&tmp, &r.path).map_err(|e| format!("cannot write '{}': {e}", r.rel))
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        let tmp = format!(".{name}.silk-{}-{seq}.tmp", std::process::id());
+        match self.write_through(&parent, r, &tmp, &name, bytes) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                // Only ever the name this call made, in the directory it made
+                // it in: never a path, never somebody else's file.
+                dirfd::remove(&parent.dir, &tmp);
+                Err(e)
+            }
         }
-        result
+    }
+
+    fn write_through(
+        &self,
+        parent: &dirfd::Parent,
+        r: &Resolved,
+        tmp: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let file =
+            dirfd::create_new(&parent.dir, tmp).map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
+        dirfd::verify(&file, &parent.path, tmp, &r.rel)?;
+        (&file).write_all(bytes).map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
+        file.sync_all().ok();
+        drop(file);
+        dirfd::rename(&parent.dir, tmp, name).map_err(|e| format!("cannot write '{}': {e}", r.rel))
     }
 
     /// Open a checked path for writing from the start, creating it.
     ///
-    /// Both attempts open the leaf without following a link at its name, the
-    /// file is made by this call before anything else touches it
-    /// (`create_new`, so an existing file is never created *or* truncated),
-    /// and it is emptied only after the handle is verified. A link swapped in
-    /// after the check therefore neither creates nor truncates what it
-    /// points at, and a failed check only ever discards a file this call
-    /// made — through its handle on Windows, never by path.
+    /// The leaf is made (or opened) **inside the verified directory handle**:
+    /// the file is this call's own creation before anything else can touch it
+    /// (`create_new`, so an existing file is never created *or* truncated), a
+    /// link at the name is refused by the open itself (and, on Windows, the
+    /// reparse point is then discarded through its own handle), and it is
+    /// emptied only once the handle is verified to be the entry the sandbox
+    /// checked. A failed check therefore neither creates nor truncates
+    /// anything outside the grant, and a file this call made is removed through
+    /// the directory handle rather than by path.
     pub fn open_write(&self, r: &Resolved) -> Result<File, String> {
         if r.path.is_dir() {
             return Err(format!("'{}' is a directory.", r.rel));
         }
-        self.ensure_parent(r)?;
+        let parent = self.write_parent(r)?;
+        let name = leaf_name(r)?;
         // A: make the leaf ourselves. `create_new` cannot land on a file that
         // was already there, so nothing pre-existing is touched.
-        let (f, created_by_us) = match leaf_create(&r.path) {
-            Ok(f) => (f, true),
+        let (file, created) = match dirfd::create_new(&parent.dir, &name) {
+            Ok(file) => (file, true),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 // B: it is there already. Open it as it is — still without
                 // following a link at the leaf, and without truncating.
-                let mut existing = OpenOptions::new();
-                existing.write(true).create(false).truncate(false);
-                let f = leaf_open(&r.path, &mut existing)
+                let file = dirfd::open_existing(&parent.dir, &name)
                     .map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
-                (f, false)
+                (file, false)
             }
             Err(e) => return Err(format!("cannot write '{}': {e}", r.rel)),
         };
-        // C: a leaf that is itself a link. Unix refuses it in the open
-        // (`O_NOFOLLOW`); Windows had to open the reparse point to ask what
-        // it is, and it is closed here before anything is written.
-        refuse_leaf_link(&f, &r.rel)?;
-        // D: the handle must be the path that was checked. A file that was
-        // already there is never touched; only one this call made is
-        // discarded, and only through its handle.
-        if let Err(e) = self.verify(&f, r) {
-            if created_by_us {
-                discard_created(&f, &r.rel);
+        // C: the leaf must not be a link, and the handle must be the entry that
+        // was checked. Only a file this call made is discarded.
+        if let Err(e) =
+            dirfd::refuse_link(&file, &r.rel).and_then(|()| dirfd::verify(&file, &parent.path, &name, &r.rel))
+        {
+            if created {
+                dirfd::discard(&parent.dir, &name, &file, &r.rel);
             }
             return Err(e);
         }
-        // E: only now, with the handle verified, is the file emptied.
-        f.set_len(0).map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
-        Ok(f)
+        // D: only now, with the handle verified, is the file emptied.
+        file.set_len(0).map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
+        Ok(file)
     }
 
     /// Open an existing checked path for appending, verifying the opened handle
     /// against the sandbox ceiling (same TOCTOU guard as [`open_write`](Self::open_write),
     /// without the text tools' `max_write_bytes` cap so large download resumes work).
-    /// The leaf is opened without following a link at its name, so a link
-    /// swapped in after the check cannot take the append outside the grant.
+    /// The leaf is opened through the verified directory handle and without
+    /// following a link at its name, so a link swapped in after the check cannot
+    /// take the append outside the grant.
     pub fn open_append(&self, r: &Resolved) -> Result<File, String> {
         if r.path.is_dir() {
             return Err(format!("'{}' is a directory.", r.rel));
         }
-        let mut options = OpenOptions::new();
-        options.append(true);
-        let f = leaf_open(&r.path, &mut options).map_err(|e| format!("cannot open '{}': {e}", r.rel))?;
-        refuse_leaf_link(&f, &r.rel)?;
-        self.verify(&f, r)?;
-        Ok(f)
+        let parent = self.write_parent(r)?;
+        let name = leaf_name(r)?;
+        let file =
+            dirfd::open_append(&parent.dir, &name).map_err(|e| format!("cannot open '{}': {e}", r.rel))?;
+        dirfd::refuse_link(&file, &r.rel)?;
+        dirfd::verify(&file, &parent.path, &name, &r.rel)?;
+        Ok(file)
     }
 
     /// Whether every rule beneath *dir* grants read/write, so the whole
@@ -525,155 +589,6 @@ impl Sandbox {
             lines.push(format!("Allowed extensions: {}", ext.join(", ")));
         }
         lines.join("\n")
-    }
-}
-
-/// Open *path* with *options*, plus this platform's leaf non-follow flag: the
-/// leaf is opened as itself, never what a link at its name points at.
-fn leaf_open(path: &Path, options: &mut OpenOptions) -> std::io::Result<File> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(leaf::NOFOLLOW);
-    }
-    options.open(path)
-}
-
-/// Open *path* to create it ourselves (`create_new`, so an existing file is
-/// refused rather than reopened). On Windows the handle also asks for
-/// `DELETE`, which is what lets a file this call made be discarded through
-/// the handle alone after a failed check.
-fn leaf_create(path: &Path) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(windows)]
-    leaf::write_and_delete(&mut options);
-    leaf_open(path, &mut options)
-}
-
-/// Refuse a leaf that is itself a link. Unix already refused it in the open;
-/// Windows had to open the reparse point behind `FILE_FLAG_OPEN_REPARSE_POINT`
-/// to ask what it is, so it is asked here and closed — never truncated,
-/// written or deleted.
-fn refuse_leaf_link(f: &File, rel: &str) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        match leaf::is_reparse_point(f) {
-            Ok(true) => {
-                return Err(format!(
-                    "refusing '{rel}': it is a symlink or reparse point, not a file to write through."
-                ));
-            }
-            Ok(false) => {}
-            Err(e) => {
-                return Err(format!("cannot inspect '{rel}' handle attributes: {e}"));
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (f, rel);
-    }
-    Ok(())
-}
-
-/// Throw away a file a failed check left behind — and only ever a file this
-/// call made.
-///
-/// Windows marks it for deletion through the open handle, so no path is named
-/// and a swapped parent directory cannot point the delete at somebody else's
-/// file. Unix has no such handle mark, and unlinking by path after a failed
-/// check is exactly the bug this guards against (a swapped parent would name a
-/// victim outside the grant), so the empty file this call made is left where
-/// it was created. That residue — an empty file outside the grant, never a
-/// changed or deleted one — is closed completely by the directory-handle
-/// (`openat`/`cap-std`) write path in W4.4.
-fn discard_created(f: &File, rel: &str) {
-    #[cfg(windows)]
-    if !leaf::delete_on_close(f) {
-        eprintln!("Silk: '{rel}' was made but could not be marked for deletion; it is left empty.");
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (f, rel);
-    }
-}
-
-#[cfg(windows)]
-mod leaf {
-    use std::fs::{File, OpenOptions};
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-
-    use windows_sys::Win32::Foundation::GENERIC_WRITE;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FileDispositionInfo, FileDispositionInfoEx, GetFileInformationByHandle, SetFileInformationByHandle,
-        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
-        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
-        FILE_FLAG_OPEN_REPARSE_POINT,
-    };
-
-    /// `FILE_FLAG_OPEN_REPARSE_POINT`: open a leaf link as itself, never what
-    /// it points at.
-    pub const NOFOLLOW: u32 = FILE_FLAG_OPEN_REPARSE_POINT;
-
-    /// Ask for `DELETE` beside `GENERIC_WRITE`: marking a handle's file for
-    /// deletion needs it, and plain `write(true)` does not ask for it.
-    pub fn write_and_delete(options: &mut OpenOptions) {
-        options.access_mode(GENERIC_WRITE | DELETE);
-    }
-
-    /// Whether the open handle is itself a reparse point (a symlink, or a
-    /// junction left at the leaf). Fails closed if the OS query fails.
-    pub fn is_reparse_point(file: &File) -> std::io::Result<bool> {
-        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: the handle is live and owned by `file`; `info` is a valid out
-        // pointer of exactly the size the call expects.
-        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
-        if ok == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-    }
-
-    /// Mark *file* to be deleted when its last handle closes, through that
-    /// handle: no path is named, so no swapped parent can redirect it.
-    pub fn delete_on_close(file: &File) -> bool {
-        let h = file.as_raw_handle();
-        let ex = FILE_DISPOSITION_INFO_EX {
-            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-        };
-        // SAFETY: as above; `ex` is alive for the call and its exact size is
-        // passed.
-        let ok = unsafe {
-            SetFileInformationByHandle(
-                h,
-                FileDispositionInfoEx,
-                std::ptr::from_ref(&ex).cast(),
-                std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
-            )
-        };
-        if ok != 0 {
-            return true;
-        }
-        // `FileDispositionInfoEx` needs Windows 10 1709; older kernels only
-        // know the plain form.
-        let plain = FILE_DISPOSITION_INFO { DeleteFile: true };
-        // SAFETY: as above.
-        let ok = unsafe {
-            SetFileInformationByHandle(
-                h,
-                FileDispositionInfo,
-                std::ptr::from_ref(&plain).cast(),
-                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
-            )
-        };
-        ok != 0
     }
 }
 
