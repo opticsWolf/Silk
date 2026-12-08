@@ -22,6 +22,10 @@
 //!   `run.result` (Python ended it with the error alone, which is G13);
 //! * output validation retries spend a round, with a `reflection` event,
 //!   instead of happening inside the validator.
+//!
+//! One round runs as four phases, each returning a `StepOutcome`: prepare the
+//! request, take one model answer, run the tools it asked for, and settle an
+//! answer that asked for none.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
@@ -45,7 +49,7 @@ use crate::model_errors::{classify_model_error, ModelErrorClass, ModelErrorKind}
 use crate::outcome::RunOutcome;
 use crate::prefix::PrefixGuard;
 use crate::reflection::{correct_schema, is_retryable_tool_error, parse_tool_error, ReflectionConfig};
-use crate::role::RoleSpec;
+use crate::role::{RoleGate, RoleSpec};
 use crate::tools::{align_results, BatchCtx, SignalBox, ToolRegistry};
 use crate::validate::OutputValidator;
 
@@ -237,6 +241,68 @@ impl RunState {
 
     fn rounds(&self) -> u32 {
         self.progress.lock().unwrap_or_else(|e| e.into_inner()).rounds
+    }
+}
+
+/// What one phase of a round settled: hand its value to the next phase,
+/// start the next round, or end the run (SILK_RUST_PLAN §6.2).
+enum StepOutcome<T> {
+    /// The phase finished; its value is the next phase's input.
+    Continue(T),
+    /// Nothing else happens this round.
+    Retry,
+    /// The run is over.
+    Stop(RunOutcome),
+}
+
+/// The request a prepared round is about to send: what the input-token cap
+/// was checked against, recorded once the answer has landed.
+struct ModelRequest {
+    prompt_tokens: u64,
+}
+
+/// One model answer, final: its text and the calls it asked for.
+struct ModelReply {
+    text: String,
+    calls: Vec<ToolCall>,
+}
+
+/// What one attempt at the stream did.
+enum Attempt {
+    /// The answer arrived; `cut` when a cancel stopped it short.
+    Complete { cut: bool },
+    /// An output-token cap tripped mid-stream.
+    OverLimit(LimitExceeded),
+    /// The stream failed, after `emitted` deltas.
+    Failed { message: String, emitted: u64 },
+}
+
+/// What one round carries between its phases, and nothing that outlives it.
+struct RoundState<'a> {
+    gen: &'a GenParams,
+    transport: Transport,
+    gate: RoleGate,
+    round: u32,
+    guard: PrefixGuard,
+    reflections: u32,
+    output_retries: u32,
+    overflow_compacted: bool,
+    full_text: String,
+}
+
+impl<'a> RoundState<'a> {
+    fn new(gen: &'a GenParams, transport: Transport, gate: RoleGate) -> Self {
+        RoundState {
+            gen,
+            transport,
+            gate,
+            round: 0,
+            guard: PrefixGuard::new(),
+            reflections: 0,
+            output_retries: 0,
+            overflow_compacted: false,
+            full_text: String::new(),
+        }
     }
 }
 
@@ -570,362 +636,42 @@ has no price to quote -- and no bill either.",
         });
     }
 
+    /// One round, four phases: prepare the request, take one model answer,
+    /// run the tools it asked for, and settle an answer that asked for no
+    /// more. Each phase returns a `StepOutcome`: `Retry` starts the next
+    /// round, `Stop` ends the run.
     async fn rounds(&mut self, gen: &GenParams, em: &mut Emitter<'_>, st: &mut RunState) -> RunOutcome {
         let transport = Transport::select(&*self.engine, self.tools.is_some());
-        let gate = self.role.gate();
         let max_rounds = self.role.max_rounds.unwrap_or(self.max_rounds);
-        let mut guard = PrefixGuard::new();
-        let mut reflections = 0u32;
-        let mut output_retries = 0u32;
-        let mut overflow_compacted = false;
-        let mut full_text = String::new();
+        let mut rs = RoundState::new(gen, transport, self.role.gate());
 
-        'rounds: for round in 0..max_rounds {
-            // The person's turn: a stop ends the run before the next action;
-            // a steer joins it. Not before the first request: that one is
-            // the run.
-            if !em.alive {
-                return RunOutcome::Stopped { soft: false, text_so_far: st.final_text() };
-            }
-            if round > 0 {
-                if let Some(level) = self.halted() {
-                    return self.stopped(level, st.final_text(), em, st);
-                }
-            }
-            self.take_steering(em);
-
-            // Context pressure, before the request rather than after it
-            // fails (D24); or the model asked for it last round.
-            let requested = self.signals.lock().unwrap_or_else(|e| e.into_inner()).compaction.take();
-            match requested {
-                Some(focus) => {
-                    let focus = (!focus.is_empty()).then_some(focus);
-                    self.compact(Reason::Manual, true, focus.as_deref(), &mut guard, em).await;
-                }
-                None => {
-                    self.compact(Reason::Pressure, false, None, &mut guard, em).await;
-                }
-            }
-
-            // Usage gates, separately, so each names its own cap (G7).
-            if let Err(e) = self.limits.check(LimitKind::Request, 1.0) {
-                return Self::budget_stop(e, em);
-            }
-            let prompt_tokens = self.engine.count_prompt_tokens().await.unwrap_or(0);
-            if let Err(e) = self.limits.check(LimitKind::InputTokens, prompt_tokens as f64) {
-                return Self::budget_stop(e, em);
-            }
-            if let Err(e) = self.limits.check(LimitKind::Cost, 0.0) {
-                return Self::budget_stop(e, em);
-            }
-
-            st.set_rounds(round + 1);
-            let schemas = self.tools.as_ref().map(|t| t.schemas(&gate)).unwrap_or_default();
-            if transport == Transport::Native {
-                self.engine.set_tool_schemas(&schemas);
-            }
-            let system = self.engine.system_prompt().unwrap_or_default();
-            if let Some(b) = guard.observe(self.engine.history(), &system, &schemas) {
-                em.emit(StreamEvent::PrefixChanged {
-                    kind: b.kind.as_str().into(),
-                    request_index: b.request_index,
-                    position: b.position,
-                    detail: b.detail,
-                });
-            }
-            self.hooks.emit(HookEvent::BeforeModelRequest, kw! {"round_index" => round});
-            em.emit(StreamEvent::ModelRequest { round });
-
-            // One model answer. A transient failure is asked again in
-            // place: a 429 is not a reasoning step.
-            let mut attempt = 0u32;
-            let cut = loop {
-                // Every attempt is a request the backend serves (and may
-                // bill): a transient retry counts, as Python's engine counts.
-                if let Err(e) = self.limits.reserve(LimitKind::Request, 1.0) {
-                    return Self::budget_stop(e, em);
-                }
-                full_text.clear();
-                let cancel = CancelToken::new();
-                self.control.bind_abort(Some(cancel.clone()));
-                let mut emitted = 0u64;
-                let mut failed: Option<String> = None;
-                let mut over: Option<LimitExceeded> = None;
-                {
-                    let mut stream = self.engine.stream_response(gen, cancel.clone());
-                    while let Some(item) = stream.next().await {
-                        match item {
-                            Ok(delta) => {
-                                if let Err(e) = self.limits.reserve(LimitKind::OutputTokens, 1.0) {
-                                    over = Some(e);
-                                    break;
-                                }
-                                full_text.push_str(&delta);
-                                emitted += 1;
-                                st.total_tokens += 1;
-                                let elapsed = st.start.elapsed().as_secs_f64();
-                                em.emit(StreamEvent::Delta {
-                                    delta,
-                                    total_tokens: st.total_tokens,
-                                    cumulative_text: full_text.clone(),
-                                    tps: if elapsed > 0.0 { st.total_tokens as f64 / elapsed } else { 0.0 },
-                                });
-                                if !em.alive {
-                                    cancel.cancel();
-                                }
-                            }
-                            Err(e) => {
-                                failed = Some(e.0);
-                                break;
-                            }
-                        }
-                        if cancel.is_cancelled() {
-                            break;
-                        }
-                    }
-                }
-                self.control.bind_abort(None);
-                if let Some(e) = over {
-                    return Self::budget_stop(e, em);
-                }
-                let Some(message) = failed else { break cancel.is_cancelled() };
-
-                let verdict = self.model_failed(&message, round, false, em);
-                if verdict.is_retryable() && emitted == 0 && attempt < self.retry.retries {
-                    let delay = self.retry.delay(attempt);
-                    let control = self.control.clone();
-                    tokio::select! {
-                        _ = tokio::time::sleep(delay) => {}
-                        _ = control.stopped() => {}
-                    }
-                    if let Some(level) = self.halted() {
-                        return self.stopped(level, st.final_text(), em, st);
-                    }
-                    attempt += 1;
-                    continue;
-                }
-                if emitted == 0 && !verdict.is_overflow() {
-                    let from = self.engine.model_name();
-                    if let Some(to) = self.engine.advance_model() {
-                        let (position, chain_length) = self.engine.chain_position();
-                        em.emit(StreamEvent::ModelSwitch {
-                            from_model: from,
-                            to_model: to,
-                            position,
-                            chain_length,
-                            kind: verdict.kind.as_str().into(),
-                            error: verdict.message.clone(),
-                        });
-                        attempt = 0;
-                        continue;
-                    }
-                }
-                // Only a classified overflow is answered with a compaction,
-                // once per run (D40).
-                if verdict.is_overflow()
-                    && !overflow_compacted
-                    && self.compact(Reason::Overflow, true, None, &mut guard, em).await
-                {
-                    overflow_compacted = true;
-                    continue 'rounds;
-                }
-                return RunOutcome::ModelError { kind: verdict.kind, message: verdict.message };
+        for round in 0..max_rounds {
+            rs.round = round;
+            let req = match self.prepare_round(st, &mut rs, em).await {
+                StepOutcome::Continue(req) => req,
+                StepOutcome::Retry => continue,
+                StepOutcome::Stop(outcome) => return outcome,
             };
-
-            self.limits.record(LimitKind::InputTokens, prompt_tokens as f64);
-            let stats = self.engine.last_stats().clone();
-            if let Some(cost) = stats.cost {
-                self.limits.record(LimitKind::Cost, cost);
-                em.emit(StreamEvent::CostUpdate { cost: self.limits.usage().cost, currency: String::new() });
-            }
-            self.hooks.emit(
-                HookEvent::AfterModelRequest,
-                kw! {
-                    "round_index" => round,
-                    "ok" => stats.error.is_none() && !stats.truncated,
-                    "finish_reason" => stats.finish_reason,
-                },
-            );
-
-            // Interrupted mid-answer: what was said stays said, the calls it
-            // was building are dropped, and the next round takes the message.
-            if self.control.interrupt_pending() && self.control.stop_level() == StopLevel::None {
-                let _ = self.engine.take_tool_calls();
-                if !full_text.trim().is_empty() {
-                    let mut m = Message::assistant(&full_text);
-                    m.finish_reason = Some("interrupted".into());
-                    m.partial = true;
-                    self.engine.append(m);
-                }
-                continue;
-            }
-            // Cut by a force stop, or nobody is listening any more.
-            if cut && (self.control.stop_level() == StopLevel::Force || !em.alive) {
-                if !full_text.trim().is_empty() {
-                    let mut m = Message::assistant(&full_text);
-                    m.partial = true;
-                    self.engine.append(m);
-                }
-                st.set_final(&full_text);
-                if !em.alive {
-                    return RunOutcome::Stopped { soft: false, text_so_far: full_text };
-                }
-                return self.stopped(StopLevel::Force, full_text.clone(), em, st);
-            }
-            if let Some(error) = &stats.error {
-                let verdict = self.model_failed(error, round, false, em);
-                if verdict.is_overflow()
-                    && !overflow_compacted
-                    && self.compact(Reason::Overflow, true, None, &mut guard, em).await
-                {
-                    overflow_compacted = true;
-                    continue;
-                }
-                return RunOutcome::ModelError { kind: verdict.kind, message: verdict.message };
-            }
-            if stats.truncated {
-                let verdict = self.model_failed(
-                    "The response stream ended without a finish reason — the answer was truncated. If two \
-agents share one llama.cpp server, start it with interrupt_requests disabled.",
-                    round,
-                    true,
-                    em,
-                );
-                return RunOutcome::ModelError { kind: ModelErrorKind::Truncated, message: verdict.message };
-            }
-            // A `length` finish short of the cap that was set means the
-            // window ran out: the same verdict as an overflow, once per run.
-            if !overflow_compacted
-                && stopped_early_by_length(&stats, gen)
-                && self.compact(Reason::Overflow, true, None, &mut guard, em).await
-            {
-                overflow_compacted = true;
-                continue;
-            }
-
-            st.set_final(&full_text);
-            self.hooks.emit(
-                HookEvent::AfterModelResponse,
-                kw! {"text" => full_text, "round_index" => round, "finish_reason" => stats.finish_reason},
-            );
-            em.emit(StreamEvent::ModelResponse {
-                round,
-                chars: full_text.chars().count() as u64,
-                finish_reason: stats.finish_reason.clone(),
-            });
-
-            let calls = if self.tools.is_some() {
-                transport.extract_calls(&mut *self.engine, &full_text)
-            } else {
-                Vec::new()
+            let reply = match self.call_model(st, &mut rs, req, em).await {
+                StepOutcome::Continue(reply) => reply,
+                StepOutcome::Retry => continue,
+                StepOutcome::Stop(outcome) => return outcome,
             };
-            let mut turn = Message::assistant(&full_text);
-            turn.finish_reason = stats.finish_reason.clone();
-            if transport == Transport::Native {
-                turn.tool_calls = calls.clone();
+            // An answer that asked for nothing is the last word, unless
+            // validation sends it back for one more round.
+            if reply.calls.is_empty() {
+                let reply = match self.settle_round(&mut rs, reply, em).await {
+                    StepOutcome::Continue(reply) => reply,
+                    StepOutcome::Retry => continue,
+                    StepOutcome::Stop(outcome) => return outcome,
+                };
+                em.emit(self.final_result(&reply.text, st));
+                return RunOutcome::Final { text: reply.text };
             }
-            self.engine.append(turn);
-
-            let Some(tools) = self.tools.clone().filter(|_| !calls.is_empty()) else {
-                // Answered, and asked for nothing more. Unless a steer is
-                // waiting: then the answer is not the last word.
-                if self.control.has_steering() && self.control.stop_level() == StopLevel::None {
-                    continue;
-                }
-                if let Some(validator) = &self.validator {
-                    match validator.validate(&full_text) {
-                        Ok(_) => {}
-                        Err(e) if output_retries < self.reflection.max_output_retries => {
-                            em.emit(StreamEvent::Reflection {
-                                retry_count: output_retries,
-                                max_retries: self.reflection.max_output_retries,
-                                error_type: "output_validation".into(),
-                                error_message: e.clone(),
-                            });
-                            let nudge = format!("{}\n\nError: {e}", self.reflection.output_error_prompt);
-                            transport.append_nudge(&mut *self.engine, &nudge);
-                            output_retries += 1;
-                            continue;
-                        }
-                        Err(e) => {
-                            self.hooks.emit(HookEvent::OnOutputValidateError, kw! {"error" => e});
-                            em.emit(StreamEvent::Error {
-                                error: format!("Output validation failed: {e}"),
-                                context: "output_validation".into(),
-                                recoverable: false,
-                                kind: String::new(),
-                            });
-                            return RunOutcome::OutputInvalid { attempts: output_retries + 1, last_error: e };
-                        }
-                    }
-                }
-                em.emit(self.final_result(&full_text, st));
-                return RunOutcome::Final { text: full_text };
-            };
-            if let Some(level) = self.halted() {
-                // Work was left: calls the model asked for that will not run.
-                return self.stopped(level, full_text.clone(), em, st);
-            }
-            // The whole batch is claimed before any of it runs: the budget
-            // may be shared with sibling workers (D52.4).
-            if let Err(e) = self.limits.reserve(LimitKind::ToolCalls, calls.len() as f64) {
-                return Self::budget_stop(e, em);
-            }
-            for c in &calls {
-                em.emit(StreamEvent::ToolCall {
-                    tool_name: c.tool_name.clone(),
-                    tool_args: c.tool_args.clone(),
-                    call_id: c.call_id.clone(),
-                });
-            }
-            let results = self.execute(&tools, &calls, &gate, em).await;
-
-            // Every result goes back in the normal slot; at most one
-            // reflection nudge per round, never for a final denial.
-            let mut notes: Vec<String> = Vec::new();
-            for res in &results {
-                let (is_error, message) = parse_tool_error(&res.result);
-                let is_error = is_error || res.error;
-                let message =
-                    if message.is_empty() { res.error_message.clone().unwrap_or_default() } else { message };
-                if crate::reflection::error_type(&res.result).as_deref() == Some("role_denied") {
-                    em.emit(StreamEvent::ToolDenied {
-                        tool_name: res.tool_name.clone(),
-                        reason: "role_denied".into(),
-                    });
-                }
-                em.emit(StreamEvent::ToolResult {
-                    tool_name: res.tool_name.clone(),
-                    result: res.result.clone(),
-                    call_id: res.call_id.clone(),
-                    error: is_error,
-                    error_message: is_error.then(|| message.clone()),
-                });
-                transport.append_tool_result(&mut *self.engine, &res.tool_name, &res.call_id, &res.result);
-                st.tool_calls_made.push(json!({"name": res.tool_name}));
-                st.tool_results_made.push(json!({"name": res.tool_name, "result": res.result}));
-                if is_error && is_retryable_tool_error(&res.result) {
-                    let mut note = if message.is_empty() { "tool error".to_string() } else { message };
-                    if let Some(schema) = correct_schema(&res.result) {
-                        note.push_str(&format!("\nCorrect schema:\n{schema}"));
-                    }
-                    notes.push(format!("{}: {note}", res.tool_name));
-                }
-            }
-            let park = self.signals.lock().unwrap_or_else(|e| e.into_inner()).park.take();
-            if let Some(plan) = park {
-                return RunOutcome::SignoffParked { plan };
-            }
-            if !notes.is_empty() && reflections < self.reflection.max_retries {
-                em.emit(StreamEvent::Reflection {
-                    retry_count: reflections,
-                    max_retries: self.reflection.max_retries,
-                    error_type: "tool_validation".into(),
-                    error_message: notes.join("; "),
-                });
-                let nudge = format!("{}\n\n{}", self.reflection.tool_error_prompt, notes.join("\n"));
-                transport.append_nudge(&mut *self.engine, &nudge);
-                reflections += 1;
+            // The model asked for work: run it. `run_tools` is the round's
+            // last phase, so either of its verdicts starts the next round.
+            if let StepOutcome::Stop(outcome) = self.run_tools(st, &mut rs, reply.calls, em).await {
+                return outcome;
             }
         }
 
@@ -942,13 +688,437 @@ agents share one llama.cpp server, start it with interrupt_requests disabled.",
         RunOutcome::RoundsExhausted { text_so_far: text, rounds: st.rounds() }
     }
 
+    /// Phase one: everything a request has to be clear of before it goes
+    /// out — a person's stop or steer, context pressure, the usage caps, and
+    /// the prefix watch (I9, I11).
+    async fn prepare_round(
+        &mut self,
+        st: &mut RunState,
+        rs: &mut RoundState<'_>,
+        em: &mut Emitter<'_>,
+    ) -> StepOutcome<ModelRequest> {
+        if !em.alive {
+            return StepOutcome::Stop(RunOutcome::Stopped { soft: false, text_so_far: st.final_text() });
+        }
+        // The person's turn: a stop ends the run before the next action; a
+        // steer joins it. Not before the first request: that one is the run.
+        if rs.round > 0 {
+            if let Some(level) = self.halted() {
+                return StepOutcome::Stop(self.stopped(level, st.final_text(), em, st));
+            }
+        }
+        self.take_steering(em);
+
+        // Context pressure, before the request rather than after it fails
+        // (D24); or the model asked for it last round.
+        let requested = self.signals.lock().unwrap_or_else(|e| e.into_inner()).compaction.take();
+        match requested {
+            Some(focus) => {
+                let focus = (!focus.is_empty()).then_some(focus);
+                self.compact(Reason::Manual, true, focus.as_deref(), &mut rs.guard, em).await;
+            }
+            None => {
+                self.compact(Reason::Pressure, false, None, &mut rs.guard, em).await;
+            }
+        }
+
+        // Usage gates, separately, so each names its own cap (G7).
+        if let Err(e) = self.limits.check(LimitKind::Request, 1.0) {
+            return StepOutcome::Stop(Self::budget_stop(e, em));
+        }
+        let prompt_tokens = self.engine.count_prompt_tokens().await.unwrap_or(0);
+        if let Err(e) = self.limits.check(LimitKind::InputTokens, prompt_tokens as f64) {
+            return StepOutcome::Stop(Self::budget_stop(e, em));
+        }
+        if let Err(e) = self.limits.check(LimitKind::Cost, 0.0) {
+            return StepOutcome::Stop(Self::budget_stop(e, em));
+        }
+
+        st.set_rounds(rs.round + 1);
+        let schemas = self.tools.as_ref().map(|t| t.schemas(&rs.gate)).unwrap_or_default();
+        if rs.transport == Transport::Native {
+            self.engine.set_tool_schemas(&schemas);
+        }
+        let system = self.engine.system_prompt().unwrap_or_default();
+        if let Some(b) = rs.guard.observe(self.engine.history(), &system, &schemas) {
+            em.emit(StreamEvent::PrefixChanged {
+                kind: b.kind.as_str().into(),
+                request_index: b.request_index,
+                position: b.position,
+                detail: b.detail,
+            });
+        }
+        self.hooks.emit(HookEvent::BeforeModelRequest, kw! {"round_index" => rs.round});
+        em.emit(StreamEvent::ModelRequest { round: rs.round });
+        StepOutcome::Continue(ModelRequest { prompt_tokens })
+    }
+
+    /// One attempt at the stream, its deltas going out as they land. A
+    /// request counts as soon as it is sent (a transient retry counts too, as
+    /// Python's engine counts), and every delta is held against the output
+    /// cap before it is shown.
+    async fn stream_attempt(
+        &mut self,
+        st: &mut RunState,
+        rs: &mut RoundState<'_>,
+        em: &mut Emitter<'_>,
+    ) -> Attempt {
+        if let Err(e) = self.limits.reserve(LimitKind::Request, 1.0) {
+            return Attempt::OverLimit(e);
+        }
+        rs.full_text.clear();
+        let cancel = CancelToken::new();
+        self.control.bind_abort(Some(cancel.clone()));
+        let mut emitted = 0u64;
+        let mut failed: Option<String> = None;
+        let mut over: Option<LimitExceeded> = None;
+        {
+            let mut stream = self.engine.stream_response(rs.gen, cancel.clone());
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(delta) => {
+                        if let Err(e) = self.limits.reserve(LimitKind::OutputTokens, 1.0) {
+                            over = Some(e);
+                            break;
+                        }
+                        rs.full_text.push_str(&delta);
+                        emitted += 1;
+                        st.total_tokens += 1;
+                        let elapsed = st.start.elapsed().as_secs_f64();
+                        em.emit(StreamEvent::Delta {
+                            delta,
+                            total_tokens: st.total_tokens,
+                            cumulative_text: rs.full_text.clone(),
+                            tps: if elapsed > 0.0 { st.total_tokens as f64 / elapsed } else { 0.0 },
+                        });
+                        if !em.alive {
+                            cancel.cancel();
+                        }
+                    }
+                    Err(e) => {
+                        failed = Some(e.0);
+                        break;
+                    }
+                }
+                if cancel.is_cancelled() {
+                    break;
+                }
+            }
+        }
+        self.control.bind_abort(None);
+        if let Some(e) = over {
+            return Attempt::OverLimit(e);
+        }
+        match failed {
+            Some(message) => Attempt::Failed { message, emitted },
+            None => Attempt::Complete { cut: cancel.is_cancelled() },
+        }
+    }
+
+    /// Phase two: one model answer, streamed. A transient failure is asked
+    /// again in place — a 429 is not a reasoning step — and an endpoint that
+    /// cannot be retried gives way to the next model in the chain. A
+    /// classified overflow is answered with one compaction per run (D40).
+    async fn call_model(
+        &mut self,
+        st: &mut RunState,
+        rs: &mut RoundState<'_>,
+        req: ModelRequest,
+        em: &mut Emitter<'_>,
+    ) -> StepOutcome<ModelReply> {
+        let mut attempt = 0u32;
+        let cut = loop {
+            match self.stream_attempt(st, rs, em).await {
+                Attempt::OverLimit(e) => return StepOutcome::Stop(Self::budget_stop(e, em)),
+                Attempt::Complete { cut } => break cut,
+                Attempt::Failed { message, emitted } => {
+                    let verdict = self.model_failed(&message, rs.round, false, em);
+                    if verdict.is_retryable() && emitted == 0 && attempt < self.retry.retries {
+                        let delay = self.retry.delay(attempt);
+                        let control = self.control.clone();
+                        tokio::select! {
+                            _ = tokio::time::sleep(delay) => {}
+                            _ = control.stopped() => {}
+                        }
+                        if let Some(level) = self.halted() {
+                            return StepOutcome::Stop(self.stopped(level, st.final_text(), em, st));
+                        }
+                        attempt += 1;
+                        continue;
+                    }
+                    if emitted == 0 && !verdict.is_overflow() {
+                        let from = self.engine.model_name();
+                        if let Some(to) = self.engine.advance_model() {
+                            let (position, chain_length) = self.engine.chain_position();
+                            em.emit(StreamEvent::ModelSwitch {
+                                from_model: from,
+                                to_model: to,
+                                position,
+                                chain_length,
+                                kind: verdict.kind.as_str().into(),
+                                error: verdict.message.clone(),
+                            });
+                            attempt = 0;
+                            continue;
+                        }
+                    }
+                    // Only a classified overflow is answered with a
+                    // compaction, once per run (D40).
+                    if verdict.is_overflow()
+                        && !rs.overflow_compacted
+                        && self.compact(Reason::Overflow, true, None, &mut rs.guard, em).await
+                    {
+                        rs.overflow_compacted = true;
+                        return StepOutcome::Retry;
+                    }
+                    return StepOutcome::Stop(RunOutcome::ModelError {
+                        kind: verdict.kind,
+                        message: verdict.message,
+                    });
+                }
+            }
+        };
+
+        self.limits.record(LimitKind::InputTokens, req.prompt_tokens as f64);
+        let stats = self.engine.last_stats().clone();
+        if let Some(cost) = stats.cost {
+            self.limits.record(LimitKind::Cost, cost);
+            em.emit(StreamEvent::CostUpdate { cost: self.limits.usage().cost, currency: String::new() });
+        }
+        self.hooks.emit(
+            HookEvent::AfterModelRequest,
+            kw! {
+                "round_index" => rs.round,
+                "ok" => stats.error.is_none() && !stats.truncated,
+                "finish_reason" => stats.finish_reason,
+            },
+        );
+
+        // Interrupted mid-answer: what was said stays said, the calls it was
+        // building are dropped, and the next round takes the message.
+        if self.control.interrupt_pending() && self.control.stop_level() == StopLevel::None {
+            let _ = self.engine.take_tool_calls();
+            if !rs.full_text.trim().is_empty() {
+                let mut m = Message::assistant(&rs.full_text);
+                m.finish_reason = Some("interrupted".into());
+                m.partial = true;
+                self.engine.append(m);
+            }
+            return StepOutcome::Retry;
+        }
+        // Cut by a force stop, or nobody is listening any more.
+        if cut && (self.control.stop_level() == StopLevel::Force || !em.alive) {
+            if !rs.full_text.trim().is_empty() {
+                let mut m = Message::assistant(&rs.full_text);
+                m.partial = true;
+                self.engine.append(m);
+            }
+            st.set_final(&rs.full_text);
+            if !em.alive {
+                return StepOutcome::Stop(RunOutcome::Stopped {
+                    soft: false,
+                    text_so_far: rs.full_text.clone(),
+                });
+            }
+            return StepOutcome::Stop(self.stopped(StopLevel::Force, rs.full_text.clone(), em, st));
+        }
+        if let Some(error) = &stats.error {
+            let verdict = self.model_failed(error, rs.round, false, em);
+            if verdict.is_overflow()
+                && !rs.overflow_compacted
+                && self.compact(Reason::Overflow, true, None, &mut rs.guard, em).await
+            {
+                rs.overflow_compacted = true;
+                return StepOutcome::Retry;
+            }
+            return StepOutcome::Stop(RunOutcome::ModelError {
+                kind: verdict.kind,
+                message: verdict.message,
+            });
+        }
+        if stats.truncated {
+            let verdict = self.model_failed(
+                "The response stream ended without a finish reason — the answer was truncated. If two \
+agents share one llama.cpp server, start it with interrupt_requests disabled.",
+                rs.round,
+                true,
+                em,
+            );
+            return StepOutcome::Stop(RunOutcome::ModelError {
+                kind: ModelErrorKind::Truncated,
+                message: verdict.message,
+            });
+        }
+        // A `length` finish short of the cap that was set means the window
+        // ran out: the same verdict as an overflow, once per run.
+        if !rs.overflow_compacted
+            && stopped_early_by_length(&stats, rs.gen)
+            && self.compact(Reason::Overflow, true, None, &mut rs.guard, em).await
+        {
+            rs.overflow_compacted = true;
+            return StepOutcome::Retry;
+        }
+
+        st.set_final(&rs.full_text);
+        self.hooks.emit(
+            HookEvent::AfterModelResponse,
+            kw! {"text" => rs.full_text, "round_index" => rs.round, "finish_reason" => stats.finish_reason},
+        );
+        em.emit(StreamEvent::ModelResponse {
+            round: rs.round,
+            chars: rs.full_text.chars().count() as u64,
+            finish_reason: stats.finish_reason.clone(),
+        });
+
+        let calls = if self.tools.is_some() {
+            rs.transport.extract_calls(&mut *self.engine, &rs.full_text)
+        } else {
+            Vec::new()
+        };
+        let mut turn = Message::assistant(&rs.full_text);
+        turn.finish_reason = stats.finish_reason.clone();
+        if rs.transport == Transport::Native {
+            turn.tool_calls = calls.clone();
+        }
+        self.engine.append(turn);
+        // The reply owns the text from here; the buffer is cleared before the
+        // next attempt anyway.
+        StepOutcome::Continue(ModelReply { text: std::mem::take(&mut rs.full_text), calls })
+    }
+
+    /// Phase three: hand the batch to the registry and put its results back
+    /// in the history (I1, I3). Every result goes in the normal slot, and at
+    /// most one reflection nudge per round follows, never for a final denial.
+    async fn run_tools(
+        &mut self,
+        st: &mut RunState,
+        rs: &mut RoundState<'_>,
+        calls: Vec<ToolCall>,
+        em: &mut Emitter<'_>,
+    ) -> StepOutcome<Vec<ToolResult>> {
+        let Some(tools) = self.tools.clone() else {
+            // Unreachable: `calls` is only non-empty when tools are
+            // registered, and the loop only runs a batch it was given.
+            return StepOutcome::Continue(Vec::new());
+        };
+        if let Some(level) = self.halted() {
+            // Work was left: calls the model asked for that will not run.
+            return StepOutcome::Stop(self.stopped(level, st.final_text(), em, st));
+        }
+        // The whole batch is claimed before any of it runs: the budget may be
+        // shared with sibling workers (D52.4).
+        if let Err(e) = self.limits.reserve(LimitKind::ToolCalls, calls.len() as f64) {
+            return StepOutcome::Stop(Self::budget_stop(e, em));
+        }
+        for c in &calls {
+            em.emit(StreamEvent::ToolCall {
+                tool_name: c.tool_name.clone(),
+                tool_args: c.tool_args.clone(),
+                call_id: c.call_id.clone(),
+            });
+        }
+        let results = self.execute(&tools, &calls, &rs.gate, em).await;
+
+        let mut notes: Vec<String> = Vec::new();
+        for res in &results {
+            let (is_error, message) = parse_tool_error(&res.result);
+            let is_error = is_error || res.error;
+            let message =
+                if message.is_empty() { res.error_message.clone().unwrap_or_default() } else { message };
+            if crate::reflection::error_type(&res.result).as_deref() == Some("role_denied") {
+                em.emit(StreamEvent::ToolDenied {
+                    tool_name: res.tool_name.clone(),
+                    reason: "role_denied".into(),
+                });
+            }
+            em.emit(StreamEvent::ToolResult {
+                tool_name: res.tool_name.clone(),
+                result: res.result.clone(),
+                call_id: res.call_id.clone(),
+                error: is_error,
+                error_message: is_error.then(|| message.clone()),
+            });
+            rs.transport.append_tool_result(&mut *self.engine, &res.tool_name, &res.call_id, &res.result);
+            st.tool_calls_made.push(json!({"name": res.tool_name}));
+            st.tool_results_made.push(json!({"name": res.tool_name, "result": res.result}));
+            if is_error && is_retryable_tool_error(&res.result) {
+                let mut note = if message.is_empty() { "tool error".to_string() } else { message };
+                if let Some(schema) = correct_schema(&res.result) {
+                    note.push_str(&format!("\nCorrect schema:\n{schema}"));
+                }
+                notes.push(format!("{}: {note}", res.tool_name));
+            }
+        }
+        let park = self.signals.lock().unwrap_or_else(|e| e.into_inner()).park.take();
+        if let Some(plan) = park {
+            return StepOutcome::Stop(RunOutcome::SignoffParked { plan });
+        }
+        if !notes.is_empty() && rs.reflections < self.reflection.max_retries {
+            em.emit(StreamEvent::Reflection {
+                retry_count: rs.reflections,
+                max_retries: self.reflection.max_retries,
+                error_type: "tool_validation".into(),
+                error_message: notes.join("; "),
+            });
+            let nudge = format!("{}\n\n{}", self.reflection.tool_error_prompt, notes.join("\n"));
+            rs.transport.append_nudge(&mut *self.engine, &nudge);
+            rs.reflections += 1;
+        }
+        StepOutcome::Continue(results)
+    }
+
+    /// Phase four: the answer asked for no tools. A waiting steer means it
+    /// is not the last word; otherwise it is validated, and a rejected answer
+    /// is nudged into one more round while its retries last.
+    async fn settle_round(
+        &mut self,
+        rs: &mut RoundState<'_>,
+        reply: ModelReply,
+        em: &mut Emitter<'_>,
+    ) -> StepOutcome<ModelReply> {
+        // Answered, and asked for nothing more. Unless a steer is waiting:
+        // then the answer is not the last word.
+        if self.control.has_steering() && self.control.stop_level() == StopLevel::None {
+            return StepOutcome::Retry;
+        }
+        let Some(validator) = &self.validator else { return StepOutcome::Continue(reply) };
+        match validator.validate(&reply.text) {
+            Ok(_) => StepOutcome::Continue(reply),
+            Err(e) if rs.output_retries < self.reflection.max_output_retries => {
+                em.emit(StreamEvent::Reflection {
+                    retry_count: rs.output_retries,
+                    max_retries: self.reflection.max_output_retries,
+                    error_type: "output_validation".into(),
+                    error_message: e.clone(),
+                });
+                let nudge = format!("{}\n\nError: {e}", self.reflection.output_error_prompt);
+                rs.transport.append_nudge(&mut *self.engine, &nudge);
+                rs.output_retries += 1;
+                StepOutcome::Retry
+            }
+            Err(e) => {
+                self.hooks.emit(HookEvent::OnOutputValidateError, kw! {"error" => e});
+                em.emit(StreamEvent::Error {
+                    error: format!("Output validation failed: {e}"),
+                    context: "output_validation".into(),
+                    recoverable: false,
+                    kind: String::new(),
+                });
+                StepOutcome::Stop(RunOutcome::OutputInvalid {
+                    attempts: rs.output_retries + 1,
+                    last_error: e,
+                })
+            }
+        }
+    }
+
     /// Hand the batch to the registry, put its decision events on the
     /// stream while it runs, and hold it to I1 whatever it returns.
     async fn execute(
         &self,
         tools: &Arc<dyn ToolRegistry>,
         calls: &[ToolCall],
-        gate: &crate::role::RoleGate,
+        gate: &RoleGate,
         em: &mut Emitter<'_>,
     ) -> Vec<ToolResult> {
         let (tx, mut rx) = mpsc::unbounded_channel();
