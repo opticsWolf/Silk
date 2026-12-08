@@ -7,7 +7,7 @@
 //! `weave:fn@1.0` (WASM tools are function components) and
 //! `weave-declaration-1` (Silk's node kinds declare themselves to Weave).
 //! Byte copies live in the repository's `contracts/` folder, laid out as in
-//! Weave's `rust/crates/weave-contracts/contracts/`, and a test holds each
+//! Weave's `crates/weave-contracts/contracts/`, and a test holds each
 //! copy to the SHA-256 below. A changed file in Weave is a new revision
 //! there, and a new copy plus a new digest here.
 

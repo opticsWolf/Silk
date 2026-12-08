@@ -1,7 +1,7 @@
 # Silk in Rust (docs: Weave's docs/SILK_RUST_PLAN.md).
 #
-# The workspace grows next to the Python package until the Phase 6 cutover;
-# nothing here is imported by Python, and nothing in Python is built here.
+# The whole repository: the Python package this workspace grew next to was
+# retired, and tag v0.1-python-archive is the last commit that carried it.
 [workspace]
 resolver = "2"
 members = [

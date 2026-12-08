@@ -3,10 +3,11 @@
 
 //! Recorded-transcript parity with Python Silk (SILK_RUST_PLAN §19.3).
 //!
-//! `parity/record.py` ran every scenario of `parity/scenarios.json` through
-//! Python's `AgentLoop` and wrote the streams to `parity/recorded.json`.
-//! Here the same spec drives the Rust loop, and the two streams must match
-//! after normalising what is allowed to differ:
+//! `parity/scenarios.json` holds 42 scenarios and `parity/recorded.json` the
+//! stream Python's `AgentLoop` produced for each; both are frozen golden
+//! contracts, so this suite needs no Python (`parity/README.md`). Here the
+//! spec drives the Rust loop, and the two streams must match after
+//! normalising what is allowed to differ:
 //!
 //! * ids and timings (`call_id`, `ts`, `tps`, `elapsed_s`), `model`, and
 //!   the cap figures on `usage_limit`, which Python leaves at 0;
@@ -254,8 +255,10 @@ async fn recorded_python_streams_match() {
     let scenarios = spec["scenarios"].as_array().unwrap();
     for s in scenarios {
         let name = s["name"].as_str().unwrap();
-        let mut py =
-            recorded[name].as_array().unwrap_or_else(|| panic!("{name} not recorded: run record.py")).clone();
+        let mut py = recorded[name]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name} has no recorded Python stream in recorded.json"))
+            .clone();
         deviate(s, &mut py);
         let rs = run_rust(s).await;
         match compare(name, &py, &rs) {

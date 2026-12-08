@@ -18,7 +18,7 @@ worked through and closed on its own terms.
 
 **How to use this.** Each item states what is true today, the options with
 their real costs, a recommendation, and a blank **Decision** line. Fill the
-line, act, and delete the item — [OPEN_TOPICS.md](OPEN_TOPICS.md)'s standing
+line, act, and delete the item — [OPEN_TOPICS.md](archive/OPEN_TOPICS.md)'s standing
 rule applies here too: the commit history is the archive.
 
 ---

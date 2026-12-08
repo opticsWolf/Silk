@@ -2,9 +2,9 @@
 
 **Status:** draft, 2026-08-30. Decisions recorded here are settled unless
 marked *open*; the rationale is kept so a later refactor doesn't silently
-undo one. Companion to [ARCHITECTURE](architecture/README.md) (what exists
-today), [OPEN_TOPICS](OPEN_TOPICS.md) (gaps and undecided questions), and
-[NODES](NODES.md) (the current node surface).
+undo one. Companion to [ARCHITECTURE](archive/architecture/README.md) (what exists
+today), [OPEN_TOPICS](archive/OPEN_TOPICS.md) (gaps and undecided questions), and
+[NODES](archive/NODES.md) (the current node surface).
 
 This document describes a **target state**, not the current one. Where the
 target differs from the code, the difference is stated with a citation so
@@ -127,7 +127,7 @@ backchannel.
 
 ## 4. Invariants
 
-The five existing invariants ([17-invariants](architecture/17-invariants.md))
+The five existing invariants ([17-invariants](archive/architecture/17-invariants.md))
 stand unchanged. This spec adds four, all **enforced, not conventional**:
 
 **I6. File access narrows monotonically.** The ToolBox's `sandbox_roots` is
@@ -1585,7 +1585,7 @@ same thing `wire_action_proxy` does for a mirrored button. Silk has no
 plugin-side hook into the host window, so the dock is attached by the
 host via `DecisionInboxDock.attach(main_window)` -- into the host's Lace
 `dock_manager` since 2026-09-18, with no fallback placement: see the dock
-rule in `docs/architecture/18-design-rules.md`.
+rule in `docs/archive/architecture/18-design-rules.md`.
 
 **D60. Identity plumbing -- what the surfaces above actually require.**
 

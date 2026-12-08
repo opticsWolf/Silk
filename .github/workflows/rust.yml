@@ -1,6 +1,7 @@
 # Silk's Rust workspace (Weave's docs/SILK_RUST_PLAN.md, M-S0).
 #
-# Runs next to checks.yml (the Python package) until the Phase 6 cutover.
+# The only workflow: the Python package and the ruff-only checks.yml it ran
+# beside are gone, retired onto tag v0.1-python-archive.
 # Weave's lock file and contract folder are fetched so the pin and contract
 # checks compare against the Weave branch this one tracks. OKFgraph's manifest
 # is fetched at the release tag Silk pins, so `cargo xtask pins --okfgraph`

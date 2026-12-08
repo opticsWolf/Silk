@@ -1,7 +1,7 @@
 # Silk × Weave — Architecture Review
 
 *2026-08-31. Scope: the shipped Silk codebase (`functions/`, `nodes/`, `widgets/`),
-`docs/DESIGN_SPEC_DRAFT.md` (D1–D57), `docs/OPEN_TOPICS.md` (G1–G18, T1–T8), and the
+`docs/DESIGN_SPEC_DRAFT.md` (D1–D57), `docs/archive/OPEN_TOPICS.md` (G1–G18, T1–T8), and the
 Weave substrate Silk stands on (`weave/node/`, `weave/engine/`, `weave/widgetcore/`).
 Method: code-verified — every claim cites a file, and nothing below is repeated from
 the spec unless the review adds a judgement about it.*

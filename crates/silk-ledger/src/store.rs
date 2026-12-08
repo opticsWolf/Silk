@@ -50,7 +50,8 @@ pub fn epoch_now() -> f64 {
 }
 
 /// `payload` as Python's `json.dumps(payload, ensure_ascii=False)` writes it:
-/// `", "` between items and `": "` after keys.
+/// `", "` between items and `": "` after keys. Kept, not migrated away — see
+/// [`PyFormatter`].
 pub fn py_json(value: &J) -> String {
     let mut out = Vec::new();
     let mut ser = serde_json::Serializer::with_formatter(&mut out, PyFormatter);
@@ -58,6 +59,23 @@ pub fn py_json(value: &J) -> String {
     String::from_utf8(out).expect("serde_json writes UTF-8")
 }
 
+/// Python's `json.dumps` spacing — **retained**, not scheduled for removal in
+/// Silk `0.5.0`.
+///
+/// A ledger outlives the implementation that wrote it, so a payload this crate
+/// rewrites has to be the same bytes Python wrote, or a version that nobody
+/// touched reads as a changed value. Three places depend on it:
+///
+/// * a concept's `content` carries the payload's spelling verbatim, so a write
+///   of an existing payload must not reformat it;
+/// * the cost ledger is one append-only file that Python Silk and this crate
+///   both wrote, and its lines are JSON as Python spelled them;
+/// * [`crate::events`] records `<field>_chars` for a redacted field as Python
+///   counted it, which is the same number only when the text is the same.
+///
+/// The cost is one `serde_json` formatter, so there is nothing to gain from
+/// dropping it while a pre-Rust ledger can still be read or appended to. It
+/// goes when the last one is out of reach, not on a version number.
 struct PyFormatter;
 
 impl serde_json::ser::Formatter for PyFormatter {
