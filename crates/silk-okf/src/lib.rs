@@ -57,6 +57,7 @@ pub mod error;
 pub mod jobs;
 pub mod lanes;
 pub mod lease;
+mod log_tail;
 pub mod ops;
 pub mod paths;
 
