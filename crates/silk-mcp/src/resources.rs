@@ -24,12 +24,14 @@
 //!   [`crate::content::CONTENT_CAP`] bounds what one read may add to the
 //!   context.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use rmcp::model::{Resource, ResourceTemplate};
 use serde_json::{Map as JsonMap, Value as J};
 use silk_core::{Floor, Tool, ToolCtx};
 
-use crate::session::McpSession;
+use crate::session::{McpSession, RenderedPrompt, RenderedResource};
 use crate::spec::McpServerSpec;
 use crate::supervisor::{McpSupervisor, SessionKey};
 
@@ -39,43 +41,100 @@ pub const LIST: &str = "list_resources";
 /// The tool suffix one resource read becomes.
 pub const READ: &str = "read_resource";
 
-/// `<server>__list_resources`: the roster, read-only.
-pub struct ResourceList {
+/// A read-only tool that answers from one server's live session.
+///
+/// Every catalogue tool is the same three facts — a `<server>__<suffix>` name,
+/// the sentence the model reads, and the session to ask — so they are kept
+/// here once and the catalogue modules differ only in what they print.
+pub(crate) struct SessionTool {
     name: String,
     description: String,
     supervisor: McpSupervisor,
     key: SessionKey,
 }
 
+impl SessionTool {
+    /// The tool `<server>__<suffix>`, described by *description*: one sentence
+    /// naming the server, which is the id the caller already writes it from.
+    pub(crate) fn new(
+        suffix: &str,
+        description: String,
+        supervisor: McpSupervisor,
+        spec: &McpServerSpec,
+        key: SessionKey,
+    ) -> Self {
+        Self { name: spec.namespaced(suffix), description, supervisor, key }
+    }
+
+    /// The tool's namespaced name.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The sentence the model reads.
+    pub(crate) fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// The live session, or the line a model reads while a reconnect is still
+    /// pending — the answer every one of these tools gives.
+    pub(crate) async fn session(&self) -> Result<Arc<McpSession>, String> {
+        self.supervisor.session(&self.key).await.ok_or_else(|| not_connected(&self.key))
+    }
+
+    /// Read one resource through the supervisor, so a reconnect is invisible,
+    /// with a failure as the text the model reads.
+    pub(crate) async fn read_resource(&self, uri: &str) -> Result<RenderedResource, String> {
+        self.supervisor.read_resource(&self.key, uri).await.map_err(|error| error.to_string())
+    }
+
+    /// Render one prompt through the supervisor, with a failure as the text the
+    /// model reads.
+    pub(crate) async fn get_prompt(
+        &self,
+        name: &str,
+        arguments: Option<JsonMap<String, J>>,
+    ) -> Result<RenderedPrompt, String> {
+        self.supervisor.get_prompt(&self.key, name, arguments).await.map_err(|error| error.to_string())
+    }
+
+    /// The `Debug` each wrapper prints: its own type name, the name the model
+    /// sees and the session it asks — never the supervisor.
+    pub(crate) fn debug(&self, type_name: &str, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct(type_name).field("name", &self.name).field("key", &self.key).finish()
+    }
+}
+
+/// `<server>__list_resources`: the roster, read-only.
+pub struct ResourceList {
+    tool: SessionTool,
+}
+
 impl ResourceList {
     pub fn new(supervisor: McpSupervisor, spec: &McpServerSpec, key: SessionKey) -> Self {
-        ResourceList {
-            name: spec.namespaced(LIST),
-            description: format!(
-                "List the MCP resources and URI templates '{}' offers: what this server can hand \
-                 over without being called. Read-only.",
-                spec.id
-            ),
-            supervisor,
-            key,
-        }
+        let description = format!(
+            "List the MCP resources and URI templates '{}' offers: what this server can hand \
+             over without being called. Read-only.",
+            spec.id
+        );
+        ResourceList { tool: SessionTool::new(LIST, description, supervisor, spec, key) }
     }
 }
 
 impl std::fmt::Debug for ResourceList {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ResourceList").field("name", &self.name).field("key", &self.key).finish()
+        self.tool.debug("ResourceList", f)
     }
 }
 
 #[async_trait]
 impl Tool for ResourceList {
     fn name(&self) -> &str {
-        &self.name
+        self.tool.name()
     }
 
     fn description(&self) -> &str {
-        &self.description
+        self.tool.description()
     }
 
     fn parameters(&self) -> J {
@@ -87,50 +146,41 @@ impl Tool for ResourceList {
     }
 
     async fn call(&self, _args: JsonMap<String, J>, _ctx: &ToolCtx) -> Result<String, String> {
-        let Some(session) = self.supervisor.session(&self.key).await else {
-            return Err(not_connected(&self.key));
-        };
+        let session = self.tool.session().await?;
         Ok(listing(&session))
     }
 }
 
 /// `<server>__read_resource`: one resource by URI, read-only.
 pub struct ResourceRead {
-    name: String,
-    description: String,
-    supervisor: McpSupervisor,
-    key: SessionKey,
+    tool: SessionTool,
 }
 
 impl ResourceRead {
     pub fn new(supervisor: McpSupervisor, spec: &McpServerSpec, key: SessionKey) -> Self {
-        ResourceRead {
-            name: spec.namespaced(READ),
-            description: format!(
-                "Read one MCP resource of '{}' by URI, read-only. A text resource is its text; a \
-                 binary one is described, not inlined.",
-                spec.id
-            ),
-            supervisor,
-            key,
-        }
+        let description = format!(
+            "Read one MCP resource of '{}' by URI, read-only. A text resource is its text; a \
+             binary one is described, not inlined.",
+            spec.id
+        );
+        ResourceRead { tool: SessionTool::new(READ, description, supervisor, spec, key) }
     }
 }
 
 impl std::fmt::Debug for ResourceRead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ResourceRead").field("name", &self.name).field("key", &self.key).finish()
+        self.tool.debug("ResourceRead", f)
     }
 }
 
 #[async_trait]
 impl Tool for ResourceRead {
     fn name(&self) -> &str {
-        &self.name
+        self.tool.name()
     }
 
     fn description(&self) -> &str {
-        &self.description
+        self.tool.description()
     }
 
     fn parameters(&self) -> J {
@@ -161,10 +211,10 @@ impl Tool for ResourceRead {
                 format!(
                     "'{}' needs a 'uri' argument: the resource to read, as the server's own \
                      list_resources tool prints it.",
-                    self.name
+                    self.tool.name()
                 )
             })?;
-        let rendered = self.supervisor.read_resource(&self.key, uri).await.map_err(|e| e.to_string())?;
+        let rendered = self.tool.read_resource(uri).await?;
         if rendered.is_empty() {
             return Ok(format!("'{uri}' came back with no content."));
         }

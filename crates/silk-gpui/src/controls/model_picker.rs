@@ -11,7 +11,7 @@
 use gpui_kit::div;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, IntoElement, Render, SharedString, Subscription, Window};
-use lace_widgets::views::{Mode, ModelEvent};
+use lace_widgets::views::Mode;
 use serde_json::{Value as J, json};
 
 use crate::backend::ParamCallback;
@@ -19,7 +19,7 @@ use crate::items::{ItemRows, Row};
 use crate::layout;
 use crate::style;
 
-use super::{SearchField, frame, header, item_box};
+use super::{SearchField, choice_rows, frame, header, item_box, subscribe_choice};
 
 /// One model in the picker's list.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -112,15 +112,10 @@ impl ModelPicker {
 
     /// A click on a row chooses its model.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        let sub = self.rows.subscribe(cx, move |event, cx| {
-            let ModelEvent::Checked { node, state } = event else { return };
-            let _ = state;
-            let _ = this.update(cx, |picker, cx| {
-                if let Some(id) = picker.ids.get(*node).cloned() {
-                    picker.select(&id, cx);
-                }
-            });
+        let sub = subscribe_choice(&self.rows, cx, |picker, row, cx| {
+            if let Some(id) = picker.ids.get(row).cloned() {
+                picker.select(&id, cx);
+            }
         });
         self._sub = Some(sub);
     }
@@ -203,14 +198,13 @@ impl ModelPicker {
             .iter()
             .filter(|model| needle.is_empty() || model.id.to_lowercase().contains(&needle))
             .collect();
-        self.ids = kept.iter().map(|m| m.id.clone()).collect();
-        let rows: Vec<Row> = kept
-            .iter()
-            .map(|model| {
-                let on = self.selected.as_deref() == Some(model.id.as_str());
-                Row::new([model.id.clone(), model.context_label(), model.price_label()]).check(on)
-            })
-            .collect();
+        let (ids, rows) = choice_rows(
+            &kept,
+            self.selected.as_deref(),
+            |model| &model.id,
+            |model, on| Row::new([model.id.clone(), model.context_label(), model.price_label()]).check(on),
+        );
+        self.ids = ids;
         self.rows.fill(&rows, cx);
     }
 }

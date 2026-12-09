@@ -27,13 +27,13 @@
 
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::gguf_pool::{self, Settings};
-use super::loader::{LoaderKernel, LoaderModel, LoaderRows};
+use super::loader::{self, LoaderKernel, LoaderModel, LoaderRows};
 
 /// The kind's declaration (`declarations/silk.classifier_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.classifier_loader.json");
@@ -59,19 +59,7 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
 
 /// The decision-model handle for one file.
 pub fn handle(path: &Path, settings: Settings, device: &str) -> Value {
-    json!({
-        "backend": "systemone",
-        "role": "decision",
-        "pool": gguf_pool::pool_id(path),
-        "model_path": path.display().to_string(),
-        "settings": {
-            "n_ctx": settings.n_ctx,
-            "n_gpu_layers": gguf_pool::gpu_layers(device),
-            "n_threads": settings.n_threads,
-            "n_batch": settings.n_batch,
-            "use_mmap": settings.use_mmap,
-        },
-    })
+    loader::model_obj(path, "systemone", "decision", &[], settings, device)
 }
 
 /// The family a decision model's file name mentions, or `""` (Python's

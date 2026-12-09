@@ -566,15 +566,8 @@ impl McpSession {
             });
         }
         let params = ReadResourceRequestParams::new(uri.to_string());
-        let budget = self.spec.call_timeout();
-        match tokio::time::timeout(budget, self.peer.read_resource(params)).await {
-            Ok(Ok(result)) => Ok(RenderedResource::render(&result, uri)),
-            Ok(Err(error)) => Err(self.resource_error(uri, error)),
-            Err(_) => Err(McpError::Timeout {
-                what: format!("Reading '{uri}' from '{}'", self.spec.id),
-                seconds: budget.as_secs_f64(),
-            }),
-        }
+        let result = self.request(Subject::Resource(uri), self.peer.read_resource(params)).await?;
+        Ok(RenderedResource::render(&result, uri))
     }
 
     /// Render one prompt, with the arguments the server declared.
@@ -602,44 +595,25 @@ impl McpSession {
             }
             None => rmcp::model::GetPromptRequestParams::new(name.to_string()),
         };
+        let result = self.request(Subject::Prompt(name), self.peer.get_prompt(params)).await?;
+        Ok(RenderedPrompt::render(&result, name))
+    }
+
+    /// One request, bounded by the spec's call timeout, with a failure mapped
+    /// for the person who asked.
+    ///
+    /// The three outcomes are the same for every read-only request here — the
+    /// answer, the server's own refusal, or a budget that ran out — so they are
+    /// matched once and [`Subject`] supplies the wording.
+    async fn request<T, Fut>(&self, subject: Subject<'_>, call: Fut) -> Result<T, McpError>
+    where
+        Fut: std::future::Future<Output = Result<T, ServiceError>>,
+    {
         let budget = self.spec.call_timeout();
-        match tokio::time::timeout(budget, self.peer.get_prompt(params)).await {
-            Ok(Ok(result)) => Ok(RenderedPrompt::render(&result, name)),
-            Ok(Err(error)) => Err(self.prompt_error(name, error)),
-            Err(_) => Err(McpError::Timeout {
-                what: format!("Getting prompt '{name}' from '{}'", self.spec.id),
-                seconds: budget.as_secs_f64(),
-            }),
-        }
-    }
-
-    /// A failed `resources/read`, with the URI the person asked about.
-    fn resource_error(&self, uri: &str, error: ServiceError) -> McpError {
-        match error {
-            ServiceError::TransportClosed | ServiceError::TransportSend(_) => McpError::Transport(format!(
-                "MCP server '{}' closed the connection while reading '{uri}'",
-                self.spec.id
-            )),
-            ServiceError::Timeout { timeout } => McpError::Timeout {
-                what: format!("Reading '{uri}' from '{}'", self.spec.id),
-                seconds: timeout.as_secs_f64(),
-            },
-            other => McpError::Resource { uri: uri.to_string(), message: other.to_string() },
-        }
-    }
-
-    /// A failed `prompts/get`, with the prompt the person asked about.
-    fn prompt_error(&self, name: &str, error: ServiceError) -> McpError {
-        match error {
-            ServiceError::TransportClosed | ServiceError::TransportSend(_) => McpError::Transport(format!(
-                "MCP server '{}' closed the connection while rendering prompt '{name}'",
-                self.spec.id
-            )),
-            ServiceError::Timeout { timeout } => McpError::Timeout {
-                what: format!("Getting prompt '{name}' from '{}'", self.spec.id),
-                seconds: timeout.as_secs_f64(),
-            },
-            other => McpError::Prompt { name: name.to_string(), message: other.to_string() },
+        match tokio::time::timeout(budget, call).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => Err(subject.failed(&self.spec.id, error)),
+            Err(_) => Err(subject.timed_out(&self.spec.id, budget.as_secs_f64())),
         }
     }
 
@@ -701,6 +675,62 @@ fn protocol(server: &str) -> impl Fn(ServiceError) -> McpError + '_ {
             McpError::Transport(format!("MCP server '{server}' closed the connection: {error}"))
         }
         _ => McpError::Protocol(error.to_string()),
+    }
+}
+
+/// What one read-only request is about, so a failure names it the way the
+/// person who asked would: the URI they typed, or the prompt they chose.
+///
+/// The three failure arms are the same for every request of this shape
+/// ([`Subject::failed`]); only the wording differs.
+enum Subject<'a> {
+    /// One resource, by URI.
+    Resource(&'a str),
+    /// One prompt, by name.
+    Prompt(&'a str),
+}
+
+impl Subject<'_> {
+    /// The request as a timeout line opens: `Reading '<uri>'`.
+    fn doing(&self) -> String {
+        match self {
+            Subject::Resource(uri) => format!("Reading '{uri}'"),
+            Subject::Prompt(name) => format!("Getting prompt '{name}'"),
+        }
+    }
+
+    /// The request as a closed transport spells it: `reading '<uri>'`.
+    fn while_doing(&self) -> String {
+        match self {
+            Subject::Resource(uri) => format!("reading '{uri}'"),
+            Subject::Prompt(name) => format!("rendering prompt '{name}'"),
+        }
+    }
+
+    /// The budget ran out: what was being done, and on which server.
+    fn timed_out(&self, server: &str, seconds: f64) -> McpError {
+        McpError::Timeout { what: format!("{} from '{server}'", self.doing()), seconds }
+    }
+
+    /// A failed request: a closed transport is a reconnect trigger, a timeout
+    /// names what was being done, and everything else is this subject's own
+    /// error.
+    fn failed(&self, server: &str, error: ServiceError) -> McpError {
+        match error {
+            ServiceError::TransportClosed | ServiceError::TransportSend(_) => McpError::Transport(format!(
+                "MCP server '{server}' closed the connection while {}",
+                self.while_doing()
+            )),
+            ServiceError::Timeout { timeout } => self.timed_out(server, timeout.as_secs_f64()),
+            other => match self {
+                Subject::Resource(uri) => {
+                    McpError::Resource { uri: uri.to_string(), message: other.to_string() }
+                }
+                Subject::Prompt(name) => {
+                    McpError::Prompt { name: name.to_string(), message: other.to_string() }
+                }
+            },
+        }
     }
 }
 

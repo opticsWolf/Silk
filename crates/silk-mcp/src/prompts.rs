@@ -24,7 +24,7 @@ use rmcp::model::Prompt;
 use serde_json::{Map as JsonMap, Value as J};
 use silk_core::{Floor, Tool, ToolCtx};
 
-use crate::resources::not_connected;
+use crate::resources::SessionTool;
 use crate::session::{McpSession, RenderedPrompt};
 use crate::spec::McpServerSpec;
 use crate::supervisor::{McpSupervisor, SessionKey};
@@ -37,40 +37,33 @@ pub const GET: &str = "get_prompt";
 
 /// `<server>__list_prompts`: the roster, read-only.
 pub struct PromptList {
-    name: String,
-    description: String,
-    supervisor: McpSupervisor,
-    key: SessionKey,
+    tool: SessionTool,
 }
 
 impl PromptList {
     pub fn new(supervisor: McpSupervisor, spec: &McpServerSpec, key: SessionKey) -> Self {
-        PromptList {
-            name: spec.namespaced(LIST),
-            description: format!(
-                "List the MCP prompts '{}' offers, with the arguments each one takes. Read-only.",
-                spec.id
-            ),
-            supervisor,
-            key,
-        }
+        let description = format!(
+            "List the MCP prompts '{}' offers, with the arguments each one takes. Read-only.",
+            spec.id
+        );
+        PromptList { tool: SessionTool::new(LIST, description, supervisor, spec, key) }
     }
 }
 
 impl std::fmt::Debug for PromptList {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PromptList").field("name", &self.name).field("key", &self.key).finish()
+        self.tool.debug("PromptList", f)
     }
 }
 
 #[async_trait]
 impl Tool for PromptList {
     fn name(&self) -> &str {
-        &self.name
+        self.tool.name()
     }
 
     fn description(&self) -> &str {
-        &self.description
+        self.tool.description()
     }
 
     fn parameters(&self) -> J {
@@ -82,9 +75,7 @@ impl Tool for PromptList {
     }
 
     async fn call(&self, _args: JsonMap<String, J>, _ctx: &ToolCtx) -> Result<String, String> {
-        let Some(session) = self.supervisor.session(&self.key).await else {
-            return Err(not_connected(&self.key));
-        };
+        let session = self.tool.session().await?;
         Ok(listing(&session))
     }
 }
@@ -92,41 +83,34 @@ impl Tool for PromptList {
 /// `<server>__get_prompt`: one prompt, rendered with its arguments,
 /// read-only.
 pub struct PromptGet {
-    name: String,
-    description: String,
-    supervisor: McpSupervisor,
-    key: SessionKey,
+    tool: SessionTool,
 }
 
 impl PromptGet {
     pub fn new(supervisor: McpSupervisor, spec: &McpServerSpec, key: SessionKey) -> Self {
-        PromptGet {
-            name: spec.namespaced(GET),
-            description: format!(
-                "Render one MCP prompt of '{}' by name, with the arguments the server declared. \
-                 Read-only.",
-                spec.id
-            ),
-            supervisor,
-            key,
-        }
+        let description = format!(
+            "Render one MCP prompt of '{}' by name, with the arguments the server declared. \
+             Read-only.",
+            spec.id
+        );
+        PromptGet { tool: SessionTool::new(GET, description, supervisor, spec, key) }
     }
 }
 
 impl std::fmt::Debug for PromptGet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PromptGet").field("name", &self.name).field("key", &self.key).finish()
+        self.tool.debug("PromptGet", f)
     }
 }
 
 #[async_trait]
 impl Tool for PromptGet {
     fn name(&self) -> &str {
-        &self.name
+        self.tool.name()
     }
 
     fn description(&self) -> &str {
-        &self.description
+        self.tool.description()
     }
 
     fn parameters(&self) -> J {
@@ -162,12 +146,11 @@ impl Tool for PromptGet {
                 format!(
                     "'{}' needs a 'name' argument: the prompt to render, as the server's own \
                      list_prompts tool prints it.",
-                    self.name
+                    self.tool.name()
                 )
             })?;
         let arguments = prompt_arguments(args.get("arguments"))?;
-        let rendered =
-            self.supervisor.get_prompt(&self.key, name, arguments).await.map_err(|e| e.to_string())?;
+        let rendered = self.tool.get_prompt(name, arguments).await?;
         Ok(transcript(&rendered))
     }
 }

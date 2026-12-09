@@ -36,10 +36,13 @@ pub use toolchain_list::ToolchainList;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, Entity, SharedString, Window};
+use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, Window};
 use gpui_kit::{div, px};
 use lace_widgets::controls::LineEdit;
+use lace_widgets::views::ModelEvent;
+use serde_json::Value as J;
 
+use crate::items::{ItemRows, Row};
 use crate::layout;
 use crate::style;
 
@@ -170,4 +173,66 @@ pub(crate) fn item_box(
         .debug_selector(crate::sel(format!("silk.control.{id}.items")))
         .child(view)
         .into_any_element()
+}
+
+/// The rows a table's value names: the entries under *key*, each read by *row*.
+///
+/// A control whose value is `{"<key>": [ … ]}` reads it here, so a missing key
+/// and a value that is not a list are the same empty table in every one.
+pub(crate) fn rows_from<R>(value: &J, key: &str, row: fn(&J) -> R) -> Vec<R> {
+    value.get(key).and_then(J::as_array).map(|entries| entries.iter().map(row).collect()).unwrap_or_default()
+}
+
+/// The listener an editable table keeps: an edit in the Lace table is one
+/// changed cell, and *edited* is handed its row and column so the control can
+/// read the cell back and write it.
+pub(crate) fn subscribe_edits<T>(
+    rows: &ItemRows,
+    cx: &mut Context<T>,
+    mut edited: impl FnMut(&mut T, usize, usize, &mut Context<T>) + 'static,
+) -> Subscription
+where
+    T: 'static,
+{
+    let this = cx.entity().downgrade();
+    rows.subscribe(cx, move |event, cx| {
+        let ModelEvent::Edited { node, column } = event else { return };
+        let (node, column) = (*node, *column);
+        let _ = this.update(cx, |control, cx| edited(control, node, column, cx));
+    })
+}
+
+/// The rows of a control that chooses one entry from a list: one row per
+/// entry, the chosen one ticked.
+///
+/// *id* says which id a row stands for — the control maps a click's `NodeId`
+/// back to it — and *row* draws one entry, given whether it is the chosen one.
+/// The ids come back in the rows' own order.
+pub(crate) fn choice_rows<T>(
+    entries: &[&T],
+    selected: Option<&str>,
+    id: fn(&T) -> &str,
+    row: impl Fn(&T, bool) -> Row,
+) -> (Vec<String>, Vec<Row>) {
+    let ids: Vec<String> = entries.iter().map(|entry| id(entry).to_string()).collect();
+    let rows = entries.iter().map(|entry| row(entry, selected == Some(id(entry)))).collect();
+    (ids, rows)
+}
+
+/// The listener a single-choice list keeps: the row a click landed on chooses
+/// the entry it stands for.
+pub(crate) fn subscribe_choice<T>(
+    rows: &ItemRows,
+    cx: &mut Context<T>,
+    mut choose: impl FnMut(&mut T, usize, &mut Context<T>) + 'static,
+) -> Subscription
+where
+    T: 'static,
+{
+    let this = cx.entity().downgrade();
+    rows.subscribe(cx, move |event, cx| {
+        let ModelEvent::Checked { node, .. } = event else { return };
+        let node = *node;
+        let _ = this.update(cx, |control, cx| choose(control, node, cx));
+    })
 }

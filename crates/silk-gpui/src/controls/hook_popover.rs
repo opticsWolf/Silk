@@ -29,7 +29,7 @@ use gpui_kit::{
 };
 use gpui_kit::{div, px};
 use lace_widgets::controls::{CheckBox, ComboBox, LineEdit, SpinBox};
-use lace_widgets::views::{Mode, ModelEvent};
+use lace_widgets::views::Mode;
 use serde_json::{Map, Value as J, json};
 
 use crate::backend::{HookCatalogEntry, ParamCallback};
@@ -37,7 +37,7 @@ use crate::items::{ItemRows, Row};
 use crate::layout;
 use crate::style;
 
-use super::{frame, header, item_box};
+use super::{choice_rows, frame, header, item_box, subscribe_choice};
 
 /// The hook picker and its generated form.
 pub struct HookPopover {
@@ -104,15 +104,10 @@ impl HookPopover {
 
     /// A click on the list chooses its hook.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        let sub = self.rows.subscribe(cx, move |event, cx| {
-            let ModelEvent::Checked { node, state } = event else { return };
-            let _ = state;
-            let _ = this.update(cx, |popover, cx| {
-                if let Some(id) = popover.ids.get(*node).cloned() {
-                    popover.select(&id, cx);
-                }
-            });
+        let sub = subscribe_choice(&self.rows, cx, |popover, row, cx| {
+            if let Some(id) = popover.ids.get(row).cloned() {
+                popover.select(&id, cx);
+            }
         });
         self._sub = Some(sub);
     }
@@ -208,15 +203,14 @@ impl HookPopover {
 
     /// Rebuild the list: every hook, its own row, the chosen one ticked.
     fn refill(&mut self, cx: &mut App) {
-        self.ids = self.hooks.iter().map(|h| h.id.clone()).collect();
-        let rows: Vec<Row> = self
-            .hooks
-            .iter()
-            .map(|hook| {
-                let on = self.selected.as_deref() == Some(hook.id.as_str());
-                Row::text(hook.name.clone()).check(on)
-            })
-            .collect();
+        let hooks: Vec<&HookCatalogEntry> = self.hooks.iter().collect();
+        let (ids, rows) = choice_rows(
+            &hooks,
+            self.selected.as_deref(),
+            |hook| &hook.id,
+            |hook, on| Row::text(hook.name.clone()).check(on),
+        );
+        self.ids = ids;
         self.rows.fill(&rows, cx);
     }
 }

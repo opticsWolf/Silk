@@ -13,7 +13,7 @@ use gpui_kit::div;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, IntoElement, Render, SharedString, Window};
 use lace_widgets::controls::PushButton;
-use lace_widgets::views::{Mode, ModelEvent};
+use lace_widgets::views::Mode;
 use serde_json::{Value as J, json};
 
 use crate::backend::ParamCallback;
@@ -21,7 +21,7 @@ use crate::items::{ItemRows, Row};
 use crate::layout;
 use crate::style;
 
-use super::{frame, header, item_box};
+use super::{frame, header, item_box, rows_from, subscribe_edits};
 
 /// One band.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -80,11 +80,7 @@ impl BandsTable {
 
     /// A table over the value's `"bands"`.
     pub fn new(value: J, on_change: ParamCallback, cx: &mut Context<Self>) -> Self {
-        let bands = value
-            .get("bands")
-            .and_then(J::as_array)
-            .map(|rows| rows.iter().map(Band::from_json).collect())
-            .unwrap_or_default();
+        let bands = rows_from(&value, "bands", Band::from_json);
         let rows = ItemRows::new(&["Name", "Low", "High"], Mode::Table, &layout::bands_table_columns(), cx);
         let mut table = Self { bands, on_change, rows, _sub: None };
         table.refill(cx);
@@ -94,14 +90,9 @@ impl BandsTable {
 
     /// An edit in the table is one changed cell.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        let sub = self.rows.subscribe(cx, move |event, cx| {
-            let ModelEvent::Edited { node, column } = event else { return };
-            let (node, column) = (*node, *column);
-            let _ = this.update(cx, |table, cx| {
-                let cell = table.rows.cell(node, column, cx);
-                table.set_cell(node, column, cell, cx);
-            });
+        let sub = subscribe_edits(&self.rows, cx, |table, row, column, cx| {
+            let cell = table.rows.cell(row, column, cx);
+            table.set_cell(row, column, cell, cx);
         });
         self._sub = Some(sub);
     }
@@ -161,11 +152,7 @@ impl BandsTable {
     /// Replace the whole value, as a host does when the parameter changes
     /// elsewhere. Does not call back.
     pub fn set_value(&mut self, value: J, cx: &mut Context<Self>) {
-        self.bands = value
-            .get("bands")
-            .and_then(J::as_array)
-            .map(|rows| rows.iter().map(Band::from_json).collect())
-            .unwrap_or_default();
+        self.bands = rows_from(&value, "bands", Band::from_json);
         self.refill(cx);
         cx.notify();
     }

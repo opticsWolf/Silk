@@ -13,7 +13,7 @@ use gpui_kit::div;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, IntoElement, Render, Window};
 use lace_widgets::controls::{PushButton, Tag, Tone};
-use lace_widgets::views::{Mode, ModelEvent};
+use lace_widgets::views::Mode;
 use serde_json::{Value as J, json};
 
 use crate::backend::ParamCallback;
@@ -21,7 +21,7 @@ use crate::items::{ItemRows, Row};
 use crate::layout;
 use crate::style;
 
-use super::{frame, header, item_box};
+use super::{frame, header, item_box, rows_from, subscribe_edits};
 
 /// One row of the toolchain table.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -88,11 +88,7 @@ impl ToolchainList {
 
     /// A table over the value's `"toolchains"`.
     pub fn new(value: J, on_change: ParamCallback, cx: &mut Context<Self>) -> Self {
-        let rows_data = value
-            .get("toolchains")
-            .and_then(J::as_array)
-            .map(|rows| rows.iter().map(Toolchain::from_json).collect())
-            .unwrap_or_default();
+        let rows_data = rows_from(&value, "toolchains", Toolchain::from_json);
         let rows =
             ItemRows::new(&["Name", "Command", "Probe"], Mode::Table, &layout::toolchain_list_columns(), cx);
         let mut list = Self { rows_data, on_change, rows, _sub: None };
@@ -103,14 +99,9 @@ impl ToolchainList {
 
     /// An edit in the table is one changed cell.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        let sub = self.rows.subscribe(cx, move |event, cx| {
-            let ModelEvent::Edited { node, column } = event else { return };
-            let (node, column) = (*node, *column);
-            let _ = this.update(cx, |list, cx| {
-                let cell = list.rows.cell(node, column, cx);
-                list.set_cell(node, column, cell, cx);
-            });
+        let sub = subscribe_edits(&self.rows, cx, |list, row, column, cx| {
+            let cell = list.rows.cell(row, column, cx);
+            list.set_cell(row, column, cell, cx);
         });
         self._sub = Some(sub);
     }
@@ -165,11 +156,7 @@ impl ToolchainList {
     /// Replace the whole value, as a host does when the parameter changes
     /// elsewhere. Does not call back.
     pub fn set_value(&mut self, value: J, cx: &mut Context<Self>) {
-        self.rows_data = value
-            .get("toolchains")
-            .and_then(J::as_array)
-            .map(|rows| rows.iter().map(Toolchain::from_json).collect())
-            .unwrap_or_default();
+        self.rows_data = rows_from(&value, "toolchains", Toolchain::from_json);
         self.refill(cx);
         cx.notify();
     }

@@ -37,13 +37,13 @@
 
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::gguf_pool::{self, Settings};
-use super::loader::{LoaderKernel, LoaderModel, LoaderRows};
+use super::loader::{self, LoaderKernel, LoaderModel, LoaderRows};
 
 /// The kind's declaration (`declarations/silk.embedder_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.embedder_loader.json");
@@ -66,20 +66,14 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
 /// the same thing; `pool` is an id rather than an object, which is what makes
 /// the value JSON at all.
 pub fn handle(path: &Path, settings: Settings, device: &str, prefixes: &str) -> Value {
-    json!({
-        "backend": "gguf",
-        "role": "embedding",
-        "pool": gguf_pool::pool_id(path),
-        "prefixes": prefixes,
-        "model_path": path.display().to_string(),
-        "settings": {
-            "n_ctx": settings.n_ctx,
-            "n_gpu_layers": gguf_pool::gpu_layers(device),
-            "n_threads": settings.n_threads,
-            "n_batch": settings.n_batch,
-            "use_mmap": settings.use_mmap,
-        },
-    })
+    loader::model_obj(
+        path,
+        "gguf",
+        "embedding",
+        &[("prefixes", Value::String(prefixes.to_string()))],
+        settings,
+        device,
+    )
 }
 
 /// The `silk.embedder_loader` kernel: [`LoaderKernel`] over this kind's rows,
@@ -119,6 +113,7 @@ mod tests {
     use crate::kernel::{ActionOutcome, SilkCx};
     use crate::ports;
     use crate::sinks::RecordingSink;
+    use serde_json::json;
 
     fn model() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();

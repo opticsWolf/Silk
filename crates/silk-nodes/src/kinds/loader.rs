@@ -24,13 +24,49 @@
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map as JsonMap, Value};
 
 use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 
 use super::file_path;
 use super::gguf_pool::{self, Settings};
 use super::parse_declaration;
+
+/// The `model_obj` both GGUF loaders hand out: the pool's id, the file it was
+/// resolved from, and the rows llama.cpp is told.
+///
+/// `backend` and `role` say which generator this is, and `extra` carries the
+/// keys only one kind puts on the wire (the embedder's `prefixes`), each in the
+/// place the ports read it from — so the classifier and the embedder cannot
+/// drift apart on the rest of the map.
+pub fn model_obj(
+    path: &Path,
+    backend: &str,
+    role: &str,
+    extra: &[(&str, Value)],
+    settings: Settings,
+    device: &str,
+) -> Value {
+    let mut handle = JsonMap::new();
+    handle.insert("backend".to_string(), json!(backend));
+    handle.insert("role".to_string(), json!(role));
+    handle.insert("pool".to_string(), json!(gguf_pool::pool_id(path)));
+    for (key, value) in extra {
+        handle.insert((*key).to_string(), value.clone());
+    }
+    handle.insert("model_path".to_string(), json!(path.display().to_string()));
+    handle.insert(
+        "settings".to_string(),
+        json!({
+            "n_ctx": settings.n_ctx,
+            "n_gpu_layers": gguf_pool::gpu_layers(device),
+            "n_threads": settings.n_threads,
+            "n_batch": settings.n_batch,
+            "use_mmap": settings.use_mmap,
+        }),
+    );
+    Value::Object(handle)
+}
 
 /// Every row one evaluation of a loader reads, taken once, before anything is
 /// shown.
