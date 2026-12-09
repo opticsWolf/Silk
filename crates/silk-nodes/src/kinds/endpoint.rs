@@ -37,11 +37,10 @@ use serde_json::{json, Map, Value};
 
 use silk_models::endpoint::provider_for;
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{NodeError, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::controls;
-use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.endpoint.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.endpoint.json");
@@ -66,28 +65,19 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(EndpointKernel)
 }
 
-/// The `silk.endpoint` kernel.
-///
-/// Stateless: Python cached the last handle so an unrelated canvas edit would
-/// not re-resolve the key, and this composes the value from three strings on
-/// every evaluation instead — the same answer, with nothing to go stale. The
-/// key is still only *looked up* for the status line, never carried.
-#[derive(Debug, Default)]
-pub struct EndpointKernel;
-
-impl SilkKernel for EndpointKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
-    }
-
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+descriptor_node! {
+    /// The `silk.endpoint` kernel.
+    ///
+    /// Stateless: Python cached the last handle so an unrelated canvas edit would
+    /// not re-resolve the key, and this composes the value from three strings on
+    /// every evaluation instead — the same answer, with nothing to go stale. The
+    /// key is still only *looked up* for the status line, never carried.
+    EndpointKernel = DECLARATION, "endpoint", |inputs: &PortValues, cx: &mut SilkCx<'_>| {
         let spec = EndpointSpec::read(inputs)?;
         let Some(value) = spec.value() else {
-            cx.display("status", json!(spec.missing_url_note()));
-            return Ok(Outputs::new().with("endpoint", Value::Null));
+            return Ok((spec.missing_url_note(), Value::Null));
         };
-        cx.display("status", json!(spec.status_line(cx)));
-        Ok(Outputs::new().with("endpoint", value))
+        Ok((spec.status_line(cx), value))
     }
 }
 

@@ -46,12 +46,11 @@
 use serde_json::{json, Value};
 use silk_core::Caps;
 
-use crate::kernel::{kind_of, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{kind_of, NodeError, PortValues, SilkCx, SilkKernel};
 use crate::ports::truthy;
 use crate::registry::KindEntry;
 
 use super::model_wire;
-use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.worker.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.worker.json");
@@ -148,23 +147,17 @@ fn valid_model(model: &Value) -> bool {
     model_wire::from_value(model).is_some()
 }
 
-/// The kernel.
-#[derive(Debug, Default)]
-pub struct WorkerKernel;
-
-impl SilkKernel for WorkerKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
-    }
-
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+descriptor_node! {
+    /// The kernel.
+    WorkerKernel = DECLARATION, "workers", |inputs: &PortValues, _cx: &mut SilkCx<'_>| {
         let chain = chain_of(inputs)?;
-        let unchanged = |chain: &[Value]| Outputs::new().with("workers", json!(chain));
 
         let model = inputs.get("model_obj").cloned().unwrap_or(Value::Null);
         if !valid_model(&model) {
-            cx.display("status", json!("No valid model connected — this worker is not added."));
-            return Ok(unchanged(&chain));
+            return Ok((
+                "No valid model connected — this worker is not added.".to_string(),
+                json!(chain),
+            ));
         }
 
         let budget = match parse_budget(inputs.get("budget").cloned().unwrap_or(Value::Null)) {
@@ -173,16 +166,20 @@ impl SilkKernel for WorkerKernel {
                 // Same answer as an invalid model: not added. A worker
                 // registered without the caps someone typed would be delegated
                 // to and would run uncapped (D26).
-                cx.display("status", json!(format!("Budget not readable ({message}) - worker not added.")));
-                return Ok(unchanged(&chain));
+                return Ok((
+                    format!("Budget not readable ({message}) - worker not added."),
+                    json!(chain),
+                ));
             }
         };
 
         let (name, description) = match (inputs.text("worker_name"), inputs.text("description")) {
             (Ok(name), Ok(description)) => (name, description),
             (Err(error), _) | (_, Err(error)) => {
-                cx.display("status", json!(format!("Invalid input: {error} - worker not added.")));
-                return Ok(unchanged(&chain));
+                return Ok((
+                    format!("Invalid input: {error} - worker not added."),
+                    json!(chain),
+                ));
             }
         };
 
@@ -199,20 +196,17 @@ impl SilkKernel for WorkerKernel {
             toolset,
             usage_limits: budget,
         };
-        cx.display(
-            "status",
-            json!(format!(
-                "Worker '{}' ready ({}, role '{}', {}). {} in chain.",
-                spec.name,
-                if spec.toolset.is_some() { "with toolset" } else { "chat-only" },
-                spec.role_id(),
-                describe_budget(spec.usage_limits.as_ref()),
-                chain.len() + 1
-            )),
+        let status = format!(
+            "Worker '{}' ready ({}, role '{}', {}). {} in chain.",
+            spec.name,
+            if spec.toolset.is_some() { "with toolset" } else { "chat-only" },
+            spec.role_id(),
+            describe_budget(spec.usage_limits.as_ref()),
+            chain.len() + 1
         );
         let mut grown = chain;
         grown.push(spec.to_value());
-        Ok(Outputs::new().with("workers", json!(grown)))
+        Ok((status, json!(grown)))
     }
 }
 

@@ -35,15 +35,15 @@
 //! reports a live pool's numbers (§15.1 row 15); this port reports the
 //! not-yet-started snapshot Python reported the same way.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{NodeError, Outputs, PortValues, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::gguf_pool::{self, Settings};
-use super::parse_declaration;
+use super::loader::{LoaderKernel, LoaderModel, LoaderRows};
 
 /// The kind's declaration (`declarations/silk.embedder_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.embedder_loader.json");
@@ -82,65 +82,41 @@ pub fn handle(path: &Path, settings: Settings, device: &str, prefixes: &str) -> 
     })
 }
 
-/// The `silk.embedder_loader` kernel.
-#[derive(Debug, Default)]
-pub struct EmbedderLoaderKernel {
-    /// The model the last evaluation read, if any: what the Unload button stops.
-    last: Option<PathBuf>,
-}
+/// The `silk.embedder_loader` kernel: [`LoaderKernel`] over this kind's rows,
+/// its line and its `gguf` embedding handle.
+pub type EmbedderLoaderKernel = LoaderKernel<EmbedderModel>;
 
-impl SilkKernel for EmbedderLoaderKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
-    }
+/// What makes the embedder loader the embedder loader.
+#[derive(Debug)]
+pub struct EmbedderModel;
 
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let path: PathBuf = gguf_pool::model_file(inputs)?;
-        self.last = Some(path.clone());
-        let device = gguf_pool::device(&inputs.text("device")?);
+impl LoaderModel for EmbedderModel {
+    const DECLARATION: &'static str = DECLARATION;
+    const UNLOAD: &'static str = UNLOAD;
+    const LOADS_WHEN: &'static str = "loads when a downstream node uses it.";
+    const UNLOADED_WHEN: &'static str = "it starts again when a downstream node asks it.";
+
+    fn read(inputs: &PortValues) -> Result<LoaderRows, NodeError> {
         // Python's widget always handed its value in, so an unwired row means
         // the form's own default (`prefixes` is `auto` on a fresh node).
         let prefixes = match inputs.text("prefixes")? {
             read if read.is_empty() => "auto".to_string(),
             read => read,
         };
-        let settings = Settings::with_batch(inputs);
-        cx.display(
-            "status",
-            json!(gguf_pool::status(&path, device, "loads when a downstream node uses it.")),
-        );
-        Ok(Outputs::new()
-            .with("model_obj", handle(&path, settings, device, &prefixes))
-            .with("pool_info", gguf_pool::lazy_pool_info(&path)))
+        Ok(LoaderRows { settings: Settings::with_batch(inputs), prefixes })
     }
 
-    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
-        if action != UNLOAD {
-            return Ok(ActionOutcome::Continue);
-        }
-        // Python's `_unload_model` then `set_dirty("unloaded")`: the server stops,
-        // the handle stays, and this evaluation hands it out again — whose next
-        // use starts a fresh server.
-        let Some(path) = self.last.clone() else {
-            return Ok(ActionOutcome::Reevaluate);
-        };
-        if let Some(cut) = gguf_pool::eject(cx, &path)? {
-            let mut line = format!(
-                "Unloaded {}; it starts again when a downstream node asks it.",
-                super::file_path::file_name(&path)
-            );
-            if !cut.is_empty() {
-                line.push_str(&format!(" ({cut})"));
-            }
-            cx.display("status", json!(line));
-        }
-        Ok(ActionOutcome::Reevaluate)
+    fn outputs(rows: LoaderRows, path: &Path, device: &str) -> Outputs {
+        Outputs::new()
+            .with("model_obj", handle(path, rows.settings, device, &rows.prefixes))
+            .with("pool_info", gguf_pool::lazy_pool_info(path))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernel::{ActionOutcome, SilkCx};
     use crate::ports;
     use crate::sinks::RecordingSink;
 

@@ -42,10 +42,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{NodeError, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
-use super::parse_declaration;
 use super::plan_store;
 
 /// The kind's declaration (`declarations/silk.task.json`).
@@ -112,30 +111,22 @@ impl PlanRef {
     }
 }
 
-/// The `silk.task` kernel.
-#[derive(Debug, Default)]
-pub struct TaskKernel;
-
-impl SilkKernel for TaskKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
-    }
-
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+descriptor_node! {
+    /// The `silk.task` kernel.
+    TaskKernel = DECLARATION, "plan", |inputs: &PortValues, cx: &mut SilkCx<'_>| {
         let (root, choice, name) = match read(inputs) {
             Ok(read) => read,
             Err(error) => {
                 // Python's "Invalid input": a status line, not a failed node.
-                cx.display("status", json!(format!("Invalid input: {error}.")));
-                return Ok(Outputs::new().with("plan", Value::Null));
+                return Ok((format!("Invalid input: {error}."), Value::Null));
             }
         };
         if root.is_empty() {
-            cx.display(
-                "status",
-                json!("Connect a root, or the folder list that feeds the ToolBox's sandbox_roots."),
-            );
-            return Ok(Outputs::new().with("plan", Value::Null));
+            return Ok((
+                "Connect a root, or the folder list that feeds the ToolBox's sandbox_roots."
+                    .to_string(),
+                Value::Null,
+            ));
         }
 
         let rows = scan(&root);
@@ -149,8 +140,7 @@ impl SilkKernel for TaskKernel {
                 rows.len()
             ),
         };
-        cx.display("status", json!(status));
-        Ok(Outputs::new().with("plan", plan.to_value()))
+        Ok((status, plan.to_value()))
     }
 }
 

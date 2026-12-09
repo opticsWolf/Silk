@@ -19,6 +19,131 @@
 
 use serde_json::Value;
 
+/// What one evaluation of a descriptor node answers: the line to show, and the
+/// value for its one port.
+///
+/// [`descriptor_node!`] spells this out so a rule's closure infers its return
+/// type from it: `Ok((line, value))` to answer, `Ok((line, Value::Null))` for the
+/// branches that are a node to wire rather than a failure.
+pub type Described = (String, Value);
+
+/// A node whose `compute` is "read the rows, show one status line, put one value
+/// on one port" — and, in its second form, a node that shows its own lines and
+/// assembles its own outputs.
+///
+/// Nine kinds were the same scaffold with a different constant in it: the four
+/// that assemble one descriptor (`silk.endpoint`, `silk.mcp_aggregator`,
+/// `silk.model`, `silk.model_endpoint`), the three that describe their rows
+/// (`silk.converter_settings`, `silk.task`, `silk.worker`), and the two loaders
+/// that show the lines they read as they go (`silk.gguf_loader`,
+/// `silk.hf_download`). The macro writes the part that was identical; each
+/// module keeps its own rule and nothing else.
+///
+/// The first form also displays the rule's status line and puts its value on
+/// *port*, so a rule answers [`Described`]:
+///
+/// ```ignore
+/// descriptor_node! {
+///     /// The `silk.endpoint` kernel.
+///     EndpointKernel = DECLARATION, "endpoint", |inputs: &PortValues, cx: &mut SilkCx<'_>| {
+///         let spec = EndpointSpec::read(inputs)?;
+///         let Some(value) = spec.value() else {
+///             return Ok((spec.missing_url_note(), Value::Null));
+///         };
+///         Ok((spec.status_line(cx), value))
+///     }
+/// }
+/// ```
+///
+/// The second is for a node that shows its own lines and builds its own outputs,
+/// so its rule is the whole `compute` body and is handed the kernel itself; it
+/// does not declare the struct, because that kind has state of its own. An
+/// `, action |this, action, cx| …` clause adds the kind's one button to the same
+/// `impl`, because a trait may only be implemented for a type once.
+///
+/// A rule is a closure, not a block, because `macro_rules!` hygiene gives a
+/// binding the macro writes its own syntax context: `inputs` bound here would
+/// not be the `inputs` a caller's tokens name, and `self` is not reachable from
+/// them at all. Handing every rule its arguments — the kernel included, when it
+/// needs one — keeps each name in the rule the caller's own.
+macro_rules! descriptor_node {
+    (
+        $(#[$doc:meta])*
+        $kernel:ident = $declaration:ident, $port:literal, $compute:expr $(, $(#[$adoc:meta])* action $action:expr)?
+    ) => {
+        $(#[$doc])*
+        #[derive(Debug, Default)]
+        pub struct $kernel;
+
+        impl crate::kernel::SilkKernel for $kernel {
+            fn declaration() -> serde_json::Value {
+                $crate::kinds::parse_declaration($declaration)
+            }
+
+            fn compute(
+                &mut self,
+                inputs: &crate::kernel::PortValues,
+                cx: &mut crate::kernel::SilkCx<'_>,
+            ) -> Result<crate::kernel::Outputs, crate::kernel::NodeError> {
+                let rule = $compute;
+                let described: Result<$crate::kinds::Described, crate::kernel::NodeError> =
+                    rule(inputs, &mut *cx);
+                let (status, value) = described?;
+                cx.display("status", serde_json::json!(status));
+                Ok(crate::kernel::Outputs::new().with($port, value))
+            }
+
+            $(
+                $(#[$adoc])*
+                fn on_action(
+                    &mut self,
+                    action: &str,
+                    cx: &mut crate::kernel::SilkCx<'_>,
+                ) -> Result<crate::kernel::ActionOutcome, crate::kernel::NodeError> {
+                    let rule = $action;
+                    let acted: Result<crate::kernel::ActionOutcome, crate::kernel::NodeError> =
+                        rule(self, action, &mut *cx);
+                    acted
+                }
+            )?
+        }
+    };
+    (
+        $kernel:ident = $declaration:ident, $compute:expr $(, $(#[$adoc:meta])* action $action:expr)?
+    ) => {
+        impl crate::kernel::SilkKernel for $kernel {
+            fn declaration() -> serde_json::Value {
+                $crate::kinds::parse_declaration($declaration)
+            }
+
+            fn compute(
+                &mut self,
+                inputs: &crate::kernel::PortValues,
+                cx: &mut crate::kernel::SilkCx<'_>,
+            ) -> Result<crate::kernel::Outputs, crate::kernel::NodeError> {
+                let rule = $compute;
+                let computed: Result<crate::kernel::Outputs, crate::kernel::NodeError> =
+                    rule(self, inputs, &mut *cx);
+                computed
+            }
+
+            $(
+                $(#[$adoc])*
+                fn on_action(
+                    &mut self,
+                    action: &str,
+                    cx: &mut crate::kernel::SilkCx<'_>,
+                ) -> Result<crate::kernel::ActionOutcome, crate::kernel::NodeError> {
+                    let rule = $action;
+                    let acted: Result<crate::kernel::ActionOutcome, crate::kernel::NodeError> =
+                        rule(self, action, &mut *cx);
+                    acted
+                }
+            )?
+        }
+    };
+}
+
 pub mod acp_agent;
 pub mod agent;
 pub mod chat_display;
@@ -45,6 +170,7 @@ pub mod human_gate;
 pub mod inference_settings;
 pub mod jev_loader;
 pub mod knowledge_graph;
+pub mod loader;
 pub mod map;
 pub mod mcp_aggregator;
 pub mod mcp_server;

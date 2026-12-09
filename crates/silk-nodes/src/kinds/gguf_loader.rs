@@ -67,7 +67,6 @@ use super::controls;
 use super::file_path;
 use super::gguf_pool;
 use super::model_wire;
-use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.gguf_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.gguf_loader.json");
@@ -138,14 +137,10 @@ pub struct GGUFLoaderKernel {
     last: Option<PathBuf>,
 }
 
-impl SilkKernel for GGUFLoaderKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
-    }
-
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+descriptor_node! {
+    GGUFLoaderKernel = DECLARATION, |this: &mut Self, inputs: &PortValues, cx: &mut SilkCx<'_>| {
         let path = gguf_pool::model_file(inputs)?;
-        self.last = Some(path.clone());
+        this.last = Some(path.clone());
         let meta = header(&path, cx);
         let limits = Limits::read(inputs, meta.as_ref())?;
         cx.display("status", json!(estimate(&path, meta.as_ref(), &limits)));
@@ -172,16 +167,17 @@ impl SilkKernel for GGUFLoaderKernel {
         let handle = model_handle(&pool_id, &path, meta.as_ref(), &limits, inputs)?;
         let info = PoolLoader::snapshot(cx, manager.clone(), &pool_id).unwrap_or(Value::Null);
         Ok(Outputs::new().with("model_obj", model_wire::to_value(&handle)).with("pool_info", info))
-    }
-
-    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
+    },
+    /// The Load button, which is a toggle: the pool this node started stops, and
+    /// the handle stays for the evaluation that follows.
+    action |this: &mut Self, action: &str, cx: &mut SilkCx<'_>| {
         if action != LOAD {
             return Ok(ActionOutcome::Continue);
         }
         // Python's `execute`: the one button is a toggle, and a loaded model is
         // what its second press ejects (`_unload_model`); anything else asks for
         // the load, which is one more evaluation.
-        let Some(path) = self.last.clone() else {
+        let Some(path) = this.last.clone() else {
             return Ok(ActionOutcome::Reevaluate);
         };
         match gguf_pool::eject(cx, &path)? {

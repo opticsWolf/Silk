@@ -25,11 +25,11 @@ use gpui_kit::div;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString,
-    Subscription, Window,
+    Window,
 };
 use lace_widgets::controls::{Badge, PushButton, Tone};
 
-use crate::backend::{Decision, DecisionId, DecisionRequest, SilkUiBackend, UiError};
+use crate::backend::{BackendBound, Decision, DecisionId, DecisionRequest, SilkUiBackend, UiError};
 use crate::style;
 
 /// The strip inside an `AgentBodyView`, and the four answers an inbox row
@@ -48,7 +48,7 @@ pub struct DecisionStrip {
     error: Option<UiError>,
     /// Kept alive for as long as the strip lives: dropping it stops the
     /// refreshes.
-    _changed: Option<Subscription>,
+    _changed: Option<BackendBound<Self>>,
 }
 
 impl DecisionStrip {
@@ -72,16 +72,7 @@ impl DecisionStrip {
     /// Follow the backend: a decision that arrives redraws the strip, one
     /// answered elsewhere leaves it.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        self._changed = Some(self.backend.subscribe(
-            cx,
-            Box::new(move |cx| {
-                let _ = this.update(cx, |strip, cx| {
-                    strip.refresh(cx);
-                    cx.notify();
-                });
-            }),
-        ));
+        self._changed = Some(BackendBound::bind(&*self.backend, cx, |strip, cx| strip.refresh(cx)));
     }
 
     /// Re-read the decisions from the backend, keeping the selection when it

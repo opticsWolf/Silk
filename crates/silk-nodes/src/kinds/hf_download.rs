@@ -67,7 +67,6 @@ use crate::registry::KindEntry;
 
 use super::controls;
 use super::file_path;
-use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.hf_download.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.hf_download.json");
@@ -173,18 +172,8 @@ pub struct HFDownloadKernel {
     armed: bool,
 }
 
-impl SilkKernel for HFDownloadKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
-    }
-
-    fn get_state(&self) -> Value {
-        // The flag is a click, not a setting: a saved graph must not re-download
-        // because it was saved while armed.
-        Value::Null
-    }
-
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+descriptor_node! {
+    HFDownloadKernel = DECLARATION, |this: &mut Self, inputs: &PortValues, cx: &mut SilkCx<'_>| {
         let repo_id = controls::text_trimmed(inputs, "repo", "")?;
         let mut info = info(&repo_id);
         if repo_id.is_empty() {
@@ -219,8 +208,8 @@ impl SilkKernel for HFDownloadKernel {
             // No runtime is no Hub client: the preview says what it would do and
             // stops, because §10.4 forbids a transfer nobody pressed for.
             cx.display("status", json!(preview(&reference, &target)));
-            return if self.armed {
-                self.armed = false;
+            return if this.armed {
+                this.armed = false;
                 Err(detached_error(LISTING))
             } else {
                 Ok(empty(info))
@@ -247,14 +236,14 @@ impl SilkKernel for HFDownloadKernel {
             cx.display("status", json!(format!("{repo_id}: no files to download.")));
             return Ok(empty(info));
         }
-        if !self.armed {
+        if !this.armed {
             info["files"] = json!(queue.iter().map(listed_row).collect::<Vec<Value>>());
             cx.display("status", json!(preview_of(&reference, &target, &listing.pinned, &queue)));
             return Ok(Outputs::new().with("file_path", Value::Null).with("download_info", info));
         }
 
         // Armed: the transfer, one file at a time, and the flag is spent.
-        self.armed = false;
+        this.armed = false;
         let (last, rows) = transfer(cx, &reference, &target, &listing.pinned, &queue, token.as_deref())?;
         let bytes: u64 = rows.iter().filter_map(|row| row.get("bytes").and_then(Value::as_u64)).sum();
         info["files"] = Value::Array(rows);
@@ -271,21 +260,23 @@ impl SilkKernel for HFDownloadKernel {
         Ok(Outputs::new()
             .with("file_path", last.map(|path| json!(path.display().to_string())).unwrap_or(Value::Null))
             .with("download_info", info))
-    }
-
-    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
+    },
+    /// The four buttons. A saved graph keeps nothing, which is the trait's
+    /// `Null`: `armed` is a click, not a setting, so a graph saved while armed
+    /// must not re-download when it is restored.
+    action |this: &mut Self, action: &str, cx: &mut SilkCx<'_>| {
         match action {
             // §10.4: the click is what arms the transfer, and the evaluation it
             // asks for is what fetches. Both buttons are the same call — a
             // resume *is* a download against the `.part` a crash left behind.
             DOWNLOAD | RESUME => {
-                self.armed = true;
+                this.armed = true;
                 Ok(ActionOutcome::Reevaluate)
             }
             // Python's `cancel_compute` stopped its worker. The transfer here is
             // one bounded call, so the honest answer is the sentence.
             CANCEL => {
-                self.armed = false;
+                this.armed = false;
                 cx.display("status", json!(NOTHING_TO_CANCEL));
                 Ok(ActionOutcome::Continue)
             }

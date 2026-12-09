@@ -27,7 +27,7 @@ use gpui_kit::{AnyElement, App, Context, Entity, IntoElement, Render, SharedStri
 use gpui_kit::{div, px};
 use lace_widgets::controls::{LineEdit, PushButton, Tag, Tone};
 
-use crate::backend::{GrantId, GrantRow, PinId, PinRow, SilkUiBackend, UiError};
+use crate::backend::{BackendBound, GrantId, GrantRow, PinId, PinRow, SilkUiBackend, UiError};
 use crate::style;
 
 /// The grant manager.
@@ -41,7 +41,7 @@ pub struct GrantManagerDock {
     target_sub: Option<Subscription>,
     /// Why the last write failed.
     error: Option<UiError>,
-    _changed: Option<Subscription>,
+    _changed: Option<BackendBound<Self>>,
 }
 
 impl GrantManagerDock {
@@ -61,13 +61,7 @@ impl GrantManagerDock {
 
     /// Repaint when the backend changes: a grant an agent took shows up here.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        self._changed = Some(self.backend.subscribe(
-            cx,
-            Box::new(move |cx| {
-                let _ = this.update(cx, |_, cx| cx.notify());
-            }),
-        ));
+        self._changed = Some(BackendBound::bind(&*self.backend, cx, |_, _| {}));
     }
 
     /// Every project grant.
