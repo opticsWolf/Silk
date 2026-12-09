@@ -25,15 +25,15 @@
 //! would start it (§5.1's rule that a wiring which would be refused must never
 //! launch a model server).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{NodeError, Outputs, PortValues, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::gguf_pool::{self, Settings};
-use super::parse_declaration;
+use super::loader::{LoaderKernel, LoaderModel, LoaderRows};
 
 /// The kind's declaration (`declarations/silk.classifier_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.classifier_loader.json");
@@ -81,63 +81,45 @@ pub fn guess_family(file_name: &str) -> &'static str {
     KNOWN_FAMILIES.iter().copied().find(|family| lowered.contains(family)).unwrap_or("")
 }
 
-/// The `silk.classifier_loader` kernel.
-#[derive(Debug, Default)]
-pub struct ClassifierLoaderKernel {
-    /// The model the last evaluation read, if any: what the Unload button stops.
-    last: Option<PathBuf>,
-}
+/// The `silk.classifier_loader` kernel: [`LoaderKernel`] over this kind's rows,
+/// its line and its `systemone` handle.
+pub type ClassifierLoaderKernel = LoaderKernel<ClassifierModel>;
 
-impl SilkKernel for ClassifierLoaderKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
+/// What makes the classifier loader the classifier loader: the four strings it
+/// says, the rows it reads and the handle it hands out.
+#[derive(Debug)]
+pub struct ClassifierModel;
+
+impl LoaderModel for ClassifierModel {
+    const DECLARATION: &'static str = DECLARATION;
+    const UNLOAD: &'static str = UNLOAD;
+    const LOADS_WHEN: &'static str = "loads when a Classifier or Ensemble first asks it.";
+    const UNLOADED_WHEN: &'static str = "it starts again when a Classifier or Ensemble asks it.";
+
+    fn read(inputs: &PortValues) -> Result<LoaderRows, NodeError> {
+        Ok(LoaderRows::of(Settings::with_batch(inputs)))
     }
 
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let path: PathBuf = gguf_pool::model_file(inputs)?;
-        self.last = Some(path.clone());
-        let device = gguf_pool::device(&inputs.text("device")?);
-        let settings = Settings::with_batch(inputs);
-        let family = guess_family(&super::file_path::file_name(&path));
-        let mut status =
-            gguf_pool::status(&path, device, "loads when a Classifier or Ensemble first asks it.");
-        if !family.is_empty() {
-            // Python's estimating line opened with the family it recognised.
-            status = format!("Family: {family} · {status}");
+    /// Python's estimating line opened with the family it recognised.
+    fn status(_rows: &LoaderRows, path: &Path, device: &str) -> String {
+        let status = gguf_pool::status(path, device, Self::LOADS_WHEN);
+        match guess_family(&super::file_path::file_name(path)) {
+            "" => status,
+            family => format!("Family: {family} · {status}"),
         }
-        cx.display("status", json!(status));
-        Ok(Outputs::new()
-            .with("model_obj", handle(&path, settings, device))
-            .with("pool_info", gguf_pool::lazy_pool_info(&path)))
     }
 
-    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
-        if action != UNLOAD {
-            return Ok(ActionOutcome::Continue);
-        }
-        // Python's `_unload_model` then `set_dirty("unloaded")`: the server stops,
-        // the handle stays, and this evaluation hands it out again — whose next
-        // use starts a fresh server.
-        let Some(path) = self.last.clone() else {
-            return Ok(ActionOutcome::Reevaluate);
-        };
-        if let Some(cut) = gguf_pool::eject(cx, &path)? {
-            let mut line = format!(
-                "Unloaded {}; it starts again when a Classifier or Ensemble asks it.",
-                super::file_path::file_name(&path)
-            );
-            if !cut.is_empty() {
-                line.push_str(&format!(" ({cut})"));
-            }
-            cx.display("status", json!(line));
-        }
-        Ok(ActionOutcome::Reevaluate)
+    fn outputs(rows: LoaderRows, path: &Path, device: &str) -> Outputs {
+        Outputs::new()
+            .with("model_obj", handle(path, rows.settings, device))
+            .with("pool_info", gguf_pool::lazy_pool_info(path))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernel::{ActionOutcome, SilkCx};
     use crate::ports;
     use crate::sinks::RecordingSink;
 

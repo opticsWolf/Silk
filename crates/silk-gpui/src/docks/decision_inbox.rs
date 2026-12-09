@@ -27,10 +27,10 @@ use std::rc::Rc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::div;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window};
+use gpui_kit::{AnyElement, App, Context, Entity, IntoElement, Render, SharedString, Window};
 use lace_widgets::controls::{Badge, PushButton, Tag, Tone};
 
-use crate::backend::{Decision, DecisionId, DecisionRequest, SilkUiBackend, UiError};
+use crate::backend::{BackendBound, Decision, DecisionId, DecisionRequest, SilkUiBackend, UiError};
 use crate::decision_strip::DecisionStrip;
 use crate::style;
 
@@ -41,7 +41,7 @@ pub struct DecisionInboxDock {
     strip: Entity<DecisionStrip>,
     /// Why the last write failed.
     error: Option<UiError>,
-    _changed: Option<Subscription>,
+    _changed: Option<BackendBound<Self>>,
 }
 
 impl DecisionInboxDock {
@@ -59,16 +59,9 @@ impl DecisionInboxDock {
     /// Repaint when the backend changes: a decision arriving here is what the
     /// dock exists for.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        self._changed = Some(self.backend.subscribe(
-            cx,
-            Box::new(move |cx| {
-                let _ = this.update(cx, |dock, cx| {
-                    dock.strip.update(cx, |strip, cx| strip.refresh(cx));
-                    cx.notify();
-                });
-            }),
-        ));
+        self._changed = Some(BackendBound::bind(&*self.backend, cx, |dock, cx| {
+            dock.strip.update(cx, |strip, cx| strip.refresh(cx));
+        }));
     }
 
     /// Every open decision.

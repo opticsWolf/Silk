@@ -25,11 +25,10 @@
 
 use serde_json::Value;
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::model_wire;
-use super::parse_declaration;
 use super::remote_model::Rows;
 
 /// The kind's declaration (`declarations/silk.model_endpoint.json`).
@@ -44,36 +43,25 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ModelEndpointKernel)
 }
 
-/// The `silk.model_endpoint` kernel.
-///
-/// Stateless on purpose: Python kept `_handle`/`_last_spec` so an unrelated
-/// canvas edit would not re-probe a working endpoint, and there is nothing to
-/// probe here — the handle is a pure function of six controls, so caching it
-/// would only be a second place for the truth to live.
-#[derive(Debug, Default)]
-pub struct ModelEndpointKernel;
-
-impl SilkKernel for ModelEndpointKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
-    }
-
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+descriptor_node! {
+    /// The `silk.model_endpoint` kernel.
+    ///
+    /// Stateless on purpose: Python kept `_handle`/`_last_spec` so an unrelated
+    /// canvas edit would not re-probe a working endpoint, and there is nothing to
+    /// probe here — the handle is a pure function of six controls, so caching it
+    /// would only be a second place for the truth to live.
+    ModelEndpointKernel = DECLARATION, "model_obj", |inputs: &PortValues, _cx: &mut SilkCx<'_>| {
         let rows = Rows::read(inputs)?;
-        match rows.handle() {
-            Some(handle) => {
-                cx.display("status", serde_json::json!(rows.status_line()));
-                Ok(Outputs::new().with("model_obj", model_wire::to_value(&handle)))
-            }
+        Ok(match rows.handle() {
+            Some(handle) => (rows.status_line(), model_wire::to_value(&handle)),
             None => {
                 // An unreachable endpoint is an ordinary state of the world:
                 // reported on the node, never raised, because the agent
                 // downstream already says "no valid model connected" for the
                 // empty wire.
-                cx.display("status", serde_json::json!(rows.empty_note(false)));
-                Ok(Outputs::new().with("model_obj", Value::Null))
+                (rows.empty_note(false), Value::Null)
             }
-        }
+        })
     }
 }
 

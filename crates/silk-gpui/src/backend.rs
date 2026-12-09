@@ -32,10 +32,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::{App, AppContext as _, Entity, EventEmitter, Subscription};
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as J;
 use silk_wire::NodeUid;
@@ -849,6 +850,45 @@ pub trait SilkUiBackend: 'static {
     /// Call *f* whenever anything these views show has changed. The returned
     /// `Subscription` keeps the listener alive; dropping it stops the calls.
     fn subscribe(&self, cx: &mut App, f: Box<dyn Fn(&mut App)>) -> Subscription;
+}
+
+/// One view's subscription to its backend, and the refresh it runs when the
+/// backend says something changed.
+///
+/// Five views — the two docks, the strip, the queue and the agent body — had the
+/// same nine lines written out by hand: downgrade the entity, call
+/// [`SilkUiBackend::subscribe`], update the view on each change, redraw it. Only
+/// the refresh in the middle differed, so that is what a view passes and this
+/// holds the rest. The listener lives exactly as long as the field does: a view
+/// that drops its `BackendBound` stops refreshing, which is what makes it a
+/// field rather than something a `new` returns.
+pub struct BackendBound<T: 'static> {
+    /// The listener itself. Named with an underscore because nothing reads it:
+    /// it is here to be alive.
+    _changed: Subscription,
+    view: PhantomData<fn() -> T>,
+}
+
+impl<T: 'static> BackendBound<T> {
+    /// Follow *backend*: every change calls *refresh* on the view that owns this
+    /// field, then redraws it.
+    pub fn bind(
+        backend: &dyn SilkUiBackend,
+        cx: &mut Context<T>,
+        refresh: impl Fn(&mut T, &mut Context<T>) + 'static,
+    ) -> Self {
+        let this = cx.entity().downgrade();
+        let changed = backend.subscribe(
+            cx,
+            Box::new(move |cx| {
+                let _ = this.update(cx, |view, cx| {
+                    refresh(view, cx);
+                    cx.notify();
+                });
+            }),
+        );
+        Self { _changed: changed, view: PhantomData }
+    }
 }
 
 /// The event [`FakeBackend`] emits, and the reason a test's view repaints.

@@ -22,12 +22,12 @@ use std::rc::Rc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, IntoElement, Render, SharedString, Subscription, Window};
+use gpui_kit::{AnyElement, Context, Entity, IntoElement, Render, SharedString, Window};
 use gpui_kit::{div, px};
 use lace_widgets::controls::{PushButton, Tag, Tone};
 use silk_wire::StreamEvent;
 
-use crate::backend::{RunAction, RunOutcome, SilkUiBackend, UiError};
+use crate::backend::{BackendBound, RunAction, RunOutcome, SilkUiBackend, UiError};
 use crate::decision_strip::DecisionStrip;
 use crate::layout;
 use crate::run_queue::RunQueueView;
@@ -59,7 +59,7 @@ pub struct AgentBodyView {
     queue: Entity<RunQueueView>,
     strip: Entity<DecisionStrip>,
     stop: Entity<StopEscalation>,
-    _changed: Option<Subscription>,
+    _changed: Option<BackendBound<Self>>,
 }
 
 impl AgentBodyView {
@@ -116,17 +116,10 @@ impl AgentBodyView {
     /// Follow the backend: a decision answered in the inbox leaves this body's
     /// strip too.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        self._changed = Some(self.backend.subscribe(
-            cx,
-            Box::new(move |cx| {
-                let _ = this.update(cx, |body, cx| {
-                    body.queue.update(cx, |queue, cx| queue.refresh(cx));
-                    body.strip.update(cx, |strip, cx| strip.refresh(cx));
-                    cx.notify();
-                });
-            }),
-        ));
+        self._changed = Some(BackendBound::bind(&*self.backend, cx, |body, cx| {
+            body.queue.update(cx, |queue, cx| queue.refresh(cx));
+            body.strip.update(cx, |strip, cx| strip.refresh(cx));
+        }));
     }
 
     /// The node it draws.

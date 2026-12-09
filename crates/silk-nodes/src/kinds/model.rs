@@ -27,14 +27,13 @@
 //! The consequence is the status line, not a guess: the model name is read from the
 //! `model` control, and nothing is invented to fill it in.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{NodeError, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::controls;
 use super::model_wire;
-use super::parse_declaration;
 use super::remote_model::{customise, Rows};
 
 /// The kind's declaration (`declarations/silk.model.json`).
@@ -95,34 +94,17 @@ pub fn rows(inputs: &PortValues) -> Result<Option<Rows>, NodeError> {
     Ok(Some(rows))
 }
 
-/// The kernel.
-#[derive(Debug, Default)]
-pub struct ModelKernel;
-
-impl SilkKernel for ModelKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
-    }
-
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let rows = match rows(inputs)? {
-            Some(rows) => rows,
-            None => {
-                // Nothing to pick a model on: a node to wire, not a failed node.
-                cx.display("status", json!(NO_ENDPOINT));
-                return Ok(Outputs::new().with("model_obj", Value::Null));
-            }
+descriptor_node! {
+    /// The kernel.
+    ModelKernel = DECLARATION, "model_obj", |inputs: &PortValues, _cx: &mut SilkCx<'_>| {
+        let Some(rows) = rows(inputs)? else {
+            // Nothing to pick a model on: a node to wire, not a failed node.
+            return Ok((NO_ENDPOINT.to_string(), Value::Null));
         };
-        match rows.handle() {
-            Some(handle) => {
-                cx.display("status", json!(rows.status_line()));
-                Ok(Outputs::new().with("model_obj", model_wire::to_value(&handle)))
-            }
-            None => {
-                cx.display("status", json!(NO_MODEL));
-                Ok(Outputs::new().with("model_obj", Value::Null))
-            }
-        }
+        Ok(match rows.handle() {
+            Some(handle) => (rows.status_line(), model_wire::to_value(&handle)),
+            None => (NO_MODEL.to_string(), Value::Null),
+        })
     }
 }
 
@@ -131,6 +113,7 @@ mod tests {
     use super::*;
     use crate::ports;
     use crate::sinks::RecordingSink;
+    use serde_json::json;
 
     fn compute(inputs: PortValues) -> (Value, String) {
         let mut sink = RecordingSink::new();

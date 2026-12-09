@@ -42,13 +42,12 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::{json, Value};
+use serde_json::json;
 use silk_mcp::McpBundle;
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
-use super::parse_declaration;
 use super::toolbox;
 
 /// The kind's declaration (`declarations/silk.mcp_aggregator.json`).
@@ -124,21 +123,13 @@ pub fn status(bundle: &McpBundle, checked: &[String]) -> String {
     )
 }
 
-/// The kernel.
-#[derive(Debug, Default)]
-pub struct McpAggregatorKernel;
-
-impl SilkKernel for McpAggregatorKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
-    }
-
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+descriptor_node! {
+    /// The kernel.
+    McpAggregatorKernel = DECLARATION, "mcp", |inputs: &PortValues, _cx: &mut SilkCx<'_>| {
         let bundle = upstream_of(inputs);
         let checked = toolbox::names(inputs, "checked_tools");
         let selected = select(&bundle, &checked);
-        cx.display("status", json!(status(&selected, &checked)));
-        Ok(Outputs::new().with("mcp", json!(selected)))
+        Ok((status(&selected, &checked), json!(selected)))
     }
 }
 
@@ -147,6 +138,7 @@ mod tests {
     use super::*;
     use crate::ports;
     use crate::sinks::RecordingSink;
+    use serde_json::Value;
 
     fn compute(inputs: PortValues) -> (Value, String) {
         let mut sink = RecordingSink::new();

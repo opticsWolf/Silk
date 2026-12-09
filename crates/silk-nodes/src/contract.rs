@@ -11,12 +11,13 @@
 //! and a test here holds the two copies to each other. A changed schema in
 //! Weave is a new revision there, and a new copy plus a new digest here.
 //!
-//! ## Why [`violations`] is hand-written
+//! ## Why [`violations`] is a rules table
 //!
 //! A JSON Schema validator is not in this workspace's lock file, and adding one
 //! would add a dependency to every crate that links these declarations. So the
 //! rules this contract states are restated below — `additionalProperties:
-//! false` for every object, the enums, the types, the one pattern — and a test
+//! false` for every object, the enums, the types, the one pattern — as a
+//! [`Rule`] table, one entry per rule in the schema's own order, and a test
 //! holds every registered kind to them. The rest of R3's assurance is Weave's
 //! side of it: `weave-silk` parses each declaration with Weave's own
 //! `Declaration` type, so a drift breaks CI in both repositories.
@@ -159,44 +160,201 @@ pub fn violations(declaration: &Value) -> Vec<String> {
     let Some(object) = declaration.as_object() else {
         return vec!["declaration: not a JSON object".into()];
     };
-    unknown_keys(object, DECLARATION_KEYS, "", &mut problems);
+    apply(DECLARATION_RULES, object, "", &mut problems);
+    problems
+}
 
+/// One rule of the contract, applied to one object.
+///
+/// The schema states most of its rules as a shape, so most of them are data
+/// here: the keys an object may carry, the type each of its fields has, the
+/// choices an enum allows, the nested object whose own table follows. The few
+/// that are not a walk over keys — a required constant, a non-empty string, a
+/// number, an array of objects — are [`Rule::Check`] functions. One entry per
+/// rule, in the schema's own order, so a rule that changes is one line of a
+/// table rather than another branch inside [`violations`].
+enum Rule {
+    /// `additionalProperties: false`: every field of the object is one of these.
+    Keys(&'static [&'static str]),
+    /// These fields are strings when present.
+    Strings(&'static [&'static str]),
+    /// These fields are strings or null when present.
+    NullableStrings(&'static [&'static str]),
+    /// These fields are booleans when present.
+    Bools(&'static [&'static str]),
+    /// These fields are numbers when present.
+    Numbers(&'static [&'static str]),
+    /// These fields are lists of strings when present.
+    StringLists(&'static [&'static str]),
+    /// *key* is one of *allowed* when present.
+    OneOf { key: &'static str, allowed: &'static [&'static str] },
+    /// *key* is an object when present, and *rules* hold inside it.
+    Object { key: &'static str, rules: &'static [Rule] },
+    /// A rule the schema states as a shape rather than a walk over keys.
+    ///
+    /// `false` ends the table, which is what a value that is not an object at
+    /// all needs: its own rows below would be checked against nothing.
+    Check(fn(&Map<String, Value>, &str, &mut Vec<String>) -> bool),
+}
+
+/// Apply *rules*, in order, to *object*, whose path in the schema is *at*.
+fn apply(rules: &[Rule], object: &Map<String, Value>, at: &str, problems: &mut Vec<String>) {
+    for rule in rules {
+        let more = match rule {
+            Rule::Keys(allowed) => {
+                unknown_keys(object, allowed, at, problems);
+                true
+            }
+            Rule::Strings(keys) => {
+                for key in keys.iter() {
+                    string_or_absent(object, key, at, problems);
+                }
+                true
+            }
+            Rule::NullableStrings(keys) => {
+                for key in keys.iter() {
+                    nullable_string(object, key, at, problems);
+                }
+                true
+            }
+            Rule::Bools(keys) => {
+                for key in keys.iter() {
+                    boolean_or_absent(object, key, at, problems);
+                }
+                true
+            }
+            Rule::Numbers(keys) => {
+                numbers(object, keys, at, problems);
+                true
+            }
+            Rule::StringLists(keys) => {
+                for key in keys.iter() {
+                    strings(object, key, at, problems);
+                }
+                true
+            }
+            Rule::OneOf { key, allowed } => {
+                enum_or_absent(object, key, allowed, at, problems);
+                true
+            }
+            Rule::Object { key, rules } => {
+                nested(object, key, rules, at, problems);
+                true
+            }
+            Rule::Check(check) => check(object, at, problems),
+        };
+        if !more {
+            break;
+        }
+    }
+}
+
+/// *key* is an object when present, and its own rules hold inside it.
+fn nested(object: &Map<String, Value>, key: &str, rules: &[Rule], at: &str, problems: &mut Vec<String>) {
+    let Some(value) = object.get(key) else { return };
+    match value.as_object() {
+        Some(inner) => apply(rules, inner, &field(at, key), problems),
+        None => problems.push(format!("{}: not an object", field(at, key))),
+    }
+}
+
+/// The declaration's own rules, in the schema's order.
+const DECLARATION_RULES: &[Rule] = &[
+    Rule::Keys(DECLARATION_KEYS),
+    Rule::Check(format_is_the_contract),
+    Rule::Check(kind_is_a_non_empty_string),
+    Rule::Strings(&["module", "language", "provider"]),
+    Rule::OneOf { key: "source", allowed: SOURCES },
+    Rule::OneOf { key: "execution", allowed: EXECUTIONS },
+    Rule::Bools(&["resident"]),
+    Rule::NullableStrings(&["native_kernel"]),
+    Rule::Object { key: "meta", rules: META_RULES },
+    Rule::Check(ports_are_arrays_of_ports),
+    Rule::Check(controls_are_arrays_of_controls),
+    Rule::Object { key: "structure", rules: STRUCTURE_RULES },
+    Rule::Object { key: "state", rules: STATE_RULES },
+    Rule::Check(capabilities_is_a_string_list),
+    Rule::Check(examples_is_an_array_of_objects),
+];
+
+/// `meta`'s rules.
+const META_RULES: &[Rule] = &[
+    Rule::Keys(META_KEYS),
+    Rule::NullableStrings(&["name", "class", "subclass", "description", "icon", "title"]),
+    Rule::StringLists(&["tags", "supersedes"]),
+];
+
+/// One port's rules.
+const PORT_RULES: &[Rule] = &[Rule::Keys(PORT_KEYS), Rule::Strings(&["name", "datatype", "description"])];
+
+/// `structure`'s rules.
+const STRUCTURE_RULES: &[Rule] =
+    &[Rule::Keys(STRUCTURE_KEYS), Rule::StringLists(&["keys"]), Rule::Bools(&["dynamic"])];
+
+/// `state`'s rules.
+const STATE_RULES: &[Rule] =
+    &[Rule::Keys(STATE_KEYS), Rule::Check(api_is_an_integer), Rule::Strings(&["signature"])];
+
+/// One control row's rules, in the schema's order.
+const CONTROL_RULES: &[Rule] = &[
+    Rule::Keys(CONTROL_KEYS),
+    Rule::Check(control_kind_is_a_kind),
+    Rule::Strings(&[
+        "name",
+        "label",
+        "description",
+        "datatype",
+        "suffix",
+        "text",
+        "placeholder",
+        "language",
+        "widget_class",
+        "on_click",
+    ]),
+    Rule::Bools(&["persisted", "multiline", "muted", "editable", "checkable", "enabled"]),
+    Rule::Numbers(&["minimum", "maximum", "step", "decimals", "history", "debounce_ms"]),
+    Rule::OneOf { key: "role", allowed: ROLES },
+    Rule::OneOf { key: "format", allowed: FORMATS },
+    Rule::OneOf { key: "mode", allowed: MODES },
+    Rule::Object { key: "show_when", rules: SHOW_WHEN_RULES },
+    Rule::Check(options_are_arrays_of_choices),
+    Rule::Check(option_pairs_is_an_array_of_booleans),
+    Rule::StringLists(&["filters", "columns"]),
+];
+
+/// A control's `show_when` rules: which row it watches, and the values that
+/// show this one.
+const SHOW_WHEN_RULES: &[Rule] =
+    &[Rule::Keys(&["control", "values"]), Rule::Strings(&["control"]), Rule::Check(values_is_an_array)];
+
+/// One choice's rules.
+const OPTION_RULES: &[Rule] =
+    &[Rule::Keys(OPTION_KEYS), Rule::Strings(&["label"]), Rule::Check(children_is_an_array)];
+
+/// `format` is present and is [`FORMAT`].
+fn format_is_the_contract(object: &Map<String, Value>, _at: &str, problems: &mut Vec<String>) -> bool {
     match object.get("format") {
         Some(Value::String(format)) if format == FORMAT => {}
         Some(other) => problems.push(format!("format: {other}, not \"{FORMAT}\"")),
         None => problems.push("format: missing (required)".into()),
     }
+    true
+}
+
+/// `kind` is present and is a non-empty string: the one place this contract is
+/// stricter than the schema's `minLength: 1` already is.
+fn kind_is_a_non_empty_string(object: &Map<String, Value>, _at: &str, problems: &mut Vec<String>) -> bool {
     match object.get("kind") {
         Some(Value::String(kind)) if !kind.is_empty() => {}
         Some(Value::String(_)) => problems.push("kind: empty (minLength 1)".into()),
         Some(other) => problems.push(format!("kind: {other}, not a string")),
         None => problems.push("kind: missing (required)".into()),
     }
-    for key in ["module", "language", "provider"] {
-        string_or_absent(object, key, "", &mut problems);
-    }
-    enum_or_absent(object, "source", SOURCES, "", &mut problems);
-    enum_or_absent(object, "execution", EXECUTIONS, "", &mut problems);
-    boolean_or_absent(object, "resident", "", &mut problems);
-    match object.get("native_kernel") {
-        None | Some(Value::Null) | Some(Value::String(_)) => {}
-        Some(other) => problems.push(format!("native_kernel: {other}, not a string or null")),
-    }
+    true
+}
 
-    if let Some(meta) = object.get("meta") {
-        match meta.as_object() {
-            Some(meta) => {
-                unknown_keys(meta, META_KEYS, "meta", &mut problems);
-                for key in ["name", "class", "subclass", "description", "icon", "title"] {
-                    nullable_string(meta, key, "meta", &mut problems);
-                }
-                strings(meta, "tags", "meta", &mut problems);
-                strings(meta, "supersedes", "meta", &mut problems);
-            }
-            None => problems.push("meta: not an object".into()),
-        }
-    }
-
+/// `inputs` and `outputs` are arrays of ports.
+fn ports_are_arrays_of_ports(object: &Map<String, Value>, _at: &str, problems: &mut Vec<String>) -> bool {
     for key in ["inputs", "outputs"] {
         let Some(ports) = object.get(key) else { continue };
         let Some(ports) = ports.as_array() else {
@@ -209,68 +367,36 @@ pub fn violations(declaration: &Value) -> Vec<String> {
                 problems.push(format!("{at}: not an object"));
                 continue;
             };
-            unknown_keys(port, PORT_KEYS, &at, &mut problems);
-            for field in ["name", "datatype", "description"] {
-                string_or_absent(port, field, &at, &mut problems);
-            }
+            apply(PORT_RULES, port, &at, problems);
         }
     }
-
-    if let Some(controls) = object.get("controls") {
-        match controls.as_array() {
-            Some(controls) => {
-                for (index, control) in controls.iter().enumerate() {
-                    control_violations(control, index, &mut problems);
-                }
-            }
-            None => problems.push("controls: not an array".into()),
-        }
-    }
-
-    if let Some(structure) = object.get("structure") {
-        match structure.as_object() {
-            Some(structure) => {
-                unknown_keys(structure, STRUCTURE_KEYS, "structure", &mut problems);
-                strings(structure, "keys", "structure", &mut problems);
-                boolean_or_absent(structure, "dynamic", "structure", &mut problems);
-            }
-            None => problems.push("structure: not an object".into()),
-        }
-    }
-    if let Some(state) = object.get("state") {
-        match state.as_object() {
-            Some(state) => {
-                unknown_keys(state, STATE_KEYS, "state", &mut problems);
-                match state.get("api") {
-                    None | Some(Value::Number(_)) => {}
-                    Some(other) => problems.push(format!("state.api: {other}, not an integer")),
-                }
-                string_or_absent(state, "signature", "state", &mut problems);
-            }
-            None => problems.push("state: not an object".into()),
-        }
-    }
-    if let Some(capabilities) = object.get("capabilities") {
-        strings_of(capabilities, "capabilities", &mut problems);
-    }
-    if let Some(examples) = object.get("examples") {
-        match examples.as_array() {
-            Some(items) if items.iter().all(Value::is_object) => {}
-            _ => problems.push("examples: not an array of objects".into()),
-        }
-    }
-    problems
+    true
 }
 
-/// One control row.
-fn control_violations(control: &Value, index: usize, problems: &mut Vec<String>) {
-    let at = format!("controls[{index}]");
-    let Some(control) = control.as_object() else {
-        problems.push(format!("{at}: not an object"));
-        return;
+/// `controls` is an array of control rows.
+fn controls_are_arrays_of_controls(
+    object: &Map<String, Value>,
+    _at: &str,
+    problems: &mut Vec<String>,
+) -> bool {
+    let Some(controls) = object.get("controls") else { return true };
+    let Some(controls) = controls.as_array() else {
+        problems.push("controls: not an array".into());
+        return true;
     };
-    unknown_keys(control, CONTROL_KEYS, &at, problems);
-    match control.get("kind") {
+    for (index, control) in controls.iter().enumerate() {
+        let at = format!("controls[{index}]");
+        match control.as_object() {
+            Some(control) => apply(CONTROL_RULES, control, &at, problems),
+            None => problems.push(format!("{at}: not an object")),
+        }
+    }
+    true
+}
+
+/// A control's `kind` is one of the nineteen, or an `x-<vendor>.<kind>`.
+fn control_kind_is_a_kind(object: &Map<String, Value>, at: &str, problems: &mut Vec<String>) -> bool {
+    match object.get("kind") {
         Some(Value::String(kind)) if is_control_kind(kind) => {}
         Some(Value::String(kind)) => {
             problems.push(format!("{at}.kind: {kind:?} is no control kind and no x-vendor one"));
@@ -278,80 +404,86 @@ fn control_violations(control: &Value, index: usize, problems: &mut Vec<String>)
         Some(other) => problems.push(format!("{at}.kind: {other}, not a string")),
         None => problems.push(format!("{at}.kind: missing (required)")),
     }
-    for key in [
-        "name",
-        "label",
-        "description",
-        "datatype",
-        "suffix",
-        "text",
-        "placeholder",
-        "language",
-        "widget_class",
-        "on_click",
-    ] {
-        string_or_absent(control, key, &at, problems);
+    true
+}
+
+/// `state.api` is an integer when present.
+fn api_is_an_integer(object: &Map<String, Value>, at: &str, problems: &mut Vec<String>) -> bool {
+    match object.get("api") {
+        None | Some(Value::Number(_)) => {}
+        Some(other) => problems.push(format!("{}: {other}, not an integer", field(at, "api"))),
     }
-    for key in ["persisted", "multiline", "muted", "editable", "checkable", "enabled"] {
-        boolean_or_absent(control, key, &at, problems);
+    true
+}
+
+/// `capabilities` is a list of strings when present.
+fn capabilities_is_a_string_list(object: &Map<String, Value>, _at: &str, problems: &mut Vec<String>) -> bool {
+    if let Some(capabilities) = object.get("capabilities") {
+        strings_of(capabilities, "capabilities", problems);
     }
-    for key in ["minimum", "maximum", "step", "decimals", "history", "debounce_ms"] {
-        match control.get(key) {
-            None | Some(Value::Number(_)) => {}
-            Some(other) => problems.push(format!("{at}.{key}: {other}, not a number")),
+    true
+}
+
+/// `examples` is an array of objects when present.
+fn examples_is_an_array_of_objects(
+    object: &Map<String, Value>,
+    _at: &str,
+    problems: &mut Vec<String>,
+) -> bool {
+    if let Some(examples) = object.get("examples") {
+        match examples.as_array() {
+            Some(items) if items.iter().all(Value::is_object) => {}
+            _ => problems.push("examples: not an array of objects".into()),
         }
     }
-    enum_or_absent(control, "role", ROLES, &at, problems);
-    enum_or_absent(control, "format", FORMATS, &at, problems);
-    enum_or_absent(control, "mode", MODES, &at, problems);
-    if let Some(show_when) = control.get("show_when") {
-        let path = format!("{at}.show_when");
-        match show_when.as_object() {
-            Some(show_when) => {
-                unknown_keys(show_when, &["control", "values"], &path, problems);
-                string_or_absent(show_when, "control", &path, problems);
-                if let Some(values) = show_when.get("values") {
-                    if !values.is_array() {
-                        problems.push(format!("{path}.values: not an array"));
-                    }
-                }
-            }
+    true
+}
+
+/// `options` is an array of choices.
+///
+/// The table's one stopper: a control whose `options` is not an array has no
+/// option rows to check, and the schema's own order stops there.
+fn options_are_arrays_of_choices(object: &Map<String, Value>, at: &str, problems: &mut Vec<String>) -> bool {
+    let Some(options) = object.get("options") else { return true };
+    let Some(options) = options.as_array() else {
+        problems.push(format!("{at}.options: not an array"));
+        return false;
+    };
+    for (choice, option) in options.iter().enumerate() {
+        let path = format!("{at}.options[{choice}]");
+        match option.as_object() {
+            Some(option) => apply(OPTION_RULES, option, &path, problems),
             None => problems.push(format!("{path}: not an object")),
         }
     }
-    if let Some(options) = control.get("options") {
-        let Some(options) = options.as_array() else {
-            problems.push(format!("{at}.options: not an array"));
-            return;
-        };
-        for (choice, option) in options.iter().enumerate() {
-            let path = format!("{at}.options[{choice}]");
-            match option.as_object() {
-                Some(option) => {
-                    unknown_keys(option, OPTION_KEYS, &path, problems);
-                    string_or_absent(option, "label", &path, problems);
-                    if let Some(children) = option.get("children") {
-                        if !children.is_array() {
-                            problems.push(format!("{path}.children: not an array"));
-                        }
-                    }
-                }
-                None => problems.push(format!("{path}: not an object")),
-            }
-        }
-    }
-    if let Some(pairs) = control.get("option_pairs") {
+    true
+}
+
+/// `option_pairs` is an array of booleans when present.
+fn option_pairs_is_an_array_of_booleans(
+    object: &Map<String, Value>,
+    at: &str,
+    problems: &mut Vec<String>,
+) -> bool {
+    if let Some(pairs) = object.get("option_pairs") {
         match pairs.as_array() {
             Some(items) if items.iter().all(Value::is_boolean) => {}
             _ => problems.push(format!("{at}.option_pairs: not an array of booleans")),
         }
     }
-    if let Some(filters) = control.get("filters") {
-        strings_of(filters, &format!("{at}.filters"), problems);
-    }
-    if let Some(columns) = control.get("columns") {
-        strings_of(columns, &format!("{at}.columns"), problems);
-    }
+    true
+}
+
+/// A `show_when`'s `values` is an array when present.
+fn values_is_an_array(object: &Map<String, Value>, at: &str, problems: &mut Vec<String>) -> bool {
+    array_or_absent(object, "values", at, problems);
+    true
+}
+
+/// An option's `children` is an array when present.
+fn children_is_an_array(object: &Map<String, Value>, at: &str, problems: &mut Vec<String>) -> bool {
+    array_or_absent(object, "children", at, problems);
+    true
 }
 
 /// Whether *kind* is one of the nineteen, or a `x-<vendor>.<kind>` extension.
@@ -449,6 +581,25 @@ fn strings_of(value: &Value, at: &str, problems: &mut Vec<String>) {
     match value.as_array() {
         Some(items) if items.iter().all(Value::is_string) => {}
         _ => problems.push(format!("{at}: not a list of strings")),
+    }
+}
+
+/// Each of *keys* is a number when present.
+fn numbers(object: &Map<String, Value>, keys: &[&str], at: &str, problems: &mut Vec<String>) {
+    for &key in keys {
+        match object.get(key) {
+            None | Some(Value::Number(_)) => {}
+            Some(other) => problems.push(format!("{}: {other}, not a number", field(at, key))),
+        }
+    }
+}
+
+/// *key* is an array when present.
+fn array_or_absent(object: &Map<String, Value>, key: &str, at: &str, problems: &mut Vec<String>) {
+    if let Some(value) = object.get(key) {
+        if !value.is_array() {
+            problems.push(format!("{}: not an array", field(at, key)));
+        }
     }
 }
 

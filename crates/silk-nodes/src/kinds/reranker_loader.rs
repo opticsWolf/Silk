@@ -24,16 +24,16 @@
 //! | `max_tokens` | the Context row |
 //! | `model_path`, `settings` | the file and the rows a run rebuilds the pool from |
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{json, Value};
 use silk_models::gguf::read_embedding_meta;
 
-use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{NodeError, Outputs, PortValues, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::gguf_pool::{self, Settings};
-use super::parse_declaration;
+use super::loader::{LoaderKernel, LoaderModel, LoaderRows};
 
 /// The kind's declaration (`declarations/silk.reranker_loader.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.reranker_loader.json");
@@ -98,57 +98,33 @@ pub fn handle(path: &Path, settings: Settings, device: &str) -> Value {
     })
 }
 
-/// The `silk.reranker_loader` kernel.
-#[derive(Debug, Default)]
-pub struct RerankerLoaderKernel {
-    /// The model the last evaluation read, if any: what the Unload button stops.
-    last: Option<PathBuf>,
-}
+/// The `silk.reranker_loader` kernel: [`LoaderKernel`] over this kind's rows,
+/// its line and its `rerank` handle.
+pub type RerankerLoaderKernel = LoaderKernel<RerankerModel>;
 
-impl SilkKernel for RerankerLoaderKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
+/// What makes the reranker loader the reranker loader.
+#[derive(Debug)]
+pub struct RerankerModel;
+
+impl LoaderModel for RerankerModel {
+    const DECLARATION: &'static str = DECLARATION;
+    const UNLOAD: &'static str = UNLOAD;
+    const LOADS_WHEN: &'static str = "loads when the Knowledge Graph uses it.";
+    const UNLOADED_WHEN: &'static str = "starts again when the Knowledge Graph needs it.";
+
+    fn read(inputs: &PortValues) -> Result<LoaderRows, NodeError> {
+        Ok(LoaderRows::of(Settings::without_batch(inputs)))
     }
 
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let path: PathBuf = gguf_pool::model_file(inputs)?;
-        self.last = Some(path.clone());
-        let device = gguf_pool::device(&inputs.text("device")?);
-        let settings = Settings::without_batch(inputs);
-        cx.display(
-            "status",
-            json!(gguf_pool::status(&path, device, "loads when the Knowledge Graph uses it.")),
-        );
-        Ok(Outputs::new().with("reranker", handle(&path, settings, device)))
-    }
-
-    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
-        if action != UNLOAD {
-            return Ok(ActionOutcome::Continue);
-        }
-        // Python's `_unload_model` then `set_dirty("unloaded")`: the server stops,
-        // the handle stays, and this evaluation hands it out again — whose next
-        // use starts a fresh server.
-        let Some(path) = self.last.clone() else {
-            return Ok(ActionOutcome::Reevaluate);
-        };
-        if let Some(cut) = gguf_pool::eject(cx, &path)? {
-            let mut line = format!(
-                "Unloaded {}; starts again when the Knowledge Graph needs it.",
-                super::file_path::file_name(&path)
-            );
-            if !cut.is_empty() {
-                line.push_str(&format!(" ({cut})"));
-            }
-            cx.display("status", json!(line));
-        }
-        Ok(ActionOutcome::Reevaluate)
+    fn outputs(rows: LoaderRows, path: &Path, device: &str) -> Outputs {
+        Outputs::new().with("reranker", handle(path, rows.settings, device))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernel::{ActionOutcome, SilkCx};
     use crate::ports;
     use crate::sinks::RecordingSink;
     use silk_models::gguf::{pack_header, pack_kv_str};

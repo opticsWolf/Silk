@@ -30,11 +30,10 @@
 
 use serde_json::{json, Value};
 
-use crate::kernel::{ActionOutcome, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{ActionOutcome, NodeError, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::converters;
-use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.converter_settings.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.converter_settings.json");
@@ -102,22 +101,14 @@ fn models_text(models: &[Value]) -> String {
     format!("Model check: {} model(s) on this host -- {}.", names.len(), names.join(", "))
 }
 
-/// The `silk.converter_settings` kernel.
-#[derive(Debug, Default)]
-pub struct ConverterSettingsKernel;
-
-impl SilkKernel for ConverterSettingsKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
-    }
-
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+descriptor_node! {
+    /// The `silk.converter_settings` kernel.
+    ConverterSettingsKernel = DECLARATION, "settings", |inputs: &PortValues, _cx: &mut SilkCx<'_>| {
         let settings = converters::settings_from(inputs);
-        cx.display("status", json!(format!("{}.", converters::describe(&settings))));
-        Ok(Outputs::new().with("settings", settings))
-    }
-
-    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
+        Ok((format!("{}.", converters::describe(&settings)), settings))
+    },
+    /// The `Model check` button: what this host has, read once, shown on the node.
+    action |_this: &mut Self, action: &str, cx: &mut SilkCx<'_>| {
         match action {
             CHECK => {
                 let models = check_models(cx)?;

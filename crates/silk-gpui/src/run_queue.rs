@@ -19,12 +19,13 @@ use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, IntoElement, Render, SharedString, Subscription, Window};
+use gpui_kit::{AnyElement, App, Context, IntoElement, Render, SharedString, Window};
 use gpui_kit::{div, px};
 use lace_widgets::controls::{Badge, PushButton, Tag, Tone, ToolButton};
 
 use crate::backend::{
-    PendingItem, QueueMode, RunAction, SilkUiBackend, UiError, WorkerItem, WorkerOp, WorkerState,
+    BackendBound, PendingItem, QueueMode, RunAction, SilkUiBackend, UiError, WorkerItem, WorkerOp,
+    WorkerState,
 };
 use crate::style;
 
@@ -36,7 +37,7 @@ pub struct RunQueueView {
     workers: Vec<WorkerItem>,
     /// Why the last write failed.
     error: Option<UiError>,
-    _changed: Option<Subscription>,
+    _changed: Option<BackendBound<Self>>,
 }
 
 impl RunQueueView {
@@ -52,16 +53,7 @@ impl RunQueueView {
 
     /// Follow the backend, so an item queued by a run appears as it lands.
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        self._changed = Some(self.backend.subscribe(
-            cx,
-            Box::new(move |cx| {
-                let _ = this.update(cx, |view, cx| {
-                    view.refresh(cx);
-                    cx.notify();
-                });
-            }),
-        ));
+        self._changed = Some(BackendBound::bind(&*self.backend, cx, |view, cx| view.refresh(cx)));
     }
 
     /// Re-read the queue and the workers.

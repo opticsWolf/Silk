@@ -25,6 +25,7 @@
 //! [`crate::content`]'s rules — text as text, a blob as a line saying what
 //! it is, a prompt message by message.
 
+use std::future::Future;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -434,50 +435,68 @@ impl McpSession {
         Ok(())
     }
 
-    async fn list_tools(&self) -> Result<Vec<ToolEntry>, McpError> {
+    /// Read one roster, page by page, and join the pages.
+    ///
+    /// Every listing this session does is the same loop — a cursor, a page, the
+    /// page's items, the next cursor until the server offers none — and the
+    /// only thing that differs is which `*/list` method supplies the page. A
+    /// server that never stops paging is a server with a bug, not a reason to
+    /// loop forever, so [`MAX_PAGES`] bounds it. *list* is handed the page's
+    /// request parameters (`None` for the first page) and answers the items it
+    /// keeps, in the page's order, with the cursor to continue from.
+    async fn paged_list<T, F, Fut>(&self, mut list: F) -> Result<Vec<T>, McpError>
+    where
+        F: FnMut(Option<PaginatedRequestParams>) -> Fut,
+        Fut: Future<Output = Result<(Vec<T>, Option<String>), McpError>>,
+    {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_PAGES {
             let params = cursor.clone().map(|c| PaginatedRequestParams::default().with_cursor(Some(c)));
-            let page = self.peer.list_tools(params).await.map_err(protocol(&self.spec.id))?;
-            for tool in page.tools {
-                let name = tool.name.to_string();
-                if !self.spec.allows(&name) {
-                    continue;
-                }
-                let annotations = tool.annotations.clone();
-                let parameters = J::Object((*tool.input_schema).clone());
-                out.push(ToolEntry {
-                    namespaced: self.spec.namespaced(&name),
-                    description: tool.description.map(|d| d.to_string()).unwrap_or_default(),
-                    floor: floor_for(annotations.as_ref()),
-                    annotations,
-                    parameters,
-                    name,
-                });
-            }
-            cursor = page.next_cursor;
+            let (items, next) = list(params).await?;
+            out.extend(items);
+            cursor = next;
             if cursor.is_none() {
                 break;
             }
         }
+        Ok(out)
+    }
+
+    async fn list_tools(&self) -> Result<Vec<ToolEntry>, McpError> {
+        let mut out = self
+            .paged_list(|params| async move {
+                let page = self.peer.list_tools(params).await.map_err(protocol(&self.spec.id))?;
+                let mut kept = Vec::new();
+                for tool in page.tools {
+                    let name = tool.name.to_string();
+                    if !self.spec.allows(&name) {
+                        continue;
+                    }
+                    let annotations = tool.annotations.clone();
+                    let parameters = J::Object((*tool.input_schema).clone());
+                    kept.push(ToolEntry {
+                        namespaced: self.spec.namespaced(&name),
+                        description: tool.description.map(|d| d.to_string()).unwrap_or_default(),
+                        floor: floor_for(annotations.as_ref()),
+                        annotations,
+                        parameters,
+                        name,
+                    });
+                }
+                Ok((kept, page.next_cursor))
+            })
+            .await?;
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
     }
 
     async fn list_resources(&self) -> Result<Vec<Resource>, McpError> {
-        let mut out = Vec::new();
-        let mut cursor: Option<String> = None;
-        for _ in 0..MAX_PAGES {
-            let params = cursor.clone().map(|c| PaginatedRequestParams::default().with_cursor(Some(c)));
+        self.paged_list(|params| async move {
             let page = self.peer.list_resources(params).await.map_err(protocol(&self.spec.id))?;
-            out.extend(page.resources);
-            cursor = page.next_cursor;
-            if cursor.is_none() {
-                break;
-            }
-        }
-        Ok(out)
+            Ok((page.resources, page.next_cursor))
+        })
+        .await
     }
 
     /// The URI templates, page by page, the same way every other roster is
@@ -485,33 +504,19 @@ impl McpSession {
     /// `resources/templates/list` is a server with no templates, not a
     /// broken session.
     async fn list_resource_templates(&self) -> Result<Vec<ResourceTemplate>, McpError> {
-        let mut out = Vec::new();
-        let mut cursor: Option<String> = None;
-        for _ in 0..MAX_PAGES {
-            let params = cursor.clone().map(|c| PaginatedRequestParams::default().with_cursor(Some(c)));
+        self.paged_list(|params| async move {
             let page = self.peer.list_resource_templates(params).await.map_err(protocol(&self.spec.id))?;
-            out.extend(page.resource_templates);
-            cursor = page.next_cursor;
-            if cursor.is_none() {
-                break;
-            }
-        }
-        Ok(out)
+            Ok((page.resource_templates, page.next_cursor))
+        })
+        .await
     }
 
     async fn list_prompts(&self) -> Result<Vec<Prompt>, McpError> {
-        let mut out = Vec::new();
-        let mut cursor: Option<String> = None;
-        for _ in 0..MAX_PAGES {
-            let params = cursor.clone().map(|c| PaginatedRequestParams::default().with_cursor(Some(c)));
+        self.paged_list(|params| async move {
             let page = self.peer.list_prompts(params).await.map_err(protocol(&self.spec.id))?;
-            out.extend(page.prompts);
-            cursor = page.next_cursor;
-            if cursor.is_none() {
-                break;
-            }
-        }
-        Ok(out)
+            Ok((page.prompts, page.next_cursor))
+        })
+        .await
     }
 
     /// Call one tool. The name may be namespaced (`github__search`, what
