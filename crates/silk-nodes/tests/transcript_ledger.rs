@@ -103,7 +103,7 @@ fn entries(dir: &Path) -> Vec<String> {
 /// The turns *conv* holds in *root*'s transcript ledger, read the way a viewer
 /// reads them: through the process's one registry (D62).
 fn context(runtime: &Arc<SilkRuntime>, root: &Path, conv: &str) -> Vec<Value> {
-    runtime.rt.block_on(async {
+    runtime.handle().block_on(async {
         let ledger =
             TranscriptLedger::open_at(&runtime.ledgers, LedgerKind::Transcript.path_in(state_dir(root)))
                 .await
@@ -181,7 +181,7 @@ fn a_scratch_agent_stays_in_memory() {
     assert_eq!(entries(project.path()), before, "a scratch run writes nothing at all");
     assert!(ledger_notes(&sink).is_empty(), "nothing failed: there was nothing to do");
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -201,7 +201,7 @@ fn the_toggle_turns_the_ledger_off_with_a_root_wired() {
     assert!(!state_dir(project.path()).exists(), "no .silk/ at all");
     assert_eq!(entries(project.path()), before, "an opted-out run writes nothing");
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -255,7 +255,7 @@ fn a_wired_root_gets_the_turns_lazily_and_only_once() {
     assert_eq!(stored, kernel.history());
     assert_eq!(text_of(&stored[3]), "the second answer");
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -288,7 +288,7 @@ fn clear_opens_a_new_conversation_and_leaves_the_old_one_in_the_file() {
     assert_eq!(roles(&context(&runtime, root, &new)), ["user", "assistant"]);
     assert_eq!(context(&runtime, root, &new), kernel.history());
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -335,7 +335,7 @@ fn a_saved_state_resumes_the_same_conversation_without_duplicating_it() {
     assert_eq!(context(&runtime, root, &conv).len(), 6, "read back, then appended once: no duplicates");
     assert_eq!(context(&runtime, root, &conv), resumed.history());
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -376,7 +376,7 @@ fn a_detached_run_persists_its_turns_and_hands_the_cursor_back() {
     assert_eq!(reopened.ledger_conv_id(), Some(conv.as_str()), "the same conversation");
     assert_eq!(context(&runtime, root, &conv).len(), 4);
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -427,7 +427,7 @@ fn the_orchestrator_persists_through_its_agent_half_on_both_paths() {
     assert_eq!(control["role"], "INTERNAL");
     assert_eq!(control["default"], json!(true));
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -450,7 +450,7 @@ fn a_different_root_starts_a_new_conversation() {
     assert_eq!(context(&runtime, second.path(), &two), kernel.history(), "the second holds this run's");
     assert_eq!(kernel.persisted_turns(), kernel.history().len());
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -478,7 +478,7 @@ fn a_ledger_that_cannot_be_written_costs_the_record_and_not_the_answer() {
     assert!(status.starts_with("Done."), "the outcome still leads: {status}");
     assert!(status.contains("The transcript was not saved"), "{status}");
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }

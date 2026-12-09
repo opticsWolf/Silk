@@ -8,6 +8,12 @@ authors.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# W6.5: `silk_models::testing` (`ScriptedClient`, `Script`) is a test double.
+# Unit tests reach it through `cfg(test)`; another crate's tests ask for this
+# feature, so a release build carries no scripted client.
+testing = []
+
 [dependencies]
 silk-wire.workspace = true
 silk-core.workspace = true

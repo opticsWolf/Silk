@@ -371,7 +371,7 @@ mod tests {
             "{:?}",
             sink.last_display("display_usage")
         );
-        let report = runtime.shutdown_blocking();
+        let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 

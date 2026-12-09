@@ -53,6 +53,9 @@ serde.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
+# `form_r`, `ms10_topologies`, `ms10_acp_agent` and `transcript_ledger` drive
+# `silk_core::fake::FakeEngine`, which is gated (W6.5).
+silk-core = { workspace = true, features = ["testing"] }
 # The contract digests (as `silk-wire`'s own contract test does) and the
 # temporary root a port-validator test needs for a plan scan.
 sha2.workspace = true

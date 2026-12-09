@@ -695,7 +695,7 @@ cwd = "C:\\work\\project"
         assert_eq!(resolved.backend, "custom");
         assert!(resolved.native_tools(), "an endpoint is offered the tools natively");
         // A runtime that handed out a client still tears down in order.
-        let report = live.runtime.shutdown_blocking();
+        let report = live.runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.complete, "{}", report.describe());
     }
 

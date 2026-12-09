@@ -538,7 +538,7 @@ mod tests {
         assert!(runtime.vram_policies().is_empty(), "and the runtime says so too");
         assert!(report["note"].as_str().is_some_and(|note| note.contains("nothing is running")));
         drop(state);
-        let report = runtime.shutdown_blocking();
+        let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 
@@ -562,7 +562,7 @@ mod tests {
         }
         assert_eq!(runtime.vram_policies().len(), 1);
         drop(state);
-        let report = runtime.shutdown_blocking();
+        let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 

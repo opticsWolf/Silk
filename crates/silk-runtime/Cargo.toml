@@ -40,6 +40,9 @@ tokio = { workspace = true, features = [
 # here any more.
 
 [dev-dependencies]
+# `tests/runtime.rs` and `tests/run_grants.rs` drive
+# `silk_core::fake::FakeEngine`, which is gated (W6.5).
+silk-core = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "net", "macros"] }
 tempfile.workspace = true
 serde_json.workspace = true

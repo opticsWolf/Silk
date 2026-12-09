@@ -9465,6 +9465,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "silk-core",
  "silk-wire",
  "tempfile",
  "tokio",

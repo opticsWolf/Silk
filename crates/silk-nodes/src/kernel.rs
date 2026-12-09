@@ -644,7 +644,7 @@ impl<'a> SilkCx<'a> {
             return Err(detached_error(what));
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        let handle = runtime.rt.spawn(async move {
+        let handle = runtime.handle().spawn(async move {
             // A closed receiver is the timeout's doing, not an error to report.
             let _ = tx.send(future.await);
         });
@@ -846,7 +846,7 @@ mod tests {
         // The temp directory outlives the runtime, so the shutdown report has
         // somewhere to be written.
         drop(state);
-        let report = runtime.shutdown_blocking();
+        let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 
@@ -858,7 +858,7 @@ mod tests {
         let error =
             cx.wait("a wedged actor", Duration::from_millis(20), std::future::pending::<()>()).unwrap_err();
         assert_eq!(error.message, "a wedged actor did not answer within 0.02s");
-        let report = runtime.shutdown_blocking();
+        let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 
@@ -872,10 +872,11 @@ mod tests {
         let (_state, runtime) = runtime();
         let mut sink = RecordingSink::new();
         let cx = SilkCx::new(&runtime, "uid-1", &mut sink);
-        let answer =
-            runtime.rt.block_on(async { cx.wait("a nested answer", Duration::from_secs(30), async { 7 }) });
+        let answer = runtime
+            .handle()
+            .block_on(async { cx.wait("a nested answer", Duration::from_secs(30), async { 7 }) });
         assert_eq!(answer.unwrap(), 7);
-        let report = runtime.shutdown_blocking();
+        let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 
@@ -892,7 +893,7 @@ mod tests {
         let answer =
             current.block_on(async { cx.wait("a nested answer", Duration::from_secs(30), async { 7 }) });
         assert_eq!(answer.unwrap(), 7);
-        let report = runtime.shutdown_blocking();
+        let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 
@@ -928,7 +929,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(dropped.load(Ordering::SeqCst), "the timed-out task was left running");
-        let report = runtime.shutdown_blocking();
+        let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 
@@ -948,7 +949,7 @@ mod tests {
             error.message,
             "a broken actor stopped before answering (runtime task aborted or panicked)"
         );
-        let report = runtime.shutdown_blocking();
+        let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 

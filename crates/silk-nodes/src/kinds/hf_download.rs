@@ -1040,7 +1040,7 @@ mod tests {
             sink.frames()
         );
 
-        let report = runtime.shutdown_blocking();
+        let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 
@@ -1071,7 +1071,7 @@ mod tests {
             "the status says which file failed"
         );
         assert!(!target.path().join("org--name").join("model.gguf").exists());
-        let report = runtime.shutdown_blocking();
+        let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 
