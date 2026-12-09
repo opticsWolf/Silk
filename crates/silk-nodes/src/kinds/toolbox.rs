@@ -224,17 +224,8 @@ pub fn selection_entry(selection: &[String], offered: &BTreeSet<String>) -> Opti
 }
 
 /// The `silk_toolbox` descriptor one box describes.
-#[allow(clippy::too_many_arguments)]
-pub fn descriptor(
-    roots: &[String],
-    max_read_kib: i64,
-    inputs: &PortValues,
-    selection: &[String],
-    offered: &BTreeSet<String>,
-    hooks: &Hooks,
-    level: &str,
-    ingest_before: &str,
-) -> Value {
+pub fn descriptor(inputs: &PortValues, spec: &ToolboxSpec<'_>) -> Value {
+    let ToolboxSpec { roots, max_read_kib, selection, offered, hooks, level, ingest_before } = *spec;
     let toolchains = inputs.get("toolchains").cloned().unwrap_or(Value::Null);
     let mcp = inputs.get("mcp").cloned().unwrap_or(Value::Null);
     let mut recipe: Vec<Value> = Vec::new();
@@ -265,6 +256,18 @@ pub fn descriptor(
         "plan": inputs.get("plan").cloned().unwrap_or(Value::Null),
         "embedding_model": inputs.get("embedding_model").cloned().unwrap_or(Value::Null),
     })
+}
+
+/// The box's own settings a [`descriptor`] states beside what is wired.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolboxSpec<'a> {
+    pub roots: &'a [String],
+    pub max_read_kib: i64,
+    pub selection: &'a [String],
+    pub offered: &'a BTreeSet<String>,
+    pub hooks: &'a Hooks,
+    pub level: &'a str,
+    pub ingest_before: &'a str,
 }
 
 /// The status line: what was ticked, over how many roots, with how many hooks.
@@ -360,8 +363,16 @@ impl SilkKernel for ToolboxKernel {
         // can honestly do without the catalog the tree lists from.
         self.seen.extend(selection.iter().cloned());
 
-        let toolbox =
-            descriptor(&roots, max_read_kib, inputs, &selection, &self.seen, &hooks, &level, &ingest_before);
+        let spec = ToolboxSpec {
+            roots: &roots,
+            max_read_kib,
+            selection: &selection,
+            offered: &self.seen,
+            hooks: &hooks,
+            level: &level,
+            ingest_before: &ingest_before,
+        };
+        let toolbox = descriptor(inputs, &spec);
         cx.display("status", json!(status(&selection, &roots, &hooks)));
         Ok(Outputs::new().with("toolbox", toolbox).with("root_paths", json!(roots)))
     }

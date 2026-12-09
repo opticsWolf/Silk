@@ -572,102 +572,8 @@ pub fn plan(inputs: &PortValues) -> Result<Plan, NodeError> {
         ));
     }
     let dim = graph_dim(inputs)?;
-    let source = embed_source(inputs)?;
-    let embedder = inputs.get("embedder");
-    let description = onnx_description(inputs.get("onnx_embedder"));
-    let lane = if is_onnx_embedder(embedder) {
-        let handle = embedder.expect("checked a moment ago");
-        let width = handle["dim"].as_i64().unwrap_or(0);
-        let model_id = handle["model_id"].as_str().unwrap_or("").to_string();
-        if width != 0 && width != dim {
-            return Err(NodeError::new(format!(
-                "The ONNX host would open at {width} dims ({model_id}) but the graph is {dim}: set \
-                 the loader's Width to {dim}, or the graph's Vector dim to {width}."
-            )));
-        }
-        Lane::SharedOnnx {
-            model_id: model_id.clone(),
-            dim: if width == 0 { dim } else { width },
-            precision: onnx_roles::landing_precision(
-                &model_id,
-                handle["device"].as_str().unwrap_or("cpu"),
-                handle["precision"].as_str().unwrap_or("auto"),
-            ),
-        }
-    } else if source == "gguf" {
-        if !is_gguf_embedder(embedder) {
-            return Err(NodeError::new(
-                "The Embedder row is gguf: wire the Embedder Loader's model_obj into embedder.",
-            ));
-        }
-        let handle = embedder.expect("checked a moment ago");
-        let path = PathBuf::from(handle["model_path"].as_str().unwrap_or(""));
-        let meta = read_embedding_meta(&path).unwrap_or_default();
-        let family = gguf_family(meta.name.as_deref(), &path);
-        let width = meta.width.unwrap_or(0) as i64;
-        let stored = gguf_dim(&family, width, dim);
-        if !FAMILY_LADDERS.iter().any(|(name, _)| *name == family)
-            && width != 0
-            && !(DIM_RANGE.0 <= width && width <= DIM_RANGE.1)
-        {
-            return Err(NodeError::new(format!(
-                "gguf/{} makes {width}-dim vectors; okf stores {} to {}. Load a smaller embedding \
-                 model.",
-                file_path::stem(&path),
-                DIM_RANGE.0,
-                DIM_RANGE.1
-            )));
-        }
-        Lane::Gguf {
-            model_id: format!("gguf/{}", file_path::stem(&path)),
-            family,
-            pooling: meta
-                .pooling
-                .map(|pooling| pooling.as_str().to_string())
-                .unwrap_or_else(|| "mean".to_string()),
-            dim: stored,
-            prefixes: handle["prefixes"].as_str().unwrap_or("").to_string(),
-        }
-    } else if is_gguf_embedder(embedder) && description.is_none() {
-        // With a spec node on onnx_embedder too, the row is choosing between two
-        // wires; alone, the GGUF wire would be ignored silently.
-        return Err(NodeError::new(
-            "A GGUF embedder is wired on embedder, but the Embedder row is onnx: set the row to \
-             gguf to embed with it, or unwire it.",
-        ));
-    } else if embedder.is_some()
-        && !is_onnx_embedder(embedder)
-        && !is_gguf_embedder(embedder)
-        && !embedder.expect("present").is_null()
-    {
-        return Err(NodeError::new(
-            "The embedder input takes an embedding model: the Embedder Loader's model_obj (a GGUF \
-             model on Silk's llama.cpp server) or the ONNX Loader's (embroider's own host); this \
-             model handle is not one.",
-        ));
-    } else {
-        let described = description.unwrap_or(Value::Null);
-        Lane::Unwired {
-            model_id: described["model_id"].as_str().unwrap_or("").to_string(),
-            device: described["device"].as_str().unwrap_or("cpu").to_string(),
-            precision: described["precision"].as_str().unwrap_or("auto").to_string(),
-        }
-    };
-
-    // The text precision the image vectors must match: where the wired text
-    // loader lands (never one remembered from another graph — a kernel has no
-    // `applied` record; that is the daemon's).
-    let graph_precision = match &lane {
-        Lane::SharedOnnx { precision, .. } => precision.clone(),
-        _ => String::new(),
-    };
-    let image = inputs.get("image_model").filter(|_| is_onnx_vision(inputs.get("image_model")));
-    if let Some(image) = image {
-        let problem = image_problem(image, lane.model_id(), dim, &graph_precision);
-        if !problem.is_empty() {
-            return Err(NodeError::new(problem));
-        }
-    }
+    let lane = choose_lane(inputs, dim)?;
+    let image = checked_image(inputs, &lane, dim)?;
     let reranker = inputs.get("reranker").filter(|reranker| reranker["role"] == "rerank").cloned();
     Ok(Plan {
         db_path,
@@ -678,11 +584,126 @@ pub fn plan(inputs: &PortValues) -> Result<Plan, NodeError> {
         },
         lane,
         reranker,
-        image: image.cloned(),
+        image,
     })
 }
 
-/// The lane settings a lane A plan hands to `OkfDaemonManager::ensure_with`.
+/// The lane the wired embedder (or the row, when nothing is wired) selects, or
+/// the sentence refusing the wiring.
+fn choose_lane(inputs: &PortValues, dim: i64) -> Result<Lane, NodeError> {
+    let source = embed_source(inputs)?;
+    let embedder = inputs.get("embedder");
+    let description = onnx_description(inputs.get("onnx_embedder"));
+    if is_onnx_embedder(embedder) {
+        return onnx_lane(embedder.expect("checked a moment ago"), dim);
+    }
+    if source == "gguf" {
+        return gguf_lane(embedder, dim);
+    }
+    if is_gguf_embedder(embedder) && description.is_none() {
+        // With a spec node on onnx_embedder too, the row is choosing between two
+        // wires; alone, the GGUF wire would be ignored silently.
+        return Err(NodeError::new(
+            "A GGUF embedder is wired on embedder, but the Embedder row is onnx: set the row to \
+             gguf to embed with it, or unwire it.",
+        ));
+    }
+    if embedder.is_some()
+        && !is_onnx_embedder(embedder)
+        && !is_gguf_embedder(embedder)
+        && !embedder.expect("present").is_null()
+    {
+        return Err(NodeError::new(
+            "The embedder input takes an embedding model: the Embedder Loader's model_obj (a GGUF \
+             model on Silk's llama.cpp server) or the ONNX Loader's (embroider's own host); this \
+             model handle is not one.",
+        ));
+    }
+    let described = description.unwrap_or(Value::Null);
+    Ok(Lane::Unwired {
+        model_id: described["model_id"].as_str().unwrap_or("").to_string(),
+        device: described["device"].as_str().unwrap_or("cpu").to_string(),
+        precision: described["precision"].as_str().unwrap_or("auto").to_string(),
+    })
+}
+
+/// Lane B: the graph shares the wired ONNX host, which must open at its width.
+fn onnx_lane(handle: &Value, dim: i64) -> Result<Lane, NodeError> {
+    let width = handle["dim"].as_i64().unwrap_or(0);
+    let model_id = handle["model_id"].as_str().unwrap_or("").to_string();
+    if width != 0 && width != dim {
+        return Err(NodeError::new(format!(
+            "The ONNX host would open at {width} dims ({model_id}) but the graph is {dim}: set \
+             the loader's Width to {dim}, or the graph's Vector dim to {width}."
+        )));
+    }
+    Ok(Lane::SharedOnnx {
+        model_id: model_id.clone(),
+        dim: if width == 0 { dim } else { width },
+        precision: onnx_roles::landing_precision(
+            &model_id,
+            handle["device"].as_str().unwrap_or("cpu"),
+            handle["precision"].as_str().unwrap_or("auto"),
+        ),
+    })
+}
+
+/// Lane C: the row is gguf, so the embedder wire must be a GGUF model okf can
+/// store.
+fn gguf_lane(embedder: Option<&Value>, dim: i64) -> Result<Lane, NodeError> {
+    if !is_gguf_embedder(embedder) {
+        return Err(NodeError::new(
+            "The Embedder row is gguf: wire the Embedder Loader's model_obj into embedder.",
+        ));
+    }
+    let handle = embedder.expect("checked a moment ago");
+    let path = PathBuf::from(handle["model_path"].as_str().unwrap_or(""));
+    let meta = read_embedding_meta(&path).unwrap_or_default();
+    let family = gguf_family(meta.name.as_deref(), &path);
+    let width = meta.width.unwrap_or(0) as i64;
+    let stored = gguf_dim(&family, width, dim);
+    let has_ladder = FAMILY_LADDERS.iter().any(|(name, _)| *name == family);
+    if !has_ladder && width != 0 && !(DIM_RANGE.0 <= width && width <= DIM_RANGE.1) {
+        return Err(NodeError::new(format!(
+            "gguf/{} makes {width}-dim vectors; okf stores {} to {}. Load a smaller embedding \
+             model.",
+            file_path::stem(&path),
+            DIM_RANGE.0,
+            DIM_RANGE.1
+        )));
+    }
+    Ok(Lane::Gguf {
+        model_id: format!("gguf/{}", file_path::stem(&path)),
+        family,
+        pooling: meta
+            .pooling
+            .map(|pooling| pooling.as_str().to_string())
+            .unwrap_or_else(|| "mean".to_string()),
+        dim: stored,
+        prefixes: handle["prefixes"].as_str().unwrap_or("").to_string(),
+    })
+}
+
+/// The wired image model, once [`image_problem`] has no objection to it.
+fn checked_image(inputs: &PortValues, lane: &Lane, dim: i64) -> Result<Option<Value>, NodeError> {
+    // The text precision the image vectors must match: where the wired text
+    // loader lands (never one remembered from another graph — a kernel has no
+    // `applied` record; that is the daemon's).
+    let graph_precision = match lane {
+        Lane::SharedOnnx { precision, .. } => precision.clone(),
+        _ => String::new(),
+    };
+    let Some(image) = inputs.get("image_model").filter(|_| is_onnx_vision(inputs.get("image_model"))) else {
+        return Ok(None);
+    };
+    let problem = image_problem(image, lane.model_id(), dim, &graph_precision);
+    if !problem.is_empty() {
+        return Err(NodeError::new(problem));
+    }
+    Ok(Some(image.clone()))
+}
+
+// The lane settings a lane A plan hands to `OkfDaemonManager::ensure_with`.
 ///
 /// The plan's own half is the model (Silk's default when the row is blank, not
 /// okf's), the width, the device, the precision and the bundle root: exactly
