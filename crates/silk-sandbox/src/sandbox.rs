@@ -287,14 +287,8 @@ impl Sandbox {
         if let Some(why) = handle::uncheckable(&format!("'{}'", r.rel)) {
             return Err(why);
         }
-        if let Some(real) = handle::final_path(file) {
-            if !path::same(&real, &r.path) {
-                return Err(format!(
-                    "'{}' changed while it was being opened (it now leads to '{}'); refused.",
-                    r.rel,
-                    display(&real)
-                ));
-            }
+        if let Some(why) = changed_under_hand(file, r) {
+            return Err(why);
         }
         let is_file = file.metadata().is_ok_and(|m| m.is_file());
         if is_file && handle::link_count(file).is_some_and(|n| n > 1) {
@@ -445,7 +439,7 @@ impl Sandbox {
     ) -> Result<(), String> {
         let file =
             dirfd::create_new(&parent.dir, tmp).map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
-        dirfd::verify(&file, &parent.path, tmp, &r.rel)?;
+        dirfd::verify(parent, &file, tmp, &r.rel)?;
         (&file).write_all(bytes).map_err(|e| format!("cannot write '{}': {e}", r.rel))?;
         file.sync_all().ok();
         drop(file);
@@ -485,7 +479,7 @@ impl Sandbox {
         // C: the leaf must not be a link, and the handle must be the entry that
         // was checked. Only a file this call made is discarded.
         if let Err(e) =
-            dirfd::refuse_link(&file, &r.rel).and_then(|()| dirfd::verify(&file, &parent.path, &name, &r.rel))
+            dirfd::refuse_link(&file, &r.rel).and_then(|()| dirfd::verify(&parent, &file, &name, &r.rel))
         {
             if created {
                 dirfd::discard(&parent.dir, &name, &file, &r.rel);
@@ -512,7 +506,7 @@ impl Sandbox {
         let file =
             dirfd::open_append(&parent.dir, &name).map_err(|e| format!("cannot open '{}': {e}", r.rel))?;
         dirfd::refuse_link(&file, &r.rel)?;
-        dirfd::verify(&file, &parent.path, &name, &r.rel)?;
+        dirfd::verify(&parent, &file, &name, &r.rel)?;
         Ok(file)
     }
 
@@ -594,6 +588,46 @@ impl Sandbox {
             lines.push(format!("Allowed extensions: {}", ext.join(", ")));
         }
         lines.join("\n")
+    }
+}
+
+/// Why the open handle is not the entry at the checked path, if it is not.
+///
+/// Unix asks by identity: the handle's `(st_dev, st_ino)` against a no-follow
+/// `lstat` of the path, and then whether a directory *above* it has become a
+/// link — identity alone cannot see that, because looking the path up again
+/// would follow the swap. No spelling is ever compared, so a name APFS stores in
+/// another case or Unicode form than the one asked for is the same file and
+/// passes (N5). Windows keeps `final_path`, whose comparison is sound there
+/// because `grants::key` folds case.
+#[cfg(unix)]
+fn changed_under_hand(file: &File, r: &Resolved) -> Option<String> {
+    let at_path = match handle::identity_at(&r.path) {
+        Ok(identity) => identity,
+        Err(e) => return Some(format!("'{}' vanished while it was being opened ({e}); refused.", r.rel)),
+    };
+    if handle::identity(file) != Some(at_path) {
+        return Some(handle::leads_elsewhere(&format!("'{}'", r.rel), file));
+    }
+    match handle::linked_above(&r.path) {
+        Ok(None) => None,
+        Ok(Some(link)) => Some(format!(
+            "'{}' changed while it was being opened ('{}' is a link now); refused.",
+            r.rel,
+            display(&link)
+        )),
+        Err(e) => Some(format!("cannot check '{}': {e}; refused.", r.rel)),
+    }
+}
+
+/// The `final_path` half, for the platform that has no identity check.
+#[cfg(not(unix))]
+fn changed_under_hand(file: &File, r: &Resolved) -> Option<String> {
+    match handle::final_path(file) {
+        Some(real) if !path::same(&real, &r.path) => {
+            Some(handle::leads_elsewhere(&format!("'{}'", r.rel), file))
+        }
+        _ => None,
     }
 }
 

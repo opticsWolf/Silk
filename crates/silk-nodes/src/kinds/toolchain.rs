@@ -212,14 +212,31 @@ pub fn wait_bounded(child: &mut StdChild, timeout: Duration) -> Result<(), Toolc
 ///
 /// The probe is an agent-run command like any other, so it goes through
 /// [`silk_sandbox::process`] under [`SpawnPolicy::FailClosed`]: a toolchain
-/// executable that could not be put in its own process tree is not run at all,
-/// the environment is the scrubbed one every Silk child gets, and a probe that
-/// overruns its bound takes its whole tree with it (E3).
+/// executable that could not be put in its own process tree is not run at all.
+/// Two consequences of that are worth knowing, because both are visible in a
+/// node's status line (N12):
+///
+/// * **The environment is the scrubbed one.** [`silk_sandbox::process::scrubbed_env`]
+///   hands the child the allow-list and nothing else, so `LD_LIBRARY_PATH`,
+///   `DYLD_*`, `JAVA_HOME`, `CONDA_*`, `PYTHONHOME`, `PYENV_*` and `NODE_PATH`
+///   do not reach it, and a credential-shaped name is dropped even when it is
+///   allow-listed. That is deliberately the *same* environment a tool run gets:
+///   `silk-tools` executes a toolchain from a `ChildSpec`, which is this same
+///   scrub. So an interpreter that only works through one of those variables (a
+///   conda environment without activation, a pyenv or asdf shim) fails its probe
+///   and is shown as broken — which is what it would be when Silk ran it.
+/// * **The bound is the whole job's.** `try_wait` is
+///   [`silk_sandbox::process::StdChild`]'s, and `process_wrap`'s job object
+///   reports a child as exited only once the *job* is empty, so a tool whose
+///   `--version` leaves a background server behind is reported as "did not
+///   answer within Ns" and that whole tree is killed by
+///   [`wait_bounded`] (A5.4, E3).
 pub fn run(executable: &Path, args: &[&str], timeout: Duration) -> Result<(String, String), ToolchainError> {
     let what = format!("'{}'", executable.display());
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut child = silk_sandbox::process::spawn_std(
+    let mut child = silk_sandbox::process::spawn_std_program(
         SpawnPolicy::FailClosed,
+        executable,
         || {
             let mut command = std::process::Command::new(executable);
             // The same environment every other Silk child gets: the allow-list,
@@ -420,21 +437,27 @@ mod tests {
     }
 
     /// E3: a probe is a scrubbed child now, so a credential-shaped variable in
-    /// Silk's own environment does not reach the toolchain it starts. The
-    /// variable is one `scrubbed_env` would drop anyway — that is the point:
-    /// before this, the probe inherited the whole environment.
+    /// Silk's own environment does not reach the toolchain it starts, and
+    /// neither does anything the allow-list drops (`LD_LIBRARY_PATH`,
+    /// `JAVA_HOME`, … — the variables that make a probe disagree with how the
+    /// tool is later run). The environment is handed to the scrubber rather than
+    /// made global: `set_var` in this multi-threaded test binary would race the
+    /// other tests' reads of the environment, which is undefined behaviour on
+    /// glibc (N18).
     #[test]
     fn a_probe_does_not_inherit_a_secret() {
-        std::env::set_var("SILK_TOOLCHAIN_TEST_TOKEN", "leak-me");
-        #[cfg(windows)]
-        let word = "echo %SILK_TOOLCHAIN_TEST_TOKEN%";
-        #[cfg(unix)]
-        let word = "echo $SILK_TOOLCHAIN_TEST_TOKEN";
-        let said = shell_run(word, PROBE_TIMEOUT).expect("the shell runs").0;
-        std::env::remove_var("SILK_TOOLCHAIN_TEST_TOKEN");
-        // `cmd` echoes an undefined `%VAR%` literally; `sh` echoes an empty
-        // line. Neither can say the value, and only the value matters here.
-        assert!(!said.contains("leak-me"), "the probe saw the secret: {said}");
+        let ambient = [
+            ("SILK_TOOLCHAIN_TEST_TOKEN".to_string(), "leak-me".to_string()),
+            ("PATH".to_string(), "/usr/bin".to_string()),
+            ("LD_LIBRARY_PATH".to_string(), "/opt/lib".to_string()),
+            ("JAVA_HOME".to_string(), "/opt/jdk".to_string()),
+            ("CONDA_PREFIX".to_string(), "/opt/conda".to_string()),
+        ];
+        let child = silk_sandbox::process::scrubbed_env_from(ambient, &[]);
+        let names: Vec<&str> = child.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["PATH"], "only the allow-list reaches the probe, never a secret: {child:?}");
+        let kept = child.iter().find(|(name, _)| name == "PATH").map(|(_, value)| value.as_str());
+        assert_eq!(kept, Some("/usr/bin"), "the allow-listed value is the one handed over");
     }
 
     #[test]

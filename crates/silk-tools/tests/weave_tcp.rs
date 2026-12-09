@@ -93,14 +93,16 @@ fn a_refused_token_is_a_clean_refusal() {
 
 /// Where the token comes from when the caller names none: nothing (no
 /// `params.token` at all), `WEAVE_CONTROL_TOKEN_FILE` read and trimmed, and
-/// `WEAVE_CONTROL_TOKEN` when both are set. One test, because the environment
-/// is process-wide and a second test mutating it would race this one.
+/// `WEAVE_CONTROL_TOKEN` when both are set — Weave's own two names, and no
+/// others. One test, because the environment is process-wide and a second test
+/// mutating it would race this one.
 #[test]
 fn the_token_comes_from_the_environment_or_the_token_file() {
+    let names = ["WEAVE_CONTROL_TOKEN", "WEAVE_CONTROL_TOKEN_FILE", "WEAVE_TOKEN"];
     let tmp = tempfile::tempdir().expect("a temporary directory");
     let file = tmp.path().join("control.token");
     std::fs::write(&file, "from-a-file\n").expect("the token file");
-    for name in ["WEAVE_CONTROL_TOKEN", "WEAVE_TOKEN", "WEAVE_CONTROL_TOKEN_FILE"] {
+    for name in names {
         std::env::remove_var(name);
     }
 
@@ -110,6 +112,15 @@ fn the_token_comes_from_the_environment_or_the_token_file() {
     assert!(WeaveControlClient::connect(Transport::tcp(&addr).expect("a loopback client"), "silk").is_err());
     let params = seen.join().expect("the listener finished");
     assert!(params.get("token").is_none(), "no token means no token parameter: {params}");
+
+    // `WEAVE_TOKEN` is not one of Weave's names: it is generic enough to be
+    // somebody else's credential, so Silk must not send it anywhere (N14).
+    std::env::set_var("WEAVE_TOKEN", "somebody-elses-credential");
+    let (addr, seen) = weaver("from-a-file");
+    assert!(WeaveControlClient::connect(Transport::tcp(&addr).expect("a loopback client"), "silk").is_err());
+    let params = seen.join().expect("the listener finished");
+    assert!(params.get("token").is_none(), "WEAVE_TOKEN is not a Weave token: {params}");
+    std::env::remove_var("WEAVE_TOKEN");
 
     // The file the launcher wrote, read and trimmed.
     std::env::set_var("WEAVE_CONTROL_TOKEN_FILE", &file);
@@ -124,7 +135,7 @@ fn the_token_comes_from_the_environment_or_the_token_file() {
     WeaveControlClient::connect(Transport::tcp(&addr).expect("a loopback client"), "silk")
         .expect("the variable's token authenticates");
     assert_eq!(seen.join().expect("the listener finished")["token"], json!("from-the-environment"));
-    for name in ["WEAVE_CONTROL_TOKEN", "WEAVE_TOKEN", "WEAVE_CONTROL_TOKEN_FILE"] {
+    for name in names {
         std::env::remove_var(name);
     }
 }

@@ -161,6 +161,10 @@ impl std::error::Error for HostAbort {}
 const CANCELLED: &str = "cancelled";
 const TIME_BUDGET_EXCEEDED: &str = "time budget exceeded";
 const MEMORY_BUDGET_EXCEEDED: &str = "memory budget exceeded";
+/// The third of those texts, which Silk never produces itself and still has to
+/// recognise: `weave-provider` reports an exhausted fuel budget as this, and two
+/// hosts of one contract may not disagree about what a stop is called (N17).
+const FUEL_BUDGET_EXCEEDED: &str = "fuel budget exceeded";
 
 /// A store's resource limiter: [`StoreLimits`], plus whether linear memory was
 /// refused since the last [`TrackedLimits::reset`].
@@ -278,12 +282,16 @@ fn classify_error(e: &wasmtime::Error, memory_exceeded: bool) -> String {
             // No trap at all, or the one an aborting allocator leaves: the
             // growth that was refused is what ended the call.
             None | Some(wasmtime::Trap::UnreachableCodeReached) => MEMORY_BUDGET_EXCEEDED.to_string(),
+            // Fuel is its own budget, and running out of it is not the memory
+            // growth that may have been refused earlier in the same call.
+            Some(wasmtime::Trap::OutOfFuel) => FUEL_BUDGET_EXCEEDED.to_string(),
             Some(trap) => {
                 format!("the component trapped: {trap} (memory growth was refused earlier in this call)")
             }
         };
     }
     match trap {
+        Some(wasmtime::Trap::OutOfFuel) => FUEL_BUDGET_EXCEEDED.to_string(),
         Some(trap) => format!("the component trapped: {trap}"),
         None => format!("the component trapped: {e:#}"),
     }
@@ -675,5 +683,17 @@ mod tests {
         assert_eq!(classify_error(&cancelled, true), CANCELLED);
         let timed = wasmtime::Error::from(HostAbort::TimeBudgetExceeded);
         assert_eq!(classify_error(&timed, true), TIME_BUDGET_EXCEEDED);
+    }
+
+    /// N17: fuel is classified the way `weave-provider` classifies it, with or
+    /// without a memory refusal earlier in the call — Silk meters no fuel today,
+    /// and two hosts of one contract may not name the same stop differently if
+    /// it ever does.
+    #[test]
+    fn a_fuel_stop_is_named_the_way_weave_names_it() {
+        let out_of_fuel = wasmtime::Error::from(wasmtime::Trap::OutOfFuel);
+        assert_eq!(classify_error(&out_of_fuel, false), FUEL_BUDGET_EXCEEDED);
+        assert_eq!(classify_error(&out_of_fuel, true), FUEL_BUDGET_EXCEEDED);
+        assert_eq!(FUEL_BUDGET_EXCEEDED, "fuel budget exceeded");
     }
 }

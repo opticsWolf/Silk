@@ -18,10 +18,12 @@
 //! agent's and undoes like their own (D72).
 //!
 //! A TCP listener authenticates its handshake, so [`Transport::tcp`] resolves
-//! the control token first — the explicit one, else `WEAVE_CONTROL_TOKEN` or
-//! `WEAVE_TOKEN`, else the file `WEAVE_CONTROL_TOKEN_FILE` names — and sends it
-//! as `params.token` in `weave.handshake` (A2). Without that, Silk's `weave`
-//! tool could not reach a default Weave at all.
+//! the control token first — the explicit one, else `WEAVE_CONTROL_TOKEN`, else
+//! the file `WEAVE_CONTROL_TOKEN_FILE` names — and sends it as `params.token` in
+//! `weave.handshake` (A2). Those are the names Weave itself reads and no others
+//! (N14): a token variable generic enough to be somebody else's credential must
+//! never be sent to whatever address is configured. Without a token, Silk's
+//! `weave` tool could not reach a default Weave at all.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -102,8 +104,9 @@ impl Transport {
         let what = format!("'{}'", program.display());
         let args: Vec<String> = args.to_vec();
         let program = program.to_path_buf();
-        let mut child = process::spawn_std(
+        let mut child = process::spawn_std_program(
             process::SpawnPolicy::FailClosed,
+            &program,
             || {
                 let mut cmd = std::process::Command::new(&program);
                 cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -204,12 +207,14 @@ pub struct ServerInfo {
 
 /// The control token a TCP handshake authenticates with (A2).
 ///
-/// In order: *explicit* (what a caller named), `WEAVE_CONTROL_TOKEN`,
-/// `WEAVE_TOKEN`, then the file `WEAVE_CONTROL_TOKEN_FILE` names, read and
-/// trimmed — the file is how a per-launch token is handed over without putting
-/// a secret in a child's environment. An empty answer is no token at all, and
-/// the handshake then carries none, which a listener started with `--no-auth`
-/// still accepts.
+/// In order: *explicit* (what a caller named), `WEAVE_CONTROL_TOKEN`, then the
+/// file `WEAVE_CONTROL_TOKEN_FILE` names, read and trimmed — the file is how a
+/// per-launch token is handed over without putting a secret in a child's
+/// environment. Those are Weave's own two names and nothing else: a Silk-only
+/// alias such as a bare `WEAVE_TOKEN` was generic enough to pick up an unrelated
+/// credential and send it to whatever address was configured (N14). An empty
+/// answer is no token at all, and the handshake then carries none, which a
+/// listener started with `--no-auth` still accepts.
 pub fn control_token(explicit: Option<String>) -> Option<String> {
     let given = |value: String| {
         let value = value.trim().to_string();
@@ -218,11 +223,9 @@ pub fn control_token(explicit: Option<String>) -> Option<String> {
     if let Some(token) = explicit.and_then(given) {
         return Some(token);
     }
-    for name in ["WEAVE_CONTROL_TOKEN", "WEAVE_TOKEN"] {
-        if let Ok(value) = std::env::var(name) {
-            if let Some(token) = given(value) {
-                return Some(token);
-            }
+    if let Ok(value) = std::env::var("WEAVE_CONTROL_TOKEN") {
+        if let Some(token) = given(value) {
+            return Some(token);
         }
     }
     let path = std::env::var_os("WEAVE_CONTROL_TOKEN_FILE")?;

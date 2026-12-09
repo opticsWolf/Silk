@@ -39,7 +39,7 @@
 
 use std::future::Future;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -101,7 +101,21 @@ pub fn looks_secret(name: &str) -> bool {
 /// The environment a child gets: the allow-listed part of this process's,
 /// minus anything credential-shaped, plus *secrets* handed over by name.
 pub fn scrubbed_env(secrets: &[(String, String)]) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = std::env::vars()
+    scrubbed_env_from(std::env::vars(), secrets)
+}
+
+/// [`scrubbed_env`], over an environment handed in rather than over this
+/// process's own.
+///
+/// The same scrub, asked about a list: a test that has to show what a child
+/// does *not* inherit would otherwise `set_var` in a multi-threaded test
+/// binary, where a concurrent `setenv` and `getenv` is undefined (N18).
+pub fn scrubbed_env_from(
+    vars: impl IntoIterator<Item = (String, String)>,
+    secrets: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vars
+        .into_iter()
         .filter(|(k, _)| {
             let up = k.to_uppercase();
             ALLOWED.contains(&up.as_str()) && !looks_secret(k)
@@ -126,6 +140,16 @@ pub enum SpawnPolicy {
     /// A managed local sidecar (a `llama-server`, an `onnx` worker): say so
     /// loudly — one structured warning line — and run it unguarded rather
     /// than refuse to start the model. Explicit, never implicit.
+    ///
+    /// A `PermissionDenied` from the guarded spawn is not taken as the
+    /// program's own refusal, because it is two answers at once: an image this
+    /// user may not execute, and the guard refusing — `AssignProcessToJobObject`
+    /// says `ERROR_ACCESS_DENIED` when a parent job forbids nesting or
+    /// breakaway, and `setpgid` says `EPERM` in the same position (N11). So
+    /// this policy retries the command unguarded, and that retry is what
+    /// settles it: it either runs (the guard was the problem) or reports the
+    /// platform's own error (the program was). A `NotFound` or `InvalidInput`
+    /// spawn never reaches here — nothing was started and no policy can fix it.
     LogAndContinue,
     /// No guard on purpose: the child is meant to outlive Silk, so it is not
     /// put in a kill-on-close job at all. `okf serve` is the one caller.
@@ -324,7 +348,39 @@ pub fn wrap(command: Command) -> CommandWrap {
 /// [`SpawnPolicy::LogAndContinue`]: `process_wrap` kills the half-started
 /// child rather than hand back a suspending process, so the unguarded retry
 /// is a fresh spawn of the same command.
+///
+/// A caller that knows which program the command names should use
+/// [`spawn_program`] instead: a `PermissionDenied` is then settled by looking at
+/// the program, rather than by the retry (N11).
 pub fn spawn(policy: SpawnPolicy, build: impl Fn() -> Command, what: &str) -> Result<Child, String> {
+    spawn_with(policy, None, build, what)
+}
+
+/// [`spawn`], for a caller that knows the program the command names.
+///
+/// Nothing else changes: *program* is only consulted when the guarded spawn
+/// fails with `PermissionDenied`, which is both "an image this user may not
+/// execute" and the guard's own `ERROR_ACCESS_DENIED`/`EPERM`. A program that
+/// is missing or not runnable is the program's answer and is reported as one; a
+/// runnable one makes it the guard's, which is what
+/// [`SpawnPolicy::LogAndContinue`] then runs unguarded (N11).
+pub fn spawn_program(
+    policy: SpawnPolicy,
+    program: &Path,
+    build: impl Fn() -> Command,
+    what: &str,
+) -> Result<Child, String> {
+    spawn_with(policy, Some(program), build, what)
+}
+
+/// The one spawn path: *program* is how a `PermissionDenied` is settled, and
+/// `None` leaves that to `LogAndContinue`'s unguarded retry.
+fn spawn_with(
+    policy: SpawnPolicy,
+    program: Option<&Path>,
+    build: impl Fn() -> Command,
+    what: &str,
+) -> Result<Child, String> {
     if policy == SpawnPolicy::Detached {
         return detached(build, what);
     }
@@ -333,34 +389,71 @@ pub fn spawn(policy: SpawnPolicy, build: impl Fn() -> Command, what: &str) -> Re
         Ok(inner) => Ok(Child { inner, policy }),
         // E1: nothing was ever started, so there is no process tree to guard
         // and no policy to consult — the OS's own answer is the answer.
-        Err(error) if refused_the_program(&error) => Err(format!("cannot start {what}: {error}")),
+        Err(error) if refused_the_program(&error, program) => Err(format!("cannot start {what}: {error}")),
         Err(error) => {
             policy.on_guard_failure(&error.to_string(), what)?;
             // LogAndContinue only: the child this platform could not guard is
-            // gone, so run the command again without a guard.
+            // gone, so run the command again without a guard. Its own error is
+            // then the program's, which is how a `PermissionDenied` with no
+            // program path to look at is settled.
             plain(build(), policy, what)
         }
     }
 }
 
 /// Whether a failed `spawn` is the platform refusing the *program* rather than
-/// the process tree (E1).
+/// the process tree (E1, N11).
 ///
 /// `process_wrap` creates the child first and attaches the guard second, and it
 /// hands back whichever `io::Error` failed without saying which half it came
-/// from — so the kind is the only evidence there is, and these three are the OS
-/// answering about the program itself: `NotFound` (no such image),
-/// `PermissionDenied` (an image this user may not execute) and `InvalidInput`
-/// (a command line the platform rejects). None of them is fixed by running the
-/// same command again without a guard, and calling one "could not establish a
+/// from — so the kind, and sometimes the program on disk, is all the evidence
+/// there is.
+///
+/// Two kinds are unambiguous, because no guard can produce them and no retry
+/// can fix them: `NotFound` (no such image) and `InvalidInput` (a command line
+/// the platform rejects). Calling one of those "could not establish a
 /// process-tree guard" sends the reader after the wrong problem.
 ///
-/// The trade is deliberate: a job object's `ERROR_ACCESS_DENIED` reads the same
-/// as an unexecutable image, and it is then reported as the program's refusal.
-/// The platform's own text is in the message either way, and the guard's
-/// failures are otherwise unchanged.
-fn refused_the_program(error: &std::io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::InvalidInput)
+/// `PermissionDenied` is *not* one of them. A job object's
+/// `ERROR_ACCESS_DENIED` and `setpgid`'s `EPERM` arrive in exactly the same
+/// place as an image this user may not execute, and treating the guard's as the
+/// program's made a `LogAndContinue` sidecar fail to start instead of running
+/// unguarded — the opposite of what the policy promises. So it is settled only
+/// by evidence: a *program* that is missing or not runnable is the program's
+/// answer; otherwise the guard's. Without a program path to look at (a caller
+/// that only hands over a builder), `LogAndContinue`'s unguarded retry is the
+/// arbiter instead — see [`SpawnPolicy::LogAndContinue`].
+fn refused_the_program(error: &std::io::Error, program: Option<&Path>) -> bool {
+    match error.kind() {
+        ErrorKind::NotFound | ErrorKind::InvalidInput => true,
+        ErrorKind::PermissionDenied => program.is_some_and(|program| !runnable(program)),
+        _ => false,
+    }
+}
+
+/// Whether *program* looks like something this process could run at all: it is
+/// there, it is a file, and the kernel would let this user execute it.
+///
+/// Only ever asked about a `PermissionDenied`, to tell an unexecutable image
+/// from a guard that refused — so it is a classification, never a gate: the
+/// spawn itself is what decides, and a program that passes here can still fail
+/// to start for a reason of its own.
+fn runnable(program: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(program) else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // `X_OK` is the question `exec` asks, which the mode bits alone do not
+        // answer for root.
+        let Ok(path) = std::ffi::CString::new(program.as_os_str().as_bytes()) else { return false };
+        // SAFETY: `path` is NUL-terminated and `access` only reads it.
+        unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    true
 }
 
 /// Start a child that must outlive Silk: no job to close, and as far out of
@@ -505,6 +598,26 @@ pub fn spawn_std(
     build: impl Fn() -> std::process::Command,
     what: &str,
 ) -> Result<StdChild, String> {
+    spawn_std_with(policy, None, build, what)
+}
+
+/// [`spawn_std`], for a caller that knows the program the command names: the
+/// blocking half of [`spawn_program`] (N11).
+pub fn spawn_std_program(
+    policy: SpawnPolicy,
+    program: &Path,
+    build: impl Fn() -> std::process::Command,
+    what: &str,
+) -> Result<StdChild, String> {
+    spawn_std_with(policy, Some(program), build, what)
+}
+
+fn spawn_std_with(
+    policy: SpawnPolicy,
+    program: Option<&Path>,
+    build: impl Fn() -> std::process::Command,
+    what: &str,
+) -> Result<StdChild, String> {
     if policy == SpawnPolicy::Detached {
         let inner = detached_std(build, what)?;
         return Ok(StdChild { inner: Some(inner), policy });
@@ -512,7 +625,7 @@ pub fn spawn_std(
     let mut wrapped = wrap_std(build());
     match wrapped.spawn() {
         Ok(inner) => Ok(StdChild { inner: Some(inner), policy }),
-        Err(error) if refused_the_program(&error) => Err(format!("cannot start {what}: {error}")),
+        Err(error) if refused_the_program(&error, program) => Err(format!("cannot start {what}: {error}")),
         Err(error) => {
             policy.on_guard_failure(&error.to_string(), what)?;
             let inner = plain_std(build, what)?;
@@ -599,11 +712,24 @@ fn guarded(
     what: &str,
     guard: impl process_wrap::tokio::CommandWrapper + Clone + 'static,
 ) -> Result<Child, String> {
+    guarded_with(policy, None, build, what, guard)
+}
+
+/// [`guarded`], with the program a caller knows: the seam N11's classification
+/// is checked through, without a parent job that really denies the assignment.
+#[cfg(test)]
+fn guarded_with(
+    policy: SpawnPolicy,
+    program: Option<&Path>,
+    build: impl Fn() -> Command,
+    what: &str,
+    guard: impl process_wrap::tokio::CommandWrapper + Clone + 'static,
+) -> Result<Child, String> {
     let mut wrapped = wrap(build());
     wrapped.wrap(guard);
     match wrapped.spawn() {
         Ok(inner) => Ok(Child { inner, policy }),
-        Err(error) if refused_the_program(&error) => Err(format!("cannot start {what}: {error}")),
+        Err(error) if refused_the_program(&error, program) => Err(format!("cannot start {what}: {error}")),
         Err(error) => {
             policy.on_guard_failure(&error.to_string(), what)?;
             plain(build(), policy, what)
@@ -674,7 +800,7 @@ async fn bounded<R: AsyncRead + Unpin>(mut r: R, cap: usize) -> (Vec<u8>, bool) 
 /// [`SpawnPolicy::FailClosed`], when its tree guard could not be established).
 pub async fn run(spec: &ChildSpec, cancel: impl Future<Output = ()>) -> Result<ChildOutput, String> {
     let what = format!("'{}'", spec.program.display());
-    let mut child = spawn(spec.policy, || spec.command(), &what)?;
+    let mut child = spawn_program(spec.policy, &spec.program, || spec.command(), &what)?;
     let out = child.take_stdout().expect("piped");
     let err = child.take_stderr().expect("piped");
     let cap = spec.output_cap;
@@ -715,6 +841,11 @@ mod tests {
         let env = scrubbed_env(&[("MY_TOKEN".into(), "t".into())]);
         assert!(env.iter().any(|(k, _)| k == "MY_TOKEN"), "a named secret is handed over");
         assert!(env.iter().all(|(k, _)| ALLOWED.contains(&k.to_uppercase().as_str()) || k == "MY_TOKEN"));
+        // The same scrub over an environment handed in, so a test can say what
+        // a child does not inherit without `set_var` (N18).
+        let ambient = [("PATH".into(), "/bin".into()), ("SOME_KEY".into(), "k".into())];
+        let env = scrubbed_env_from(ambient, &[]);
+        assert_eq!(env, vec![("PATH".to_string(), "/bin".to_string())]);
     }
 
     #[test]
@@ -749,13 +880,25 @@ mod tests {
             assert!(!error.contains("LogAndContinue"), "{policy:?}: {error}");
         }
         // The classification itself, which is what the two arms share.
-        for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied, ErrorKind::InvalidInput] {
-            assert!(refused_the_program(&std::io::Error::from(kind)), "{kind:?}");
+        for kind in [ErrorKind::NotFound, ErrorKind::InvalidInput] {
+            assert!(refused_the_program(&std::io::Error::from(kind), None), "{kind:?}");
         }
         assert!(
-            !refused_the_program(&std::io::Error::other("AssignProcessToJobObject failed")),
+            !refused_the_program(&std::io::Error::other("AssignProcessToJobObject failed"), None),
             "a guard's own error stays a guard failure"
         );
+        // N11: `PermissionDenied` is the guard's as often as the program's, so
+        // the kind alone never says it was the program...
+        let denied = std::io::Error::from(ErrorKind::PermissionDenied);
+        assert!(!refused_the_program(&denied, None), "an unproven `PermissionDenied` is the guard's");
+        // ... a program that is not there, or is not a file this user could
+        // run, is the program's answer ...
+        let missing = dir.path().join(name);
+        assert!(refused_the_program(&denied, Some(&missing)), "a missing program is the program's");
+        // ... and a program that is there and runnable is the guard's, which is
+        // the side `LogAndContinue` has to act on.
+        let runnable = std::env::current_exe().expect("this test binary");
+        assert!(!refused_the_program(&denied, Some(&runnable)), "a runnable program is the guard's");
     }
 
     /// E2 on Windows, without needing a parent job that denies breakaway: the
@@ -858,6 +1001,27 @@ mod tests {
         ) -> std::io::Result<Box<dyn ChildWrapper>> {
             let _ = inner.start_kill();
             Err(std::io::Error::other("silk-test: the platform refused the process tree"))
+        }
+    }
+
+    /// The same, refused the way a real job object refuses it: `ERROR_ACCESS_DENIED`
+    /// on Windows, `EPERM` on Unix — a `PermissionDenied`, which is also what an
+    /// image this user may not execute answers with (N11).
+    #[derive(Clone, Copy, Debug)]
+    struct Denied;
+
+    impl CommandWrapper for Denied {
+        fn pre_spawn(&mut self, _command: &mut Command, _core: &CommandWrap) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn wrap_child(
+            &mut self,
+            mut inner: Box<dyn ChildWrapper>,
+            _core: &CommandWrap,
+        ) -> std::io::Result<Box<dyn ChildWrapper>> {
+            let _ = inner.start_kill();
+            Err(std::io::Error::from(ErrorKind::PermissionDenied))
         }
     }
 
@@ -964,6 +1128,53 @@ mod tests {
         assert!(marker.exists(), "the command ran unguarded: {}", marker.display());
     }
 
+    /// N11: a job object that forbids nesting or breakaway refuses the
+    /// assignment with `ERROR_ACCESS_DENIED`, which reaches `spawn` as a
+    /// `PermissionDenied` — the very kind an unexecutable image answers with. It
+    /// used to be read as the program's refusal, so a sidecar that could not be
+    /// guarded was *not started at all*, the opposite of what
+    /// [`SpawnPolicy::LogAndContinue`] promises. With the program known and
+    /// runnable, the guard is what failed and the child runs unguarded.
+    #[tokio::test]
+    async fn a_sidecar_whose_guard_was_denied_by_the_platform_still_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran.txt");
+        let program = std::env::current_exe().expect("this test binary");
+        let mut child = guarded_with(
+            SpawnPolicy::LogAndContinue,
+            Some(&program),
+            || marker_command(&marker),
+            "'llama-server'",
+            Denied,
+        )
+        .expect("a guard the platform denied does not refuse the program");
+        let _ = child.wait().await;
+        marker_window().await;
+        assert!(marker.exists(), "the command ran unguarded: {}", marker.display());
+    }
+
+    /// The same refusal under `FailClosed`: still no unguarded run, and the
+    /// message names the policy rather than the program — the program was
+    /// there and runnable all along.
+    #[tokio::test]
+    async fn an_agent_command_whose_guard_was_denied_never_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran.txt");
+        let program = std::env::current_exe().expect("this test binary");
+        let error = guarded_with(
+            SpawnPolicy::FailClosed,
+            Some(&program),
+            || marker_command(&marker),
+            "'tofu'",
+            Denied,
+        )
+        .expect_err("a guard the platform denied refuses the spawn");
+        assert!(error.contains("SpawnPolicy::FailClosed"), "{error}");
+        assert!(!error.contains("cannot start"), "the program started nothing: {error}");
+        marker_window().await;
+        assert!(!marker.exists(), "the command must not have run: {}", marker.display());
+    }
+
     #[tokio::test]
     async fn a_guarded_child_dies_with_its_handle() {
         let dir = tempfile::tempdir().unwrap();
@@ -990,6 +1201,7 @@ mod tests {
     #[tokio::test]
     async fn run_captures_output_under_the_fail_closed_policy() {
         let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
         let spec = ChildSpec::new("cmd", vec!["/c".into(), "echo hello".into()], dir.path());
         #[cfg(unix)]
         let spec = ChildSpec::new("sh", vec!["-c".into(), "echo hello".into()], dir.path());

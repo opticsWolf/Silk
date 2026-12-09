@@ -16,6 +16,13 @@
 //! an open descriptor is, and a Unix that is none of those has no equivalent.
 //! There [`final_path`] returns `None` for every handle, and the callers that
 //! depend on it refuse rather than pass — see [`uncheckable`].
+//!
+//! A path is the wrong question on Unix, though, and macOS shows why: APFS is
+//! case- and normalisation-insensitive but preserves whichever form was stored,
+//! so `F_GETPATH` reports `notes.md` for a write the caller asked for as
+//! `Notes.md`, and NFD `Müller` for an NFC request — the same file, and a
+//! spelling comparison refuses it ([`identity`] exists for that reason). On
+//! Windows the comparison is sound because `grants::key` folds case there.
 
 use std::fs::File;
 use std::path::PathBuf;
@@ -29,6 +36,82 @@ pub fn final_path(file: &File) -> Option<PathBuf> {
 /// How many hard links the open file has.
 pub fn link_count(file: &File) -> Option<u64> {
     imp::link_count(file)
+}
+
+/// The refusal for an open handle that is no longer the entry that was asked
+/// about, *what* being the name to quote.
+///
+/// Where the handle leads is quoted where the platform can say it, as evidence
+/// rather than as the test: the test is the identity comparison, and on a
+/// platform where spelling means nothing (macOS) the lead is only what the
+/// kernel resolved the descriptor to.
+pub fn leads_elsewhere(what: &str, file: &File) -> String {
+    match final_path(file) {
+        Some(real) => format!(
+            "{what} changed while it was being opened (it now leads to '{}'); refused.",
+            real.to_string_lossy().replace('\\', "/")
+        ),
+        None => format!("{what} changed while it was being opened; refused."),
+    }
+}
+
+/// What a file *is*, rather than what it is called: `(st_dev, st_ino)`.
+///
+/// Two names for one file report one identity, and one name for two files
+/// reports two — which is the question every check here actually asks. It is
+/// also the only question Unix can answer correctly: APFS is case- and
+/// normalisation-insensitive and preserves the stored spelling, so `Notes.md`
+/// and NFD `Müller` open files that `F_GETPATH` spells differently from the
+/// request (N5). Windows needs no such helper: `grants::key` folds case there,
+/// so comparing `final_path` with the asked path is already an identity
+/// question.
+#[cfg(unix)]
+pub type Identity = (u64, u64);
+
+/// The identity of an open handle.
+#[cfg(unix)]
+pub fn identity(file: &File) -> Option<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// The identity of the entry at *path*, with a link at its last component left
+/// un-followed: the no-follow `lstat` half of the pair [`identity`] is
+/// compared against.
+#[cfg(unix)]
+pub fn identity_at(path: &std::path::Path) -> std::io::Result<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+/// The identity of the entry *name* in the directory *dir*, with a link at
+/// that name left un-followed — an `fstatat` relative to the handle, so the
+/// answer cannot be redirected by a path.
+#[cfg(unix)]
+pub fn identity_in(dir: &cap_std::fs::Dir, name: &str) -> std::io::Result<Identity> {
+    use cap_std::fs::MetadataExt;
+    let meta = dir.symlink_metadata(name)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+/// The nearest directory above *path* that is a link, if one is.
+///
+/// Identity answers whether the handle is still the entry at the end of *path*;
+/// it cannot answer whether a directory *above* that entry has been swapped for
+/// a link, because looking the path up again would follow the swap. So the
+/// components are asked one at a time, each without following the last of them
+/// — a directory that has become a link is then visible as itself. *path* is
+/// canonical where it was checked, so any link on the way appeared after it.
+#[cfg(unix)]
+pub fn linked_above(path: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
+    let Some(parent) = path.parent() else { return Ok(None) };
+    for directory in parent.ancestors() {
+        if std::fs::symlink_metadata(directory)?.file_type().is_symlink() {
+            return Ok(Some(directory.to_path_buf()));
+        }
+    }
+    Ok(None)
 }
 
 /// Open a directory as a handle (to ask where it really is).

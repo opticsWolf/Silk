@@ -27,9 +27,13 @@
 //!   directory handle (or, on Windows, through the file handle), never by
 //!   path — so a failed check cannot delete or strand somebody else's file.
 //!
-//! The handle is also asked where it is, on the platforms that can say
-//! ([`crate::handle::final_path`]): a grant root that was replaced by a link
-//! before the traversal began is caught before anything is written.
+//! The handle is also asked *what it is*, not where it is called: on Unix by
+//! identity — the handle's `(st_dev, st_ino)` against a no-follow `fstatat` of
+//! the same name in the directory handle it came from
+//! ([`crate::handle::identity`]) — and on Windows by `final_path`. A grant root
+//! swapped for a link before the traversal began is therefore caught before
+//! anything is written, without a name APFS stores in another case or Unicode
+//! form being mistaken for a redirect (N5).
 
 use std::fs::File;
 use std::io::ErrorKind;
@@ -39,6 +43,8 @@ use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
 
 use crate::handle;
+// Only the Windows comparison is by spelling; Unix asks by identity instead.
+#[cfg(not(unix))]
 use crate::path;
 
 /// The directory a write lands in, as a handle.
@@ -56,17 +62,59 @@ pub fn open(dir: &Path) -> Result<Dir, String> {
     let opened = Dir::open_ambient_dir(dir, ambient_authority())
         .map_err(|e| format!("cannot open the directory '{}': {e}", display(dir)))?;
     // A handle cannot be re-pointed, but the *open* could have been: ask it
-    // where it is. `None` (a platform that cannot say) is not a refusal.
-    if let Some(real) = asked_where(&opened) {
-        if !path::same(&real, dir) {
-            return Err(format!(
-                "'{}' changed while it was being opened (it now leads to '{}'); refused.",
-                display(dir),
-                display(&real)
-            ));
-        }
+    // what it is. `None` (a platform that cannot say) is not a refusal.
+    if let Some(why) = not_that_directory(&opened, dir) {
+        return Err(why);
     }
     Ok(opened)
+}
+
+/// Why the handle *opened* is not the directory at *dir*, if it is not.
+///
+/// Unix compares `(st_dev, st_ino)` with a no-follow `lstat` of *dir*: the grant
+/// root this is called with is canonical, so a link standing at its name — or a
+/// different directory — is a swap, and identity says so without comparing
+/// spellings, which APFS may store in another case or Unicode form than the one
+/// asked for while it is the same directory (N5).
+#[cfg(unix)]
+fn not_that_directory(opened: &Dir, dir: &Path) -> Option<String> {
+    // A path that cannot be asked about is not a path that passed.
+    let Ok(at_name) = handle::identity_at(dir) else { return Some(changed(dir, opened)) };
+    match opened_identity(opened) {
+        Some(identity) if identity == at_name => None,
+        _ => Some(changed(dir, opened)),
+    }
+}
+
+/// Windows keeps the comparison it can make safely: `GetFinalPathNameByHandleW`
+/// reports the path Windows resolves, and `path::same` folds case there.
+#[cfg(not(unix))]
+fn not_that_directory(opened: &Dir, dir: &Path) -> Option<String> {
+    match asked_where(opened) {
+        Some(real) if !path::same(&real, dir) => Some(changed(dir, opened)),
+        _ => None,
+    }
+}
+
+/// The refusal for a directory handle that is no longer the directory that was
+/// opened: where it leads is quoted where the platform can say, as evidence
+/// rather than as the test.
+fn changed(dir: &Path, opened: &Dir) -> String {
+    match asked_where(opened) {
+        Some(real) => format!(
+            "'{}' changed while it was being opened (it now leads to '{}'); refused.",
+            display(dir),
+            display(&real)
+        ),
+        None => format!("'{}' changed while it was being opened; refused.", display(dir)),
+    }
+}
+
+/// The identity of a directory handle, by way of its file descriptor.
+#[cfg(unix)]
+fn opened_identity(dir: &Dir) -> Option<handle::Identity> {
+    let file = dir.try_clone().ok()?.into_std_file();
+    handle::identity(&file)
 }
 
 /// Walk *rest* from *base*, creating the directories that are missing.
@@ -205,27 +253,31 @@ pub fn refuse_link(file: &File, rel: &str) -> Result<(), String> {
 /// this call created in exactly the directory it was created in.
 pub fn discard(dir: &Dir, name: &str, file: &File, rel: &str) {
     #[cfg(windows)]
-    if leaf::delete_on_close(file) {
-        return;
+    {
+        if leaf::delete_on_close(file) {
+            return;
+        }
+        eprintln!("Silk: '{rel}' could not be marked for deletion; it was unlinked by name instead.");
     }
+    #[cfg(not(windows))]
+    let _ = (file, rel);
     remove(dir, name);
-    #[cfg(windows)]
-    eprintln!("Silk: '{rel}' could not be marked for deletion; it was unlinked by name instead.");
 }
 
 /// Refuse a handle that is not the entry the sandbox checked.
-pub fn verify(file: &File, parent: &Path, name: &str, rel: &str) -> Result<(), String> {
+///
+/// The entry is asked about again *through the directory handle*, with a link at
+/// the name left un-followed, and on Unix that answer is compared by identity:
+/// APFS stores `notes.md` for a write asked for as `Notes.md`, and keeps NFD
+/// `Müller` where the request was NFC, so a spelling comparison refuses the very
+/// file the sandbox checked (N5). Windows compares `final_path`, which is sound
+/// there because `grants::key` folds case.
+pub fn verify(parent: &Parent, file: &File, name: &str, rel: &str) -> Result<(), String> {
     if let Some(why) = handle::uncheckable(&format!("'{rel}'")) {
         return Err(why);
     }
-    let expected = parent.join(name);
-    if let Some(real) = handle::final_path(file) {
-        if !path::same(&real, &expected) {
-            return Err(format!(
-                "'{rel}' changed while it was being opened (it now leads to '{}'); refused.",
-                display(&real)
-            ));
-        }
+    if let Some(why) = changed_entry(parent, file, name, rel) {
+        return Err(why);
     }
     let is_file = file.metadata().is_ok_and(|m| m.is_file());
     if is_file && handle::link_count(file).is_some_and(|n| n > 1) {
@@ -234,6 +286,30 @@ pub fn verify(file: &File, parent: &Path, name: &str, rel: &str) -> Result<(), S
         ));
     }
     Ok(())
+}
+
+/// Why the open handle is not the entry *name* in *parent*, if it is not.
+#[cfg(unix)]
+fn changed_entry(parent: &Parent, file: &File, name: &str, rel: &str) -> Option<String> {
+    let at_name = match handle::identity_in(&parent.dir, name) {
+        Ok(identity) => identity,
+        Err(e) => return Some(format!("'{rel}' vanished while it was being opened ({e}); refused.")),
+    };
+    match handle::identity(file) {
+        Some(identity) if identity == at_name => None,
+        _ => Some(handle::leads_elsewhere(&format!("'{rel}'"), file)),
+    }
+}
+
+/// The `final_path` half, for the platform that has no identity check here.
+#[cfg(not(unix))]
+fn changed_entry(parent: &Parent, file: &File, name: &str, rel: &str) -> Option<String> {
+    match handle::final_path(file) {
+        Some(real) if !path::same(&real, &parent.path.join(name)) => {
+            Some(handle::leads_elsewhere(&format!("'{rel}'"), file))
+        }
+        _ => None,
+    }
 }
 
 /// A path for a message: forward slashes, as the model sees them.
