@@ -46,6 +46,7 @@ use crate::discovery::{DiscoveryRecord, LockedRefusal, LOCKED_EXIT};
 use crate::error::{Error, Result};
 use crate::lanes::LaneConfig;
 use crate::lease::{Attachments, LeaseKeeper};
+use crate::log_tail::{open_stderr, stderr_path, Tail};
 use crate::ops::Ops;
 use crate::paths;
 
@@ -69,9 +70,6 @@ pub const DEFAULT_IDLE_EXIT: Duration = Duration::from_secs(600);
 
 /// How often the start loop looks for the record.
 const POLL: Duration = Duration::from_millis(50);
-
-/// How many stderr lines are kept for a failure report.
-const TAIL_LINES: usize = 50;
 
 /// How a daemon is started, and how long Silk waits for it.
 #[derive(Clone, Debug)]
@@ -258,24 +256,7 @@ impl OkfDaemonManager {
             None => binary::find_okf()?,
         };
         let probed = binary::probe(&exe).await?;
-        let unwired;
-        let lane = match lane {
-            Some(lane) => lane,
-            None => {
-                unwired = LaneConfig::unwired();
-                &unwired
-            }
-        };
-        // A lane that decides nothing needs no file: `okf serve` then runs on
-        // its own defaults, which is exactly lane A.
-        let settings = if lane.settings().is_empty() {
-            None
-        } else {
-            let path = paths::settings_path(db);
-            lane.write_settings(&path)?;
-            Some(path)
-        };
-        let args = lane.serve_args(db, settings.as_deref(), options.idle_exit, options.log.as_deref());
+        let args = serve_args(db, lane, options)?;
         let stderr = stderr_path(db);
         // Opened for appending, never truncated, and the byte this start's own
         // lines will begin at is what the handshake below reads (P5): a start
@@ -283,89 +264,54 @@ impl OkfDaemonManager {
         // lock — and that owner is still writing this very file.
         let log = open_stderr(&stderr).ok();
         let start_offset = log.as_ref().map_or(0, |(_, start)| *start);
-
-        // A daemon Silk starts outlives Silk on purpose (its `--idle-exit` ends
-        // it), so it is spawned `Detached` (A5.4): no Job Object and no
-        // kill-on-close, rather than a kill-on-close job that would end the
-        // owner of a database the moment this process exits.
-        let serve = || {
-            let mut command = tokio::process::Command::new(&exe);
-            command.args(&args);
-            command.stdin(std::process::Stdio::null());
-            command.stdout(std::process::Stdio::null());
-            // The owner's own words, for the start-up handshake below (a locked
-            // refusal is printed, and a failed start is explained) — into a
-            // file, never a pipe: the owner outlives Silk, and a pipe's read end
-            // closing with Silk turns its next `eprintln!` into a panic on
-            // `EPIPE` (N13).
-            match log.as_ref().and_then(|(file, _)| file.try_clone().ok()) {
-                Some(file) => command.stderr(std::process::Stdio::from(file)),
-                // A capture Silk cannot open is worth no diagnostics, and not a
-                // failed start either.
-                None => command.stderr(std::process::Stdio::null()),
-            };
-            // From the database's own folder, so a relative `bundle_root` in
-            // the settings means what it meant to whoever wrote it.
-            if let Some(parent) = db.parent() {
-                command.current_dir(parent);
-            }
-            silk_sandbox::process::no_console(&mut command);
-            command
-        };
-        let mut child =
-            silk_sandbox::process::spawn(silk_sandbox::process::SpawnPolicy::Detached, serve, "okf serve")
-                .map_err(|err| Error::ServeFailed {
-                    db: db.to_path_buf(),
-                    status: None,
-                    detail: format!("cannot run {}: {err}", exe.display()),
-                })?;
+        let child = spawn_owner(db, &exe, &args, log.as_ref().map(|(file, _)| file))?;
         // The pid this start must see in the record, taken before the child is
         // handed to the reaper: the record of *this* child is the only one a
         // start may attach to (G18).
         let child_pid = child.id();
         let tail = Tail::at(stderr, start_offset);
-        // Reap it whenever it goes: a daemon Silk started outlives this process
-        // on purpose (its `--idle-exit` ends it), but its exit must be collected
-        // -- and its exit code is how a refused start says so at once, with 3
-        // meaning "another process owns this database" (OKF-6).
-        let exit = Exit::default();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let sink = exit.clone();
-            handle.spawn(async move {
-                if let Ok(status) = child.wait().await {
-                    sink.set(status);
-                }
-            });
-        }
-
+        let exit = Exit::reap(child);
         let waiting = self.wait_for_owner(db, child_pid, &tail, &exit, options.start_timeout).await;
+        self.settle_start(db, waiting, probed, &tail).await
+    }
+
+    /// What a start's wait came to, as a daemon or the error that says why not.
+    async fn settle_start(
+        &self,
+        db: &Path,
+        waiting: Waiting,
+        probed: OkfBinary,
+        tail: &Tail,
+    ) -> Result<Daemon> {
         match waiting {
             Waiting::Record(record) => {
                 let client = self.connect_url(db, &record.url).await?;
-                self.attach_record(db, client, record, true, Some(probed), &tail).await
+                self.attach_record(db, client, record, true, Some(probed), tail).await
             }
-            Waiting::Locked(refusal) => {
-                // §12.2: connect to the holder instead of retrying. The holder
-                // owns the database, so its record is the one on disk.
-                if let Some(url) = refusal.url() {
-                    if let Ok(client) = self.connect_url(db, url).await {
-                        let record = DiscoveryRecord::read(db)?
-                            .filter(|record| record.serves(db))
-                            .unwrap_or_else(|| DiscoveryRecord::synthetic(db, url));
-                        return self.attach_record(db, client, record, false, None, &tail).await;
-                    }
-                }
-                Err(Error::Locked { db: db.to_path_buf(), refusal: Box::new(refusal) })
-            }
+            Waiting::Locked(refusal) => self.attach_holder(db, refusal, tail).await,
             Waiting::Exited { status, detail } => {
                 Err(Error::ServeFailed { db: db.to_path_buf(), status, detail })
             }
             Waiting::TimedOut => Err(Error::StartTimeout {
                 db: db.to_path_buf(),
-                waited: options.start_timeout,
+                waited: self.inner.options.start_timeout,
                 detail: tail.read().unwrap_or_default(),
             }),
         }
+    }
+
+    /// A refused start: §12.2 connects to the holder instead of retrying. The
+    /// holder owns the database, so its record is the one on disk.
+    async fn attach_holder(&self, db: &Path, refusal: LockedRefusal, tail: &Tail) -> Result<Daemon> {
+        if let Some(url) = refusal.url() {
+            if let Ok(client) = self.connect_url(db, url).await {
+                let record = DiscoveryRecord::read(db)?
+                    .filter(|record| record.serves(db))
+                    .unwrap_or_else(|| DiscoveryRecord::synthetic(db, url));
+                return self.attach_record(db, client, record, false, None, tail).await;
+            }
+        }
+        Err(Error::Locked { db: db.to_path_buf(), refusal: Box::new(refusal) })
     }
 
     /// Wait for the record this child writes, or for it to say it is locked.
@@ -481,6 +427,74 @@ impl OkfDaemonManager {
     }
 }
 
+/// `okf serve`'s arguments for `db` on `lane` (okfgraph's defaults when none
+/// is named), with the lane's settings file written first when it decides
+/// anything.
+fn serve_args(db: &Path, lane: Option<&LaneConfig>, options: &DaemonOptions) -> Result<Vec<String>> {
+    let unwired;
+    let lane = match lane {
+        Some(lane) => lane,
+        None => {
+            unwired = LaneConfig::unwired();
+            &unwired
+        }
+    };
+    // A lane that decides nothing needs no file: `okf serve` then runs on
+    // its own defaults, which is exactly lane A.
+    let settings = if lane.settings().is_empty() {
+        None
+    } else {
+        let path = paths::settings_path(db);
+        lane.write_settings(&path)?;
+        Some(path)
+    };
+    Ok(lane.serve_args(db, settings.as_deref(), options.idle_exit, options.log.as_deref()))
+}
+
+/// Spawn `exe args` as the owner of `db`, its stderr into `log`.
+///
+/// A daemon Silk starts outlives Silk on purpose (its `--idle-exit` ends it),
+/// so it is spawned `Detached` (A5.4): no Job Object and no kill-on-close,
+/// rather than a kill-on-close job that would end the owner of a database the
+/// moment this process exits.
+fn spawn_owner(
+    db: &Path,
+    exe: &Path,
+    args: &[String],
+    log: Option<&std::fs::File>,
+) -> Result<silk_sandbox::process::Child> {
+    let serve = || {
+        let mut command = tokio::process::Command::new(exe);
+        command.args(args);
+        command.stdin(std::process::Stdio::null());
+        command.stdout(std::process::Stdio::null());
+        // The owner's own words, for the start-up handshake (a locked refusal
+        // is printed, and a failed start is explained) — into a file, never a
+        // pipe: the owner outlives Silk, and a pipe's read end closing with
+        // Silk turns its next `eprintln!` into a panic on `EPIPE` (N13).
+        match log.and_then(|file| file.try_clone().ok()) {
+            Some(file) => command.stderr(std::process::Stdio::from(file)),
+            // A capture Silk cannot open is worth no diagnostics, and not a
+            // failed start either.
+            None => command.stderr(std::process::Stdio::null()),
+        };
+        // From the database's own folder, so a relative `bundle_root` in the
+        // settings means what it meant to whoever wrote it.
+        if let Some(parent) = db.parent() {
+            command.current_dir(parent);
+        }
+        silk_sandbox::process::no_console(&mut command);
+        command
+    };
+    silk_sandbox::process::spawn(silk_sandbox::process::SpawnPolicy::Detached, serve, "okf serve").map_err(
+        |err| Error::ServeFailed {
+            db: db.to_path_buf(),
+            status: None,
+            detail: format!("cannot run {}: {err}", exe.display()),
+        },
+    )
+}
+
 /// What the wait for a record came to.
 enum Waiting {
     Record(DiscoveryRecord),
@@ -498,6 +512,23 @@ enum Waiting {
 struct Exit(Arc<Mutex<Option<std::process::ExitStatus>>>);
 
 impl Exit {
+    /// Reap `child` whenever it goes: a daemon Silk started outlives this
+    /// process on purpose (its `--idle-exit` ends it), but its exit must be
+    /// collected -- and its exit code is how a refused start says so at once,
+    /// with 3 meaning "another process owns this database" (OKF-6).
+    fn reap(mut child: silk_sandbox::process::Child) -> Exit {
+        let exit = Exit::default();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let sink = exit.clone();
+            handle.spawn(async move {
+                if let Ok(status) = child.wait().await {
+                    sink.set(status);
+                }
+            });
+        }
+        exit
+    }
+
     fn set(&self, status: std::process::ExitStatus) {
         if let Ok(mut slot) = self.0.lock() {
             *slot = Some(status);
@@ -699,114 +730,6 @@ impl DaemonStatus {
     }
 }
 
-/// The file a detached owner's stderr goes to, beside its record:
-/// `<db>.serve.err.log`.
-///
-/// A file rather than a pipe, because the owner outlives Silk on purpose (E2)
-/// and a pipe would not: its read end closes with Silk, and the owner's next
-/// write to it fails (N13). Each start **appends** to it ([`open_stderr`]), so
-/// the file is every owner this database has had, in order — the manager reads
-/// only the bytes its own start wrote, while it waits for that owner's record,
-/// and nothing Silk reads it afterwards. It has to append: a start can be
-/// refused by the owner that is running, which is writing this very file, and
-/// truncating it there would erase the log of the daemon that still holds the
-/// lock (P5). `--log-file` is where a person makes a log durable.
-fn stderr_path(db: &Path) -> PathBuf {
-    let mut name = db.as_os_str().to_owned();
-    name.push(".serve.err.log");
-    PathBuf::from(name)
-}
-
-/// Open the stderr file for the child that is about to write it, and say where
-/// its own bytes will begin.
-///
-/// Append mode, never truncation (P5): `File::create` truncated
-/// `<db>.serve.err.log` under a *running* owner whenever a second start found
-/// the lock taken and was refused, and that owner then kept writing at its old
-/// offset — its log replaced by a hole, and its next refusal line written at
-/// offset 0, outside the tail the manager reads. Appending leaves every byte
-/// where it was, and the offset returned here is where this start's lines begin,
-/// which is what [`Tail`] reads, so a refusal is still this start's answer.
-/// Soft cap on `<db>.serve.err.log` before a fresh start rotates it to
-/// `<db>.serve.err.log.1` via rename (Q5). Rename never truncates an open file
-/// descriptor on Unix, and on Windows fails harmlessly if a running owner still
-/// holds the handle open.
-const MAX_STDERR_BYTES: u64 = 4 * 1024 * 1024;
-
-fn open_stderr(file: &Path) -> std::io::Result<(std::fs::File, u64)> {
-    if let Ok(meta) = std::fs::metadata(file) {
-        if meta.len() >= MAX_STDERR_BYTES {
-            let mut rotated = file.as_os_str().to_owned();
-            rotated.push(".1");
-            let _ = std::fs::rename(file, PathBuf::from(rotated));
-        }
-    }
-    let opened = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
-    let start = opened.metadata()?.len();
-    Ok((opened, start))
-}
-
-/// The last [`TAIL_LINES`] lines a child wrote to its stderr file.
-#[derive(Clone, Default)]
-struct Tail {
-    file: Option<PathBuf>,
-    /// The byte the start this tail belongs to began writing at: everything
-    /// before it is an earlier owner's (P5).
-    from: u64,
-}
-
-impl Tail {
-    /// The tail of *file* from *from* on, read on demand: the owner writes it,
-    /// Silk looks.
-    fn at(file: impl Into<PathBuf>, from: u64) -> Tail {
-        Tail { file: Some(file.into()), from }
-    }
-
-    /// The tail as text, `None` when the child has said nothing.
-    fn read(&self) -> Option<String> {
-        use std::io::{Read, Seek, SeekFrom};
-        // The tail is at the end of a file the owner may have been writing for
-        // hours — and this start's half of it may sit behind an earlier owner's
-        // — so only this start's bytes, and only the end of those, are read.
-        const KEEP: u64 = 64 * 1024;
-        let mut file = std::fs::File::open(self.file.as_ref()?).ok()?;
-        let length = file.metadata().ok()?.len();
-        let from = self.from.min(length);
-        let begin = from.max(length.saturating_sub(KEEP));
-        file.seek(SeekFrom::Start(begin)).ok()?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).ok()?;
-        // Whole lines only: when this start itself wrote more than KEEP bytes
-        // (`begin > from`), the window may start mid-line, so drop the partial
-        // first line unless the byte before `begin` is `\n`. When `begin ==
-        // from`, `begin` is the exact offset this start began writing at — an
-        // earlier owner ending mid-line before `from` must never drop this
-        // start's own first line (Q5).
-        let mut cut = false;
-        if begin > from {
-            let mut last = [0u8; 1];
-            let read = file.seek(SeekFrom::Start(begin - 1)).and_then(|_| file.read_exact(&mut last));
-            cut = read.map_or(true, |()| last[0] != b'\n');
-        }
-        let end = bytes.iter().rposition(|byte| *byte == b'\n')? + 1;
-        let text = String::from_utf8_lossy(&bytes[..end]);
-        let mut lines: Vec<&str> = text.lines().collect();
-        if cut {
-            // The first of them starts in the middle of an earlier one.
-            lines.remove(0);
-        }
-        let kept = lines.len().saturating_sub(TAIL_LINES);
-        let tail = lines[kept..].join("\n");
-        (!tail.trim().is_empty()).then_some(tail)
-    }
-
-    /// The locked refusal in the tail, if `okf serve` printed one.
-    fn locked(&self) -> Option<LockedRefusal> {
-        let text = self.read()?;
-        LockedRefusal::from_stderr(&text)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -817,104 +740,6 @@ mod tests {
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
         std::fs::write(&db, b"").unwrap();
         db
-    }
-
-    /// N13: a detached owner's stderr is a file it owns, not a pipe of Silk's,
-    /// and what the start loop decides on is read out of it — whole lines only,
-    /// the last ones, and the locked refusal an owner prints before exiting 3.
-    #[test]
-    fn the_tail_of_a_detached_owners_stderr_is_read_from_its_file() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let file = dir.path().join("okfgraph.db.serve.err.log");
-        let tail = Tail::at(&file, 0);
-        assert!(tail.read().is_none(), "an owner that has not spoken has no tail");
-        assert!(tail.locked().is_none());
-
-        // A half-written line is not a line: the manager waits for the newline
-        // rather than parsing a fragment of a refusal.
-        std::fs::write(&file, "{\"kind\":\"locked\",\"db_path\":\"g.db\"").unwrap();
-        assert!(tail.read().is_none(), "half a line is not a line");
-
-        let locked = "{\"kind\":\"locked\",\"code\":\"DB_LOCKED\",\"db_path\":\"g.db\",\
-                      \"holder_pid\":42,\"holder_url\":\"http://127.0.0.1:9000\"}\n";
-        std::fs::write(&file, locked).unwrap();
-        let refusal = tail.locked().expect("the refusal is in the file");
-        assert_eq!(refusal.url(), Some("http://127.0.0.1:9000"));
-        assert!(tail.read().expect("a whole line reads").contains("DB_LOCKED"));
-
-        // Only the last lines are kept, so a long-running owner cannot make the
-        // manager read its whole log to find them.
-        let mut long = String::new();
-        for line in 0..TAIL_LINES + 20 {
-            long.push_str(&format!("line {line}\n"));
-        }
-        std::fs::write(&file, &long).unwrap();
-        let read = tail.read().expect("the last lines are read");
-        assert!(!read.contains("line 0"), "the head is not the tail: {read}");
-        assert!(read.ends_with(&format!("line {}", TAIL_LINES + 19)), "{read}");
-        assert_eq!(read.lines().count(), TAIL_LINES);
-    }
-
-    /// P5: a start that is refused must not wipe the log of the owner that
-    /// refused it. The stderr file is opened for appending, so a second attempt
-    /// writes after everything the running owner has already said, and what the
-    /// manager reads for *its* answer begins where that attempt began writing —
-    /// not at the top of a file it just emptied.
-    #[test]
-    fn a_refused_second_start_appends_to_the_running_owners_log() {
-        use std::io::Write;
-
-        let dir = tempfile::TempDir::new().unwrap();
-        let db = db_in(dir.path());
-        let file = stderr_path(&db);
-        // The owner that is running now, with more behind it than the tail Silk
-        // reads: the offset is what decides, not the file's length.
-        let mut owner = String::new();
-        for line in 0..200 {
-            owner.push_str(&format!("line {line} {}\n", "x".repeat(512)));
-        }
-        std::fs::write(&file, &owner).unwrap();
-        assert!(owner.len() as u64 > 64 * 1024, "the owner's log is longer than the tail");
-
-        // What a second start for the same database does with that file.
-        let (mut log, from) = open_stderr(&file).expect("the stderr file opens");
-        assert_eq!(from, owner.len() as u64, "the second start begins after the owner's bytes");
-        let refusal = "{\"kind\":\"locked\",\"code\":\"DB_LOCKED\",\"db_path\":\"g.db\",\
-                       \"holder_pid\":42,\"holder_url\":\"http://127.0.0.1:9000\"}\n";
-        log.write_all(refusal.as_bytes()).unwrap();
-        drop(log);
-        let whole = std::fs::read_to_string(&file).unwrap();
-        assert!(whole.starts_with(&owner), "the running owner's log is untouched");
-        assert!(whole.ends_with(refusal), "the refusal is appended, not written over");
-
-        // And the handshake reads this start's own words, and only them.
-        let tail = Tail::at(&file, from);
-        assert_eq!(tail.read().unwrap(), refusal.trim_end(), "only this start's line");
-        let refusal = tail.locked().expect("the refusal is in the file");
-        assert_eq!(refusal.url(), Some("http://127.0.0.1:9000"));
-    }
-
-    /// Q5: when an earlier owner's log ends mid-line without a trailing newline,
-    /// this start's first line begins at `from` and must not be dropped as cut.
-    #[test]
-    fn a_refusal_after_an_earlier_owners_mid_line_is_not_dropped() {
-        use std::io::Write;
-
-        let dir = tempfile::TempDir::new().unwrap();
-        let db = db_in(dir.path());
-        let file = stderr_path(&db);
-        std::fs::write(&file, "owner said something without a newline").unwrap();
-
-        let (mut log, from) = open_stderr(&file).expect("the stderr file opens");
-        let refusal = "{\"kind\":\"locked\",\"code\":\"DB_LOCKED\",\"db_path\":\"g.db\",\
-                       \"holder_pid\":42,\"holder_url\":\"http://127.0.0.1:9000\"}\n";
-        log.write_all(refusal.as_bytes()).unwrap();
-        drop(log);
-
-        let tail = Tail::at(&file, from);
-        assert_eq!(tail.read().unwrap(), refusal.trim_end());
-        let locked = tail.locked().expect("DB_LOCKED refusal must survive mid-line predecessor");
-        assert_eq!(locked.url(), Some("http://127.0.0.1:9000"));
     }
 
     fn options() -> DaemonOptions {

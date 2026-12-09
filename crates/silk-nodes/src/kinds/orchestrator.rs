@@ -382,7 +382,9 @@ pub fn delegation_tools(
                     let (worker, task) = one_task(&workers, &Value::Object(args))?;
                     match runtime {
                         Some(runtime) => {
-                            run_child(&runtime, &workers, depth, limits, live, &ctx, &worker, &task).await
+                            let scope =
+                                ChildScope { runtime: &runtime, workers: &workers, depth, limits, live };
+                            run_child(scope, &ctx, &worker, &task).await
                         }
                         None => Ok(no_runtime(&worker)),
                     }
@@ -467,7 +469,9 @@ pub fn delegation_tools(
                                 control,
                                 signals: Default::default(),
                             };
-                            run_child(&runtime, &workers, depth, limits, live, &ctx, &worker, &task).await
+                            let scope =
+                                ChildScope { runtime: &runtime, workers: &workers, depth, limits, live };
+                            run_child(scope, &ctx, &worker, &task).await
                         }));
                     }
                     let mut answers = Vec::with_capacity(handles.len());
@@ -529,23 +533,30 @@ fn no_runtime(worker: &str) -> String {
     )
 }
 
+/// What a delegating run hands every child it starts: the runtime to start it
+/// on, the roster it delegates from, its remaining depth, the usage limits it
+/// nests under and the live stream its events go to.
+struct ChildScope<'a> {
+    runtime: &'a Arc<SilkRuntime>,
+    workers: &'a Arc<Vec<WorkerSpec>>,
+    depth: usize,
+    limits: Arc<UsageLimits>,
+    live: Option<Arc<dyn DetachedLive>>,
+}
+
 /// Run one child agent to completion and hand its answer back.
 ///
 /// The child is a **registered run** of its own — so it shows in the status panel,
 /// a teardown force-stops it, and its events are attributable — under a
 /// [`RunControl::child`] of the delegating run, so a stop reaches it and
 /// `@worker message` steers it alone.
-#[allow(clippy::too_many_arguments)]
 async fn run_child(
-    runtime: &Arc<SilkRuntime>,
-    workers: &Arc<Vec<WorkerSpec>>,
-    depth: usize,
-    limits: Arc<UsageLimits>,
-    live: Option<Arc<dyn DetachedLive>>,
+    scope: ChildScope<'_>,
     ctx: &silk_core::toolbox::ToolCtx,
     worker_name: &str,
     task: &str,
 ) -> Result<String, String> {
+    let ChildScope { runtime, workers, depth, limits, live } = scope;
     if depth <= MIN_DEPTH as usize {
         return Err(format!(
             "'{worker_name}' may not delegate further: this run is at the bottom of its {DEFAULT_MAX_DEPTH}-\

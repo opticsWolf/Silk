@@ -114,30 +114,44 @@ pub fn ignored_hooks(hooks: &toolbox::Hooks) -> Vec<String> {
 /// `ignored` is what a preset ticked that a role cannot honour: Python logged it,
 /// and a wire has no log, so it rides in the descriptor where the person reading
 /// the graph can see why a hook they ticked did nothing.
-#[allow(clippy::too_many_arguments)]
-pub fn descriptor(
-    id: &str,
-    instructions: &str,
-    toolset: &Value,
-    allow: &[String],
-    max_risk: &str,
-    allow_all: bool,
-    max_rounds: i64,
-    hooks: &toolbox::Hooks,
-    grants: &Value,
-    ignored: &[String],
-) -> Value {
+pub fn descriptor(spec: &RoleSpec<'_>) -> Value {
+    let selector = &spec.selector;
     json!({
-        "id": id,
-        "name": id,
-        "instructions": instructions,
-        "toolset": toolset,
-        "selector": {"allow_names": allow, "max_risk": max_risk, "allow_all": allow_all},
-        "max_rounds": max_rounds,
-        "hooks": hooks.value(),
-        "ignored_hooks": ignored,
-        "file_grants": grants,
+        "id": spec.id,
+        "name": spec.id,
+        "instructions": spec.instructions,
+        "toolset": spec.toolset,
+        "selector": {
+            "allow_names": selector.allow,
+            "max_risk": selector.max_risk,
+            "allow_all": selector.allow_all,
+        },
+        "max_rounds": spec.max_rounds,
+        "hooks": spec.hooks.value(),
+        "ignored_hooks": spec.ignored,
+        "file_grants": spec.grants,
     })
+}
+
+/// Everything a role descriptor is built from (see [`descriptor`]).
+#[derive(Debug, Clone, Copy)]
+pub struct RoleSpec<'a> {
+    pub id: &'a str,
+    pub instructions: &'a str,
+    pub toolset: &'a Value,
+    pub selector: Selector<'a>,
+    pub max_rounds: i64,
+    pub hooks: &'a toolbox::Hooks,
+    pub grants: &'a Value,
+    pub ignored: &'a [String],
+}
+
+/// Which of the toolset's tools a role may call.
+#[derive(Debug, Clone, Copy)]
+pub struct Selector<'a> {
+    pub allow: &'a [String],
+    pub max_risk: &'a str,
+    pub allow_all: bool,
 }
 
 /// The kernel.
@@ -191,18 +205,16 @@ impl SilkKernel for RoleKernel {
         let allow_all = controls::flag(inputs, "allow_all", false)?;
         let max_rounds = controls::int(inputs, "max_rounds", DEFAULT_MAX_ROUNDS)?.clamp(1, 64);
 
-        let role = descriptor(
-            &id,
-            &instructions,
-            &toolset,
-            &allow,
-            &max_risk,
-            allow_all,
+        let role = descriptor(&RoleSpec {
+            id: &id,
+            instructions: &instructions,
+            toolset: &toolset,
+            selector: Selector { allow: &allow, max_risk: &max_risk, allow_all },
             max_rounds,
-            &hooks,
-            &grants,
-            &ignored,
-        );
+            hooks: &hooks,
+            grants: &grants,
+            ignored: &ignored,
+        });
         Ok(Outputs::new().with("role", role).with("permissions", grants))
     }
 }
