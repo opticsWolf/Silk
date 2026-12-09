@@ -53,6 +53,11 @@ pub mod providers;
 pub mod registry;
 /// The one wait every response stream makes: next item, cancel, silence.
 mod streams;
+/// The scripted `ChatClient` (`ScriptedClient`) the engine's tests drive.
+///
+/// Gated (W6.5): unit tests get it through `cfg(test)`, another crate's tests
+/// through the `testing` feature. A release build carries neither.
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
 pub use classifier::{

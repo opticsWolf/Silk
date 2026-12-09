@@ -47,7 +47,7 @@ use silk_okf::daemon::{OkfDaemonManager, Stop};
 use silk_sandbox::pins::PinStore;
 use silk_sandbox::Sandbox;
 use silk_tools::weave::WeaveControlClient;
-use tokio::runtime::{Handle, Runtime as TokioRuntime};
+use tokio::runtime::{Handle, Runtime as TokioRuntime, RuntimeFlavor};
 use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use crate::config::RuntimeConfig;
@@ -208,11 +208,57 @@ impl ShutdownReport {
     }
 }
 
+/// What [`SilkRuntime::shutdown_blocking`] will not do, and where to go
+/// instead (`09` §A6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownBlocked {
+    /// The call came from inside a `current_thread` tokio runtime: the single
+    /// thread that would drive the teardown is the one waiting on it. Await
+    /// [`SilkRuntime::shutdown`] instead.
+    CurrentThread,
+    /// A runtime flavor this build does not know. Treated like
+    /// `current_thread`: refusing is recoverable, deadlocking is not.
+    UnknownFlavor,
+}
+
+impl ShutdownBlocked {
+    /// The sentence a caller logs, and the one the tests assert on.
+    pub fn detail(self) -> &'static str {
+        match self {
+            ShutdownBlocked::CurrentThread => {
+                "Silk cannot shut down from inside a current_thread tokio runtime: the thread that \
+                 would run the teardown is the one waiting for it. Await SilkRuntime::shutdown() \
+                 instead, or call shutdown_blocking() outside the runtime."
+            }
+            ShutdownBlocked::UnknownFlavor => {
+                "Silk cannot shut down from inside this tokio runtime flavor, which it does not \
+                 know: awaiting SilkRuntime::shutdown() is the way that cannot deadlock."
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for ShutdownBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.detail())
+    }
+}
+
+impl std::error::Error for ShutdownBlocked {}
+
 /// One per process (§4.1). Shared as `Arc<SilkRuntime>`; every field is the
 /// manager that already owns that state.
 pub struct SilkRuntime {
     /// §4.3: Weave's shared runtime when it has one, else the one this object
     /// built. Every actor in the fields below is a task on it.
+    ///
+    /// Step A of the two-release migration (W6.5): read it through
+    /// [`SilkRuntime::handle`] from now on. This field becomes `pub(crate)` in
+    /// `0.6.0`, so a caller that migrates now needs no further change.
+    #[deprecated(
+        since = "0.5.1",
+        note = "use SilkRuntime::handle() instead; rt will become pub(crate) in 0.6.0"
+    )]
     pub rt: Handle,
     /// The runtime this object built, when it built one. Stopped when the
     /// runtime is dropped; `shutdown` leaves it up, because a caller's handle
@@ -268,6 +314,19 @@ impl SilkRuntime {
     /// The builder: the one place a manager is constructed (§4.1).
     pub fn builder() -> RuntimeBuilder {
         RuntimeBuilder::default()
+    }
+
+    /// §4.3: the tokio [`Handle`] every actor in this object is a task on —
+    /// Weave's shared runtime when the builder was given one, else the one
+    /// this object built.
+    ///
+    /// The supported way to reach it (W6.5 step A). `spawn`, `block_on` and
+    /// `runtime_flavor` all read the same through the reference this returns,
+    /// so `runtime.handle().spawn(..)` is the one-line migration off `rt`,
+    /// which becomes `pub(crate)` in `0.6.0`.
+    #[allow(deprecated)]
+    pub fn handle(&self) -> &Handle {
+        &self.rt
     }
 
     /// The pins D3 approvals live in — the catalog's store, not a second copy
@@ -885,11 +944,33 @@ impl SilkRuntime {
     }
 
     /// [`shutdown`](Self::shutdown) for a caller that is not async — Weave's
-    /// window close, `silk-cli`'s exit path. Panics only if it is called from
-    /// inside the runtime it would drive, which is a programming error, not a
-    /// state.
-    pub fn shutdown_blocking(&self) -> ShutdownReport {
-        self.rt.block_on(self.shutdown())
+    /// window close, `silk-cli`'s exit path.
+    ///
+    /// Three callers, three answers (`09` §A6):
+    ///
+    /// * **Outside a tokio runtime** — this runtime's own `block_on` drives
+    ///   the teardown here, on the calling thread.
+    /// * **Inside a `MultiThread` runtime** — Weave's, which this object
+    ///   usually shares: `block_in_place` hands this worker's other tasks to a
+    ///   sibling thread first, which is what makes the nested `block_on`
+    ///   legal. The teardown still runs to completion.
+    /// * **Inside a `CurrentThread` runtime** — there is no sibling thread to
+    ///   hand them to, so blocking would stop the only thread that can run the
+    ///   teardown: a deadlock. [`ShutdownBlocked::CurrentThread`] says so
+    ///   instead, and the caller awaits [`shutdown`](Self::shutdown).
+    ///
+    /// A flavor tokio adds later gets the same refusal rather than a guess.
+    pub fn shutdown_blocking(&self) -> Result<ShutdownReport, ShutdownBlocked> {
+        match Handle::try_current() {
+            Err(_) => Ok(self.handle().block_on(self.shutdown())),
+            Ok(current) => match current.runtime_flavor() {
+                RuntimeFlavor::MultiThread => {
+                    Ok(tokio::task::block_in_place(|| self.handle().block_on(self.shutdown())))
+                }
+                RuntimeFlavor::CurrentThread => Err(ShutdownBlocked::CurrentThread),
+                _ => Err(ShutdownBlocked::UnknownFlavor),
+            },
+        }
     }
 
     /// §4.1 step 1.
@@ -1190,6 +1271,7 @@ impl RuntimeBuilder {
 
     /// Build it: `Arc<SilkRuntime>`, the one handle every other part of Silk
     /// holds.
+    #[allow(deprecated)] // The deprecated `rt` field is still what is built.
     pub fn build(self) -> Result<Arc<SilkRuntime>, RuntimeError> {
         let config = self.config.unwrap_or_default();
         config.prepare().map_err(|e| RuntimeError::Directory {
@@ -1305,5 +1387,91 @@ mod tests {
             !sandbox.is_protected(&silk_sandbox::path::canonical(&tmp.path().join("notes.md")).unwrap()),
             "and it is not Silk's state"
         );
+    }
+
+    /// A runtime over `root` that reads no `secrets.json`: every
+    /// `shutdown_blocking` test below builds one the same way.
+    fn runtime_at(root: std::path::PathBuf) -> Arc<SilkRuntime> {
+        let config = crate::config::RuntimeConfig::at(root).environment_only();
+        SilkRuntime::builder().config(config).build().expect("the runtime builds")
+    }
+
+    /// W6.5 step A: `rt` still compiles for a `0.3.x` caller — deprecated, not
+    /// gone — and `handle()` is the same handle, so the migration Weave has to
+    /// make is a rename that changes nothing else.
+    #[test]
+    #[allow(deprecated)]
+    fn the_deprecated_rt_is_the_handle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = runtime_at(tmp.path().join("silk"));
+        assert_eq!(rt.rt.runtime_flavor(), rt.handle().runtime_flavor(), "one runtime, one flavor");
+        let spawned = rt.rt.spawn(async { 7 });
+        assert_eq!(rt.handle().block_on(spawned).expect("the task answered"), 7);
+        let report: ShutdownReport = rt.shutdown_blocking().expect("outside a runtime");
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
+    }
+
+    /// §A6, case 1: a caller with no tokio runtime of its own (Weave's window
+    /// close before it enters one, `silk-cli`'s exit path) drives the teardown
+    /// on this object's handle.
+    #[test]
+    fn outside_a_runtime_shutdown_blocking_drives_the_teardown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = runtime_at(tmp.path().join("silk"));
+        let report = rt.shutdown_blocking().expect("outside a runtime, block_on is the whole answer");
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
+        assert!(!report.repeated, "the first call is the one that ran");
+        assert!(rt.is_shutting_down(), "the flag is up for whoever asks next");
+        // Idempotent, like the async path: the second call repeats the first
+        // report instead of tearing anything down twice.
+        let again = rt.shutdown_blocking().expect("still outside a runtime");
+        assert!(again.repeated, "the second call says it is a repeat");
+        assert_eq!(again.elapsed_ms, report.elapsed_ms, "nothing ran again");
+    }
+
+    /// §A6, case 2: the `MultiThread` runtime Weave hands over. `block_on`
+    /// alone would panic here — "Cannot start a runtime from within a
+    /// runtime" — so the teardown goes through `block_in_place`, and the run
+    /// it drives is on the very runtime this thread is inside.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_multi_thread_runtime_blocks_in_place_for_the_teardown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = crate::config::RuntimeConfig::at(tmp.path().join("silk")).environment_only();
+        let rt = SilkRuntime::builder()
+            .config(config)
+            .handle(Handle::current())
+            .build()
+            .expect("the runtime builds");
+        let report = rt.shutdown_blocking().expect("a multi_thread runtime can be blocked in place");
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
+        assert!(rt.is_shutting_down());
+        // The runtime is still usable afterwards: blocking in place hands the
+        // worker back, it does not take the runtime down.
+        let status = rt.status().await;
+        assert!(status.threads.external_handle, "the handle this test gave is the one it used");
+    }
+
+    /// §A6, case 3: a `current_thread` runtime has the single thread the
+    /// teardown would run on, so blocking there is a deadlock. The call comes
+    /// back with `Err` before it touches anything, and the async path then
+    /// does the work.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_current_thread_runtime_refuses_to_block_and_says_what_to_await() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = crate::config::RuntimeConfig::at(tmp.path().join("silk")).environment_only();
+        let rt = SilkRuntime::builder()
+            .config(config)
+            .handle(Handle::current())
+            .build()
+            .expect("the runtime builds");
+        let blocked = rt.shutdown_blocking().expect_err("the only thread here is the one waiting");
+        assert_eq!(blocked, ShutdownBlocked::CurrentThread);
+        let detail = blocked.to_string();
+        assert!(detail.contains("SilkRuntime::shutdown()"), "it names the way out: {detail}");
+        assert!(detail.contains("current_thread"), "and the flavor it refused: {detail}");
+        // Refused before step 1: nothing is closing, nothing was torn down.
+        assert!(!rt.is_shutting_down(), "the refusal came first, not a half teardown");
+        let report = rt.shutdown().await;
+        assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 }

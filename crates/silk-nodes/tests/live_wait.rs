@@ -52,7 +52,7 @@ fn runtime() -> (tempfile::TempDir, Arc<SilkRuntime>) {
 /// the nodes read back is what a run writes — not a file this test spelled.
 fn write_plan(runtime: &Arc<SilkRuntime>, root: &std::path::Path) -> std::path::PathBuf {
     let path = LedgerKind::Tasks.path_in(root);
-    runtime.rt.block_on(async {
+    runtime.handle().block_on(async {
         let ledger = TaskLedger::open_at(&runtime.ledgers, &path).await.expect("a task ledger");
         ledger
             .start(
@@ -100,7 +100,7 @@ fn a_task_node_reads_a_live_ledger_through_the_bridge() {
     assert_eq!(plan["root"], json!(root.path().display().to_string()));
 
     drop(state);
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
 }
 
@@ -128,7 +128,7 @@ fn a_plan_viewer_renders_a_live_plan() {
     assert_eq!(plan["tasks"].as_array().map(Vec::len), Some(2));
 
     drop(state);
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
 }
 
@@ -158,7 +158,7 @@ fn a_task_hub_boards_a_live_plan() {
     assert!(board.contains("Ship the graph"), "{board}");
 
     drop(state);
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
 }
 
@@ -218,6 +218,6 @@ fn an_unreachable_mcp_server_is_reported_through_the_supervisor() {
     assert!(settled[0].last_error.is_some(), "a failed connect says why: {settled:?}");
 
     drop(state);
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
 }

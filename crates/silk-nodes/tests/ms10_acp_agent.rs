@@ -286,7 +286,7 @@ fn one_turn_through_the_inbox() {
     *stop.lock().unwrap_or_else(|error| error.into_inner()) = true;
     person.join().expect("the answering thread");
     drop(kernel);
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     // The temporary root outlives the runtime so its shutdown report is writable.
     drop(state);

@@ -849,7 +849,7 @@ impl AgentKernel {
         let live_for_task = live.clone();
         let limits = self.shared_limits.clone();
         let agent = prepared.agent_name();
-        runtime.rt.spawn(async move {
+        runtime.handle().spawn(async move {
             // §7.4: a node saved with a conversation but no turns resumes from
             // the file, here rather than before the token goes back.
             if history.is_empty() {

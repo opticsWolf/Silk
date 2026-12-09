@@ -12,7 +12,8 @@
 //! * [`AgentEngine`]: one model request, owning the history;
 //! * [`ToolRegistry`]: one batch of tool calls, one result per call.
 //!
-//! [`fake::FakeEngine`] and [`fake::FakeTools`] drive every test.
+//! `fake::FakeEngine` and `fake::FakeTools` drive every test, behind the
+//! `testing` feature so a release build carries neither.
 //!
 //! [`secrets`] is the D22 rule in one place: a graph carries the *name* of a
 //! credential, and the value is resolved at connect time. Model endpoints
@@ -31,6 +32,12 @@ pub mod compaction;
 pub mod control;
 pub mod decision;
 pub mod engine;
+/// The scripted doubles (`FakeEngine`, `FakeTools`) that drive every test.
+///
+/// Gated (W6.5): unit tests get them through `cfg(test)`, an integration test
+/// or another crate's tests through the `testing` feature. A release build
+/// carries neither, so a fake engine cannot ship inside Silk.
+#[cfg(any(test, feature = "testing"))]
 pub mod fake;
 pub mod hooks;
 pub mod limits;

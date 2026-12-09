@@ -14,7 +14,10 @@ path = "src/main.rs"
 
 [dependencies]
 silk-acp.workspace = true
-silk-core.workspace = true
+# `--script`: `silk-cli`'s scripted engine *is* `silk_core::fake::FakeEngine`,
+# read from a file, so this binary asks for the gated test doubles on purpose
+# (W6.5). It is the one place outside tests that does.
+silk-core = { workspace = true, features = ["testing"] }
 silk-sandbox.workspace = true
 silk-runtime.workspace = true
 # §10.1: the model clients a live `--model` runs on, and the endpoint presets

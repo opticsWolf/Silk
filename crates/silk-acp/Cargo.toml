@@ -27,6 +27,8 @@ agent-client-protocol = { workspace = true, features = ["process"] }
 tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
 
 [dev-dependencies]
+# `acp_client` drives `silk_core::fake::FakeEngine`, which is gated (W6.5).
+silk-core = { workspace = true, features = ["testing"] }
 # `stdio`: the end-to-end test runs Silk's own ACP server (`serve`) as the
 # external agent it drives, in a child process of the test binary.
 agent-client-protocol = { workspace = true, features = ["stdio", "process"] }

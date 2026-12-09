@@ -73,8 +73,8 @@ pub use decisions::{DecisionRegistry, DecisionTicket};
 // and friends keep naming them from the one place Silk constructs them.
 pub use runs::{RunError, RunHandle, RunRegistration, RunRegistry, RunSnapshot, RunSpec, RunTask};
 pub use runtime::{
-    RuntimeBuilder, RuntimeError, ShutdownReport, ShutdownStep, SilkRuntime, StepOutcome, StepReport,
-    CRATE_VERSION,
+    RuntimeBuilder, RuntimeError, ShutdownBlocked, ShutdownReport, ShutdownStep, SilkRuntime, StepOutcome,
+    StepReport, CRATE_VERSION,
 };
 pub use silk_models::onnx;
 pub use silk_models::onnx::{

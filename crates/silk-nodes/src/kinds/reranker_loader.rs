@@ -236,7 +236,7 @@ mod tests {
             assert_eq!(kernel.on_action(UNLOAD, &mut cx).unwrap(), ActionOutcome::Reevaluate);
         }
         assert_eq!(sink.displays("status").len(), before, "nothing was stopped, so nothing is said");
-        let report = runtime.shutdown_blocking();
+        let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
         assert!(report.unfinished().is_empty(), "{}", report.describe());
     }
 

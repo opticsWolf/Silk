@@ -127,7 +127,7 @@ fn a_detached_run_registers_streams_and_finishes_exactly_once() {
 
     // The temp root outlives the runtime, so the shutdown report has somewhere to
     // be written; it is dropped after.
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -174,7 +174,7 @@ fn a_cancelled_token_stops_the_run_it_names() {
     }
     assert!(runtime.runs.is_empty(), "cancelled runs leave the registry: {:#?}", runtime.runs.snapshots());
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -214,7 +214,7 @@ fn the_synchronous_path_runs_the_same_loop_and_answers_with_outputs() {
     assert_eq!(kernel.last_outcome(), Some("Done."));
     assert!(runtime.runs.is_empty());
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -240,7 +240,7 @@ fn a_sync_run_restores_the_conversation_it_saved() {
     }
     assert!(reopened.history().len() > kernel.history().len(), "the reopened history grew");
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -260,7 +260,7 @@ fn an_unreadable_budget_is_refused_before_a_run_is_registered() {
     assert!(runtime.runs.finished() == 0, "and nothing ran");
     assert_eq!(sink.last_display(STATUS_CONTROL), Some(&json!(format!("Cannot run: {}", error.message))));
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -285,7 +285,7 @@ fn the_outbox_answers_the_inbox_message_in_its_own_thread() {
     assert_eq!(outbox["recipient"], "planner");
     silk_nodes::validate("agent_message", &outbox).expect("a valid agent_message");
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -352,7 +352,7 @@ fn a_pulse_on_an_idle_node_asks_for_the_run_and_a_pulse_during_one_queues() {
     }
     assert!(runtime.runs.is_empty(), "{:#?}", runtime.runs.snapshots());
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -382,7 +382,7 @@ fn a_detached_run_that_cannot_even_resolve_an_engine_still_finishes() {
     while !runtime.runs.is_empty() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }
@@ -420,7 +420,7 @@ fn the_orchestrator_runs_its_agents_loop_with_a_roster_mounted() {
     assert_eq!(workers.len(), 1);
     assert_eq!(workers[0].name, "researcher");
 
-    let report = runtime.shutdown_blocking();
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
 }

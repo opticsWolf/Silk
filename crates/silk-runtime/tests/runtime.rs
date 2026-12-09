@@ -415,7 +415,7 @@ async fn an_owned_runtime_and_an_external_one_are_both_supported() {
     // Weave's case: somebody else owns the pool, `weave-silk` passes the handle.
     let external = built(&tmp.path().join("external"), Limits::default());
     assert!(external.status().await.threads.external_handle, "the handle was given, not built");
-    assert!(external.rt.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    assert!(external.handle().runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
 
     // `silk-cli`'s case without a handle: the runtime builds its own.
     let own_config = RuntimeConfig::at(tmp.path().join("own")).environment_only();

@@ -8,6 +8,13 @@ authors.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# W6.5: `silk_core::fake` (`FakeEngine`, `FakeTools`) is a test double. Unit
+# tests reach it through `cfg(test)`; an integration test — this crate's or a
+# dependent's — asks for this feature, so a release build carries no fake
+# engine at all.
+testing = []
+
 [dependencies]
 silk-wire.workspace = true
 serde.workspace = true
@@ -18,5 +25,8 @@ async-trait.workspace = true
 regex.workspace = true
 
 [dev-dependencies]
+# This crate's own `tests/` are separate crates built against the library
+# without `cfg(test)`, so they name themselves to turn the fakes on.
+silk-core = { path = ".", features = ["testing"] }
 tokio = { workspace = true, features = ["sync", "time", "macros", "rt", "rt-multi-thread", "test-util"] }
 tempfile.workspace = true
