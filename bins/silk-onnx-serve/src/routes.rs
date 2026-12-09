@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -248,17 +248,18 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/systemone", post(systemone_answer))
         .route("/tokenize", post(tokenize))
         .route("/v1/convert", post(convert_document))
-        // Scoped routes: the same wire pinned to one loaded view.
+        // Scoped routes: the same wire pinned to one loaded view, and the same
+        // handlers — `ModelRef` reads which of the two a request arrived on.
         .route("/views/{handle_id}/v1/models", get(view_models))
         .route("/views/{handle_id}/models", get(view_models))
-        .route("/views/{handle_id}/v1/embeddings", post(view_embeddings))
-        .route("/views/{handle_id}/embeddings", post(view_embeddings))
-        .route("/views/{handle_id}/v1/images/embeddings", post(view_image_embeddings))
-        .route("/views/{handle_id}/v1/rerank", post(view_rerank))
-        .route("/views/{handle_id}/rerank", post(view_rerank))
-        .route("/views/{handle_id}/v1/systemone", post(view_systemone))
-        .route("/views/{handle_id}/systemone", post(view_systemone))
-        .route("/views/{handle_id}/tokenize", post(view_tokenize))
+        .route("/views/{handle_id}/v1/embeddings", post(embeddings))
+        .route("/views/{handle_id}/embeddings", post(embeddings))
+        .route("/views/{handle_id}/v1/images/embeddings", post(image_embeddings))
+        .route("/views/{handle_id}/v1/rerank", post(rerank))
+        .route("/views/{handle_id}/rerank", post(rerank))
+        .route("/views/{handle_id}/v1/systemone", post(systemone_answer))
+        .route("/views/{handle_id}/systemone", post(systemone_answer))
+        .route("/views/{handle_id}/tokenize", post(tokenize))
         .merge(admin)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .fallback(not_found)
@@ -524,32 +525,68 @@ fn check_dimensions(view: &View, dimensions: Option<u64>) -> Result<(), ApiError
     }
 }
 
+/// The view a model-wire route answers for, taken from the request itself.
+///
+/// Every inference route is served twice: `/v1/…` for the ad-hoc wire, and
+/// `/views/{handle_id}/…` for a view pinned to one handle. Those were two
+/// handlers per operation whose bodies differed by the single line that took
+/// the view — and every field, check or status added to one had to be added to
+/// the other. As an extractor the wire is decided once, from the path axum
+/// matched, so one handler serves both and neither can drift.
+struct ModelRef {
+    /// The handle the path pinned, or `None` on the ad-hoc wire.
+    handle: Option<String>,
+    /// The JSON object the request carried.
+    body: Value,
+}
+
+impl ModelRef {
+    /// The JSON object the request carried.
+    fn body(&self) -> &Value {
+        &self.body
+    }
+
+    /// The view this route answers for: the handle its path pins, or the
+    /// ad-hoc view its body names — opened unpinned, at `dimensions` where the
+    /// route takes a width.
+    async fn view(&self, app: &App, need: Need, dimensions: Option<u64>) -> Result<Arc<View>, ApiError> {
+        match self.handle.as_deref() {
+            Some(handle_id) => scoped_view(app, handle_id, need).await,
+            None => ad_hoc_view(app, &self.body, need, dimensions).await,
+        }
+    }
+}
+
+impl FromRequest<Arc<App>> for ModelRef {
+    type Rejection = ApiError;
+
+    async fn from_request(
+        request: axum::extract::Request,
+        state: &Arc<App>,
+    ) -> Result<Self, Self::Rejection> {
+        let (mut parts, body) = request.into_parts();
+        // An ad-hoc route has no path parameter at all, so `None` here is the
+        // other wire rather than a broken one.
+        let handle = match Option::<Path<String>>::from_request_parts(&mut parts, state).await {
+            Ok(handle) => handle.map(|Path(handle)| handle),
+            Err(rejection) => return Err(ApiError::BadRequest(rejection.body_text())),
+        };
+        let request = axum::extract::Request::from_parts(parts, body);
+        let body = body_value(Json::<Value>::from_request(request, state).await)?;
+        Ok(ModelRef { handle, body })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // embeddings
 // ---------------------------------------------------------------------------
 
-async fn embeddings(
-    State(app): State<Arc<App>>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let body = body_value(body)?;
+async fn embeddings(State(app): State<Arc<App>>, model: ModelRef) -> Result<Json<Value>, ApiError> {
+    let body = model.body();
     let texts = texts_of(body.get("input"))?;
-    let task = task_of(&body);
-    let dimensions = dimensions_of(&body);
-    let view = ad_hoc_view(&app, &body, Need::Text, dimensions).await?;
-    embeddings_of(view, texts, task, dimensions).await
-}
-
-async fn view_embeddings(
-    State(app): State<Arc<App>>,
-    Path(handle_id): Path<String>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let body = body_value(body)?;
-    let texts = texts_of(body.get("input"))?;
-    let task = task_of(&body);
-    let dimensions = dimensions_of(&body);
-    let view = scoped_view(&app, &handle_id, Need::Text).await?;
+    let task = task_of(body);
+    let dimensions = dimensions_of(body);
+    let view = model.view(&app, Need::Text, dimensions).await?;
     embeddings_of(view, texts, task, dimensions).await
 }
 
@@ -583,24 +620,10 @@ async fn embeddings_of(
     Ok(Json(embedding_list(&model_id, &vectors, used)))
 }
 
-async fn image_embeddings(
-    State(app): State<Arc<App>>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let body = body_value(body)?;
+async fn image_embeddings(State(app): State<Arc<App>>, model: ModelRef) -> Result<Json<Value>, ApiError> {
+    let body = model.body();
     let images = images_of(body.get("image").or_else(|| body.get("input")))?;
-    let view = ad_hoc_view(&app, &body, Need::Image, None).await?;
-    embed_images(view, images).await
-}
-
-async fn view_image_embeddings(
-    State(app): State<Arc<App>>,
-    Path(handle_id): Path<String>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let body = body_value(body)?;
-    let images = images_of(body.get("image").or_else(|| body.get("input")))?;
-    let view = scoped_view(&app, &handle_id, Need::Image).await?;
+    let view = model.view(&app, Need::Image, None).await?;
     embed_images(view, images).await
 }
 
@@ -668,28 +691,12 @@ fn dimensions_of(body: &Value) -> Option<u64> {
 // rerank
 // ---------------------------------------------------------------------------
 
-async fn rerank(
-    State(app): State<Arc<App>>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let body = body_value(body)?;
+async fn rerank(State(app): State<Arc<App>>, model: ModelRef) -> Result<Json<Value>, ApiError> {
+    let body = model.body();
     let query = body.get("query").and_then(Value::as_str).unwrap_or("").to_string();
     let documents = documents_of(body.get("documents").or_else(|| body.get("texts")))?;
     let top_n = body.get("top_n").and_then(Value::as_u64).filter(|n| *n > 0).map(|n| n as usize);
-    let view = ad_hoc_view(&app, &body, Need::Rerank, None).await?;
-    rank_of(view, query, documents, top_n).await
-}
-
-async fn view_rerank(
-    State(app): State<Arc<App>>,
-    Path(handle_id): Path<String>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let body = body_value(body)?;
-    let query = body.get("query").and_then(Value::as_str).unwrap_or("").to_string();
-    let documents = documents_of(body.get("documents").or_else(|| body.get("texts")))?;
-    let top_n = body.get("top_n").and_then(Value::as_u64).filter(|n| *n > 0).map(|n| n as usize);
-    let view = scoped_view(&app, &handle_id, Need::Rerank).await?;
+    let view = model.view(&app, Need::Rerank, None).await?;
     rank_of(view, query, documents, top_n).await
 }
 
@@ -741,32 +748,14 @@ async fn rank_of(
 // systemone
 // ---------------------------------------------------------------------------
 
-async fn systemone_answer(
-    State(app): State<Arc<App>>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let body = body_value(body)?;
+async fn systemone_answer(State(app): State<Arc<App>>, model: ModelRef) -> Result<Json<Value>, ApiError> {
+    let body = model.body();
     let (state, specs) = systemone::validate(
         body.get("state").unwrap_or(&Value::Null),
         body.get("questions").unwrap_or(&Value::Null),
     )
     .map_err(ApiError::BadRequest)?;
-    let view = ad_hoc_view(&app, &body, Need::SystemOne, None).await?;
-    answer_of(view, state, specs).await
-}
-
-async fn view_systemone(
-    State(app): State<Arc<App>>,
-    Path(handle_id): Path<String>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let body = body_value(body)?;
-    let (state, specs) = systemone::validate(
-        body.get("state").unwrap_or(&Value::Null),
-        body.get("questions").unwrap_or(&Value::Null),
-    )
-    .map_err(ApiError::BadRequest)?;
-    let view = scoped_view(&app, &handle_id, Need::SystemOne).await?;
+    let view = model.view(&app, Need::SystemOne, None).await?;
     answer_of(view, state, specs).await
 }
 
@@ -811,24 +800,9 @@ async fn answer_of(
 // tokenize
 // ---------------------------------------------------------------------------
 
-async fn tokenize(
-    State(app): State<Arc<App>>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let body = body_value(body)?;
-    let content = body.get("content").and_then(Value::as_str).unwrap_or("").to_string();
-    let view = ad_hoc_view(&app, &body, Need::AnyText, None).await?;
-    tokenize_of(view, content).await
-}
-
-async fn view_tokenize(
-    State(app): State<Arc<App>>,
-    Path(handle_id): Path<String>,
-    body: Result<Json<Value>, JsonRejection>,
-) -> Result<Json<Value>, ApiError> {
-    let body = body_value(body)?;
-    let content = body.get("content").and_then(Value::as_str).unwrap_or("").to_string();
-    let view = scoped_view(&app, &handle_id, Need::AnyText).await?;
+async fn tokenize(State(app): State<Arc<App>>, model: ModelRef) -> Result<Json<Value>, ApiError> {
+    let content = model.body().get("content").and_then(Value::as_str).unwrap_or("").to_string();
+    let view = model.view(&app, Need::AnyText, None).await?;
     tokenize_of(view, content).await
 }
 
@@ -1918,6 +1892,39 @@ mod tests {
         let unknown = host.post("/views/view-99/v1/embeddings", r#"{"input": "hi"}"#).await;
         assert_eq!(unknown.status, 404, "{}", unknown.body);
         assert_eq!(host.get("/views/view-99/v1/models").await.status, 404);
+    }
+
+    /// One handler answers both wires, so the paired routes must stay paired:
+    /// a body check that runs before any view is opened answers the same on
+    /// `/v1/…` and on `/views/{handle_id}/…`, and a scoped route answers for
+    /// the view it names rather than for the ad-hoc default.
+    #[tokio::test]
+    async fn the_scoped_wire_answers_exactly_like_the_ad_hoc_one() {
+        let host = TestHost::start(None).await;
+        let rerank = host.post("/admin/load", &load(RERANK, None)).await.json();
+        let handle = rerank["handle_id"].as_str().expect("handle_id").to_string();
+
+        for route in ["/v1/embeddings", "/v1/images/embeddings", "/v1/rerank", "/v1/systemone"] {
+            let ad_hoc = host.post(route, "{}").await;
+            let scoped = host.post(&format!("/views/{handle}{route}"), "{}").await;
+            assert_eq!(ad_hoc.status, scoped.status, "{route}: {} / scoped: {}", ad_hoc.body, scoped.body);
+            assert_eq!(ad_hoc.status, 400, "{route} with no fields: {}", ad_hoc.body);
+            assert_eq!(ad_hoc.json()["error"], scoped.json()["error"], "{route}");
+        }
+
+        // The scoped route resolves its own view: a reranker is not a decider,
+        // so it is a 501 — and the ad-hoc wire, which has no handle, does not
+        // get that far.
+        let scoped = host
+            .post(
+                &format!("/views/{handle}/v1/systemone"),
+                r#"{"state": "s", "questions": {"q": {"type": "noul", "instructions": "x"}}}"#,
+            )
+            .await;
+        assert_eq!(scoped.status, 501, "{}", scoped.body);
+        assert!(scoped.json()["error"].as_str().unwrap_or_default().contains("rerank"), "{}", scoped.body);
+        let health = host.get("/health").await.json();
+        assert_eq!(health["views"].as_array().map(Vec::len), Some(1), "nothing else was opened: {health}");
     }
 
     #[tokio::test]
