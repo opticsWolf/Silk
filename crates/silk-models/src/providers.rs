@@ -24,14 +24,16 @@
 //! deltas. Tool names and arguments are ordinary JSON on the way in; the
 //! fence/native decision was made above, in the engine.
 //!
-//! Every stream here is read through a loop that races three things: the
-//! next event, `CancelToken::cancelled` and an idle watchdog. A server that
+//! Every stream here is read through one loop that races three things: the
+//! next frame, `CancelToken::cancelled` and an idle watchdog. A server that
 //! sends headers and then goes quiet — a long prefill, a stalled proxy —
 //! would otherwise hold a cancelled request open until the response
 //! timeout, because "drop the stream" only happens once the caller touches
-//! it again.
+//! it again. The wire shape is the only thing a provider brings to that loop
+//! ([`Framing`]: SSE events or NDJSON lines) and its decoder the only thing it
+//! brings to a frame; the loop itself is written once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -54,6 +56,19 @@ struct Http {
     http: reqwest::Client,
     spec: EndpointSpec,
     headers: BTreeMap<String, String>,
+}
+
+impl Http {
+    /// A POST carrying the endpoint's headers and `body`, bounded by the
+    /// request timeout every provider stream shares: a server that takes the
+    /// connection and then stalls is ended by one or the other.
+    fn post(&self, url: &str, body: &J) -> reqwest::RequestBuilder {
+        let mut request = self.http.post(url).timeout(Duration::from_secs(600)).json(body);
+        for (name, value) in &self.headers {
+            request = request.header(name, value);
+        }
+        request
+    }
 }
 
 #[derive(Clone)]
@@ -212,35 +227,7 @@ impl ChatClient for Anthropic {
     ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
         let url = format!("{}/messages", self.http.spec.url());
         let body = self.body(&req);
-        let http = self.http.http.clone();
-        let headers = self.http.headers.clone();
-        stream::once(async move {
-            let mut request = http.post(&url).timeout(Duration::from_secs(600)).json(&body);
-            for (name, value) in &headers {
-                request = request.header(name, value);
-            }
-            // A hung server can hold the send open with no headers at all,
-            // so the connect is raced too, not only the body.
-            let waiting = cancel.clone();
-            let sent = tokio::select! {
-                biased;
-                _ = waiting.cancelled() => None,
-                sent = request.send() => Some(sent),
-            };
-            let Some(sent) = sent else { return stopped_once() };
-            let response = match sent {
-                Ok(response) => response,
-                Err(e) => return error_once(transport_failure(&url, &e.to_string()).message()),
-            };
-            if !response.status().is_success() {
-                let status = response.status().as_u16();
-                let body = response.text().await.unwrap_or_default();
-                return error_once(http_failure(&url, status, &body, None).message());
-            }
-            sse_stream(response, cancel, url.clone(), anthropic_event)
-        })
-        .flatten()
-        .boxed()
+        sse_stream(self.http.post(&url, &body), url, cancel, Framing::Sse, anthropic_event)
     }
 }
 
@@ -490,40 +477,14 @@ impl ChatClient for Gemini {
         let model = model.rsplit('/').next().unwrap_or(&model).to_string();
         let url = self.stream_url(&model);
         let body = self.body(&req);
-        let http = self.http.http.clone();
-        let headers = self.http.headers.clone();
-        let key = self.api_key.clone();
-        stream::once(async move {
-            let mut request = http.post(&url).timeout(Duration::from_secs(600)).json(&body);
-            for (name, value) in &headers {
-                request = request.header(name, value);
-            }
-            // Gemini's own header for the key: the URL is what a status
-            // line, a proxy log and reqwest's error text all repeat, so the
-            // credential must not be in it.
-            if let Some(key) = &key {
-                request = request.header(GOOGLE_API_KEY_HEADER, key);
-            }
-            let waiting = cancel.clone();
-            let sent = tokio::select! {
-                biased;
-                _ = waiting.cancelled() => None,
-                sent = request.send() => Some(sent),
-            };
-            let Some(sent) = sent else { return stopped_once() };
-            let response = match sent {
-                Ok(response) => response,
-                Err(e) => return error_once(transport_failure(&url, &e.to_string()).message()),
-            };
-            if !response.status().is_success() {
-                let status = response.status().as_u16();
-                let body = response.text().await.unwrap_or_default();
-                return error_once(http_failure(&url, status, &body, None).message());
-            }
-            sse_stream(response, cancel, url.clone(), gemini_chunk)
-        })
-        .flatten()
-        .boxed()
+        let mut request = self.http.post(&url, &body);
+        // Gemini's own header for the key: the URL is what a status line, a
+        // proxy log and reqwest's error text all repeat, so the credential
+        // must not be in it.
+        if let Some(key) = &self.api_key {
+            request = request.header(GOOGLE_API_KEY_HEADER, key);
+        }
+        sse_stream(request, url, cancel, Framing::Sse, gemini_chunk)
     }
 }
 
@@ -710,33 +671,11 @@ impl ChatClient for Ollama {
     ) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
         let url = self.url();
         let body = self.body(&req);
-        let http = self.http.http.clone();
-        let headers = self.http.headers.clone();
-        stream::once(async move {
-            let mut request = http.post(&url).timeout(Duration::from_secs(600)).json(&body);
-            for (name, value) in &headers {
-                request = request.header(name, value);
-            }
-            let waiting = cancel.clone();
-            let sent = tokio::select! {
-                biased;
-                _ = waiting.cancelled() => None,
-                sent = request.send() => Some(sent),
-            };
-            let Some(sent) = sent else { return stopped_once() };
-            let response = match sent {
-                Ok(response) => response,
-                Err(e) => return error_once(transport_failure(&url, &e.to_string()).message()),
-            };
-            if !response.status().is_success() {
-                let status = response.status().as_u16();
-                let body = response.text().await.unwrap_or_default();
-                return error_once(http_failure(&url, status, &body, None).message());
-            }
-            ndjson_stream(response, cancel, url.clone())
-        })
-        .flatten()
-        .boxed()
+        // Ollama's frames are whole lines with no `event:` name, and its error
+        // line is a `Done` of its own: nothing is ever reported through the
+        // SSE out-parameter.
+        let decode = |_event: &str, line: &J, _reported: &mut Option<String>| ollama_line(line);
+        sse_stream(self.http.post(&url, &body), url, cancel, Framing::Ndjson, decode)
     }
 }
 
@@ -802,39 +741,148 @@ fn stopped_once() -> BoxStream<'static, Result<ModelDelta, ModelError>> {
     stream::once(async move { Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) }) }).boxed()
 }
 
-/// An SSE stream read through a mapper: one event may carry several deltas,
-/// which are queued and handed out one at a time.
-///
-/// Every wait is raced: the next event, `cancel.cancelled()` and the idle
-/// watchdog. A cancel that arrives while the server is silent must end the
-/// stream now, not at the next token, and dropping the response with it is
-/// what closes the connection.
-fn sse_stream(
-    response: reqwest::Response,
-    cancel: CancelToken,
-    endpoint: String,
-    map: fn(&str, &J, &mut Option<String>) -> Vec<ModelDelta>,
-) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
-    sse_stream_with_idle(response, cancel, endpoint, map, STREAM_IDLE_TIMEOUT)
+/// One frame of a provider's response body.
+enum Frame {
+    /// A payload the provider's decoder reads: the SSE `event:` name — empty on
+    /// a wire that has none — and the data it carried.
+    Data { event: String, data: String },
+    /// The `[DONE]` an SSE stream ends its answer with. It is not a payload any
+    /// decoder could read, and it ends the stream with no delta of its own, so
+    /// a finish reason the provider already sent still stands.
+    End,
 }
 
-fn sse_stream_with_idle(
-    response: reqwest::Response,
+/// How a provider cuts its answer into [`Frame`]s.
+///
+/// The wire shape is the only thing that differs between the three readers, so
+/// it is the only thing the reader is told; what a frame *means* stays with the
+/// provider's own decoder.
+#[derive(Clone, Copy)]
+enum Framing {
+    /// `text/event-stream`, as Anthropic and Gemini send it: `eventsource`
+    /// reassembles one event from its `event:` and `data:` lines, and a
+    /// `[DONE]` payload is the end of the answer ([`Frame::End`]).
+    Sse,
+    /// NDJSON, as Ollama's `/api/chat` sends it: one JSON object per line, and
+    /// no marker of its own.
+    Ndjson,
+}
+
+impl Framing {
+    /// The frames of `response`, with every byte chunk touching `watch`: bytes
+    /// the framer is still holding — half a line, a keep-alive comment the
+    /// event parser swallows — are still the server speaking, and a server that
+    /// is speaking is not silent (G20 keeps both halves).
+    fn frames(self, response: reqwest::Response, watch: Idle) -> BoxStream<'static, Result<Frame, String>> {
+        let touched = watch;
+        let bytes = response.bytes_stream().inspect(move |_| touched.touch());
+        match self {
+            Framing::Sse => bytes
+                .eventsource()
+                .map(|event| match event {
+                    // `[DONE]` is the end of the answer, not a payload a decoder
+                    // could read: it is handed over as the marker it is.
+                    Ok(event) if event.data.trim() == "[DONE]" => Ok(Frame::End),
+                    Ok(event) => Ok(Frame::Data { event: event.event, data: event.data }),
+                    Err(error) => Err(format!("the stream stopped mid-answer: {error}")),
+                })
+                .boxed(),
+            Framing::Ndjson => {
+                let state = (bytes, Vec::<u8>::new(), VecDeque::<Frame>::new());
+                stream::unfold(state, |(mut bytes, mut buffer, mut frames)| async move {
+                    loop {
+                        if let Some(frame) = frames.pop_front() {
+                            return Some((Ok(frame), (bytes, buffer, frames)));
+                        }
+                        match bytes.next().await {
+                            None => return None,
+                            Some(Ok(chunk)) => {
+                                buffer.extend_from_slice(&chunk);
+                                while let Some(position) = buffer.iter().position(|b| *b == b'\n') {
+                                    let line: Vec<u8> = buffer.drain(..=position).collect();
+                                    let line = String::from_utf8_lossy(&line).trim().to_string();
+                                    if !line.is_empty() {
+                                        frames.push_back(Frame::Data { event: String::new(), data: line });
+                                    }
+                                }
+                            }
+                            Some(Err(error)) => {
+                                let reason = format!("the stream stopped mid-answer: {error}");
+                                return Some((Err(reason), (bytes, buffer, frames)));
+                            }
+                        }
+                    }
+                })
+                .boxed()
+            }
+        }
+    }
+}
+
+/// One provider's answer, end to end: the request, and the deltas that
+/// provider's decoder finds in each frame of the response body.
+///
+/// The send is raced as well as the read: a server that takes the connection
+/// and then says nothing has no body to cancel, only a future.
+fn sse_stream<D>(
+    request: reqwest::RequestBuilder,
+    url: String,
+    cancel: CancelToken,
+    framing: Framing,
+    decode: D,
+) -> BoxStream<'static, Result<ModelDelta, ModelError>>
+where
+    D: Fn(&str, &J, &mut Option<String>) -> Vec<ModelDelta> + Send + 'static,
+{
+    stream::once(async move {
+        let waiting = cancel.clone();
+        let sent = tokio::select! {
+            biased;
+            _ = waiting.cancelled() => None,
+            sent = request.send() => Some(sent),
+        };
+        let Some(sent) = sent else { return stopped_once() };
+        let response = match sent {
+            Ok(response) => response,
+            Err(e) => return error_once(transport_failure(&url, &e.to_string()).message()),
+        };
+        if !response.status().is_success() {
+            let status = response.status().as_u16();
+            let body = response.text().await.unwrap_or_default();
+            return error_once(http_failure(&url, status, &body, None).message());
+        }
+        let watch = Idle::new(STREAM_IDLE_TIMEOUT);
+        let frames = framing.frames(response, watch.clone());
+        decode_frames(frames, cancel, url, watch, decode)
+    })
+    .flatten()
+    .boxed()
+}
+
+/// The one loop all three providers are read through: take a frame, hand it to
+/// `decode`, and end the stream on a cancel, a silence, a broken connection or
+/// a backend error event.
+///
+/// Every wait is raced: the next frame, `cancel.cancelled()` and the idle
+/// watchdog. A cancel that arrives while the server is silent must end the
+/// stream now, not at the next token, and dropping the response with it is what
+/// closes the connection. One frame may carry several deltas, so they are
+/// queued and handed out one at a time.
+fn decode_frames<D>(
+    frames: BoxStream<'static, Result<Frame, String>>,
     cancel: CancelToken,
     endpoint: String,
-    map: fn(&str, &J, &mut Option<String>) -> Vec<ModelDelta>,
-    idle: Duration,
-) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
-    let watch = Idle::new(idle);
-    // A comment line the SSE parser swallows is still the server speaking:
-    // the byte stream touches the clock too (see `openai_sse_with_idle`).
-    let touched = watch.clone();
-    let events = response.bytes_stream().inspect(move |_| touched.touch()).eventsource();
-    let state = (events, std::collections::VecDeque::new(), cancel, watch, false, endpoint, map);
-    stream::unfold(state, |(mut events, mut queue, cancel, watch, mut done, endpoint, map)| async move {
+    watch: Idle,
+    decode: D,
+) -> BoxStream<'static, Result<ModelDelta, ModelError>>
+where
+    D: Fn(&str, &J, &mut Option<String>) -> Vec<ModelDelta> + Send + 'static,
+{
+    let state = (frames, VecDeque::new(), cancel, watch, false, endpoint, decode);
+    stream::unfold(state, |(mut frames, mut queue, cancel, watch, done, endpoint, decode)| async move {
         loop {
             if let Some(delta) = queue.pop_front() {
-                return Some((Ok(delta), (events, queue, cancel, watch, done, endpoint, map)));
+                return Some((Ok(delta), (frames, queue, cancel, watch, done, endpoint, decode)));
             }
             if done {
                 return None;
@@ -842,145 +890,62 @@ fn sse_stream_with_idle(
             if cancel.is_cancelled() {
                 return Some((
                     Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) }),
-                    (events, queue, cancel, watch, true, endpoint, map),
+                    (frames, queue, cancel, watch, true, endpoint, decode),
                 ));
             }
             // The stream is polled before the watchdog: see [`crate::streams`]
             // for why a reader that paused is not a silent server (G20).
-            let next = match crate::streams::next_or_idle(&mut events, &cancel, &watch).await {
+            let next = match crate::streams::next_or_idle(&mut frames, &cancel, &watch).await {
                 crate::streams::Polled::Item(item) => Some(item),
                 crate::streams::Polled::Cancelled | crate::streams::Polled::Idle => None,
             };
-            let Some(event) = next else {
-                // Either a cancel or a silence: a cancel wins the tie, and
-                // both end the stream (the response is dropped with it).
+            let Some(frame) = next else {
+                // Either a cancel or a silence: a cancel wins the tie, and both
+                // end the stream (the response is dropped with it).
                 let delta = if cancel.is_cancelled() {
                     Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) })
                 } else {
                     Err(ModelError(idle_failure(&endpoint, &watch).message()))
                 };
-                return Some((delta, (events, queue, cancel, watch, true, endpoint, map)));
+                return Some((delta, (frames, queue, cancel, watch, true, endpoint, decode)));
             };
-            match event {
+            match frame {
                 None => {
+                    // The body ended with no finish reason: the caller reads
+                    // that `None` as an answer that was cut short.
                     return Some((
                         Ok(ModelDelta::Done { finish_reason: None }),
-                        (events, queue, cancel, watch, true, endpoint, map),
+                        (frames, queue, cancel, watch, true, endpoint, decode),
                     ));
                 }
-                Some(Err(error)) => {
-                    let failure =
-                        stream_failure(&endpoint, &format!("the stream stopped mid-answer: {error}"));
+                Some(Err(reason)) => {
+                    let failure = stream_failure(&endpoint, &reason);
                     return Some((
                         Err(ModelError(failure.message())),
-                        (events, queue, cancel, watch, true, endpoint, map),
+                        (frames, queue, cancel, watch, true, endpoint, decode),
                     ));
                 }
-                Some(Ok(event)) => {
-                    if event.data.trim().is_empty() {
+                Some(Ok(Frame::End)) => {
+                    // The marker ends the answer. Everything before it has
+                    // already been handed out, and nothing takes its place, so
+                    // the finish reason the provider sent stands.
+                    return None;
+                }
+                Some(Ok(Frame::Data { event, data })) => {
+                    if data.trim().is_empty() {
                         continue;
                     }
-                    if event.data.trim() == "[DONE]" {
-                        done = true;
-                        continue;
-                    }
-                    match serde_json::from_str::<J>(&event.data) {
-                        Ok(data) => {
-                            // A backend error event is a failure, not a
-                            // finished answer: it must reach the loop as
-                            // one so it can be classified.
-                            let mut reported: Option<String> = None;
-                            queue.extend(map(&event.event, &data, &mut reported));
-                            if let Some(message) = reported {
-                                return Some((
-                                    Err(ModelError(message)),
-                                    (events, queue, cancel, watch, true, endpoint, map),
-                                ));
-                            }
-                        }
-                        Err(_) => continue,
-                    }
-                }
-            }
-        }
-    })
-    .boxed()
-}
-
-/// An NDJSON stream (Ollama): one object per line. Raced the same way as
-/// [`sse_stream`], because `/api/chat` can be just as quiet.
-fn ndjson_stream(
-    response: reqwest::Response,
-    cancel: CancelToken,
-    endpoint: String,
-) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
-    ndjson_stream_with_idle(response, cancel, endpoint, STREAM_IDLE_TIMEOUT)
-}
-
-fn ndjson_stream_with_idle(
-    response: reqwest::Response,
-    cancel: CancelToken,
-    endpoint: String,
-    idle: Duration,
-) -> BoxStream<'static, Result<ModelDelta, ModelError>> {
-    let watch = Idle::new(idle);
-    let body = response.bytes_stream();
-    let state = (body, std::collections::VecDeque::new(), Vec::<u8>::new(), cancel, watch, false, endpoint);
-    stream::unfold(state, |(mut body, mut queue, mut buffer, cancel, watch, done, endpoint)| async move {
-        loop {
-            if let Some(delta) = queue.pop_front() {
-                return Some((Ok(delta), (body, queue, buffer, cancel, watch, done, endpoint)));
-            }
-            if done {
-                return None;
-            }
-            if cancel.is_cancelled() {
-                return Some((
-                    Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) }),
-                    (body, queue, buffer, cancel, watch, true, endpoint),
-                ));
-            }
-            // Raced the same way as SSE: the stream first, then the
-            // watchdog (G20, [`crate::streams`]).
-            let next = match crate::streams::next_or_idle(&mut body, &cancel, &watch).await {
-                crate::streams::Polled::Item(chunk) => Some(chunk),
-                crate::streams::Polled::Cancelled | crate::streams::Polled::Idle => None,
-            };
-            let Some(chunk) = next else {
-                let delta = if cancel.is_cancelled() {
-                    Ok(ModelDelta::Done { finish_reason: Some("stopped".into()) })
-                } else {
-                    Err(ModelError(idle_failure(&endpoint, &watch).message()))
-                };
-                return Some((delta, (body, queue, buffer, cancel, watch, true, endpoint)));
-            };
-            match chunk {
-                None => {
-                    return Some((
-                        Ok(ModelDelta::Done { finish_reason: None }),
-                        (body, queue, buffer, cancel, watch, true, endpoint),
-                    ));
-                }
-                Some(Err(error)) => {
-                    let failure =
-                        stream_failure(&endpoint, &format!("the stream stopped mid-answer: {error}"));
-                    return Some((
-                        Err(ModelError(failure.message())),
-                        (body, queue, buffer, cancel, watch, true, endpoint),
-                    ));
-                }
-                Some(Ok(chunk)) => {
-                    buffer.extend_from_slice(&chunk);
-                    while let Some(position) = buffer.iter().position(|b| *b == b'\n') {
-                        let line: Vec<u8> = buffer.drain(..=position).collect();
-                        let line = String::from_utf8_lossy(&line);
-                        let line = line.trim();
-                        if line.is_empty() {
-                            continue;
-                        }
-                        if let Ok(value) = serde_json::from_str::<J>(line) {
-                            queue.extend(ollama_line(&value));
-                        }
+                    let Ok(value) = serde_json::from_str::<J>(&data) else { continue };
+                    // A backend error event is a failure, not a finished
+                    // answer: it must reach the loop as one so it can be
+                    // classified.
+                    let mut reported: Option<String> = None;
+                    queue.extend(decode(&event, &value, &mut reported));
+                    if let Some(message) = reported {
+                        return Some((
+                            Err(ModelError(message)),
+                            (frames, queue, cancel, watch, true, endpoint, decode),
+                        ));
                     }
                 }
             }
@@ -1299,8 +1264,13 @@ mod tests {
         let url = format!("http://127.0.0.1:{port}/api/chat");
         let response =
             reqwest::Client::new().post(&url).body("{}").send().await.expect("the fake server answers");
-        let mut stream =
-            ndjson_stream_with_idle(response, CancelToken::new(), url, Duration::from_millis(150));
+        // The two halves `Ollama::stream` wires together, with a watchdog short
+        // enough for a test.
+        let watch = Idle::new(Duration::from_millis(150));
+        let frames = Framing::Ndjson.frames(response, watch.clone());
+        let mut stream = decode_frames(frames, CancelToken::new(), url, watch, |_event, line, _reported| {
+            ollama_line(line)
+        });
         tokio::time::sleep(Duration::from_millis(400)).await;
         let mut deltas = Vec::new();
         while let Some(item) = stream.next().await {
@@ -1312,6 +1282,53 @@ mod tests {
         assert_eq!(deltas.first(), Some(&ModelDelta::Text("one".into())));
         assert_eq!(deltas.get(1), Some(&ModelDelta::Text("two".into())));
         assert!(deltas.contains(&ModelDelta::Done { finish_reason: Some("stop".into()) }), "{deltas:?}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_done_marker_ends_an_sse_answer_without_a_delta_of_its_own() {
+        // Anthropic's own events, then the `[DONE]` a compatible proxy may
+        // append. The marker is not a payload, and the engine keeps the *last*
+        // `Done` it sees, so an empty one after the finish reason would erase
+        // it and read as a truncated answer.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let mut head = [0u8; 2048];
+            let _ = socket.read(&mut head).await;
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").await;
+            let _ = socket
+                .write_all(
+                    b"event: content_block_delta\n\
+                      data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}\n\n\
+                      event: message_delta\n\
+                      data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n\
+                      data: [DONE]\n\n",
+                )
+                .await;
+            let _ = socket.flush().await;
+        });
+        let url = format!("http://127.0.0.1:{port}/v1/messages");
+        let response =
+            reqwest::Client::new().post(&url).body("{}").send().await.expect("the fake server answers");
+        let watch = Idle::new(Duration::from_secs(10));
+        let frames = Framing::Sse.frames(response, watch.clone());
+        let mut stream = decode_frames(frames, CancelToken::new(), url, watch, anthropic_event);
+        let mut deltas = Vec::new();
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(delta) => deltas.push(delta),
+                Err(error) => panic!("the stream failed: {}", error.0),
+            }
+        }
+        assert_eq!(
+            deltas,
+            vec![ModelDelta::Text("Hel".into()), ModelDelta::Done { finish_reason: Some("stop".into()) },],
+            "the marker must add no delta of its own"
+        );
         server.abort();
     }
 }
