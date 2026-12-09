@@ -10,13 +10,12 @@
 //! `Path(...).expanduser().resolve()` is the rule all of them used, so it lives
 //! here once rather than once per kind.
 //!
-//! `stem` is Silk's, not the platform's: [`LlamaSpec`] names a pool
-//! `gguf:<stem>` from a path split on **both** separators, so a saved Windows
-//! config reads the same on Unix. `std::path::Path::file_stem` would not do
-//! that, and a pool id that changes with the platform is a pool that starts
-//! twice.
-//!
-//! [`LlamaSpec`]: https://docs.rs/silk-models
+//! `stem` is [`silk_models::model_stem`], re-exported rather than written out
+//! again (W6.6): Silk names a pool `gguf:<stem>` from a path split on **both**
+//! separators, so a saved Windows config reads the same on Unix, and every kind
+//! that names a file after itself reads that rule from where the pool id is
+//! coined. `std::path::Path::file_stem` is not it, and a pool id that changes
+//! with the platform is a pool that starts twice.
 
 use std::path::{Path, PathBuf};
 
@@ -68,19 +67,11 @@ pub fn file_name(path: &Path) -> String {
 
 /// The name without its extension, split on both separators (see the module
 /// note), and `"model"` for a path with no name at all.
-pub fn stem(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    let name = text.rsplit(['/', '\\']).next().unwrap_or("");
-    let stem = match name.rsplit_once('.') {
-        Some((stem, _)) if !stem.is_empty() => stem,
-        _ => name,
-    };
-    if stem.is_empty() {
-        "model".to_string()
-    } else {
-        stem.to_string()
-    }
-}
+///
+/// [`silk_models::model_stem`] is the one implementation (W6.6): the pool id
+/// and the names a kind gives a file are the same rule, so it lives where the
+/// pool id is coined and is re-exported here for the kinds that name a file.
+pub use silk_models::model_stem as stem;
 
 /// Whether *path*'s extension is one of *suffixes*, ignoring case.
 ///
@@ -116,15 +107,12 @@ mod tests {
     }
 
     #[test]
-    fn the_stem_splits_both_separators_and_keeps_the_name() {
-        assert_eq!(stem(Path::new("/models/qwen3-8b.gguf")), "qwen3-8b");
-        // Silk's rule, not the platform's: a Windows path read on Unix keeps
-        // its stem, so the pool id is the same on every platform.
-        assert_eq!(stem(Path::new(r"C:\models\bge-m3.gguf")), "bge-m3");
-        assert_eq!(stem(Path::new("/models/.hidden")), ".hidden");
-        assert_eq!(stem(Path::new("")), "model");
+    fn a_file_name_is_its_last_segment() {
         assert_eq!(file_name(Path::new("/models/x.gguf")), "x.gguf");
         assert_eq!(file_name(Path::new("/")), "");
+        // `stem` is `silk_models::model_stem`, whose own test pins the rule; a
+        // kind reads it here so a call site names the file the pool id names.
+        assert_eq!(stem(Path::new("/models/qwen3-8b.gguf")), "qwen3-8b");
     }
 
     #[test]

@@ -9,8 +9,10 @@
 //! resources are looked up by the ids inside it when a run needs them
 //! (SILK_RUST_PLAN §5).
 //!
-//! This crate holds only `serde` types, so every other Silk crate and Weave's
-//! adapter can share them without pulling in a runtime:
+//! This crate holds only `serde` types — plus the `strum` derives that spell an
+//! enum's wire word once, a proc macro with no runtime behind it — so every
+//! other Silk crate and Weave's adapter can share them without pulling in a
+//! runtime:
 //!
 //! * [`ports`]: the 23 port types and their canvas colours.
 //! * [`ids`]: run, session, node and agent ids.

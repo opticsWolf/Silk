@@ -67,18 +67,6 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(TaskHubKernel::default())
 }
 
-/// A lane's heading glyph (Python's `_LANE_GLYPH`), an emoji shortcode.
-fn lane_glyph(lane: &str) -> &'static str {
-    match lane {
-        "blocked" => ":no_entry:",
-        "in_progress" => ":hourglass_flowing_sand:",
-        "pending" => ":white_large_square:",
-        "done" => ":white_check_mark:",
-        "dropped" => ":wastebasket:",
-        _ => "",
-    }
-}
-
 /// How many agents are blocked waiting on a human, right now (D58).
 ///
 /// D58 lets the hub **count** mid-run requests; D59 is emphatic that only the
@@ -367,7 +355,7 @@ pub fn render_board(data: &Value) -> String {
                 continue;
             }
             out.push(String::new());
-            out.push(format!("**{} {lane}** ({})", lane_glyph(lane), tasks.len()));
+            out.push(format!("**{} {lane}** ({})", silk_ledger::status_glyph(lane), tasks.len()));
             for task in tasks {
                 let title = task.get("title").and_then(Value::as_str).unwrap_or_default();
                 let who = task.get("actor").and_then(Value::as_str).unwrap_or_default();

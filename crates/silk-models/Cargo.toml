@@ -36,6 +36,9 @@ bytes.workspace = true
 sha2.workspace = true
 chrono.workspace = true
 regex.workspace = true
+# D10: `PoolState`'s word is a derive rather than a match arm per variant, so
+# the `pool_info` wire string and `as_str` are the same word by construction.
+strum.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

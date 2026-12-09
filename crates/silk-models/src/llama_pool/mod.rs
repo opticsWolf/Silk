@@ -84,9 +84,11 @@ pub const LOG_TAIL_LINES: usize = 50;
 ///
 /// The serialized form is `as_str()`'s word, byte for byte: a `pool_info` wire
 /// a node published before this type was `Serialize` must read the same, so the
-/// rename is not a second vocabulary, it is the one `as_str` already had.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// rename is not a second vocabulary, it is the one `as_str` already had. Both
+/// now come from the same derive (D10) — the variant name in snake case, once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case", const_into_str)]
 pub enum PoolState {
     Starting,
     Ready,
@@ -99,15 +101,8 @@ pub enum PoolState {
 }
 
 impl PoolState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PoolState::Starting => "starting",
-            PoolState::Ready => "ready",
-            PoolState::Restarting => "restarting",
-            PoolState::Failed => "failed",
-            PoolState::Stopping => "stopping",
-            PoolState::Stopped => "stopped",
-        }
+    pub const fn as_str(self) -> &'static str {
+        self.into_str()
     }
 }
 
@@ -387,10 +382,17 @@ fn layers_word(gpu_layers: Option<i32>) -> String {
     }
 }
 
-/// The file name without its extension. Both separators are split, so a
-/// Windows path in a saved config reads the same on every platform
-/// (`Path::file_stem` keeps `C:\models\x.gguf` whole on Unix).
-fn model_stem(path: &Path) -> String {
+/// The file name without its extension, Silk's rule rather than the platform's.
+///
+/// Both separators are split, so a Windows path in a saved config reads the
+/// same on every platform (`Path::file_stem` keeps `C:\models\x.gguf` whole on
+/// Unix) and a pool id that changes with the platform — which would be a pool
+/// that starts twice — cannot happen. A path with no name at all is `model`.
+///
+/// One implementation for the whole workspace (W6.6): `silk-nodes`'
+/// `kinds::file_path::stem` and this crate's pool ids are the same rule, and
+/// they were written out twice before.
+pub fn model_stem(path: &Path) -> String {
     let text = path.to_string_lossy();
     let name = text.rsplit(['/', '\\']).next().unwrap_or("");
     let stem = match name.rsplit_once('.') {
@@ -398,7 +400,7 @@ fn model_stem(path: &Path) -> String {
         _ => name,
     };
     if stem.is_empty() {
-        "model".into()
+        "model".to_string()
     } else {
         stem.to_string()
     }
@@ -1185,6 +1187,16 @@ mod tests {
         file.write_all(&vec![0u8; weights]).unwrap();
         file.flush().unwrap();
         path
+    }
+
+    /// Silk's stem rule, not the platform's: a Windows path read on Unix keeps
+    /// its stem, so the pool id is the same on every platform.
+    #[test]
+    fn the_model_stem_splits_both_separators_and_keeps_the_name() {
+        assert_eq!(model_stem(Path::new("/models/qwen3-8b.gguf")), "qwen3-8b");
+        assert_eq!(model_stem(Path::new(r"C:\models\bge-m3.gguf")), "bge-m3");
+        assert_eq!(model_stem(Path::new("/models/.hidden")), ".hidden");
+        assert_eq!(model_stem(Path::new("")), "model");
     }
 
     /// The estimate is the file's own numbers: its length for the weights and

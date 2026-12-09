@@ -40,5 +40,5 @@ pub use events::{redact, RunSink};
 pub use history::{HistoryLedger, RecallHit};
 pub use registry::{Ledger, LedgerHandle, LedgerKind, LedgerRegistry};
 pub use spill::{preview, sweep, SpillWriter};
-pub use task::{Commit, Conflict, Deviation, Goal, Plan, Task, TaskLedger, TaskSpec};
+pub use task::{status_glyph, Commit, Conflict, Deviation, Goal, Plan, Task, TaskLedger, TaskSpec};
 pub use transcript::{Entry, EntryKind, Head, Links, TranscriptLedger};

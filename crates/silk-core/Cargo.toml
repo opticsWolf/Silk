@@ -23,6 +23,10 @@ tokio = { workspace = true, features = ["sync", "time", "macros", "rt"] }
 futures.workspace = true
 async-trait.workspace = true
 regex.workspace = true
+# D10: `Role`'s word is a derive (`serialize_all = "snake_case"`) rather than a
+# match arm per variant, so serde and `as_str` say the same thing by
+# construction.
+strum.workspace = true
 
 [dev-dependencies]
 # This crate's own `tests/` are separate crates built against the library

@@ -35,7 +35,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use silk_ledger::{Deviation, Goal, LedgerKind, Plan, Task, TaskLedger};
+use silk_ledger::{status_glyph, Deviation, Goal, LedgerKind, Plan, Task, TaskLedger};
 
 use crate::kernel::SilkCx;
 
@@ -236,19 +236,6 @@ fn deviation_from_json(deviation: &Value) -> Deviation {
         from_val: deviation.get("from").cloned().unwrap_or(Value::Null),
         to_val: deviation.get("to").cloned().unwrap_or(Value::Null),
         rationale: text("rationale", ""),
-    }
-}
-
-/// A lane's glyph: Python's `_STATUS_GLYPH`, an emoji shortcode a markdown
-/// renderer expands.
-fn status_glyph(status: &str) -> &'static str {
-    match status {
-        "pending" => ":white_large_square:",
-        "in_progress" => ":hourglass_flowing_sand:",
-        "blocked" => ":no_entry:",
-        "done" => ":white_check_mark:",
-        "dropped" => ":wastebasket:",
-        _ => "",
     }
 }
 

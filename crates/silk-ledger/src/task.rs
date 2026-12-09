@@ -57,6 +57,25 @@ pub const OP_RESCOPE: &str = "task_rescope";
 pub const OP_GOAL: &str = "goal_revise";
 pub const OP_CLAIM: &str = "task_claim";
 
+/// A task status's glyph, as the plan's markdown shows it: an emoji shortcode a
+/// markdown renderer expands.
+///
+/// One table, next to [`STATUSES`], because Python had three — `_STATUS_GLYPH`
+/// in the plan store, `_LANE_GLYPH` in the Task Hub and the plan tool's own —
+/// and a status that gained a glyph in one of them read differently in the
+/// other two. `""` is a status this ledger does not know, which is what a
+/// hand-edited plan file can carry.
+pub fn status_glyph(status: &str) -> &'static str {
+    match status {
+        "pending" => ":white_large_square:",
+        "in_progress" => ":hourglass_flowing_sand:",
+        "blocked" => ":no_entry:",
+        "done" => ":white_check_mark:",
+        "dropped" => ":wastebasket:",
+        _ => "",
+    }
+}
+
 pub fn plan_cid(pid: &str) -> String {
     format!("plan:{pid}")
 }

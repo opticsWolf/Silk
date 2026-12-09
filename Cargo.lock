@@ -9467,6 +9467,7 @@ dependencies = [
  "serde_json",
  "silk-core",
  "silk-wire",
+ "strum",
  "tempfile",
  "tokio",
 ]
@@ -9535,6 +9536,7 @@ dependencies = [
  "silk-okf",
  "silk-sandbox",
  "silk-wire",
+ "strum",
  "tempfile",
  "tokio",
 ]
@@ -9659,6 +9661,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "strum",
 ]
 
 [[package]]

@@ -63,6 +63,13 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # Same as Weave's: a view's backend seam reports a typed error, and a test
 # double's refusals have to read the same as a real host's.
 thiserror = "2"
+# D10/W6.6: the enum string tables are derives, not hand-written matches.
+# `into_str` is the `&'static str` half and `FromStr` the parsing half, both
+# reading the same `serialize` strings on the variants, so a wire word cannot
+# exist in one and be missing from the other. 0.28 is the version the lock
+# already resolves (agent-client-protocol-schema links it), so this adds no
+# crate to it.
+strum = { version = "0.28", features = ["derive"] }
 sha2 = "0.10"
 # Same versions as Weave's lock (cargo xtask pins checks tokio).
 tokio = { version = "1.53", default-features = false }

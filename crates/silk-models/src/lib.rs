@@ -79,7 +79,8 @@ pub use hf::{
     HubHit, HubRef, RepoFile, RepoListing, HUB_BASE,
 };
 pub use llama_pool::{
-    find_llama_server, LlamaPool, LlamaPoolManager, LlamaSpec, LlamaVersion, PoolState, PoolStatus,
+    find_llama_server, model_stem, LlamaPool, LlamaPoolManager, LlamaSpec, LlamaVersion, PoolState,
+    PoolStatus,
 };
 pub use openai::{OpenAiCompat, RerankScore};
 pub use pricing::{cost_of, price_from_spec, Pricing};

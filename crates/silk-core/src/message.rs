@@ -6,8 +6,14 @@
 use serde::{Deserialize, Serialize};
 use silk_wire::ToolCall;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One speaker in the history.
+///
+/// The word is the variant name in snake case, once (D10): serde's `rename_all`
+/// writes it in a transcript and `strum`'s derive reads it back for
+/// [`Role::as_str`], so the wire and the display cannot drift apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case", const_into_str)]
 pub enum Role {
     System,
     User,
@@ -16,13 +22,8 @@ pub enum Role {
 }
 
 impl Role {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Role::System => "system",
-            Role::User => "user",
-            Role::Assistant => "assistant",
-            Role::Tool => "tool",
-        }
+    pub const fn as_str(self) -> &'static str {
+        self.into_str()
     }
 }
 

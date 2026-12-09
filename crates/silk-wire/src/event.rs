@@ -30,37 +30,68 @@ use serde_json::{Map, Value as J};
 use crate::ids::RunId;
 
 /// Every event type, with its wire string.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+///
+/// The wire word is written once, on the variant (`#[strum(serialize = …)]`,
+/// D10): [`EventType::into_str`] reads it out and [`strum::EnumString`]'s
+/// `FromStr` parses it back, so the two directions cannot disagree and neither
+/// can gain a type the other lacks. The strings are Python's `EventType`
+/// values, byte for byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, strum::EnumString, strum::IntoStaticStr)]
+#[strum(const_into_str)]
 pub enum EventType {
     // Yielded by the agent loop.
+    #[strum(serialize = "run.start")]
     RunStart,
+    #[strum(serialize = "model.delta")]
     Delta,
+    #[strum(serialize = "tool.call")]
     ToolCall,
+    #[strum(serialize = "tool.result")]
     ToolResult,
+    #[strum(serialize = "reflection")]
     Reflection,
+    #[strum(serialize = "run.steered")]
     Steered,
+    #[strum(serialize = "model.switch")]
     ModelSwitch,
+    #[strum(serialize = "usage_limit")]
     UsageLimit,
+    #[strum(serialize = "error")]
     Error,
+    #[strum(serialize = "run.result")]
     RunResult,
+    #[strum(serialize = "final_result")]
     FinalResult,
     // Emitted from hook callbacks.
+    #[strum(serialize = "run.finished")]
     RunFinished,
+    #[strum(serialize = "model.request")]
     ModelRequest,
+    #[strum(serialize = "model.response")]
     ModelResponse,
+    #[strum(serialize = "tool.denied")]
     ToolDenied,
+    #[strum(serialize = "plan.summary")]
     Plan,
+    #[strum(serialize = "compaction")]
     Compaction,
+    #[strum(serialize = "decision.request")]
     DecisionRequest,
+    #[strum(serialize = "decision.response")]
     DecisionResponse,
     // Emitted by the node.
+    #[strum(serialize = "chat.turn")]
     ChatTurn,
+    #[strum(serialize = "worker.event")]
     Worker,
+    #[strum(serialize = "context.cleared")]
     ContextCleared,
     // New in Rust Silk.
     /// The cached prompt prefix changed (the prefix guard, §6).
+    #[strum(serialize = "prefix.changed")]
     PrefixChanged,
     /// The run's cost so far (D90).
+    #[strum(serialize = "cost.update")]
     CostUpdate,
 }
 
@@ -95,38 +126,16 @@ impl EventType {
     ];
 
     /// The `type` string on the wire.
+    ///
+    /// The derived [`EventType::into_str`] is the table; this is the name the
+    /// stream, the wire and their tests already call it by.
     pub const fn as_str(self) -> &'static str {
-        match self {
-            EventType::RunStart => "run.start",
-            EventType::Delta => "model.delta",
-            EventType::ToolCall => "tool.call",
-            EventType::ToolResult => "tool.result",
-            EventType::Reflection => "reflection",
-            EventType::Steered => "run.steered",
-            EventType::ModelSwitch => "model.switch",
-            EventType::UsageLimit => "usage_limit",
-            EventType::Error => "error",
-            EventType::RunResult => "run.result",
-            EventType::FinalResult => "final_result",
-            EventType::RunFinished => "run.finished",
-            EventType::ModelRequest => "model.request",
-            EventType::ModelResponse => "model.response",
-            EventType::ToolDenied => "tool.denied",
-            EventType::Plan => "plan.summary",
-            EventType::Compaction => "compaction",
-            EventType::DecisionRequest => "decision.request",
-            EventType::DecisionResponse => "decision.response",
-            EventType::ChatTurn => "chat.turn",
-            EventType::Worker => "worker.event",
-            EventType::ContextCleared => "context.cleared",
-            EventType::PrefixChanged => "prefix.changed",
-            EventType::CostUpdate => "cost.update",
-        }
+        self.into_str()
     }
 
     /// The type a wire string names, if it is one this crate knows.
     pub fn parse(s: &str) -> Option<EventType> {
-        EventType::ALL.into_iter().find(|t| t.as_str() == s)
+        s.parse().ok()
     }
 
     /// Fields that are content and never go on the wire (Python's

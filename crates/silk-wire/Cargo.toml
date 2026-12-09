@@ -11,6 +11,11 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# D10: `EventType`'s wire words are `#[strum(serialize = …)]` on the variants,
+# read back by `into_str` and parsed by `FromStr` — no hand-written table. The
+# derive is a proc macro and `strum` itself has no dependencies, so the crate
+# still holds nothing but plain types.
+strum.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true

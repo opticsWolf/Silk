@@ -45,7 +45,7 @@ use silk_core::RoleSpec;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::kernel::{detached_error, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{detached_error, kind_of, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::controls;
@@ -225,19 +225,6 @@ pub fn status_line(total: usize, answered: usize, failed: usize) -> String {
         format!("{total} items · {answered} answered")
     } else {
         format!("{total} items · {answered} answered · {failed} failed")
-    }
-}
-
-/// The JSON kind of *value*, for an error message ("got a map").
-fn kind_of(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "a boolean",
-        Value::Number(number) if number.is_f64() => "a number",
-        Value::Number(_) => "an integer",
-        Value::String(_) => "text",
-        Value::Array(_) => "a list",
-        Value::Object(_) => "a map",
     }
 }
 

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value as J};
 use silk_core::{FnTool, Tool};
-use silk_ledger::{Commit, Plan, Task, TaskLedger, TaskSpec};
+use silk_ledger::{status_glyph, Commit, Plan, Task, TaskLedger, TaskSpec};
 
 use crate::util::{self, object, string, string_or_null, strings, Args};
 
@@ -94,17 +94,6 @@ pub fn plan_to_json(plan: &Plan) -> J {
     })
 }
 
-fn glyph(status: &str) -> &'static str {
-    match status {
-        "pending" => ":white_large_square:",
-        "in_progress" => ":hourglass_flowing_sand:",
-        "blocked" => ":no_entry:",
-        "done" => ":white_check_mark:",
-        "dropped" => ":wastebasket:",
-        _ => "",
-    }
-}
-
 fn short(v: &J) -> String {
     let s = match v {
         J::Null => return "(none)".into(),
@@ -152,7 +141,7 @@ pub fn render_markdown(plan: &Plan) -> String {
                 "{}- {} {} {}{} <!-- {} {} -->{}",
                 "  ".repeat(depth),
                 if done { "[x]" } else { "[ ]" },
-                glyph(&t.status),
+                status_glyph(&t.status),
                 title,
                 owner,
                 t.id,
