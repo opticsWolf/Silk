@@ -438,8 +438,63 @@ fn refused_the_program(error: &std::io::Error, program: Option<&Path>) -> bool {
 /// from a guard that refused — so it is a classification, never a gate: the
 /// spawn itself is what decides, and a program that passes here can still fail
 /// to start for a reason of its own.
+///
+/// A bare name (`"git"`, `"python"`, the `"cmd"` of an agent command) names no
+/// file by itself: the OS resolves it against `PATH` — and `PATHEXT` on Windows
+/// — when it starts the child, not against Silk's working directory. Asking
+/// `metadata("git")` relative to the cwd therefore found nothing for every
+/// program started by bare name and handed the guard's refusal to the program
+/// (P12). `PATH` is handed in rather than read, so a test can say what
+/// resolution finds without `set_var` (N18).
 fn runnable(program: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(program) else { return false };
+    runnable_in(program, std::env::var_os("PATH").as_deref())
+}
+
+/// [`runnable`] with the value of `PATH` it should search, `None` standing for a
+/// process whose environment has none.
+fn runnable_in(program: &Path, path: Option<&std::ffi::OsStr>) -> bool {
+    if !is_bare_name(program) {
+        return executable(program);
+    }
+    let Some(path) = path else { return false };
+    std::env::split_paths(path).any(|dir| in_directory(&dir, program))
+}
+
+/// Whether *program* is a bare command name — one ordinary component and no
+/// directory part — which is the only case `PATH` decides.
+fn is_bare_name(program: &Path) -> bool {
+    let mut components = program.components();
+    matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
+}
+
+/// Whether *dir* holds a *name* this process could run, trying the extensions
+/// the loader would append: a Python venv's `python` is `python` on Unix and
+/// `python.EXE` on Windows, where `PATHEXT` decides what a bare name may be.
+fn in_directory(dir: &Path, name: &Path) -> bool {
+    if executable(&dir.join(name)) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let stem = name.to_string_lossy();
+        pathext().iter().any(|ext| executable(&dir.join(format!("{stem}{ext}"))))
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+/// `PATHEXT` as the loader reads it, with the default where the variable is
+/// missing or empty: what a Windows shell lets a bare name resolve to.
+#[cfg(windows)]
+fn pathext() -> Vec<String> {
+    let list = std::env::var("PATHEXT").unwrap_or_default();
+    let list = if list.trim().is_empty() { ".COM;.EXE;.BAT;.CMD".to_string() } else { list };
+    list.split(';').map(str::trim).filter(|ext| !ext.is_empty()).map(str::to_string).collect()
+}
+
+/// Whether *path* is a file this user could execute.
+fn executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
     if !meta.is_file() {
         return false;
     }
@@ -448,7 +503,7 @@ fn runnable(program: &Path) -> bool {
         use std::os::unix::ffi::OsStrExt;
         // `X_OK` is the question `exec` asks, which the mode bits alone do not
         // answer for root.
-        let Ok(path) = std::ffi::CString::new(program.as_os_str().as_bytes()) else { return false };
+        let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
         // SAFETY: `path` is NUL-terminated and `access` only reads it.
         unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
     }
@@ -899,6 +954,41 @@ mod tests {
         // the side `LogAndContinue` has to act on.
         let runnable = std::env::current_exe().expect("this test binary");
         assert!(!refused_the_program(&denied, Some(&runnable)), "a runnable program is the guard's");
+    }
+
+    /// P12: a bare program name is resolved the way the OS resolves it — against
+    /// `PATH`, and through `PATHEXT` on Windows — never against Silk's working
+    /// directory. `PATH` is handed in, because a test may not `set_var` (N18).
+    #[test]
+    fn a_bare_program_name_is_resolved_on_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        // On Windows the loader appends `PATHEXT`, so the file carries one of
+        // the extensions a bare name may resolve to.
+        #[cfg(unix)]
+        let file = dir.path().join("silk-bare-probe");
+        #[cfg(windows)]
+        let file = dir.path().join("silk-bare-probe.EXE");
+        std::fs::write(&file, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let name = Path::new("silk-bare-probe");
+        // There, in the `PATH` handed in ...
+        assert!(runnable_in(name, Some(dir.path().as_os_str())));
+        // ... after any of its entries, so a later folder is searched too ...
+        let both = std::env::join_paths([empty.path(), dir.path()]).unwrap();
+        assert!(runnable_in(name, Some(&both)));
+        // ... and nowhere else: the cwd is not consulted, which is the whole
+        // difference from asking `metadata` on the bare name.
+        assert!(!runnable_in(name, Some(empty.path().as_os_str())), "PATH decides, not the cwd");
+        assert!(!runnable_in(name, None), "no PATH is no bare program");
+        assert!(!runnable_in(Path::new("silk-bare-probe-missing"), Some(dir.path().as_os_str())));
+        // A name with a directory part never goes through `PATH` at all.
+        assert!(runnable_in(&file, Some(empty.path().as_os_str())), "a given path is asked as it is");
+        assert!(!runnable_in(&empty.path().join("silk-bare-probe"), Some(dir.path().as_os_str())));
     }
 
     /// E2 on Windows, without needing a parent job that denies breakaway: the

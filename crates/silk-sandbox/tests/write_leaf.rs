@@ -37,14 +37,19 @@ fn rig() -> Rig {
     Rig { _tmp: tmp, a, b }
 }
 
-/// `a` read/write, `b` uncovered.
-fn sandbox(r: &Rig) -> Sandbox {
+/// *granted* read/write under the sandbox root *root*.
+fn sandbox_over(root: &Path, granted: &Path) -> Sandbox {
     let grants = FileGrants {
         root: String::new(),
         roots: vec![],
-        entries: vec![FileGrant::new(r.a.to_string_lossy(), Mode::ReadWrite)],
+        entries: vec![FileGrant::new(granted.to_string_lossy(), Mode::ReadWrite)],
     };
-    Sandbox::with_grants(&r.a, &grants).unwrap()
+    Sandbox::with_grants(root, &grants).unwrap()
+}
+
+/// `a` read/write, `b` uncovered.
+fn sandbox(r: &Rig) -> Sandbox {
+    sandbox_over(&r.a, &r.a)
 }
 
 /// Whether the failure is the one an unelevated Windows shell gives for a
@@ -203,6 +208,43 @@ fn write_atomic_parent_swap_leaves_nothing_outside_the_grant() {
     assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
     assert_eq!(entries(&r.b), vec!["keep.txt"], "no target and no temp file outside the grant");
     assert_eq!(entries(&r.a), vec!["sub"], "nothing was written inside the grant either");
+}
+
+/// The grant root reached *through* a link. `open_ambient_dir` follows every
+/// link in the path, and so does the `lstat` identity is compared against, so a
+/// link placed on a directory **above** the grant root passes both and the write
+/// lands where the link points (P2). Identity cannot see it; asking each
+/// component without following it can.
+#[cfg(unix)]
+#[test]
+fn open_write_refuses_a_grant_root_reached_through_a_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = silk_sandbox::path::strip_verbatim(tmp.path().canonicalize().unwrap());
+    let granted = base.join("proj/grant");
+    fs::create_dir_all(&granted).unwrap();
+    let redirect = base.join("elsewhere");
+    fs::create_dir_all(redirect.join("grant")).unwrap();
+    let victim = redirect.join("grant/notes.txt");
+    fs::write(&victim, "keep").unwrap();
+    let sb = sandbox_over(&base, &granted);
+
+    // Resolved while `proj` is still a directory, then swapped: the grant root
+    // `proj/grant` now names `elsewhere/grant` through the link.
+    let written = sb.resolve("proj/grant/notes.txt", Access::Write).unwrap();
+    let atomic = sb.resolve("proj/grant/new.txt", Access::Write).unwrap();
+    fs::rename(base.join("proj"), base.join("proj-old")).unwrap();
+    std::os::unix::fs::symlink(&redirect, base.join("proj")).unwrap();
+
+    let err = sb.open_write(&written).unwrap_err();
+    assert!(err.contains("is reached through a link"), "{err}");
+    let err = sb.write_atomic(&atomic, b"pwned").unwrap_err();
+    assert!(err.contains("is reached through a link"), "{err}");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep", "nothing may be written through the link");
+    assert_eq!(
+        entries(&redirect),
+        vec!["grant".to_string(), "grant/notes.txt".to_string()],
+        "nothing may be created under the link either"
+    );
 }
 
 /// Making a parent for a write does not follow a link either, so a grant that

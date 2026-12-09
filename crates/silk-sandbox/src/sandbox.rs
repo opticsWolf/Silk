@@ -594,12 +594,12 @@ impl Sandbox {
 /// Why the open handle is not the entry at the checked path, if it is not.
 ///
 /// Unix asks by identity: the handle's `(st_dev, st_ino)` against a no-follow
-/// `lstat` of the path, and then whether a directory *above* it has become a
-/// link — identity alone cannot see that, because looking the path up again
-/// would follow the swap. No spelling is ever compared, so a name APFS stores in
-/// another case or Unicode form than the one asked for is the same file and
-/// passes (N5). Windows keeps `final_path`, whose comparison is sound there
-/// because `grants::key` folds case.
+/// `lstat` of the path, and then whether any component on the way to it has
+/// become a link — identity alone cannot see that, because looking the path up
+/// again would follow the swap. No spelling is ever compared, so a name APFS
+/// stores in another case or Unicode form than the one asked for is the same
+/// file and passes (N5). Windows keeps `final_path`, whose comparison is sound
+/// there because `grants::key` folds case.
 #[cfg(unix)]
 fn changed_under_hand(file: &File, r: &Resolved) -> Option<String> {
     let at_path = match handle::identity_at(&r.path) {

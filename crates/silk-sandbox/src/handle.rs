@@ -14,8 +14,11 @@
 //! platform family cannot answer it: `GetFinalPathNameByHandleW` on Windows,
 //! `/proc/self/fd` on Linux and `fcntl(F_GETPATH)` on macOS all name the file
 //! an open descriptor is, and a Unix that is none of those has no equivalent.
-//! There [`final_path`] returns `None` for every handle, and the callers that
-//! depend on it refuse rather than pass — see [`uncheckable`].
+//! There [`final_path`] returns `None` for every handle, which costs a refusal
+//! its evidence and nothing else: where a handle leads is quoted, never tested.
+//! The test is [`identity`] — `(st_dev, st_ino)`, which every Unix answers —
+//! together with [`linked_above`], so a target that is neither Windows nor Unix
+//! is the only one [`uncheckable`] still refuses (P10).
 //!
 //! A path is the wrong question on Unix, though, and macOS shows why: APFS is
 //! case- and normalisation-insensitive but preserves whichever form was stored,
@@ -95,18 +98,27 @@ pub fn identity_in(dir: &cap_std::fs::Dir, name: &str) -> std::io::Result<Identi
     Ok((meta.dev(), meta.ino()))
 }
 
-/// The nearest directory above *path* that is a link, if one is.
+/// The nearest link at or above *path*, if there is one.
 ///
 /// Identity answers whether the handle is still the entry at the end of *path*;
 /// it cannot answer whether a directory *above* that entry has been swapped for
-/// a link, because looking the path up again would follow the swap. So the
-/// components are asked one at a time, each without following the last of them
-/// — a directory that has become a link is then visible as itself. *path* is
-/// canonical where it was checked, so any link on the way appeared after it.
+/// a link, because looking the path up again would follow the swap — `lstat`
+/// does not follow the *last* component but follows every one above it, so the
+/// swapped and unswapped paths report one identity (P2). So the components are
+/// asked one at a time, each without following the last of them: a directory
+/// that has become a link is then visible as itself.
+///
+/// *path* itself is asked first, because a grant root standing on a link is the
+/// same question one level down — that root would be opened *through* the link.
+/// *path* is canonical where it was checked, so any link on the way appeared
+/// after it.
 #[cfg(unix)]
 pub fn linked_above(path: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
-    let Some(parent) = path.parent() else { return Ok(None) };
-    for directory in parent.ancestors() {
+    for directory in path.ancestors() {
+        if directory.as_os_str().is_empty() {
+            // A relative path's ancestors end in `""`, which is no entry.
+            continue;
+        }
         if std::fs::symlink_metadata(directory)?.file_type().is_symlink() {
             return Ok(Some(directory.to_path_buf()));
         }
@@ -129,29 +141,46 @@ pub fn open_dir(path: &std::path::Path) -> std::io::Result<File> {
 
 /// Whether this build can ask an open handle where it leads.
 ///
-/// It must stay in step with the `imp` modules below: the three that can
-/// answer are the ones named here.
+/// It must stay in step with the `imp` modules below: the three that can answer
+/// are the ones named here. Nothing is gated on it — a build that cannot say
+/// where a handle went can still ask whether it is the entry at a name
+/// ([`identity`]) and whether a link stands on the way to it
+/// ([`linked_above`]) — so it decides only whether a refusal can quote the
+/// place a write was taken.
 pub const fn final_path_supported() -> bool {
     cfg!(any(windows, target_os = "linux", target_os = "macos"))
 }
 
-/// The refusal a build that cannot ask where a handle leads owes its callers,
-/// or `None` where it can (which is every platform Silk ships on, so this is
-/// compiled out there).
+/// The refusal a build with no identity check of its own owes its callers, or
+/// `None` on every platform Silk can write on (so this is compiled out there).
 ///
-/// A check that cannot run must not look like a check that passed. Prevention
-/// is unchanged on such a platform — every step of a write is a no-follow,
-/// handle-relative open — but the after-the-fact comparison that catches a
-/// swapped grant root cannot happen, so the sandbox says so and refuses the
-/// write instead of quietly offering no protection at all.
+/// A check that cannot run must not look like a check that passed. Prevention is
+/// unchanged on any target — every step of a write is a no-follow,
+/// handle-relative open — but where a handle cannot even be asked *what it is*,
+/// the after-the-fact comparison that catches a swapped grant root cannot
+/// happen either, so the sandbox says so and refuses the write instead of
+/// quietly offering no protection at all.
+///
+/// Windows and Unix are both fine, and neither needs `final_path` for it:
+/// Windows asks `GetFinalPathNameByHandleW`, and every Unix asks by identity
+/// `(st_dev, st_ino)` plus [`linked_above`]. `/proc/self/fd` and `F_GETPATH` are
+/// how Linux and macOS *spell* the answer, and no check is gated on that any
+/// more — refusing every other Unix (FreeBSD, Android, the BSDs) was stricter
+/// than the verifier it was left over from (P10).
 pub fn uncheckable(what: &str) -> Option<String> {
-    (!final_path_supported()).then(|| {
-        format!(
-            "cannot check {what}: this platform cannot report where an open handle leads \
-             (silk-sandbox can on Windows, Linux and macOS), and a handle it cannot check is \
-             refused rather than trusted."
-        )
-    })
+    #[cfg(any(windows, unix))]
+    {
+        let _ = what;
+        None
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        Some(format!(
+            "cannot check {what}: this platform is neither Windows nor Unix, so silk-sandbox has \
+             no way to ask an open handle what it is, and a handle it cannot check is refused \
+             rather than trusted."
+        ))
+    }
 }
 
 #[cfg(windows)]
@@ -248,8 +277,10 @@ mod imp {
 }
 
 /// A Unix with neither `/proc/self/fd` nor `F_GETPATH`: there is no way to ask
-/// a handle where it leads, so [`super::final_path`] answers nothing and
-/// [`super::uncheckable`] is what the write path refuses with.
+/// a handle where it leads, so [`super::final_path`] answers nothing. That costs
+/// a refusal its evidence and nothing else — the write path asks by identity,
+/// which every Unix answers — so this is not what [`super::uncheckable`] refuses
+/// for (P10).
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 mod imp {
     use std::fs::File;

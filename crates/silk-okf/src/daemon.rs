@@ -277,6 +277,12 @@ impl OkfDaemonManager {
         };
         let args = lane.serve_args(db, settings.as_deref(), options.idle_exit, options.log.as_deref());
         let stderr = stderr_path(db);
+        // Opened for appending, never truncated, and the byte this start's own
+        // lines will begin at is what the handshake below reads (P5): a start
+        // can be *refused* — another process owns the database and holds the
+        // lock — and that owner is still writing this very file.
+        let log = open_stderr(&stderr).ok();
+        let start_offset = log.as_ref().map_or(0, |(_, start)| *start);
 
         // A daemon Silk starts outlives Silk on purpose (its `--idle-exit` ends
         // it), so it is spawned `Detached` (A5.4): no Job Object and no
@@ -292,11 +298,11 @@ impl OkfDaemonManager {
             // file, never a pipe: the owner outlives Silk, and a pipe's read end
             // closing with Silk turns its next `eprintln!` into a panic on
             // `EPIPE` (N13).
-            match std::fs::File::create(&stderr) {
-                Ok(file) => command.stderr(std::process::Stdio::from(file)),
+            match log.as_ref().and_then(|(file, _)| file.try_clone().ok()) {
+                Some(file) => command.stderr(std::process::Stdio::from(file)),
                 // A capture Silk cannot open is worth no diagnostics, and not a
                 // failed start either.
-                Err(_) => command.stderr(std::process::Stdio::null()),
+                None => command.stderr(std::process::Stdio::null()),
             };
             // From the database's own folder, so a relative `bundle_root` in
             // the settings means what it meant to whoever wrote it.
@@ -317,7 +323,7 @@ impl OkfDaemonManager {
         // handed to the reaper: the record of *this* child is the only one a
         // start may attach to (G18).
         let child_pid = child.id();
-        let tail = Tail::at(stderr);
+        let tail = Tail::at(stderr, start_offset);
         // Reap it whenever it goes: a daemon Silk started outlives this process
         // on purpose (its `--idle-exit` ends it), but its exit must be collected
         // -- and its exit code is how a refused start says so at once, with 3
@@ -698,42 +704,73 @@ impl DaemonStatus {
 ///
 /// A file rather than a pipe, because the owner outlives Silk on purpose (E2)
 /// and a pipe would not: its read end closes with Silk, and the owner's next
-/// write to it fails (N13). Each start truncates it, so what it holds is always
-/// the owner that is running now; the manager reads it while it waits for that
-/// owner's record, and nothing Silk reads it afterwards — the owner keeps
-/// logging to it for as long as it runs, and `--log-file` is where a person
-/// makes that durable.
+/// write to it fails (N13). Each start **appends** to it ([`open_stderr`]), so
+/// the file is every owner this database has had, in order — the manager reads
+/// only the bytes its own start wrote, while it waits for that owner's record,
+/// and nothing Silk reads it afterwards. It has to append: a start can be
+/// refused by the owner that is running, which is writing this very file, and
+/// truncating it there would erase the log of the daemon that still holds the
+/// lock (P5). `--log-file` is where a person makes a log durable.
 fn stderr_path(db: &Path) -> PathBuf {
     let mut name = db.as_os_str().to_owned();
     name.push(".serve.err.log");
     PathBuf::from(name)
 }
 
+/// Open the stderr file for the child that is about to write it, and say where
+/// its own bytes will begin.
+///
+/// Append mode, never truncation (P5): `File::create` truncated
+/// `<db>.serve.err.log` under a *running* owner whenever a second start found
+/// the lock taken and was refused, and that owner then kept writing at its old
+/// offset — its log replaced by a hole, and its next refusal line written at
+/// offset 0, outside the tail the manager reads. Appending leaves every byte
+/// where it was, and the offset returned here is where this start's lines begin,
+/// which is what [`Tail`] reads, so a refusal is still this start's answer.
+fn open_stderr(file: &Path) -> std::io::Result<(std::fs::File, u64)> {
+    let opened = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
+    let start = opened.metadata()?.len();
+    Ok((opened, start))
+}
+
 /// The last [`TAIL_LINES`] lines a child wrote to its stderr file.
 #[derive(Clone, Default)]
-struct Tail(Option<PathBuf>);
+struct Tail {
+    file: Option<PathBuf>,
+    /// The byte the start this tail belongs to began writing at: everything
+    /// before it is an earlier owner's (P5).
+    from: u64,
+}
 
 impl Tail {
-    /// The tail of *file*, read on demand: the owner writes it, Silk looks.
-    fn at(file: impl Into<PathBuf>) -> Tail {
-        Tail(Some(file.into()))
+    /// The tail of *file* from *from* on, read on demand: the owner writes it,
+    /// Silk looks.
+    fn at(file: impl Into<PathBuf>, from: u64) -> Tail {
+        Tail { file: Some(file.into()), from }
     }
 
     /// The tail as text, `None` when the child has said nothing.
     fn read(&self) -> Option<String> {
         use std::io::{Read, Seek, SeekFrom};
         // The tail is at the end of a file the owner may have been writing for
-        // hours, so the end is all that is read.
+        // hours — and this start's half of it may sit behind an earlier owner's
+        // — so only this start's bytes, and only the end of those, are read.
         const KEEP: u64 = 64 * 1024;
-        let mut file = std::fs::File::open(self.0.as_ref()?).ok()?;
+        let mut file = std::fs::File::open(self.file.as_ref()?).ok()?;
         let length = file.metadata().ok()?.len();
-        let cut = length > KEEP;
-        if cut {
-            file.seek(SeekFrom::Start(length - KEEP)).ok()?;
-        }
+        let from = self.from.min(length);
+        let begin = from.max(length.saturating_sub(KEEP));
+        file.seek(SeekFrom::Start(begin)).ok()?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).ok()?;
-        // Whole lines only: the owner may be half-way through one.
+        // Whole lines only: the owner may be half-way through one, and the byte
+        // before *begin* may be the middle of an earlier owner's line.
+        let mut cut = begin > from;
+        if begin > 0 {
+            let mut last = [0u8; 1];
+            let read = file.seek(SeekFrom::Start(begin - 1)).and_then(|_| file.read_exact(&mut last));
+            cut |= read.is_ok() && last[0] != b'\n';
+        }
         let end = bytes.iter().rposition(|byte| *byte == b'\n')? + 1;
         let text = String::from_utf8_lossy(&bytes[..end]);
         let mut lines: Vec<&str> = text.lines().collect();
@@ -772,7 +809,7 @@ mod tests {
     fn the_tail_of_a_detached_owners_stderr_is_read_from_its_file() {
         let dir = tempfile::TempDir::new().unwrap();
         let file = dir.path().join("okfgraph.db.serve.err.log");
-        let tail = Tail::at(&file);
+        let tail = Tail::at(&file, 0);
         assert!(tail.read().is_none(), "an owner that has not spoken has no tail");
         assert!(tail.locked().is_none());
 
@@ -799,6 +836,45 @@ mod tests {
         assert!(!read.contains("line 0"), "the head is not the tail: {read}");
         assert!(read.ends_with(&format!("line {}", TAIL_LINES + 19)), "{read}");
         assert_eq!(read.lines().count(), TAIL_LINES);
+    }
+
+    /// P5: a start that is refused must not wipe the log of the owner that
+    /// refused it. The stderr file is opened for appending, so a second attempt
+    /// writes after everything the running owner has already said, and what the
+    /// manager reads for *its* answer begins where that attempt began writing —
+    /// not at the top of a file it just emptied.
+    #[test]
+    fn a_refused_second_start_appends_to_the_running_owners_log() {
+        use std::io::Write;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = db_in(dir.path());
+        let file = stderr_path(&db);
+        // The owner that is running now, with more behind it than the tail Silk
+        // reads: the offset is what decides, not the file's length.
+        let mut owner = String::new();
+        for line in 0..200 {
+            owner.push_str(&format!("line {line} {}\n", "x".repeat(512)));
+        }
+        std::fs::write(&file, &owner).unwrap();
+        assert!(owner.len() as u64 > 64 * 1024, "the owner's log is longer than the tail");
+
+        // What a second start for the same database does with that file.
+        let (mut log, from) = open_stderr(&file).expect("the stderr file opens");
+        assert_eq!(from, owner.len() as u64, "the second start begins after the owner's bytes");
+        let refusal = "{\"kind\":\"locked\",\"code\":\"DB_LOCKED\",\"db_path\":\"g.db\",\
+                       \"holder_pid\":42,\"holder_url\":\"http://127.0.0.1:9000\"}\n";
+        log.write_all(refusal.as_bytes()).unwrap();
+        drop(log);
+        let whole = std::fs::read_to_string(&file).unwrap();
+        assert!(whole.starts_with(&owner), "the running owner's log is untouched");
+        assert!(whole.ends_with(refusal), "the refusal is appended, not written over");
+
+        // And the handshake reads this start's own words, and only them.
+        let tail = Tail::at(&file, from);
+        assert_eq!(tail.read().unwrap(), refusal.trim_end(), "only this start's line");
+        let refusal = tail.locked().expect("the refusal is in the file");
+        assert_eq!(refusal.url(), Some("http://127.0.0.1:9000"));
     }
 
     fn options() -> DaemonOptions {

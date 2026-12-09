@@ -267,6 +267,18 @@ impl wasmtime::ResourceLimiter for TrackedLimits {
 /// budget is the answer only when the trap is one an allocation failure produces
 /// (an allocator aborting is a bare `unreachable`); any other trap is reported
 /// as itself, with the earlier refusal noted beside it (F1).
+///
+/// One case it cannot tell apart, by design of the trap (P14): a Rust panic is
+/// *also* `unreachable`. A guest that recovers from a refused `memory.grow` and
+/// later panics — an `unwrap` on the fallback buffer, an out-of-bounds index —
+/// is therefore reported as [`MEMORY_BUDGET_EXCEEDED`], not as a trap. Wasmtime
+/// sees the same instruction either way; an allocator's abort and a panic are
+/// one `unreachable` in the compiled module, and separating them needs something
+/// from the guest — a panic hook that reports itself to the host before
+/// unwinding, or a `no_std` abort handler that grows a marker — which a guest
+/// compiled from ordinary Rust does not carry. So the budget is named, because it
+/// is the likelier of the two in a call that already hit the cap, and a guest
+/// that recovers without panicking is classified correctly either way.
 fn classify_error(e: &wasmtime::Error, memory_exceeded: bool) -> String {
     for cause in e.chain() {
         match cause.downcast_ref::<HostAbort>() {
@@ -280,7 +292,9 @@ fn classify_error(e: &wasmtime::Error, memory_exceeded: bool) -> String {
     if memory_exceeded {
         return match trap {
             // No trap at all, or the one an aborting allocator leaves: the
-            // growth that was refused is what ended the call.
+            // growth that was refused is what ended the call. A Rust panic
+            // compiles to the same `unreachable`, so it lands here too — see
+            // above for why nothing on the host can separate them (P14).
             None | Some(wasmtime::Trap::UnreachableCodeReached) => MEMORY_BUDGET_EXCEEDED.to_string(),
             // Fuel is its own budget, and running out of it is not the memory
             // growth that may have been refused earlier in the same call.

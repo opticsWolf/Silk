@@ -32,12 +32,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Weave is a private sibling repository, and the default token reaches
+      # only the repository a workflow runs in: without one that can read
+      # `opticsWolf/Weave` this step fails with "repository not found" and every
+      # step after it never runs, which is how v0.5.0 and v0.5.1 shipped with no
+      # CI behind them (P1). Set `WEAVE_READ_TOKEN` — a fine-grained PAT with
+      # Contents: read on Weave, or a read-only token for it — in this
+      # repository's secrets for as long as Weave is private; the fallback keeps
+      # a public Weave working with nothing configured.
       - name: Fetch Weave's lock file and contracts
         id: weave
         uses: actions/checkout@v4
         with:
           repository: opticsWolf/Weave
           ref: ${{ env.WEAVE_REF }}
+          token: ${{ secrets.WEAVE_READ_TOKEN || github.token }}
           path: weave-src
           sparse-checkout: |
             Cargo.lock

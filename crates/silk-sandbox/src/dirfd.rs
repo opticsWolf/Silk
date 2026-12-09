@@ -71,18 +71,32 @@ pub fn open(dir: &Path) -> Result<Dir, String> {
 
 /// Why the handle *opened* is not the directory at *dir*, if it is not.
 ///
-/// Unix compares `(st_dev, st_ino)` with a no-follow `lstat` of *dir*: the grant
-/// root this is called with is canonical, so a link standing at its name — or a
-/// different directory — is a swap, and identity says so without comparing
-/// spellings, which APFS may store in another case or Unicode form than the one
-/// asked for while it is the same directory (N5).
+/// Unix compares `(st_dev, st_ino)` with a no-follow `lstat` of *dir*, and then
+/// asks whether a link stands on the way to it: the grant root this is called
+/// with is canonical, so a link standing at its name — or a different directory
+/// — is a swap, and identity says so without comparing spellings, which APFS may
+/// store in another case or Unicode form than the one asked for while it is the
+/// same directory (N5). Identity alone is not enough, though: `open_ambient_dir`
+/// follows every link in *dir*, and so does `lstat` of *dir*, so a link placed on
+/// a directory **above** the grant root is followed by both and the two still
+/// agree — the check has to ask each component, as the read path's
+/// `changed_under_hand` does (P2).
 #[cfg(unix)]
 fn not_that_directory(opened: &Dir, dir: &Path) -> Option<String> {
     // A path that cannot be asked about is not a path that passed.
     let Ok(at_name) = handle::identity_at(dir) else { return Some(changed(dir, opened)) };
     match opened_identity(opened) {
-        Some(identity) if identity == at_name => None,
-        _ => Some(changed(dir, opened)),
+        Some(identity) if identity == at_name => {}
+        _ => return Some(changed(dir, opened)),
+    }
+    match handle::linked_above(dir) {
+        Ok(None) => None,
+        Ok(Some(link)) => Some(format!(
+            "'{}' is reached through a link ('{}' is a link now); refused.",
+            display(dir),
+            display(&link)
+        )),
+        Err(e) => Some(format!("cannot check '{}': {e}; refused.", display(dir))),
     }
 }
 
