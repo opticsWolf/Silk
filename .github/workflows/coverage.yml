@@ -1,0 +1,199 @@
+# Coverage visibility (W6.7 / P2-15): one instrumented run of the workspace a
+# week, and on demand, so the per-crate line and branch numbers are a table
+# rather than a guess. `rust.yml` stays the push gate; nothing here lints, and
+# a slow coverage run never holds a pull request.
+#
+# The setup is `rust.yml`'s Ubuntu job: the same Weave sparse checkout and
+# `WEAVE_CONTRACTS`, so the contract and conformance tests measure the same
+# code the gate runs instead of skipping.
+
+name: coverage
+
+on:
+  schedule:
+    # Weekly, Sunday 03:00 UTC.
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The Weave branch the Rust port tracks, as `rust.yml` has it.
+  WEAVE_REF: main
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # The contracts `WEAVE_CONTRACTS` points at below. Same repo, ref and
+      # sparse paths as `rust.yml`, so the two jobs read one set of files.
+      - name: Fetch Weave's contracts
+        uses: actions/checkout@v4
+        with:
+          repository: opticsWolf/Weave
+          ref: ${{ env.WEAVE_REF }}
+          path: weave-src
+          sparse-checkout: |
+            Cargo.lock
+            crates/weave-contracts/contracts
+          sparse-checkout-cone-mode: false
+
+      # `--workspace` reaches `silk-gpui`, which `default-members` leaves out
+      # of the headless build. GPUI's font stack asks pkg-config for
+      # fontconfig, and the runner image carries no fontconfig.pc: that is
+      # what fails `rust.yml`'s clippy step on yeslogic-fontconfig-sys. The
+      # old package names are the ones Ubuntu 22.04 and 24.04 both answer to.
+      - name: Linux GUI system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev libfreetype6-dev \
+            libxkbcommon0 libxkbcommon-x11-0 libgl1 libegl1
+
+      # `llvm-tools-preview` is the profraw reader cargo-llvm-cov shells out
+      # to `llvm-profdata`/`llvm-cov` from. wasm32-wasip2 is `rust.yml`'s
+      # target: crates/silk-tools/tests/wasm.rs skips its fixture without it,
+      # and skipped tests are uncovered lines here.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+          targets: wasm32-wasip2
+
+      - uses: taiki-e/install-action@cargo-llvm-cov
+
+      - uses: Swatinem/rust-cache@v2
+
+      # As `rust.yml` has it: the wasm tests stage
+      # crates/silk-tools/tests/fixtures/fn-guest and build it `--offline`, and
+      # the workspace lock does not carry wit-bindgen.
+      - name: Fetch the fn-guest fixture's dependencies
+        run: cargo fetch --manifest-path crates/silk-tools/tests/fixtures/fn-guest/Cargo.toml
+
+      # One run, two outputs: the lcov record the summary step reads and the
+      # artifact below. Branch counters stay empty on stable rustc (branch
+      # coverage needs `--branch` and a nightly toolchain); the summary says so
+      # rather than printing a row of zeroes.
+      - name: coverage
+        env:
+          WEAVE_CONTRACTS: ${{ github.workspace }}/weave-src/crates/weave-contracts/contracts
+        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+
+      # The table the run exists for: lcov records folded up by crate, so a
+      # crate that lost coverage is a row, not a needle in a per-file report.
+      # `always()` because the numbers are worth having when a test failed.
+      - name: Per-crate summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from collections import OrderedDict
+
+          PATH = "lcov.info"
+          summary = os.environ["GITHUB_STEP_SUMMARY"]
+
+          if not os.path.exists(PATH):
+              with open(summary, "a", encoding="utf-8") as out:
+                  out.write(
+                      "## Coverage\n\n"
+                      "No `lcov.info`: the coverage run did not reach its report "
+                      "step (see the `coverage` step's log).\n"
+                  )
+              raise SystemExit(0)
+
+          # One entry per crate root: `crates/<crate>` or `bins/<crate>`; the
+          # workspace's other members (`xtask`) are a single top-level folder.
+          def crate_of(source):
+              rel = os.path.relpath(source, os.environ["GITHUB_WORKSPACE"])
+              parts = rel.replace("\\", "/").split("/")
+              if parts[0] in ("crates", "bins") and len(parts) > 1:
+                  return "/".join(parts[:2])
+              return parts[0]
+
+          crates = OrderedDict()
+
+          def row(crate):
+              return crates.setdefault(
+                  crate,
+                  {"lf": 0, "lh": 0, "brf": 0, "brh": 0},
+              )
+
+          source = None
+          counts = {}
+
+          def flush():
+              global source, counts
+              if source is None:
+                  return
+              entry = row(crate_of(source))
+              for key in entry:
+                  entry[key] += counts.get(key, 0)
+              source, counts = None, {}
+
+          with open(PATH, encoding="utf-8", errors="replace") as handle:
+              for line in handle:
+                  line = line.rstrip("\n")
+                  if line.startswith("SF:"):
+                      flush()
+                      source = line[3:]
+                  elif line == "end_of_record":
+                      flush()
+                  elif source is not None:
+                      match = re.match(r"^(LF|LH|BRF|BRH):(\d+)$", line)
+                      if match:
+                          counts[match.group(1).lower()] = int(match.group(2))
+
+          def pct(hit, total):
+              return f"{100.0 * hit / total:.1f}%" if total else "—"
+
+          lines = [
+              "## Coverage (per crate, `cargo llvm-cov --workspace`)",
+              "",
+              "| Crate | Lines | Line cover | Branches | Branch cover |",
+              "|---|---:|---:|---:|---:|",
+          ]
+
+          total = {"lf": 0, "lh": 0, "brf": 0, "brh": 0}
+          for crate, entry in sorted(
+              crates.items(), key=lambda item: (item[1]["lh"] / item[1]["lf"] if item[1]["lf"] else 0.0)
+          ):
+              for key in total:
+                  total[key] += entry[key]
+              lines.append(
+                  f"| `{crate}` | {entry['lh']}/{entry['lf']} | {pct(entry['lh'], entry['lf'])} "
+                  f"| {entry['brh']}/{entry['brf']} | {pct(entry['brh'], entry['brf'])} |"
+              )
+
+          lines.append(
+              f"| **workspace** | {total['lh']}/{total['lf']} | {pct(total['lh'], total['lf'])} "
+              f"| {total['brh']}/{total['brf']} | {pct(total['brh'], total['brf'])} |"
+          )
+          if not total["brf"]:
+              lines += [
+                  "",
+                  "Branch counters are empty: stable rustc instruments lines only. "
+                  "`cargo llvm-cov --branch` needs a nightly toolchain.",
+              ]
+
+          table = "\n".join(lines) + "\n"
+          print(table)
+          with open(summary, "a", encoding="utf-8") as out:
+              out.write(table)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lcov
+          path: lcov.info
+          if-no-files-found: warn
+          retention-days: 30
