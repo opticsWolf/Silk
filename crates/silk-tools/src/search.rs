@@ -9,10 +9,11 @@
 //! show before it is opened, never follows a link, and respects
 //! `.gitignore` the way `rg` does.
 
+use std::path::Path;
 use std::sync::Arc;
 
-use grep_regex::RegexMatcherBuilder;
-use grep_searcher::{sinks::Lossy, BinaryDetection, SearcherBuilder};
+use grep_regex::{RegexMatcher, RegexMatcherBuilder};
+use grep_searcher::{sinks::Lossy, BinaryDetection, Searcher, SearcherBuilder};
 use ignore::overrides::OverrideBuilder;
 use ignore::types::TypesBuilder;
 use ignore::WalkBuilder;
@@ -21,6 +22,9 @@ use silk_core::{FnTool, Tool};
 use silk_sandbox::{Access, Sandbox};
 
 use crate::util::{self, boolean, integer, object, string, string_or_null, Args};
+
+/// The three answers a search can give.
+const MODES: [&str; 3] = ["content", "files_with_matches", "count"];
 
 fn search(sb: &Sandbox, a: &Args) -> J {
     let pattern = util::s(a, "pattern", "");
@@ -31,56 +35,79 @@ fn search(sb: &Sandbox, a: &Args) -> J {
         "pattern": pattern, "path": path, "output_mode": mode, "matches": [], "files": [],
         "counts": {}, "total": 0, "truncated": false, "engine_available": true, "error": null,
     });
-    let fail = |mut b: J, e: String| {
-        b["error"] = json!(e);
-        b
-    };
-    if !matches!(mode.as_str(), "content" | "files_with_matches" | "count") {
-        return fail(
-            base,
-            format!("output_mode must be 'content', 'files_with_matches' or 'count', not '{mode}'"),
-        );
+    match run_search(sb, a, &pattern, &path, &mode, max) {
+        Ok((rel, hits)) => {
+            base["path"] = json!(rel);
+            hits.report(&mut base, &mode, max);
+        }
+        Err(e) => base["error"] = json!(e),
     }
-    let r = match sb.resolve(&path, Access::Read) {
-        Ok(r) => r,
-        Err(e) => return fail(base, e),
-    };
+    base
+}
+
+/// The search itself: the root, the matcher and the walk, then every file
+/// the walk yields until the answer is full. The root's sandbox-relative
+/// path and what was found, or the error the answer carries.
+fn run_search(
+    sb: &Sandbox,
+    a: &Args,
+    pattern: &str,
+    path: &str,
+    mode: &str,
+    max: usize,
+) -> Result<(String, Hits), String> {
+    if !MODES.contains(&mode) {
+        return Err(format!("output_mode must be 'content', 'files_with_matches' or 'count', not '{mode}'"));
+    }
+    let r = sb.resolve(path, Access::Read)?;
     if !r.path.exists() {
-        return fail(base, format!("'{}' does not exist.", r.path.to_string_lossy().replace('\\', "/")));
+        return Err(format!("'{}' does not exist.", r.path.to_string_lossy().replace('\\', "/")));
     }
     let multiline = util::b(a, "multiline", false);
-    let matcher = match RegexMatcherBuilder::new()
+    let matcher = RegexMatcherBuilder::new()
         .case_insensitive(util::b(a, "ignore_case", false))
         .multi_line(multiline)
-        .build(&pattern)
-    {
-        Ok(m) => m,
-        Err(e) => return fail(base, format!("Invalid pattern or search error: {e}")),
-    };
-    let mut walk = WalkBuilder::new(&r.path);
+        .build(pattern)
+        .map_err(search_error)?;
+    let walk = walker(sb, &r.path, a)?;
+    let mut searcher = SearcherBuilder::new()
+        .line_number(true)
+        .multi_line(multiline)
+        .binary_detection(BinaryDetection::quit(b'\x00'))
+        .build();
+    let mut hits = Hits::default();
+    for entry in walk.build().flatten() {
+        if !entry.file_type().is_some_and(|t| t.is_file()) || !sb.mode_of(entry.path()).readable() {
+            continue;
+        }
+        // Only a file that was searched and matched can fill the answer.
+        if hits.search_file(sb, &mut searcher, &matcher, entry.path(), mode, max) && hits.full(mode, max) {
+            break;
+        }
+    }
+    Ok((r.rel, hits))
+}
+
+/// The error a bad pattern, glob or file type answers.
+fn search_error(e: impl std::fmt::Display) -> String {
+    format!("Invalid pattern or search error: {e}")
+}
+
+/// The walk: never through a link, pruned to what the sandbox shows, and
+/// narrowed by the optional `glob` and `file_type`.
+fn walker(sb: &Sandbox, root: &Path, a: &Args) -> Result<WalkBuilder, String> {
+    let mut walk = WalkBuilder::new(root);
     walk.follow_links(false);
     if let Some(g) = util::opt_s(a, "glob") {
-        let mut o = OverrideBuilder::new(&r.path);
-        if let Err(e) = o.add(&g) {
-            return fail(base, format!("Invalid pattern or search error: {e}"));
-        }
-        match o.build() {
-            Ok(o) => {
-                walk.overrides(o);
-            }
-            Err(e) => return fail(base, format!("Invalid pattern or search error: {e}")),
-        }
+        let mut o = OverrideBuilder::new(root);
+        o.add(&g).map_err(search_error)?;
+        walk.overrides(o.build().map_err(search_error)?);
     }
     if let Some(t) = util::opt_s(a, "file_type") {
         let mut tb = TypesBuilder::new();
         tb.add_defaults();
         tb.select(&t);
-        match tb.build() {
-            Ok(types) => {
-                walk.types(types);
-            }
-            Err(e) => return fail(base, format!("Invalid pattern or search error: {e}")),
-        }
+        walk.types(tb.build().map_err(search_error)?);
     }
     let gate = sb.clone();
     walk.filter_entry(move |e| {
@@ -94,31 +121,43 @@ fn search(sb: &Sandbox, a: &Args) -> J {
             gate.mode_of(e.path()).readable()
         }
     });
-    let mut searcher = SearcherBuilder::new()
-        .line_number(true)
-        .multi_line(multiline)
-        .binary_detection(BinaryDetection::quit(b'\x00'))
-        .build();
-    let mut matches: Vec<J> = Vec::new();
-    let mut files: Vec<String> = Vec::new();
-    let mut counts = Map::new();
-    let mut total = 0usize;
-    for entry in walk.build().flatten() {
-        if !entry.file_type().is_some_and(|t| t.is_file()) || !sb.mode_of(entry.path()).readable() {
-            continue;
-        }
+    Ok(walk)
+}
+
+/// What a search found so far, in each mode's shape.
+#[derive(Default)]
+struct Hits {
+    matches: Vec<J>,
+    files: Vec<String>,
+    counts: Map<String, J>,
+    total: usize,
+}
+
+impl Hits {
+    /// Search one file, and record what it matched: whether it was searched
+    /// and matched.
+    fn search_file(
+        &mut self,
+        sb: &Sandbox,
+        searcher: &mut Searcher,
+        matcher: &RegexMatcher,
+        path: &Path,
+        mode: &str,
+        max: usize,
+    ) -> bool {
         // The handle check, as for any read: refuse a file with other names.
-        let Ok(checked) = sb.resolve(&entry.path().to_string_lossy(), Access::Read) else { continue };
-        let Ok(file) = sb.open_read(&checked) else { continue };
-        let rel = checked.rel.clone();
+        let Ok(checked) = sb.resolve(&path.to_string_lossy(), Access::Read) else { return false };
+        let Ok(file) = sb.open_read(&checked) else { return false };
+        let rel = checked.rel;
         let mut n = 0usize;
-        let room = max.saturating_sub(matches.len());
+        let room = max.saturating_sub(self.matches.len());
+        let matches = &mut self.matches;
         let res = searcher.search_file(
-            &matcher,
+            matcher,
             &file,
             Lossy(|lnum, line| {
                 n += 1;
-                match mode.as_str() {
+                match mode {
                     "content" => {
                         matches.push(json!({"file": rel, "line_number": lnum, "line": line.trim_end_matches(['\n', '\r'])}));
                         Ok(n < room)
@@ -129,39 +168,44 @@ fn search(sb: &Sandbox, a: &Args) -> J {
             }),
         );
         if res.is_err() || n == 0 {
-            continue;
+            return false;
         }
-        match mode.as_str() {
-            "files_with_matches" => files.push(rel),
+        match mode {
+            "files_with_matches" => self.files.push(rel),
             "count" => {
-                counts.insert(rel, json!(n));
-                total += n;
+                self.counts.insert(rel, json!(n));
+                self.total += n;
             }
             _ => {}
         }
-        if (mode == "content" && matches.len() >= max) || (mode == "files_with_matches" && files.len() >= max)
-        {
-            break;
+        true
+    }
+
+    /// Whether the answer holds `max` results already.
+    fn full(&self, mode: &str, max: usize) -> bool {
+        (mode == "content" && self.matches.len() >= max)
+            || (mode == "files_with_matches" && self.files.len() >= max)
+    }
+
+    /// Put what was found into the answer, in `mode`'s shape.
+    fn report(self, base: &mut J, mode: &str, max: usize) {
+        match mode {
+            "files_with_matches" => {
+                base["truncated"] = json!(self.files.len() >= max);
+                base["total"] = json!(self.files.len());
+                base["files"] = json!(self.files);
+            }
+            "count" => {
+                base["counts"] = J::Object(self.counts);
+                base["total"] = json!(self.total);
+            }
+            _ => {
+                base["truncated"] = json!(self.matches.len() >= max);
+                base["total"] = json!(self.matches.len());
+                base["matches"] = json!(self.matches);
+            }
         }
     }
-    base["path"] = json!(r.rel);
-    match mode.as_str() {
-        "files_with_matches" => {
-            base["truncated"] = json!(files.len() >= max);
-            base["total"] = json!(files.len());
-            base["files"] = json!(files);
-        }
-        "count" => {
-            base["counts"] = J::Object(counts);
-            base["total"] = json!(total);
-        }
-        _ => {
-            base["truncated"] = json!(matches.len() >= max);
-            base["total"] = json!(matches.len());
-            base["matches"] = json!(matches);
-        }
-    }
-    base
 }
 
 pub fn ripgrep_search(sb: Arc<Sandbox>) -> Arc<dyn Tool> {

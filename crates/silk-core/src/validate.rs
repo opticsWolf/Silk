@@ -46,17 +46,37 @@ pub fn check(schema: &J, value: &J) -> Vec<String> {
 
 fn walk(schema: &J, value: &J, path: &str, errors: &mut Vec<String>) {
     let Some(s) = schema.as_object() else { return };
-    if let Some(t) = s.get("type") {
-        let ok = match t {
-            J::String(t) => type_ok(t, value),
-            J::Array(ts) => ts.iter().filter_map(J::as_str).any(|t| type_ok(t, value)),
-            _ => true,
-        };
-        if !ok {
-            errors.push(format!("{}: expected {}, got {}", at(path), t_display(t), type_name(value)));
-            return;
-        }
+    // A value of the wrong type is one error, not one per keyword after it.
+    if !type_fits(s, value, path, errors) {
+        return;
     }
+    shared_keywords(s, value, path, errors);
+    match value {
+        J::Object(obj) => object(s, obj, path, errors),
+        J::Array(items) => array(s, items, path, errors),
+        J::String(text) => string(s, text, path, errors),
+        J::Number(num) => number(s, num, path, errors),
+        _ => {}
+    }
+}
+
+/// `type` (one or a list): whether `value` is one of them, with the error
+/// pushed when it is not.
+fn type_fits(s: &Map<String, J>, value: &J, path: &str, errors: &mut Vec<String>) -> bool {
+    let Some(t) = s.get("type") else { return true };
+    let ok = match t {
+        J::String(t) => type_ok(t, value),
+        J::Array(ts) => ts.iter().filter_map(J::as_str).any(|t| type_ok(t, value)),
+        _ => true,
+    };
+    if !ok {
+        errors.push(format!("{}: expected {}, got {}", at(path), t_display(t), type_name(value)));
+    }
+    ok
+}
+
+/// The keywords that hold for a value of any type: `enum`, `const`, `anyOf`.
+fn shared_keywords(s: &Map<String, J>, value: &J, path: &str, errors: &mut Vec<String>) {
     if let Some(options) = s.get("enum").and_then(J::as_array) {
         if !options.contains(value) {
             errors.push(format!("{}: must be one of {}", at(path), J::Array(options.clone())));
@@ -72,52 +92,43 @@ fn walk(schema: &J, value: &J, path: &str, errors: &mut Vec<String>) {
             errors.push(format!("{}: matches none of the allowed shapes", at(path)));
         }
     }
-    match value {
-        J::Object(obj) => object(s, obj, path, errors),
-        J::Array(items) => {
-            if let Some(n) = s.get("minItems").and_then(J::as_u64) {
-                if (items.len() as u64) < n {
-                    errors.push(format!("{}: needs at least {n} items", at(path)));
-                }
-            }
-            if let Some(n) = s.get("maxItems").and_then(J::as_u64) {
-                if (items.len() as u64) > n {
-                    errors.push(format!("{}: allows at most {n} items", at(path)));
-                }
-            }
-            if let Some(item_schema) = s.get("items") {
-                for (i, item) in items.iter().enumerate() {
-                    walk(item_schema, item, &format!("{path}[{i}]"), errors);
-                }
-            }
+}
+
+/// `minItems`, `maxItems`, and `items` for each element.
+fn array(s: &Map<String, J>, items: &[J], path: &str, errors: &mut Vec<String>) {
+    let len = items.len() as u64;
+    if let Some(n) = s.get("minItems").and_then(J::as_u64).filter(|n| len < *n) {
+        errors.push(format!("{}: needs at least {n} items", at(path)));
+    }
+    if let Some(n) = s.get("maxItems").and_then(J::as_u64).filter(|n| len > *n) {
+        errors.push(format!("{}: allows at most {n} items", at(path)));
+    }
+    if let Some(item_schema) = s.get("items") {
+        for (i, item) in items.iter().enumerate() {
+            walk(item_schema, item, &format!("{path}[{i}]"), errors);
         }
-        J::String(text) => {
-            let n = text.chars().count() as u64;
-            if let Some(min) = s.get("minLength").and_then(J::as_u64) {
-                if n < min {
-                    errors.push(format!("{}: needs at least {min} characters", at(path)));
-                }
-            }
-            if let Some(max) = s.get("maxLength").and_then(J::as_u64) {
-                if n > max {
-                    errors.push(format!("{}: allows at most {max} characters", at(path)));
-                }
-            }
-        }
-        J::Number(num) => {
-            let x = num.as_f64().unwrap_or(0.0);
-            if let Some(min) = s.get("minimum").and_then(J::as_f64) {
-                if x < min {
-                    errors.push(format!("{}: must be at least {min}", at(path)));
-                }
-            }
-            if let Some(max) = s.get("maximum").and_then(J::as_f64) {
-                if x > max {
-                    errors.push(format!("{}: must be at most {max}", at(path)));
-                }
-            }
-        }
-        _ => {}
+    }
+}
+
+/// `minLength` and `maxLength`, in characters.
+fn string(s: &Map<String, J>, text: &str, path: &str, errors: &mut Vec<String>) {
+    let n = text.chars().count() as u64;
+    if let Some(min) = s.get("minLength").and_then(J::as_u64).filter(|min| n < *min) {
+        errors.push(format!("{}: needs at least {min} characters", at(path)));
+    }
+    if let Some(max) = s.get("maxLength").and_then(J::as_u64).filter(|max| n > *max) {
+        errors.push(format!("{}: allows at most {max} characters", at(path)));
+    }
+}
+
+/// `minimum` and `maximum`.
+fn number(s: &Map<String, J>, num: &serde_json::Number, path: &str, errors: &mut Vec<String>) {
+    let x = num.as_f64().unwrap_or(0.0);
+    if let Some(min) = s.get("minimum").and_then(J::as_f64).filter(|min| x < *min) {
+        errors.push(format!("{}: must be at least {min}", at(path)));
+    }
+    if let Some(max) = s.get("maximum").and_then(J::as_f64).filter(|max| x > *max) {
+        errors.push(format!("{}: must be at most {max}", at(path)));
     }
 }
 

@@ -282,38 +282,48 @@ fn list_directory(sb: &Sandbox, a: &Args) -> J {
         Ok(m) => m,
         Err(e) => return json!({"path": path, "entries": [], "error": e}),
     };
+    let listing = Listing { sb, depth, recursive, pattern: &pattern, m: &m };
     let mut entries = Vec::new();
-    #[allow(clippy::too_many_arguments)]
-    fn walk(
-        sb: &Sandbox,
-        dir: &Path,
-        d: i64,
-        depth: i64,
-        rec: bool,
-        pat: &str,
-        m: &GlobMatcher,
-        out: &mut Vec<J>,
-    ) {
-        if d >= depth {
+    listing.walk(&r.path, 0, &mut entries);
+    json!({"path": r.rel, "entries": entries, "error": null})
+}
+
+/// What one `list_directory` walks with: the sandbox, how deep it goes,
+/// whether it recurses, and the name pattern files are held to.
+struct Listing<'a> {
+    sb: &'a Sandbox,
+    depth: i64,
+    recursive: bool,
+    pattern: &'a str,
+    m: &'a GlobMatcher,
+}
+
+impl Listing<'_> {
+    /// The entries of `dir` (at depth `d`) into `out`: a recursive listing
+    /// names every directory and descends into it unless it is a link; a
+    /// file, or a directory of a flat listing, is listed when its name
+    /// matches the pattern.
+    fn walk(&self, dir: &Path, d: i64, out: &mut Vec<J>) {
+        if d >= self.depth {
             return;
         }
-        for e in children(sb, dir, false) {
-            let rel = sb.rel(&e.path);
-            if rec && e.is_dir {
+        for e in children(self.sb, dir, false) {
+            let rel = self.sb.rel(&e.path);
+            if self.recursive && e.is_dir {
                 out.push(
                     json!({"name": e.name, "type": "directory", "size_bytes": null, "relative_path": rel}),
                 );
                 if !e.is_link {
-                    walk(sb, &e.path, d + 1, depth, rec, pat, m, out);
+                    self.walk(&e.path, d + 1, out);
                 }
-            } else if pat == "*" || m.is_match(&e.name) {
+                continue;
+            }
+            if self.pattern == "*" || self.m.is_match(&e.name) {
                 let kind = if e.is_dir { "directory" } else { "file" };
                 out.push(json!({"name": e.name, "type": kind, "size_bytes": e.size, "relative_path": rel}));
             }
         }
     }
-    walk(sb, &r.path, 0, depth, recursive, &pattern, &m, &mut entries);
-    json!({"path": r.rel, "entries": entries, "error": null})
 }
 
 fn directory_tree(sb: &Sandbox, a: &Args) -> String {
