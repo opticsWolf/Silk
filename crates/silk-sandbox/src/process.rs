@@ -467,29 +467,23 @@ fn is_bare_name(program: &Path) -> bool {
     matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
 }
 
-/// Whether *dir* holds a *name* this process could run, trying the extensions
-/// the loader would append: a Python venv's `python` is `python` on Unix and
-/// `python.EXE` on Windows, where `PATHEXT` decides what a bare name may be.
+/// Whether *dir* holds a *name* this process could run, matching what Rust's
+/// `Command` resolves: on Unix the exact file with `X_OK`, on Windows the exact
+/// file or `<name>.exe` (not `.cmd`/`.bat`/`.com`, which `Command` does not
+/// launch without `cmd.exe`, Q9).
 fn in_directory(dir: &Path, name: &Path) -> bool {
-    if executable(&dir.join(name)) {
-        return true;
-    }
     #[cfg(windows)]
     {
+        if executable(&dir.join(name)) {
+            return true;
+        }
         let stem = name.to_string_lossy();
-        pathext().iter().any(|ext| executable(&dir.join(format!("{stem}{ext}"))))
+        executable(&dir.join(format!("{stem}.exe")))
     }
     #[cfg(not(windows))]
-    false
-}
-
-/// `PATHEXT` as the loader reads it, with the default where the variable is
-/// missing or empty: what a Windows shell lets a bare name resolve to.
-#[cfg(windows)]
-fn pathext() -> Vec<String> {
-    let list = std::env::var("PATHEXT").unwrap_or_default();
-    let list = if list.trim().is_empty() { ".COM;.EXE;.BAT;.CMD".to_string() } else { list };
-    list.split(';').map(str::trim).filter(|ext| !ext.is_empty()).map(str::to_string).collect()
+    {
+        executable(&dir.join(name))
+    }
 }
 
 /// Whether *path* is a file this user could execute.

@@ -122,19 +122,19 @@ fn the_token_comes_from_the_environment_or_the_token_file() {
     assert!(params.get("token").is_none(), "WEAVE_TOKEN is not a Weave token: {params}");
     std::env::remove_var("WEAVE_TOKEN");
 
-    // The file the launcher wrote, read and trimmed.
+    // The variable alone works when no file is set.
+    std::env::set_var("WEAVE_CONTROL_TOKEN", "from-the-environment");
+    let (addr, seen) = weaver("from-the-environment");
+    WeaveControlClient::connect(Transport::tcp(&addr).expect("a loopback client"), "silk")
+        .expect("the environment's token authenticates");
+    assert_eq!(seen.join().expect("the listener finished")["token"], json!("from-the-environment"));
+
+    // And the token file wins over the environment variable when both are set (Q3).
     std::env::set_var("WEAVE_CONTROL_TOKEN_FILE", &file);
     let (addr, seen) = weaver("from-a-file");
     WeaveControlClient::connect(Transport::tcp(&addr).expect("a loopback client"), "silk")
         .expect("the file's token authenticates");
     assert_eq!(seen.join().expect("the listener finished")["token"], json!("from-a-file"));
-
-    // And the variable wins over the file.
-    std::env::set_var("WEAVE_CONTROL_TOKEN", "from-the-environment");
-    let (addr, seen) = weaver("from-the-environment");
-    WeaveControlClient::connect(Transport::tcp(&addr).expect("a loopback client"), "silk")
-        .expect("the variable's token authenticates");
-    assert_eq!(seen.join().expect("the listener finished")["token"], json!("from-the-environment"));
     for name in names {
         std::env::remove_var(name);
     }

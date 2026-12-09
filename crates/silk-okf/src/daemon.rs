@@ -727,7 +727,20 @@ fn stderr_path(db: &Path) -> PathBuf {
 /// offset 0, outside the tail the manager reads. Appending leaves every byte
 /// where it was, and the offset returned here is where this start's lines begin,
 /// which is what [`Tail`] reads, so a refusal is still this start's answer.
+/// Soft cap on `<db>.serve.err.log` before a fresh start rotates it to
+/// `<db>.serve.err.log.1` via rename (Q5). Rename never truncates an open file
+/// descriptor on Unix, and on Windows fails harmlessly if a running owner still
+/// holds the handle open.
+const MAX_STDERR_BYTES: u64 = 4 * 1024 * 1024;
+
 fn open_stderr(file: &Path) -> std::io::Result<(std::fs::File, u64)> {
+    if let Ok(meta) = std::fs::metadata(file) {
+        if meta.len() >= MAX_STDERR_BYTES {
+            let mut rotated = file.as_os_str().to_owned();
+            rotated.push(".1");
+            let _ = std::fs::rename(file, PathBuf::from(rotated));
+        }
+    }
     let opened = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
     let start = opened.metadata()?.len();
     Ok((opened, start))
@@ -763,13 +776,17 @@ impl Tail {
         file.seek(SeekFrom::Start(begin)).ok()?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).ok()?;
-        // Whole lines only: the owner may be half-way through one, and the byte
-        // before *begin* may be the middle of an earlier owner's line.
-        let mut cut = begin > from;
-        if begin > 0 {
+        // Whole lines only: when this start itself wrote more than KEEP bytes
+        // (`begin > from`), the window may start mid-line, so drop the partial
+        // first line unless the byte before `begin` is `\n`. When `begin ==
+        // from`, `begin` is the exact offset this start began writing at — an
+        // earlier owner ending mid-line before `from` must never drop this
+        // start's own first line (Q5).
+        let mut cut = false;
+        if begin > from {
             let mut last = [0u8; 1];
             let read = file.seek(SeekFrom::Start(begin - 1)).and_then(|_| file.read_exact(&mut last));
-            cut |= read.is_ok() && last[0] != b'\n';
+            cut = read.map_or(true, |()| last[0] != b'\n');
         }
         let end = bytes.iter().rposition(|byte| *byte == b'\n')? + 1;
         let text = String::from_utf8_lossy(&bytes[..end]);
@@ -875,6 +892,29 @@ mod tests {
         assert_eq!(tail.read().unwrap(), refusal.trim_end(), "only this start's line");
         let refusal = tail.locked().expect("the refusal is in the file");
         assert_eq!(refusal.url(), Some("http://127.0.0.1:9000"));
+    }
+
+    /// Q5: when an earlier owner's log ends mid-line without a trailing newline,
+    /// this start's first line begins at `from` and must not be dropped as cut.
+    #[test]
+    fn a_refusal_after_an_earlier_owners_mid_line_is_not_dropped() {
+        use std::io::Write;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = db_in(dir.path());
+        let file = stderr_path(&db);
+        std::fs::write(&file, "owner said something without a newline").unwrap();
+
+        let (mut log, from) = open_stderr(&file).expect("the stderr file opens");
+        let refusal = "{\"kind\":\"locked\",\"code\":\"DB_LOCKED\",\"db_path\":\"g.db\",\
+                       \"holder_pid\":42,\"holder_url\":\"http://127.0.0.1:9000\"}\n";
+        log.write_all(refusal.as_bytes()).unwrap();
+        drop(log);
+
+        let tail = Tail::at(&file, from);
+        assert_eq!(tail.read().unwrap(), refusal.trim_end());
+        let locked = tail.locked().expect("DB_LOCKED refusal must survive mid-line predecessor");
+        assert_eq!(locked.url(), Some("http://127.0.0.1:9000"));
     }
 
     fn options() -> DaemonOptions {

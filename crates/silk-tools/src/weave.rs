@@ -205,16 +205,17 @@ pub struct ServerInfo {
     pub methods: Vec<String>,
 }
 
-/// The control token a TCP handshake authenticates with (A2).
+/// The control token a TCP handshake authenticates with (A2, Q3).
 ///
-/// In order: *explicit* (what a caller named), `WEAVE_CONTROL_TOKEN`, then the
-/// file `WEAVE_CONTROL_TOKEN_FILE` names, read and trimmed — the file is how a
-/// per-launch token is handed over without putting a secret in a child's
-/// environment. Those are Weave's own two names and nothing else: a Silk-only
-/// alias such as a bare `WEAVE_TOKEN` was generic enough to pick up an unrelated
-/// credential and send it to whatever address was configured (N14). An empty
-/// answer is no token at all, and the handshake then carries none, which a
-/// listener started with `--no-auth` still accepts.
+/// In order: *explicit* (what a caller named), the file
+/// `WEAVE_CONTROL_TOKEN_FILE` names (read and trimmed), then
+/// `WEAVE_CONTROL_TOKEN` — matching Weave's own client order ("file first", so
+/// a per-launch token file overrides a leftover shell token without putting a
+/// secret in a child's environment). Those are Weave's own two names and
+/// nothing else: a Silk-only alias such as a bare `WEAVE_TOKEN` was generic
+/// enough to pick up an unrelated credential and send it to whatever address
+/// was configured (N14). An empty answer is no token at all, and the handshake
+/// then carries none, which a listener started with `--no-auth` still accepts.
 pub fn control_token(explicit: Option<String>) -> Option<String> {
     let given = |value: String| {
         let value = value.trim().to_string();
@@ -223,13 +224,14 @@ pub fn control_token(explicit: Option<String>) -> Option<String> {
     if let Some(token) = explicit.and_then(given) {
         return Some(token);
     }
-    if let Ok(value) = std::env::var("WEAVE_CONTROL_TOKEN") {
-        if let Some(token) = given(value) {
-            return Some(token);
+    if let Some(path) = std::env::var_os("WEAVE_CONTROL_TOKEN_FILE") {
+        if let Ok(contents) = std::fs::read_to_string(path) {
+            if let Some(token) = given(contents) {
+                return Some(token);
+            }
         }
     }
-    let path = std::env::var_os("WEAVE_CONTROL_TOKEN_FILE")?;
-    given(std::fs::read_to_string(path).ok()?)
+    std::env::var("WEAVE_CONTROL_TOKEN").ok().and_then(given)
 }
 
 /// A client of one Weave. Cheap to clone; calls are serialised.
