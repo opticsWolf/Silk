@@ -83,6 +83,25 @@ fn dir_link(target: &Path, link: &Path) -> bool {
     symlinked(made, link)
 }
 
+/// A directory link at *link* to the sibling directory *name*: a **relative**
+/// symlink wherever the platform allows one, because that is the link cap-std
+/// follows — it resolves inside the handle, which is exactly B1's redirect. An
+/// unelevated Windows shell cannot make a symlink at all, so there a junction
+/// stands in: `openat`-style no-follow opens refuse it on both platforms, and
+/// the sandbox's own reparse check refuses it as well. `_target` is the
+/// junction's absolute target, which only that fallback needs.
+fn sibling_dir_link(name: &str, link: &Path, _target: &Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(name, link);
+    #[cfg(windows)]
+    let made = match std::os::windows::fs::symlink_dir(name, link) {
+        Ok(()) => Ok(()),
+        Err(e) if no_symlink_privilege(&e) => return dir_link(_target, link),
+        Err(e) => Err(e),
+    };
+    symlinked(made, link)
+}
+
 #[cfg(windows)]
 fn mklink_junction(link: &Path, target: &Path) -> std::io::Result<()> {
     let out =
@@ -213,7 +232,62 @@ fn open_append_rejects_symlink() {
         return;
     }
     assert!(sb.open_append(&resolved).is_err());
-    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    // B3: the one-shot `append` is the same open now, so it refuses before it
+    // writes a byte instead of reporting the escape afterwards.
+    let err = sb.append(&resolved, b"pwned").unwrap_err();
+    assert!(err.contains("link") || err.contains("refused"), "{err}");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep", "nothing may be appended through a link");
+}
+
+/// A directory link *inside* the grant: `a/sub -> a/other` redirects a path the
+/// policy approved, and cap-std's own `open_dir` follows it because the
+/// destination is inside the same handle (B1). Every write path must refuse it
+/// **before** anything is created or modified in `a/other`.
+#[test]
+fn a_directory_link_inside_the_grant_is_refused_before_any_write() {
+    let r = rig();
+    let sb = sandbox(&r);
+    let other = r.a.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("log.txt"), "keep").unwrap();
+    // Resolve first: the policy approves `a/sub/…`, and *then* `a/sub` becomes
+    // a junction to `a/other`. Because the destination is inside the same
+    // grant, cap-std's own `open_dir` would follow it happily — this is the
+    // redirect B1 is about, and the policy has already been consulted.
+    let written = sb.resolve("sub/keep.txt", Access::Write).unwrap();
+    let atomic = sb.resolve("sub/new.txt", Access::Write).unwrap();
+    let appended = sb.resolve("sub/log.txt", Access::Write).unwrap();
+    if !sibling_dir_link("other", &r.a.join("sub"), &other) {
+        return;
+    }
+
+    let refusal = "no path component of a write is followed";
+    // The prevention, at the walk itself: `descend` will not step through the
+    // link. This is the half that has to hold on a platform whose handles
+    // cannot be asked where they lead; `verify` is the second line of defence.
+    let walked = match silk_sandbox::dirfd::descend(&r.a, &["sub".to_string()], |_| Ok(())) {
+        Ok(_) => panic!("the walk must not step through a link inside the grant"),
+        Err(e) => e,
+    };
+    assert!(walked.contains(refusal), "{walked}");
+    let err = sb.open_write(&written).unwrap_err();
+    assert!(err.contains(refusal), "{err}");
+    let err = sb.write_atomic(&atomic, b"pwned").unwrap_err();
+    assert!(err.contains(refusal), "{err}");
+    // B3: the one-shot append is the same walk, so a link is refused before a
+    // byte is written rather than reported after it.
+    let err = sb.append(&appended, b"pwned").unwrap_err();
+    assert!(err.contains(refusal), "{err}");
+    assert!(sb.ensure_parent(&atomic).is_err(), "and no directory is made through it");
+
+    assert_eq!(fs::read_to_string(other.join("log.txt")).unwrap(), "keep", "nothing may be appended");
+    assert!(!other.join("keep.txt").exists(), "nothing may be created in the redirect's target");
+    assert!(!other.join("new.txt").exists());
+    assert_eq!(entries(&other), vec!["log.txt".to_string()], "nothing may land in the redirect's target");
+    // The rest of the grant is untouched by the refusal: a plain write works.
+    let plain = sb.resolve("other/ok.txt", Access::Write).unwrap();
+    sb.write_atomic(&plain, b"ok").unwrap();
+    assert_eq!(fs::read_to_string(other.join("ok.txt")).unwrap(), "ok");
 }
 
 /// The two-phase open still does what callers expect of a plain file: it is

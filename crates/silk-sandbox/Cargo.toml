@@ -15,10 +15,14 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time", "process", "io-util", "macros"] }
 # A5.4: the Job Object / process group every child joins, assigned before the
-# child runs (see `src/process.rs`).
+# child runs (see `src/process.rs`). `std` is the same guards over blocking
+# pipes, for the two callers that read a child's pipes themselves.
 process-wrap.workspace = true
 # A2.3: directory handles for the write path.
 cap-std.workspace = true
+# `open_dir_nofollow` and `create_dir` on a directory handle: cap-std's own
+# `open_dir` follows a link that stays inside the handle (B1).
+cap-primitives.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Only for `process_wrap::tokio::CreationFlags`, which takes the flag type of

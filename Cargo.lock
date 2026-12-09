@@ -9616,6 +9616,7 @@ dependencies = [
 name = "silk-sandbox"
 version = "0.5.0"
 dependencies = [
+ "cap-primitives",
  "cap-std",
  "libc",
  "process-wrap",

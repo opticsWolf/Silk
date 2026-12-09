@@ -21,16 +21,30 @@
 //! * What a failed guard *means* is a policy, not a silent `.ok()`
 //!   ([`SpawnPolicy`]): an agent-run command refuses to spawn, a managed
 //!   local sidecar logs a structured warning and runs unguarded, and the
-//!   `okf serve` daemon is deliberately detached so it outlives Silk.
+//!   `okf serve` daemon is deliberately detached so it outlives Silk — which
+//!   means leaving Silk's job object and process group, not merely skipping
+//!   the wrappers (E2).
+//! * A spawn that failed because there was no program to start is not a guard
+//!   failure: the OS's own error is the answer, and no policy rewrites it
+//!   (E1).
 //! * Output is read concurrently and bounded per stream; the rest is
 //!   drained and dropped so the child never blocks on a full pipe.
 //! * A timeout or a cancellation kills the whole tree.
+//!
+//! [`Child`] is the tokio half. [`StdChild`] is the same guard and the same
+//! policies over `std::process` pipes, for the callers that read a child's
+//! pipes themselves and must not start a runtime to do it: `silk-tools`' Weave
+//! transport speaks a line protocol and `silk-nodes`' toolchain probe polls
+//! `try_wait` from a synchronous node (E3).
 
 use std::future::Future;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
+use process_wrap::std::ChildWrapper as StdChildWrapper;
+use process_wrap::std::CommandWrap as StdCommandWrap;
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
@@ -312,11 +326,14 @@ pub fn wrap(command: Command) -> CommandWrap {
 /// is a fresh spawn of the same command.
 pub fn spawn(policy: SpawnPolicy, build: impl Fn() -> Command, what: &str) -> Result<Child, String> {
     if policy == SpawnPolicy::Detached {
-        return plain(build(), policy, what);
+        return detached(build, what);
     }
     let mut wrapped = wrap(build());
     match wrapped.spawn() {
         Ok(inner) => Ok(Child { inner, policy }),
+        // E1: nothing was ever started, so there is no process tree to guard
+        // and no policy to consult — the OS's own answer is the answer.
+        Err(error) if refused_the_program(&error) => Err(format!("cannot start {what}: {error}")),
         Err(error) => {
             policy.on_guard_failure(&error.to_string(), what)?;
             // LogAndContinue only: the child this platform could not guard is
@@ -326,11 +343,250 @@ pub fn spawn(policy: SpawnPolicy, build: impl Fn() -> Command, what: &str) -> Re
     }
 }
 
+/// Whether a failed `spawn` is the platform refusing the *program* rather than
+/// the process tree (E1).
+///
+/// `process_wrap` creates the child first and attaches the guard second, and it
+/// hands back whichever `io::Error` failed without saying which half it came
+/// from — so the kind is the only evidence there is, and these three are the OS
+/// answering about the program itself: `NotFound` (no such image),
+/// `PermissionDenied` (an image this user may not execute) and `InvalidInput`
+/// (a command line the platform rejects). None of them is fixed by running the
+/// same command again without a guard, and calling one "could not establish a
+/// process-tree guard" sends the reader after the wrong problem.
+///
+/// The trade is deliberate: a job object's `ERROR_ACCESS_DENIED` reads the same
+/// as an unexecutable image, and it is then reported as the program's refusal.
+/// The platform's own text is in the message either way, and the guard's
+/// failures are otherwise unchanged.
+fn refused_the_program(error: &std::io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::InvalidInput)
+}
+
+/// Start a child that must outlive Silk: no job to close, and as far out of
+/// Silk's own process group as the platform allows.
+///
+/// This is all of [`SpawnPolicy::Detached`], which used to be a plain `spawn`:
+/// on Windows a daemon started inside a job with kill-on-close (Weave's own
+/// guard when Silk is its child, a CI runner) died with it, and on Unix a
+/// terminal's `SIGHUP`/`SIGINT` reached the daemon in the foreground process
+/// group, so `okf serve` was not detached in any sense the name promised.
+fn detached(build: impl Fn() -> Command, what: &str) -> Result<Child, String> {
+    let rounded = |inner: Box<dyn ChildWrapper>| Child { inner, policy: SpawnPolicy::Detached };
+    let mut command = build();
+    #[cfg(windows)]
+    command.creation_flags(tree::CREATE_NO_WINDOW | tree::CREATE_BREAKAWAY_FROM_JOB);
+    #[cfg(unix)]
+    command.process_group(0);
+    match command.spawn() {
+        Ok(inner) => Ok(rounded(Box::new(inner))),
+        // The job Silk runs in does not allow breakaway (`CreateProcess` says
+        // `ERROR_ACCESS_DENIED`): the daemon still has to start, so it starts
+        // inside the job as before, and the one line says so.
+        #[cfg(windows)]
+        Err(error) if breaks_away_denied(&error) => {
+            eprintln!(
+                "Silk: note: {what} cannot break away from Silk's job object ({error}); it starts \
+                 inside it, so it ends when Silk does."
+            );
+            let mut again = build();
+            again.creation_flags(tree::CREATE_NO_WINDOW);
+            match again.spawn() {
+                Ok(inner) => Ok(rounded(Box::new(inner))),
+                Err(error) => Err(format!("cannot start {what}: {error}")),
+            }
+        }
+        Err(error) => Err(format!("cannot start {what}: {error}")),
+    }
+}
+
+/// Whether `CreateProcess` refused the breakaway flag rather than the program.
+///
+/// A job that does not set `JOB_OBJECT_LIMIT_BREAKAWAY_OK` makes the spawn fail
+/// with `ERROR_ACCESS_DENIED`, and nothing else about it is wrong — which is
+/// exactly the case [`detached`] falls back for.
+#[cfg(windows)]
+fn breaks_away_denied(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32)
+}
+
 /// Spawn *command* with no tree guard at all.
 fn plain(mut command: Command, policy: SpawnPolicy, what: &str) -> Result<Child, String> {
     let inner: Box<dyn ChildWrapper> =
         Box::new(command.spawn().map_err(|e| format!("cannot start {what}: {e}"))?);
     Ok(Child { inner, policy })
+}
+
+/// A child started with the blocking pipes of `std::process`.
+///
+/// The same guard and the same [`SpawnPolicy`] as [`Child`], for a caller that
+/// reads the pipes itself and must not start a runtime to do it (E3):
+/// `silk-tools`' Weave transport speaks a line protocol on a child's stdin and
+/// stdout, and `silk-nodes`' toolchain probe polls [`try_wait`](Self::try_wait)
+/// from a synchronous node.
+///
+/// Dropping it kills the tree, exactly as [`Child`] does, except under
+/// [`SpawnPolicy::Detached`].
+#[derive(Debug)]
+pub struct StdChild {
+    /// `None` only once [`wait_with_output`](Self::wait_with_output) has taken
+    /// it: the box owns the job object, so it is moved, never copied.
+    inner: Option<Box<dyn StdChildWrapper>>,
+    policy: SpawnPolicy,
+}
+
+impl StdChild {
+    fn child(&mut self) -> &mut Box<dyn StdChildWrapper> {
+        self.inner.as_mut().expect("the child handle is present until it is consumed")
+    }
+
+    pub fn id(&self) -> Option<u32> {
+        self.inner.as_ref().map(|inner| inner.id())
+    }
+
+    pub fn policy(&self) -> SpawnPolicy {
+        self.policy
+    }
+
+    pub fn stdin(&mut self) -> Option<std::process::ChildStdin> {
+        self.child().stdin().take()
+    }
+
+    pub fn stdout(&mut self) -> Option<std::process::ChildStdout> {
+        self.child().stdout().take()
+    }
+
+    pub fn stderr(&mut self) -> Option<std::process::ChildStderr> {
+        self.child().stderr().take()
+    }
+
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child().try_wait()
+    }
+
+    pub fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.child().wait()
+    }
+
+    /// Ask the whole tree to die. Idempotent; the wait is the caller's.
+    pub fn start_kill(&mut self) -> std::io::Result<()> {
+        self.child().start_kill()
+    }
+
+    /// Wait for the child and collect both streams, as
+    /// `std::process::Child::wait_with_output` does. The two pipes are drained
+    /// together, so a child that fills one while the other is being read cannot
+    /// deadlock.
+    pub fn wait_with_output(mut self) -> std::io::Result<std::process::Output> {
+        let inner = self.inner.take().expect("the child handle is present until it is consumed");
+        inner.wait_with_output()
+    }
+}
+
+impl Drop for StdChild {
+    fn drop(&mut self) {
+        if self.policy == SpawnPolicy::Detached {
+            return;
+        }
+        if let Some(inner) = &mut self.inner {
+            let _ = inner.start_kill();
+        }
+    }
+}
+
+/// Spawn *build*'s child under *policy*'s tree guard, with blocking pipes.
+///
+/// The `std::process` half of [`spawn`]: the same guard, the same policy table
+/// and the same refusal of a program that never started (E1). The creation
+/// flags are this wrapper's (no console window, plus breakaway under
+/// [`SpawnPolicy::Detached`]); a caller does not set them.
+pub fn spawn_std(
+    policy: SpawnPolicy,
+    build: impl Fn() -> std::process::Command,
+    what: &str,
+) -> Result<StdChild, String> {
+    if policy == SpawnPolicy::Detached {
+        let inner = detached_std(build, what)?;
+        return Ok(StdChild { inner: Some(inner), policy });
+    }
+    let mut wrapped = wrap_std(build());
+    match wrapped.spawn() {
+        Ok(inner) => Ok(StdChild { inner: Some(inner), policy }),
+        Err(error) if refused_the_program(&error) => Err(format!("cannot start {what}: {error}")),
+        Err(error) => {
+            policy.on_guard_failure(&error.to_string(), what)?;
+            let inner = plain_std(build, what)?;
+            Ok(StdChild { inner: Some(inner), policy })
+        }
+    }
+}
+
+/// Wrap *command* so that its whole tree is Silk's to kill, for a caller that
+/// spawns the child itself with `std::process` pipes. The blocking twin of
+/// [`wrap`].
+pub fn wrap_std(command: std::process::Command) -> StdCommandWrap {
+    let mut wrapped = StdCommandWrap::from(command);
+    #[cfg(windows)]
+    {
+        use process_wrap::std::{CreationFlags, JobObject};
+        // `CreationFlags` replaces the command's own flags, so it goes first,
+        // exactly as in `wrap`; the job then suspends, assigns and resumes.
+        wrapped.wrap(CreationFlags(no_window_flags()));
+        wrapped.wrap(JobObject);
+    }
+    #[cfg(unix)]
+    wrapped.wrap(process_wrap::std::ProcessGroup::leader());
+    wrapped
+}
+
+/// The detached half of [`spawn_std`]: no job, and its own process group.
+fn detached_std(
+    build: impl Fn() -> std::process::Command,
+    what: &str,
+) -> Result<Box<dyn StdChildWrapper>, String> {
+    let mut command = build();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(tree::CREATE_NO_WINDOW | tree::CREATE_BREAKAWAY_FROM_JOB);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    match command.spawn() {
+        Ok(child) => Ok(Box::new(child)),
+        #[cfg(windows)]
+        Err(error) if breaks_away_denied(&error) => {
+            eprintln!(
+                "Silk: note: {what} cannot break away from Silk's job object ({error}); it starts \
+                 inside it, so it ends when Silk does."
+            );
+            let mut again = build();
+            no_window_std(&mut again);
+            Ok(Box::new(again.spawn().map_err(|error| format!("cannot start {what}: {error}"))?))
+        }
+        Err(error) => Err(format!("cannot start {what}: {error}")),
+    }
+}
+
+/// Spawn *command* with no tree guard at all, but with blocking pipes.
+fn plain_std(
+    build: impl Fn() -> std::process::Command,
+    what: &str,
+) -> Result<Box<dyn StdChildWrapper>, String> {
+    let mut command = build();
+    #[cfg(windows)]
+    no_window_std(&mut command);
+    Ok(Box::new(command.spawn().map_err(|e| format!("cannot start {what}: {e}"))?))
+}
+
+/// `CREATE_NO_WINDOW` for a `std::process::Command`.
+#[cfg(windows)]
+fn no_window_std(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(tree::CREATE_NO_WINDOW);
 }
 
 /// The tree guard a caller can hand to [`spawn`] itself, for tests of the
@@ -347,6 +603,7 @@ fn guarded(
     wrapped.wrap(guard);
     match wrapped.spawn() {
         Ok(inner) => Ok(Child { inner, policy }),
+        Err(error) if refused_the_program(&error) => Err(format!("cannot start {what}: {error}")),
         Err(error) => {
             policy.on_guard_failure(&error.to_string(), what)?;
             plain(build(), policy, what)
@@ -380,6 +637,10 @@ fn no_window_flags() -> windows::Win32::System::Threading::PROCESS_CREATION_FLAG
 #[cfg(windows)]
 mod tree {
     pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    /// `CREATE_BREAKAWAY_FROM_JOB`: start the child outside whatever job the
+    /// parent is in. `CreateProcess` refuses it with `ERROR_ACCESS_DENIED` when
+    /// that job does not set `JOB_OBJECT_LIMIT_BREAKAWAY_OK`.
+    pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 }
 
 async fn bounded_option<R: AsyncRead + Unpin>(r: Option<R>, cap: usize) -> (Vec<u8>, bool) {
@@ -471,6 +732,115 @@ mod tests {
         assert_eq!("fail_closed", SpawnPolicy::FailClosed.as_str());
     }
 
+    /// A program that is not there is the OS's answer, not a guard problem:
+    /// neither policy may dress it up as "could not establish a process-tree
+    /// guard", and `LogAndContinue` may not run the same missing program a
+    /// second time (E1).
+    #[tokio::test]
+    async fn a_missing_program_is_not_a_guard_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) { "no-such-tool.exe" } else { "no-such-tool" };
+        let missing = dir.path().join(name);
+        for policy in [SpawnPolicy::FailClosed, SpawnPolicy::LogAndContinue] {
+            let error = spawn(policy, || Command::new(&missing), "'no-such-tool'")
+                .expect_err("a program that is not there cannot start");
+            assert!(error.contains("cannot start"), "{policy:?}: {error}");
+            assert!(!error.contains("process tree"), "{policy:?}: {error}");
+            assert!(!error.contains("LogAndContinue"), "{policy:?}: {error}");
+        }
+        // The classification itself, which is what the two arms share.
+        for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied, ErrorKind::InvalidInput] {
+            assert!(refused_the_program(&std::io::Error::from(kind)), "{kind:?}");
+        }
+        assert!(
+            !refused_the_program(&std::io::Error::other("AssignProcessToJobObject failed")),
+            "a guard's own error stays a guard failure"
+        );
+    }
+
+    /// E2 on Windows, without needing a parent job that denies breakaway: the
+    /// flags a detached child is asked for, and the one error the fallback is
+    /// for.
+    #[cfg(windows)]
+    #[test]
+    fn a_detached_child_asks_to_break_away_from_the_job() {
+        assert_eq!(tree::CREATE_BREAKAWAY_FROM_JOB, 0x0100_0000);
+        let flags = tree::CREATE_NO_WINDOW | tree::CREATE_BREAKAWAY_FROM_JOB;
+        assert_eq!(flags & 0x0100_0000, 0x0100_0000, "breakaway");
+        assert_eq!(flags & tree::CREATE_NO_WINDOW, tree::CREATE_NO_WINDOW, "still no console window");
+        let denied =
+            std::io::Error::from_raw_os_error(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED as i32);
+        assert!(breaks_away_denied(&denied), "a job that forbids breakaway is what we fall back for");
+        assert!(!breaks_away_denied(&std::io::Error::from(ErrorKind::NotFound)));
+    }
+
+    /// E2 on Unix: the child leads its own process group, so a `SIGHUP` or
+    /// `SIGINT` aimed at Silk's foreground group does not reach the daemon.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_detached_child_leads_its_own_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran.txt");
+        let child = spawn(SpawnPolicy::Detached, || marker_command(&marker), "'okf'")
+            .expect("a detached command starts");
+        let pid = child.id().expect("a detached child has a pid") as i32;
+        // The group is set in the child, so the very first look can be too
+        // early; ask again rather than race the `exec`.
+        let mut pgid = -1;
+        for _ in 0..40 {
+            // SAFETY: `getpgid` only reads the kernel's process table, and
+            // `pid` names a child that is still running.
+            pgid = unsafe { libc::getpgid(pid) };
+            if pgid == pid {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(pgid, pid, "a detached child must lead its own process group");
+        assert_ne!(pgid, std::process::id() as i32, "and not Silk's");
+    }
+
+    /// The blocking half runs the same command the same way, so the callers
+    /// that read a child's pipes themselves still lose nothing (E3).
+    #[test]
+    fn the_blocking_half_captures_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = spawn_std(SpawnPolicy::FailClosed, || echo_command(dir.path()), "'probe'")
+            .expect("the platform can guard this command");
+        assert!(child.id().is_some(), "a guarded blocking child has a pid");
+        let out = child.wait_with_output().expect("the child exits");
+        assert_eq!(out.status.code(), Some(0));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("hello"), "{:?}", out.stdout);
+    }
+
+    /// And a detached one is not killed by dropping its handle: `detached_std`
+    /// asks for the same breakaway the tokio half does (E2).
+    #[test]
+    fn a_detached_blocking_child_outlives_its_handle() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran.txt");
+        let child = spawn_std(SpawnPolicy::Detached, || std_marker_command(&marker), "'okf'")
+            .expect("a detached command starts");
+        drop(child);
+        std::thread::sleep(Duration::from_millis(3500));
+        assert!(marker.exists(), "a detached child outlives the handle that dropped");
+    }
+
+    /// A command that cannot be started is refused the same way by the blocking
+    /// half (E1, the other spawn function).
+    #[test]
+    fn a_missing_program_is_not_a_guard_failure_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) { "no-such-tool.exe" } else { "no-such-tool" };
+        let missing = dir.path().join(name);
+        for policy in [SpawnPolicy::FailClosed, SpawnPolicy::LogAndContinue] {
+            let error = spawn_std(policy, || std::process::Command::new(&missing), "'no-such-tool'")
+                .expect_err("a program that is not there cannot start");
+            assert!(error.contains("cannot start"), "{policy:?}: {error}");
+            assert!(!error.contains("process tree"), "{policy:?}: {error}");
+        }
+    }
+
     /// A guard that cannot be established, on a platform where nothing else
     /// is wrong: `process_wrap` calls it with the child already suspended.
     #[derive(Clone, Copy, Debug)]
@@ -521,6 +891,50 @@ mod tests {
     /// Wait long enough for a marker command that was *not* killed to write.
     async fn marker_window() {
         tokio::time::sleep(Duration::from_millis(3500)).await;
+    }
+
+    /// [`marker_command`], for the blocking half: the same marker, written by a
+    /// `std::process::Command`.
+    fn std_marker_command(marker: &std::path::Path) -> std::process::Command {
+        let dir = marker.parent().expect("a marker has a directory");
+        let name = marker.file_name().expect("a marker has a name");
+        #[cfg(windows)]
+        let command = {
+            let mut command = std::process::Command::new("cmd");
+            command.current_dir(dir);
+            let mut line = std::ffi::OsString::from("ping -n 3 127.0.0.1 > NUL & echo ran > ");
+            line.push(name);
+            command.args(["/c".as_ref(), line.as_os_str()]);
+            command
+        };
+        #[cfg(unix)]
+        let command = {
+            let mut command = std::process::Command::new("sh");
+            command.current_dir(dir);
+            let mut line = std::ffi::OsString::from("sleep 1; echo ran > ");
+            line.push(name);
+            command.args(["-c".as_ref(), line.as_os_str()]);
+            command
+        };
+        command
+    }
+
+    /// `echo hello` as a blocking command, for the capture test.
+    fn echo_command(dir: &std::path::Path) -> std::process::Command {
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/c", "echo hello"]);
+            command
+        };
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "echo hello"]);
+            command
+        };
+        command.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
     }
 
     #[tokio::test]

@@ -142,7 +142,7 @@ tempfile = "3"
 # `ResumeThread`), and puts the child in its own process group on Unix — so
 # nothing can fork its way out between the spawn and the assignment. `silk-mcp`
 # already used it; `silk-sandbox::process` is now the one wrapper over it.
-process-wrap = { version = "10", features = ["tokio1"] }
+process-wrap = { version = "10", features = ["tokio1", "std"] }
 # §A2.3: capability-based filesystem access. The sandbox's write path opens the
 # grant root as a directory handle once and every component is resolved
 # relative to that handle (`openat` + `O_NOFOLLOW` on Unix, handle-relative
@@ -151,6 +151,11 @@ process-wrap = { version = "10", features = ["tokio1"] }
 # platforms with one implementation; nothing here is ONNX, GPUI or SQLite, so
 # no library crate's dependency ban is touched.
 cap-std = "4"
+# cap-std 4.0.3's `Dir::open_dir` *follows* a link that resolves inside the
+# handle, and it exposes no no-follow variant; `open_dir_nofollow` lives here,
+# the crate cap-std's own directory methods are implemented on top of. Same
+# version as the `cap-std` above, so the lock gains no crate.
+cap-primitives = "4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # `silk-onnx-serve` (SILK_RUST_PLAN §11.2, M-S7). The only place ONNX Runtime
 # enters the workspace: embroider and bobine link `ort`, and this binary is the

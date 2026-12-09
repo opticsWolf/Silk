@@ -16,14 +16,22 @@
 //! Every edit an agent makes is wrapped in `history.begin` / `history.end`
 //! with an "Agent: …" label, so it is one undo step a person sees as the
 //! agent's and undoes like their own (D72).
+//!
+//! A TCP listener authenticates its handshake, so [`Transport::tcp`] resolves
+//! the control token first — the explicit one, else `WEAVE_CONTROL_TOKEN` or
+//! `WEAVE_TOKEN`, else the file `WEAVE_CONTROL_TOKEN_FILE` names — and sends it
+//! as `params.token` in `weave.handshake` (A2). Without that, Silk's `weave`
+//! tool could not reach a default Weave at all.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Stdio};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value as J};
+
+use silk_sandbox::process;
 
 /// The revision this client was written against.
 pub const REVISION: &str = "1.0";
@@ -57,14 +65,23 @@ impl std::fmt::Display for ControlError {
 type Handler = dyn Fn(&str, &J) -> Result<J, ControlError> + Send + Sync;
 
 enum Link {
-    Lines { reader: Box<dyn BufRead + Send>, writer: Box<dyn Write + Send>, child: Option<Child>, next: u64 },
+    Lines {
+        reader: Box<dyn BufRead + Send>,
+        writer: Box<dyn Write + Send>,
+        child: Option<process::StdChild>,
+        /// The control token a `weave.handshake` over this link carries, if
+        /// this transport has one (a TCP listener authenticates its handshake;
+        /// stdio does not).
+        token: Option<String>,
+        next: u64,
+    },
     Memory(Box<Handler>),
 }
 
 impl Drop for Link {
     fn drop(&mut self) {
         if let Link::Lines { child: Some(c), .. } = self {
-            let _ = c.kill();
+            let _ = c.start_kill();
             let _ = c.wait();
         }
     }
@@ -75,34 +92,58 @@ pub struct Transport(Link);
 
 impl Transport {
     /// A child process serving the control API on stdio.
+    ///
+    /// The child is started under [`silk_sandbox::process`] with
+    /// `SpawnPolicy::FailClosed`, so it is in Silk's own process tree under the
+    /// same job object as every other child Silk starts: a `weave-dev` that
+    /// outlived a crashed Silk would hold the project's ports and its lock, and
+    /// a `weave-dev` whose tree could not be established is not run at all.
     pub fn spawn(program: &Path, args: &[String]) -> Result<Transport, ControlError> {
-        let mut cmd = Command::new(program);
-        cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let mut child =
-            cmd.spawn().map_err(|e| ControlError::transport(format!("{}: {e}", program.display())))?;
-        let stdin: ChildStdin = child.stdin.take().ok_or_else(|| ControlError::transport("no stdin"))?;
-        let stdout: ChildStdout = child.stdout.take().ok_or_else(|| ControlError::transport("no stdout"))?;
+        let what = format!("'{}'", program.display());
+        let args: Vec<String> = args.to_vec();
+        let program = program.to_path_buf();
+        let mut child = process::spawn_std(
+            process::SpawnPolicy::FailClosed,
+            || {
+                let mut cmd = std::process::Command::new(&program);
+                cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+                cmd
+            },
+            &what,
+        )
+        .map_err(ControlError::transport)?;
+        let stdin: ChildStdin = child.stdin().ok_or_else(|| ControlError::transport("no stdin"))?;
+        let stdout: ChildStdout = child.stdout().ok_or_else(|| ControlError::transport("no stdout"))?;
         Ok(Transport(Link::Lines {
             reader: Box::new(BufReader::new(stdout)),
             writer: Box::new(stdin),
             child: Some(child),
+            token: None,
             next: 1,
         }))
     }
 
     /// A Weave listening for control connections on *addr*.
+    ///
+    /// The token is the one [`control_token`] resolves: an explicit one given
+    /// to [`tcp_with_token`](Self::tcp_with_token), else the environment, else
+    /// the token file. Without it a default Weave refuses the handshake with
+    /// `-32005` and the connection is closed.
     pub fn tcp(addr: &str) -> Result<Transport, ControlError> {
+        Transport::tcp_with_token(addr, None)
+    }
+
+    /// A Weave on *addr*, authenticating with *token* (and with
+    /// [`control_token`]'s answer when that is `None`).
+    pub fn tcp_with_token(addr: &str, token: Option<&str>) -> Result<Transport, ControlError> {
+        let token = control_token(token.map(str::to_string));
         let s = TcpStream::connect(addr).map_err(|e| ControlError::transport(format!("{addr}: {e}")))?;
         let r = s.try_clone().map_err(|e| ControlError::transport(e.to_string()))?;
         Ok(Transport(Link::Lines {
             reader: Box::new(BufReader::new(r)),
             writer: Box::new(s),
             child: None,
+            token,
             next: 1,
         }))
     }
@@ -110,6 +151,14 @@ impl Transport {
     /// A host's own dispatcher: `(method, params) -> result`.
     pub fn in_memory(f: impl Fn(&str, &J) -> Result<J, ControlError> + Send + Sync + 'static) -> Transport {
         Transport(Link::Memory(Box::new(f)))
+    }
+
+    /// The control token this transport authenticates with, if it has one.
+    pub fn token(&self) -> Option<&str> {
+        match &self.0 {
+            Link::Lines { token, .. } => token.as_deref(),
+            Link::Memory(_) => None,
+        }
     }
 
     fn call(&mut self, method: &str, params: &J) -> Result<J, ControlError> {
@@ -153,6 +202,33 @@ pub struct ServerInfo {
     pub methods: Vec<String>,
 }
 
+/// The control token a TCP handshake authenticates with (A2).
+///
+/// In order: *explicit* (what a caller named), `WEAVE_CONTROL_TOKEN`,
+/// `WEAVE_TOKEN`, then the file `WEAVE_CONTROL_TOKEN_FILE` names, read and
+/// trimmed — the file is how a per-launch token is handed over without putting
+/// a secret in a child's environment. An empty answer is no token at all, and
+/// the handshake then carries none, which a listener started with `--no-auth`
+/// still accepts.
+pub fn control_token(explicit: Option<String>) -> Option<String> {
+    let given = |value: String| {
+        let value = value.trim().to_string();
+        (!value.is_empty()).then_some(value)
+    };
+    if let Some(token) = explicit.and_then(given) {
+        return Some(token);
+    }
+    for name in ["WEAVE_CONTROL_TOKEN", "WEAVE_TOKEN"] {
+        if let Ok(value) = std::env::var(name) {
+            if let Some(token) = given(value) {
+                return Some(token);
+            }
+        }
+    }
+    let path = std::env::var_os("WEAVE_CONTROL_TOKEN_FILE")?;
+    given(std::fs::read_to_string(path).ok()?)
+}
+
 /// A client of one Weave. Cheap to clone; calls are serialised.
 #[derive(Clone)]
 pub struct WeaveControlClient {
@@ -162,8 +238,18 @@ pub struct WeaveControlClient {
 
 impl WeaveControlClient {
     /// Connect over *transport* and shake hands as *client*.
+    ///
+    /// A transport with a control token sends it as `params.token` of
+    /// `weave.handshake`: Weave's TCP listener authenticates that one message
+    /// and answers `-32005` (and closes the connection) for anything else, so a
+    /// handshake without the token is not a connection at all (A2).
     pub fn connect(mut transport: Transport, client: &str) -> Result<Self, ControlError> {
-        let hello = transport.call("weave.handshake", &json!({"client": client, "revision": REVISION}))?;
+        let token = transport.token().map(str::to_string);
+        let mut params = json!({"client": client, "revision": REVISION});
+        if let Some(token) = token {
+            params["token"] = json!(token);
+        }
+        let hello = transport.call("weave.handshake", &params)?;
         if hello["contract"] != "weave-control" {
             return Err(ControlError::transport(format!("not a weave-control server: {hello}")));
         }

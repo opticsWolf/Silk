@@ -255,9 +255,14 @@ impl wasmtime::ResourceLimiter for TrackedLimits {
 /// [`HostAbort`] anywhere in the chain), then a refused memory growth, then the
 /// guest's trap, then whatever is left as a trap.
 ///
-/// The memory check comes before the trap's: a guest whose allocation was
-/// refused traps *because* of the cap, so reporting the trap would name the
-/// symptom instead of the budget.
+/// The memory check comes before the trap's because a guest whose allocation was
+/// refused usually traps *because* of the cap, and reporting the trap would name
+/// the symptom instead of the budget. "Usually" is not "always": a guest may
+/// handle a failed `memory.grow` itself — falling back to a smaller buffer is
+/// legitimate — and then trap for an unrelated reason in the same call. So the
+/// budget is the answer only when the trap is one an allocation failure produces
+/// (an allocator aborting is a bare `unreachable`); any other trap is reported
+/// as itself, with the earlier refusal noted beside it (F1).
 fn classify_error(e: &wasmtime::Error, memory_exceeded: bool) -> String {
     for cause in e.chain() {
         match cause.downcast_ref::<HostAbort>() {
@@ -266,14 +271,22 @@ fn classify_error(e: &wasmtime::Error, memory_exceeded: bool) -> String {
             None => {}
         }
     }
-    if memory_exceeded {
-        return MEMORY_BUDGET_EXCEEDED.to_string();
-    }
     // The guest's trap, which a component call may wrap in contexts.
-    if let Some(trap) = e.chain().find_map(|c| c.downcast_ref::<wasmtime::Trap>()) {
-        return format!("the component trapped: {trap}");
+    let trap = e.chain().find_map(|c| c.downcast_ref::<wasmtime::Trap>());
+    if memory_exceeded {
+        return match trap {
+            // No trap at all, or the one an aborting allocator leaves: the
+            // growth that was refused is what ended the call.
+            None | Some(wasmtime::Trap::UnreachableCodeReached) => MEMORY_BUDGET_EXCEEDED.to_string(),
+            Some(trap) => {
+                format!("the component trapped: {trap} (memory growth was refused earlier in this call)")
+            }
+        };
     }
-    format!("the component trapped: {e:#}")
+    match trap {
+        Some(trap) => format!("the component trapped: {trap}"),
+        None => format!("the component trapped: {e:#}"),
+    }
 }
 
 /// A loaded, pinned component in a sandbox.
@@ -631,5 +644,36 @@ impl ToolLoader {
             }
         };
         Ok(compiled.bind(Some(sb)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F1: a refused `memory.grow` is the answer only when the trap fits an
+    /// allocation failure. A guest that handled the refusal itself and later
+    /// trapped for an unrelated reason keeps its own trap, with the refusal
+    /// noted beside it — otherwise every later trap in that call reads as a
+    /// memory stop, and the reader chases a budget that was not the cause.
+    #[test]
+    fn a_recovered_memory_refusal_does_not_colour_a_later_trap() {
+        // The allocator aborting after a refused growth: the budget.
+        let aborting = wasmtime::Error::from(wasmtime::Trap::UnreachableCodeReached);
+        assert_eq!(classify_error(&aborting, true), MEMORY_BUDGET_EXCEEDED);
+        assert_eq!(classify_error(&aborting, false), format!("the component trapped: {aborting}"));
+        // A refusal with no trap in the chain at all: still the budget.
+        assert_eq!(classify_error(&wasmtime::Error::msg("grew too far"), true), MEMORY_BUDGET_EXCEEDED);
+        // A refusal *and* an unrelated trap: the trap is reported, and the
+        // refusal is not hidden.
+        let interrupt = wasmtime::Error::from(wasmtime::Trap::Interrupt);
+        let said = classify_error(&interrupt, true);
+        assert!(said.contains("memory growth was refused earlier in this call"), "{said}");
+        assert!(!said.starts_with(MEMORY_BUDGET_EXCEEDED), "{said}");
+        // And the host's own stops still win over everything.
+        let cancelled = wasmtime::Error::from(HostAbort::Cancelled);
+        assert_eq!(classify_error(&cancelled, true), CANCELLED);
+        let timed = wasmtime::Error::from(HostAbort::TimeBudgetExceeded);
+        assert_eq!(classify_error(&timed, true), TIME_BUDGET_EXCEEDED);
     }
 }

@@ -34,10 +34,11 @@
 //! `executable`, which is the one fact a tool cannot be registered without.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+
+use silk_sandbox::process::{SpawnPolicy, StdChild};
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::ports;
@@ -185,14 +186,16 @@ fn first_line(text: &str) -> String {
 ///
 /// `try_wait` rather than `wait`: a `wait` with no bound is a node that hangs on a
 /// wedged executable, and a bound enforced from another thread is a process left
-/// running behind it.
-pub fn wait_bounded(child: &mut Child, timeout: Duration) -> Result<(), ToolchainError> {
+/// running behind it. `kill` is the tree's, not the process's: the child came
+/// from [`silk_sandbox::process`], so an interpreter that started a wedged
+/// grandchild takes the grandchild with it.
+pub fn wait_bounded(child: &mut StdChild, timeout: Duration) -> Result<(), ToolchainError> {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(_status)) => return Ok(()),
             Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
+                let _ = child.start_kill();
                 let _ = child.wait();
                 return Err(ToolchainError(format!("did not answer within {}s", timeout.as_secs_f64())));
             }
@@ -206,14 +209,34 @@ pub fn wait_bounded(child: &mut Child, timeout: Duration) -> Result<(), Toolchai
 ///
 /// A non-zero exit is an error naming the exit code and what it said, which is
 /// §9.4's shape: the reason a person can act on, in the node's own words.
+///
+/// The probe is an agent-run command like any other, so it goes through
+/// [`silk_sandbox::process`] under [`SpawnPolicy::FailClosed`]: a toolchain
+/// executable that could not be put in its own process tree is not run at all,
+/// the environment is the scrubbed one every Silk child gets, and a probe that
+/// overruns its bound takes its whole tree with it (E3).
 pub fn run(executable: &Path, args: &[&str], timeout: Duration) -> Result<(String, String), ToolchainError> {
-    let mut child = Command::new(executable)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| ToolchainError(format!("Probing '{}' failed: {error}", executable.display())))?;
+    let what = format!("'{}'", executable.display());
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut child = silk_sandbox::process::spawn_std(
+        SpawnPolicy::FailClosed,
+        || {
+            let mut command = std::process::Command::new(executable);
+            // The same environment every other Silk child gets: the allow-list,
+            // minus anything credential-shaped.
+            command
+                .args(args)
+                .current_dir(&cwd)
+                .env_clear()
+                .envs(silk_sandbox::process::scrubbed_env(&[]))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            command
+        },
+        &what,
+    )
+    .map_err(|error| ToolchainError(format!("Probing '{}' failed: {error}", executable.display())))?;
     wait_bounded(&mut child, timeout)
         .map_err(|error| ToolchainError(format!("Probing '{}' {}", executable.display(), error.0)))?;
     let output = child
@@ -394,6 +417,24 @@ mod tests {
         args.push(word);
         let located = locate(program, None).expect("a shell on this machine");
         run(&located, &args, timeout)
+    }
+
+    /// E3: a probe is a scrubbed child now, so a credential-shaped variable in
+    /// Silk's own environment does not reach the toolchain it starts. The
+    /// variable is one `scrubbed_env` would drop anyway — that is the point:
+    /// before this, the probe inherited the whole environment.
+    #[test]
+    fn a_probe_does_not_inherit_a_secret() {
+        std::env::set_var("SILK_TOOLCHAIN_TEST_TOKEN", "leak-me");
+        #[cfg(windows)]
+        let word = "echo %SILK_TOOLCHAIN_TEST_TOKEN%";
+        #[cfg(unix)]
+        let word = "echo $SILK_TOOLCHAIN_TEST_TOKEN";
+        let said = shell_run(word, PROBE_TIMEOUT).expect("the shell runs").0;
+        std::env::remove_var("SILK_TOOLCHAIN_TEST_TOKEN");
+        // `cmd` echoes an undefined `%VAR%` literally; `sh` echoes an empty
+        // line. Neither can say the value, and only the value matters here.
+        assert!(!said.contains("leak-me"), "the probe saw the secret: {said}");
     }
 
     #[test]

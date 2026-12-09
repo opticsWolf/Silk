@@ -17,8 +17,9 @@
 //!   not a name for it;
 //! * every step refuses to follow a link (`openat` with `O_NOFOLLOW |
 //!   O_DIRECTORY` on Unix, a handle-relative open plus a reparse-point check
-//!   on Windows), so a junction swapped into the path is refused rather than
-//!   traversed;
+//!   on Windows), so a link *beside* the policy-approved directory — even one
+//!   that points at another directory inside the same grant — is refused
+//!   rather than traversed;
 //! * the leaf is created and written through its own handle in that verified
 //!   directory, and a temporary file is renamed over it *within the same
 //!   handle*, so `write_atomic` cannot be redirected either;
@@ -49,6 +50,9 @@ pub struct Parent {
 
 /// Open *dir* as a handle and make sure the handle is that directory.
 pub fn open(dir: &Path) -> Result<Dir, String> {
+    if let Some(why) = handle::uncheckable(&format!("the directory '{}'", display(dir))) {
+        return Err(why);
+    }
     let opened = Dir::open_ambient_dir(dir, ambient_authority())
         .map_err(|e| format!("cannot open the directory '{}': {e}", display(dir)))?;
     // A handle cannot be re-pointed, but the *open* could have been: ask it
@@ -75,31 +79,58 @@ pub fn descend(
     rest: &[String],
     on_missing: impl Fn(&Path) -> Result<(), String>,
 ) -> Result<Parent, String> {
-    let mut dir = open(base)?;
     let mut here = base.to_path_buf();
+    // The walk holds one directory handle and takes each step from it; after
+    // the base is opened no path is touched again.
+    let mut dir = open(base)?.into_std_file();
     for name in rest {
         here.push(name);
-        dir = match dir.open_dir(name) {
+        dir = match open_child(&dir, name) {
             Ok(child) => child,
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 on_missing(&here)?;
-                dir.create_dir(name)
-                    .or_else(|e| {
-                        // Another writer made it first; that is not a failure, and
-                        // the open below still refuses a link.
-                        if here.is_dir() {
-                            Ok(())
-                        } else {
-                            Err(e)
-                        }
-                    })
-                    .map_err(|e| format!("cannot create '{}': {e}", display(&here)))?;
-                dir.open_dir(name).map_err(|e| not_a_directory(&here, &e))?
+                match cap_primitives::fs::create_dir(&dir, Path::new(name), &dir_options()) {
+                    Ok(()) => {}
+                    // Another writer made it first: not a failure, and the
+                    // no-follow open below is what refuses a link left there —
+                    // no path is consulted to decide either way (B4).
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(format!("cannot create '{}': {e}", display(&here))),
+                }
+                open_child(&dir, name).map_err(|e| not_a_directory(&here, &e))?
             }
             Err(e) => return Err(not_a_directory(&here, &e)),
         };
     }
-    Ok(Parent { dir, path: here })
+    Ok(Parent { dir: Dir::from_std_file(dir), path: here })
+}
+
+/// Open *name* under *dir* as a directory, refusing a link at the name.
+///
+/// `cap_std::fs::Dir::open_dir` cannot be used for this: in cap-std 4.0.3 it
+/// *follows* a symlink whenever the destination resolves inside the handle, so
+/// a link standing beside the policy-approved directory (`allowed/sub ->
+/// allowed/other`) would silently redirect every write below it — the policy
+/// checked `allowed/sub/…` and the bytes land in `allowed/other/…` (B1). The
+/// no-follow open is `cap-primitives`', the same call the `Dir` methods use:
+/// `openat(O_NOFOLLOW | O_DIRECTORY)` on Unix, a
+/// `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS` open on
+/// Windows. Windows also needs the second half, because a junction opens
+/// successfully *as itself*: the handle is then asked what it is, and a
+/// reparse point is refused before a single byte goes under it.
+fn open_child(dir: &std::fs::File, name: &str) -> std::io::Result<std::fs::File> {
+    let child = cap_primitives::fs::open_dir_nofollow(dir, Path::new(name))?;
+    #[cfg(windows)]
+    if leaf::is_reparse_point(&child)? {
+        return Err(std::io::Error::other("it is a symlink or a junction"));
+    }
+    Ok(child)
+}
+
+/// A directory that is about to be made: the default mode, which is what
+/// `Dir::create_dir` passes here.
+fn dir_options() -> cap_primitives::fs::DirOptions {
+    cap_primitives::fs::DirOptions::new()
 }
 
 /// Create *name* under *dir*, refusing to land on anything already there.
@@ -184,6 +215,9 @@ pub fn discard(dir: &Dir, name: &str, file: &File, rel: &str) {
 
 /// Refuse a handle that is not the entry the sandbox checked.
 pub fn verify(file: &File, parent: &Path, name: &str, rel: &str) -> Result<(), String> {
+    if let Some(why) = handle::uncheckable(&format!("'{rel}'")) {
+        return Err(why);
+    }
     let expected = parent.join(name);
     if let Some(real) = handle::final_path(file) {
         if !path::same(&real, &expected) {

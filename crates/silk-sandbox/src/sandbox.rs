@@ -14,7 +14,7 @@
 //! Unlike Python's, this sandbox has no switch that turns confinement off
 //! (D18): there is no way to make one that reaches outside its rules.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -284,6 +284,9 @@ impl Sandbox {
     /// Refuse a handle that is not the checked path, or a file with other
     /// names.
     fn verify(&self, file: &File, r: &Resolved) -> Result<(), String> {
+        if let Some(why) = handle::uncheckable(&format!("'{}'", r.rel)) {
+            return Err(why);
+        }
         if let Some(real) = handle::final_path(file) {
             if !path::same(&real, &r.path) {
                 return Err(format!(
@@ -547,6 +550,12 @@ impl Sandbox {
     }
 
     /// Append to an existing checked file.
+    ///
+    /// The file is opened through [`open_append`](Self::open_append) — the same
+    /// verified directory handle and the same leaf-link refusal a write gets —
+    /// so nothing is appended until the handle is known to be the entry the
+    /// sandbox checked. Opening by path here would follow a leaf link and only
+    /// report the escape after the bytes had landed.
     pub fn append(&self, r: &Resolved, bytes: &[u8]) -> Result<(), String> {
         if bytes.len() as u64 > self.limits.max_write_bytes {
             return Err(format!(
@@ -555,11 +564,7 @@ impl Sandbox {
                 self.limits.max_write_bytes
             ));
         }
-        let mut f = OpenOptions::new()
-            .append(true)
-            .open(&r.path)
-            .map_err(|e| format!("cannot open '{}': {e}", r.rel))?;
-        self.verify(&f, r)?;
+        let mut f = self.open_append(r)?;
         f.write_all(bytes).map_err(|e| format!("cannot write '{}': {e}", r.rel))
     }
 
