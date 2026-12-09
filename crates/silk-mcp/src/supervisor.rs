@@ -528,143 +528,24 @@ async fn handle(
             open_slot(slots, node_uid, *spec, Some(reply), config, tx).await;
         }
         Command::Connected { key, generation, result } => {
-            let result = *result;
-            let Some(slot) = slots.get_mut(&key) else {
-                // The node was deleted while connecting: the child we just
-                // made has no owner.
-                if let Ok(session) = result {
-                    session.close().await;
-                }
-                return;
-            };
-            if slot.generation != generation {
-                if let Ok(session) = result {
-                    session.close().await;
-                }
-                return;
-            }
-            match result {
-                Ok(session) => {
-                    slot.session = Some(Arc::new(session));
-                    slot.state = ServerState::Ready;
-                    slot.attempt = 0;
-                    slot.next_attempt = None;
-                    slot.last_error = None;
-                    if let Some(reply) = slot.waiting.take() {
-                        let _ = reply.send(Ok(()));
-                    }
-                }
-                Err(error) => {
-                    slot.session = None;
-                    slot.last_error = Some(error.to_string());
-                    schedule_retry(slot, &error, config);
-                    if let Some(reply) = slot.waiting.take() {
-                        let _ = reply.send(Err(error));
-                    }
-                }
-            }
+            handle_connected(slots, &key, generation, *result, config).await;
         }
-        Command::Died { key, message } => {
-            let Some(slot) = slots.get_mut(&key) else { return };
-            slot.session = None;
-            slot.last_error = Some(message.clone());
-            schedule_retry(slot, &McpError::Transport(message), config);
-        }
-        Command::Call { key, tool, args, reply } => {
-            let Some(session) = slots.get(&key).and_then(|slot| slot.live().cloned()) else {
-                let server = key.1.clone();
-                let message = slots
-                    .get(&key)
-                    .map(|slot| format!("{}, so there is nothing to call", slot.state.label()))
-                    .unwrap_or_else(|| "no session was opened for it".to_string());
-                let _ = reply.send(Err(McpError::NotConnected { server, message }));
-                return;
-            };
-            let notify = tx.clone();
-            let notify_key = key.clone();
-            tokio::spawn(async move {
-                let result = session.call(&tool, args).await;
-                if let Err(error) = &result {
-                    if error.is_transport() {
-                        let _ =
-                            notify.send(Command::Died { key: notify_key, message: error.to_string() }).await;
-                    }
-                }
-                let _ = reply.send(result);
-            });
-        }
+        Command::Died { key, message } => handle_died(slots, &key, message, config),
+        Command::Call { key, tool, args, reply } => handle_call(slots, key, tool, args, reply, tx),
         Command::Session { key, reply } => {
             let session = slots.get(&key).and_then(|slot| slot.live().cloned());
             let _ = reply.send(session);
         }
         Command::Reconcile { node_uid, specs, reply } => {
-            let wanted: BTreeMap<String, McpServerSpec> =
-                specs.into_iter().map(|spec| (spec.id.clone(), spec)).collect();
-            // Close what the node no longer describes.
-            let stale: Vec<SessionKey> = slots
-                .keys()
-                .filter(|(node, _)| node == &node_uid)
-                .filter(|(_, server)| !wanted.contains_key(server))
-                .cloned()
-                .collect();
-            for key in stale {
-                if let Some(mut slot) = slots.remove(&key) {
-                    if let Some(session) = slot.session.take() {
-                        session.close().await;
-                    }
-                }
-            }
-            // Open what is new, leave what is unchanged, restart what changed.
-            for (server, spec) in wanted {
-                let key = key_of(&node_uid, &server);
-                let needs = match slots.get(&key) {
-                    None => true,
-                    Some(slot) => {
-                        if !slot.matches(&spec) {
-                            true
-                        } else {
-                            // A failed spec is not retried by re-evaluating:
-                            // only a config change would help.
-                            slot.session.is_none()
-                                && !matches!(slot.state, ServerState::Failed { .. } | ServerState::Connecting)
-                        }
-                    }
-                };
-                if needs {
-                    open_slot(slots, node_uid.clone(), spec, None, config, tx).await;
-                }
-            }
+            handle_reconcile(slots, &node_uid, specs, config, tx).await;
             let _ = reply.send(statuses(slots, Some(&node_uid)));
         }
         Command::Close { key, reply } => {
-            let closed = match slots.remove(&key) {
-                Some(mut slot) => {
-                    let had = slot.session.is_some();
-                    if let Some(session) = slot.session.take() {
-                        session.close().await;
-                    }
-                    if let Some(waiting) = slot.waiting.take() {
-                        let _ = waiting.send(Err(McpError::Closed(
-                            "the MCP node was deleted while its server was connecting".into(),
-                        )));
-                    }
-                    had
-                }
-                None => false,
-            };
+            let closed = handle_close(slots, &key).await;
             let _ = reply.send(closed);
         }
         Command::CloseNode { node_uid, reply } => {
-            let keys: Vec<SessionKey> = slots.keys().filter(|(node, _)| node == &node_uid).cloned().collect();
-            let mut closed = 0;
-            for key in keys {
-                if let Some(mut slot) = slots.remove(&key) {
-                    if let Some(session) = slot.session.take() {
-                        session.close().await;
-                        closed += 1;
-                    }
-                }
-            }
+            let closed = handle_close_node(slots, &node_uid).await;
             let _ = reply.send(closed);
         }
         Command::Status { node_uid, reply } => {
@@ -674,7 +555,166 @@ async fn handle(
     }
 }
 
-/// Validate, then start a connect (or re-use a healthy session).
+/// A connect finished: the session goes in its slot, or the failure is
+/// counted. A result for a slot that is gone, or for a superseded attempt,
+/// has no owner and is closed.
+async fn handle_connected(
+    slots: &mut BTreeMap<SessionKey, Slot>,
+    key: &SessionKey,
+    generation: u64,
+    result: Result<McpSession, McpError>,
+    config: &SupervisorConfig,
+) {
+    // The node was deleted while connecting (or a newer attempt replaced
+    // this one): the child we just made has no owner.
+    let Some(slot) = slots.get_mut(key).filter(|slot| slot.generation == generation) else {
+        if let Ok(session) = result {
+            session.close().await;
+        }
+        return;
+    };
+    match result {
+        Ok(session) => {
+            slot.session = Some(Arc::new(session));
+            slot.state = ServerState::Ready;
+            slot.attempt = 0;
+            slot.next_attempt = None;
+            slot.last_error = None;
+            if let Some(reply) = slot.waiting.take() {
+                let _ = reply.send(Ok(()));
+            }
+        }
+        Err(error) => {
+            slot.session = None;
+            slot.last_error = Some(error.to_string());
+            schedule_retry(slot, &error, config);
+            if let Some(reply) = slot.waiting.take() {
+                let _ = reply.send(Err(error));
+            }
+        }
+    }
+}
+
+/// A session died under a call: its retry policy applies.
+fn handle_died(
+    slots: &mut BTreeMap<SessionKey, Slot>,
+    key: &SessionKey,
+    message: String,
+    config: &SupervisorConfig,
+) {
+    let Some(slot) = slots.get_mut(key) else { return };
+    slot.session = None;
+    slot.last_error = Some(message.clone());
+    schedule_retry(slot, &McpError::Transport(message), config);
+}
+
+/// One tool call, on a task of its own so a slow tool does not hold the
+/// actor. A transport failure comes back as `Died`.
+fn handle_call(
+    slots: &BTreeMap<SessionKey, Slot>,
+    key: SessionKey,
+    tool: String,
+    args: JsonMap<String, J>,
+    reply: oneshot::Sender<Result<Rendered, McpError>>,
+    tx: &mpsc::Sender<Command>,
+) {
+    let Some(session) = slots.get(&key).and_then(|slot| slot.live().cloned()) else {
+        let server = key.1.clone();
+        let message = slots
+            .get(&key)
+            .map(|slot| format!("{}, so there is nothing to call", slot.state.label()))
+            .unwrap_or_else(|| "no session was opened for it".to_string());
+        let _ = reply.send(Err(McpError::NotConnected { server, message }));
+        return;
+    };
+    let notify = tx.clone();
+    tokio::spawn(async move {
+        let result = session.call(&tool, args).await;
+        if let Err(error) = &result {
+            if error.is_transport() {
+                let _ = notify.send(Command::Died { key, message: error.to_string() }).await;
+            }
+        }
+        let _ = reply.send(result);
+    });
+}
+
+/// Bring one node's slots in line with `specs`: close what it no longer
+/// describes, open what is new, leave what is unchanged, restart what
+/// changed.
+async fn handle_reconcile(
+    slots: &mut BTreeMap<SessionKey, Slot>,
+    node_uid: &str,
+    specs: Vec<McpServerSpec>,
+    config: &SupervisorConfig,
+    tx: &mpsc::Sender<Command>,
+) {
+    let wanted: BTreeMap<String, McpServerSpec> =
+        specs.into_iter().map(|spec| (spec.id.clone(), spec)).collect();
+    // Close what the node no longer describes.
+    let stale: Vec<SessionKey> = slots
+        .keys()
+        .filter(|(node, _)| node == node_uid)
+        .filter(|(_, server)| !wanted.contains_key(server))
+        .cloned()
+        .collect();
+    for key in stale {
+        close_session(slots.remove(&key)).await;
+    }
+    // Open what is new, leave what is unchanged, restart what changed.
+    for (server, spec) in wanted {
+        let key = key_of(node_uid, &server);
+        if needs_open(slots.get(&key), &spec) {
+            open_slot(slots, node_uid.to_string(), spec, None, config, tx).await;
+        }
+    }
+}
+
+/// Whether a reconcile has to (re)open the slot `spec` describes.
+fn needs_open(slot: Option<&Slot>, spec: &McpServerSpec) -> bool {
+    let Some(slot) = slot else { return true };
+    if !slot.matches(spec) {
+        return true;
+    }
+    // A failed spec is not retried by re-evaluating: only a config change
+    // would help.
+    slot.session.is_none() && !matches!(slot.state, ServerState::Failed { .. } | ServerState::Connecting)
+}
+
+/// Close one slot (its node was deleted): whether it had a session.
+async fn handle_close(slots: &mut BTreeMap<SessionKey, Slot>, key: &SessionKey) -> bool {
+    let Some(mut slot) = slots.remove(key) else { return false };
+    let had = slot.session.is_some();
+    if let Some(session) = slot.session.take() {
+        session.close().await;
+    }
+    if let Some(waiting) = slot.waiting.take() {
+        let _ = waiting
+            .send(Err(McpError::Closed("the MCP node was deleted while its server was connecting".into())));
+    }
+    had
+}
+
+/// Close every slot one node owns: how many sessions went.
+async fn handle_close_node(slots: &mut BTreeMap<SessionKey, Slot>, node_uid: &str) -> usize {
+    let keys: Vec<SessionKey> = slots.keys().filter(|(node, _)| node == node_uid).cloned().collect();
+    let mut closed = 0;
+    for key in keys {
+        if close_session(slots.remove(&key)).await {
+            closed += 1;
+        }
+    }
+    closed
+}
+
+/// Close a removed slot's session, if it has one: whether it did.
+async fn close_session(slot: Option<Slot>) -> bool {
+    let Some(session) = slot.and_then(|mut slot| slot.session.take()) else { return false };
+    session.close().await;
+    true
+}
+
+// Validate, then start a connect (or re-use a healthy session).
 async fn open_slot(
     slots: &mut BTreeMap<SessionKey, Slot>,
     node_uid: String,

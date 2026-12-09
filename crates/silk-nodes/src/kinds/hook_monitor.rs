@@ -132,119 +132,172 @@ impl EventCounter {
 pub fn format_event(event: &Map<String, Value>) -> String {
     let kind = wire_value::event_type(event).unwrap_or_else(|| "?".to_string());
     let stamp = clock::hh_mm_ss(event.get("ts").and_then(Value::as_f64).unwrap_or_else(clock::now));
-    let tool = event.get("tool_name").and_then(Value::as_str).unwrap_or_default();
-    let number = |key: &str| event.get(key).and_then(Value::as_f64);
-    let or_question = |key: &str| match event.get(key) {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Number(number)) => number.to_string(),
-        Some(other) => other.to_string(),
-        None => "?".to_string(),
-    };
-    // Python wrote `event.get(key, 0)` for the three counts, so an absent one is
-    // `0` and not `?`.
-    let or_zero = |key: &str| match number(key) {
-        Some(value) => value.to_string(),
-        None => "0".to_string(),
-    };
-    let text = |key: &str| event.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let fields = Fields(event);
+    let body = run_line(&kind, &fields)
+        .or_else(|| tool_line(&kind, &fields))
+        .or_else(|| control_line(&kind, &fields))
+        .or_else(|| chat_line(&kind, &fields))
+        .unwrap_or_else(|| kind.clone());
 
-    let body = match kind.as_str() {
+    match event.get("agent").and_then(Value::as_str).filter(|who| !who.is_empty()) {
+        Some(who) => format!("[{stamp}] {who} · {body}"),
+        None => format!("[{stamp}] {body}"),
+    }
+}
+
+/// How a log line reads an event's fields.
+struct Fields<'a>(&'a Map<String, Value>);
+
+impl Fields<'_> {
+    fn number(&self, key: &str) -> Option<f64> {
+        self.0.get(key).and_then(Value::as_f64)
+    }
+
+    /// The field as text, `?` when it is absent.
+    fn or_question(&self, key: &str) -> String {
+        match self.0.get(key) {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Number(number)) => number.to_string(),
+            Some(other) => other.to_string(),
+            None => "?".to_string(),
+        }
+    }
+
+    /// Python wrote `event.get(key, 0)` for the three counts, so an absent one
+    /// is `0` and not `?`.
+    fn or_zero(&self, key: &str) -> String {
+        match self.number(key) {
+            Some(value) => value.to_string(),
+            None => "0".to_string(),
+        }
+    }
+
+    /// A string field, empty when it is absent.
+    fn text(&self, key: &str) -> String {
+        self.str_or(key, "").to_string()
+    }
+
+    /// A string field, or `default`.
+    fn str_or<'b>(&'b self, key: &str, default: &'b str) -> &'b str {
+        self.0.get(key).and_then(Value::as_str).unwrap_or(default)
+    }
+
+    /// Whether a flag field is set.
+    fn flag(&self, key: &str) -> bool {
+        self.0.get(key).is_some_and(truthy)
+    }
+}
+
+/// The run and model lines: a run's start, end and result, and each round.
+fn run_line(kind: &str, f: &Fields<'_>) -> Option<String> {
+    let line = match kind {
         "run.start" => {
-            let room = match number("context_length") {
+            let room = match f.number("context_length") {
                 Some(window) if window != 0.0 => format!(" — context {window}"),
                 _ => String::new(),
             };
             format!("▶ run started{room}")
         }
         "run.finished" => {
-            let timing = match number("elapsed_s") {
+            let timing = match f.number("elapsed_s") {
                 Some(elapsed) => format!(", {elapsed:.1}s"),
                 None => String::new(),
             };
-            format!("■ run finished — {} round(s){timing}", or_question("rounds"))
+            format!("■ run finished — {} round(s){timing}", f.or_question("rounds"))
         }
-        "run.result" => format!("✓ {}", event.get("outcome").and_then(Value::as_str).unwrap_or("completed")),
-        "model.request" => format!("· model round {}…", or_question("round")),
+        "run.result" => format!("✓ {}", f.str_or("outcome", "completed")),
+        "model.request" => format!("· model round {}…", f.or_question("round")),
         "model.response" => {
-            format!("· response round {} ({} chars)", or_question("round"), or_zero("chars"))
+            format!("· response round {} ({} chars)", f.or_question("round"), f.or_zero("chars"))
         }
-        "tool.call" => format!("→ {tool} {}", args_digest(event.get("tool_args"))),
+        "model.switch" => format!(
+            "⇄ {} failed ({}) → {} [{}/{}]",
+            f.or_question("from_model"),
+            f.str_or("kind", "error"),
+            f.or_question("to_model"),
+            f.or_question("position"),
+            f.or_question("chain_length")
+        ),
+        _ => return None,
+    };
+    Some(line)
+}
+
+/// The tool lines, and the two that change what the model sees: a plan
+/// revision and a compaction.
+fn tool_line(kind: &str, f: &Fields<'_>) -> Option<String> {
+    let tool = f.str_or("tool_name", "");
+    let line = match kind {
+        "tool.call" => format!("→ {tool} {}", args_digest(f.0.get("tool_args"))),
         "tool.result" => {
-            let mark = if event.get("error").is_some_and(truthy) { "⚠" } else { "←" };
-            format!("{mark} {tool} ({} chars)", or_zero("chars"))
+            let mark = if f.flag("error") { "⚠" } else { "←" };
+            format!("{mark} {tool} ({} chars)", f.or_zero("chars"))
         }
         "tool.denied" => format!("✗ {tool} DENIED by role"),
-        "plan.summary" => format!("◆ plan revision {}", or_question("revision")),
+        "plan.summary" => format!("◆ plan revision {}", f.or_question("revision")),
         "compaction" => {
-            let cost = match number("prefill_tokens") {
+            let cost = match f.number("prefill_tokens") {
                 Some(prefill) if prefill != 0.0 => format!(", ~{prefill} to re-prefill"),
                 _ => String::new(),
             };
             format!(
                 "⇲ compacted {} turn(s): {} → {}{cost}",
-                or_zero("turns_dropped"),
-                or_question("tokens_before"),
-                or_question("tokens_after")
+                f.or_zero("turns_dropped"),
+                f.or_question("tokens_before"),
+                f.or_question("tokens_after")
             )
         }
-        "model.switch" => format!(
-            "⇄ {} failed ({}) → {} [{}/{}]",
-            or_question("from_model"),
-            event.get("kind").and_then(Value::as_str).unwrap_or("error"),
-            or_question("to_model"),
-            or_question("position"),
-            or_question("chain_length")
-        ),
-        "decision.request" => format!(
-            "? {} needed — {}",
-            event.get("kind").and_then(Value::as_str).unwrap_or("approval"),
-            text("prompt")
-        ),
+        _ => return None,
+    };
+    Some(line)
+}
+
+/// The lines where something stepped in: a decision, an error, a limit, a
+/// retry, a person's steer.
+fn control_line(kind: &str, f: &Fields<'_>) -> Option<String> {
+    let line = match kind {
+        "decision.request" => format!("? {} needed — {}", f.str_or("kind", "approval"), f.text("prompt")),
         "decision.response" => format!(
             "! {} {}",
-            event.get("kind").and_then(Value::as_str).unwrap_or("approval"),
-            if event.get("approved").is_some_and(truthy) { "approved" } else { "denied" }
+            f.str_or("kind", "approval"),
+            if f.flag("approved") { "approved" } else { "denied" }
         ),
-        "error" => format!(
-            "✗ {}: {}",
-            event.get("context").and_then(Value::as_str).unwrap_or("error"),
-            text("error")
-        ),
+        "error" => format!("✗ {}: {}", f.str_or("context", "error"), f.text("error")),
         "usage_limit" => format!(
             "⊘ {} reached ({}/{})",
-            event.get("limit_type").and_then(Value::as_str).unwrap_or("limit"),
-            or_question("current_value"),
-            or_question("limit_value")
+            f.str_or("limit_type", "limit"),
+            f.or_question("current_value"),
+            f.or_question("limit_value")
         ),
         "reflection" => format!(
             "↺ retry {}/{} — {}",
-            number("retry_count").unwrap_or(0.0) as i64 + 1,
-            or_question("max_retries"),
-            text("error_type")
+            f.number("retry_count").unwrap_or(0.0) as i64 + 1,
+            f.or_question("max_retries"),
+            f.text("error_type")
         ),
         "run.steered" => {
-            let mark =
-                if event.get("interrupted").is_some_and(truthy) { "⚡ interrupted" } else { "↪ steered" };
-            let said: String = text("text").chars().take(ARGS_DIGEST).collect();
+            let mark = if f.flag("interrupted") { "⚡ interrupted" } else { "↪ steered" };
+            let said: String = f.text("text").chars().take(ARGS_DIGEST).collect();
             format!("{mark}: {said}")
         }
-        "worker.event" => format!(
-            "⇢ {}: {} {}",
-            event.get("worker").and_then(Value::as_str).unwrap_or("?"),
-            text("event_type"),
-            text("digest")
-        )
-        .trim_end()
-        .to_string(),
-        "chat.turn" => format!("💬 turn ({} chars)", text("ai").chars().count()),
-        "context.cleared" => format!("⌫ context cleared ({} entries)", or_zero("turns_dropped")),
-        other => other.to_string(),
+        _ => return None,
     };
+    Some(line)
+}
 
-    match event.get("agent").and_then(Value::as_str).filter(|who| !who.is_empty()) {
-        Some(who) => format!("[{stamp}] {who} · {body}"),
-        None => format!("[{stamp}] {body}"),
-    }
+/// The lines of a worker relaying, and of a chat.
+fn chat_line(kind: &str, f: &Fields<'_>) -> Option<String> {
+    let line = match kind {
+        "worker.event" => {
+            format!("⇢ {}: {} {}", f.str_or("worker", "?"), f.text("event_type"), f.text("digest"))
+                .trim_end()
+                .to_string()
+        }
+        "chat.turn" => format!("💬 turn ({} chars)", f.text("ai").chars().count()),
+        "context.cleared" => format!("⌫ context cleared ({} entries)", f.or_zero("turns_dropped")),
+        _ => return None,
+    };
+    Some(line)
 }
 
 /// A tool call's arguments, shortened: Python's `_args_digest`.
