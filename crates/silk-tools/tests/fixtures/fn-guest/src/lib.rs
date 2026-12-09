@@ -3,8 +3,11 @@
 
 //! A weave-fn 1.0 component whose functions probe what the host gives a
 //! call: arithmetic, an error, a loop that never ends, memory past the cap,
-//! the environment, the files it may read, write and list, a socket, and
-//! memory left by an earlier call.
+//! the environment, the files it may read, write and list, a socket, memory
+//! left by an earlier call, and a trap.
+//!
+//! Its functions are the ones `weave-fn/1.0`'s `conformance.json` names, so
+//! the same scenarios run against Weave's fixture of this guest.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -50,6 +53,7 @@ impl Guest for FnGuest {
             decl("list", "lists a directory", PATH, false),
             decl("net", "opens a TCP connection to the host", ANY, false),
             decl("calls", "how many calls this instance has seen", ANY, false),
+            decl("panic", "panics in the guest", ANY, false),
         ]
     }
 
@@ -92,6 +96,7 @@ impl Guest for FnGuest {
                 Err(e) => Err(format!("no network: {e}")),
             },
             "calls" => Ok(calls.to_string()),
+            "panic" => panic!("the guest panicked on purpose"),
             other => Err(format!("no function {other}")),
         }
     }

@@ -6,9 +6,15 @@
 //! environment, no network, a memory cap, a time budget and a force stop.
 //! The fixture (`fixtures/fn-guest`) is built for wasm32-wasip2 offline;
 //! without that target the tests say so and pass.
+//!
+//! The outcomes a host owes a component are the contract's, not this
+//! loader's: `weave:fn@1.0`'s `conformance.json` names them, Weave's
+//! `WasmFunctionNode` runs its half, and every `"silk"` scenario runs here
+//! against the same fixture.
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -177,7 +183,7 @@ async fn a_pinned_component_runs_as_tools() {
     let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
     assert_eq!(
         names,
-        ["add", "echo", "fail", "spin", "grow", "env", "read", "write", "list", "net", "calls"]
+        ["add", "echo", "fail", "spin", "grow", "env", "read", "write", "list", "net", "calls", "panic"]
     );
     let add = &tools[0];
     assert_eq!(add.floor(), Floor::ReadOnly, "no side effects, read-only preopens");
@@ -261,4 +267,138 @@ async fn a_force_stop_ends_a_running_call() {
     let t = Instant::now();
     assert_eq!(spin.call(Map::new(), &ctx(control)).await.unwrap_err(), "cancelled");
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+}
+
+// --- the shared conformance spec ---------------------------------------------
+
+/// Where Weave's contract files are: `WEAVE_CONTRACTS` if it is set, else a
+/// checkout next door; `None` when neither is there.
+///
+/// Silk vendors the contract's WIT but not `conformance.json`, because the
+/// spec is a host's obligation rather than a component's, and copying it would
+/// let a stale copy pass. A CI run that cannot find Weave fails here instead of
+/// skipping, for the same reason `silk-wire`'s contract test does.
+fn weave_contracts() -> Option<PathBuf> {
+    let next_door =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../Weave/crates/weave-contracts/contracts");
+    let configured = std::env::var_os("WEAVE_CONTRACTS").map(PathBuf::from);
+    let weave = configured.clone().unwrap_or(next_door);
+    if weave.is_dir() {
+        return Some(weave);
+    }
+    if let Some(set) = configured {
+        panic!(
+            "WEAVE_CONTRACTS={} does not exist: point it at Weave's \
+             crates/weave-contracts/contracts",
+            set.display()
+        );
+    }
+    if std::env::var_os("CI").is_some() && std::env::var("SILK_OFFLINE").as_deref() != Ok("1") {
+        panic!(
+            "no Weave checkout at {}: CI runs the shared weave:fn@1.0 conformance spec, so \
+             set WEAVE_CONTRACTS to Weave's crates/weave-contracts/contracts (or SILK_OFFLINE=1 \
+             to skip it on purpose)",
+            weave.display()
+        );
+    }
+    None
+}
+
+/// `weave:fn@1.0`'s conformance spec, or `None` when no Weave checkout says
+/// what it is.
+fn conformance() -> Option<J> {
+    let Some(dir) = weave_contracts() else {
+        eprintln!(
+            "no Weave checkout to read the weave:fn@1.0 conformance spec from; skipped \
+             (set WEAVE_CONTRACTS to a Weave crates/weave-contracts/contracts)"
+        );
+        return None;
+    };
+    let path = dir.join("weave-fn/1.0/conformance.json");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("no conformance spec at {}: {e}; skipped", path.display());
+            return None;
+        }
+    };
+    Some(serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+}
+
+/// The budgets a scenario runs under.
+fn limits_of(scenario: &J) -> FnLimits {
+    let limits = &scenario["limits"];
+    FnLimits {
+        time: Duration::from_millis(limits["time_ms"].as_u64().expect("time_ms")),
+        memory: limits["memory_bytes"].as_u64().expect("memory_bytes") as usize,
+    }
+}
+
+/// This host's half of the shared spec: every scenario whose `hosts` names
+/// `"silk"` runs against `fn-guest` and answers with the outcome and the string
+/// the contract names. A budget that stops the guest must stop it in seconds,
+/// so no scenario can pass by finishing on its own.
+#[test]
+fn the_shared_conformance_spec_holds_for_this_host() {
+    let Some(spec) = conformance() else { return };
+    assert_eq!(spec["contract"].as_str(), Some(silk_tools::wasm::CONTRACT));
+    let scenarios = spec["scenarios"].as_array().expect("scenarios");
+    let mut ran: Vec<&str> = Vec::new();
+    for scenario in scenarios {
+        let name = scenario["name"].as_str().expect("a scenario name");
+        let hosts: Vec<&str> = scenario["hosts"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: no hosts"))
+            .iter()
+            .map(|h| h.as_str().expect("a host"))
+            .collect();
+        assert!(hosts.iter().all(|h| ["weave", "silk"].contains(h)), "{name}: {hosts:?}");
+        if !hosts.contains(&"silk") {
+            continue;
+        }
+        ran.push(name);
+        let Some(r) = rig(limits_of(scenario)) else { return };
+        let c = r.loader.load("fn-guest", &r.wasm, &grants(&r, &[("", Mode::Read)])).unwrap();
+        let function = scenario["function"].as_str().expect("a function");
+        let args = scenario["args"].as_str().unwrap_or("{}");
+        let cancel = scenario["cancel_after_ms"].as_u64().map(|ms| {
+            let flag = Arc::new(AtomicBool::new(false));
+            let raised = flag.clone();
+            let stopper = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(ms));
+                raised.store(true, Ordering::Relaxed);
+            });
+            (flag, stopper)
+        });
+        let t = Instant::now();
+        let answer = c.call(function, args, cancel.as_ref().map(|(flag, _)| Arc::clone(flag)));
+        let elapsed = t.elapsed();
+        if let Some((_, stopper)) = cancel {
+            stopper.join().unwrap();
+        }
+        let expect = &scenario["expect"];
+        let outcome = expect["outcome"].as_str().expect("an outcome");
+        match outcome {
+            "ok" => {
+                let output = answer.unwrap_or_else(|e| panic!("{name} failed: {e}"));
+                assert_eq!(output, expect["output"].as_str().expect("output"), "{name}");
+            }
+            "cancelled" | "time_budget" | "memory_budget" | "trap" => {
+                let why = match answer {
+                    Ok(output) => panic!("{name} answered {output} instead of failing"),
+                    Err(why) => why,
+                };
+                match expect["error"].as_str() {
+                    Some(exact) => assert_eq!(why, exact, "{name}"),
+                    None => {
+                        let prefix = expect["error_prefix"].as_str().expect("error, or error_prefix");
+                        assert!(why.starts_with(prefix), "{name}: {why}");
+                    }
+                }
+                assert!(elapsed < Duration::from_secs(5), "{name} took {elapsed:?}");
+            }
+            other => panic!("{name}: {other:?} is not an outcome a host may answer"),
+        }
+    }
+    assert_eq!(ran, ["ok", "cancelled", "time_budget", "memory_budget", "trap"]);
 }
