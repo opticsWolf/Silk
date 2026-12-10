@@ -9568,12 +9568,14 @@ dependencies = [
 name = "silk-okf"
 version = "0.5.4"
 dependencies = [
+ "libc",
  "okfgraph",
  "serde",
  "serde_json",
  "silk-sandbox",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
