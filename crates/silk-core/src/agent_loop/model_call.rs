@@ -10,29 +10,35 @@ use serde_json::Value as J;
 use silk_wire::StreamEvent;
 
 use super::events::RunEmitter;
-use super::{AgentLoop, Attempt, ModelReply, ModelRequest, RoundState, RunState, StepOutcome};
+use super::{Attempt, CompactCtx, ModelReply, ModelRequest, RetryPolicy, RoundState, RunState, StepOutcome};
 use crate::calling::Transport;
-use crate::compaction::Reason;
-use crate::control::StopLevel;
-use crate::engine::{CancelToken, GenParams, RequestStats};
-use crate::hooks::HookEvent;
+use crate::compaction::{Compactor, Reason};
+use crate::control::{RunControl, StopLevel};
+use crate::engine::{AgentEngine, CancelToken, GenParams, RequestStats};
+use crate::hooks::{HookChain, HookEvent};
 use crate::kw;
-use crate::limits::{LimitExceeded, LimitKind};
+use crate::limits::{LimitExceeded, LimitKind, UsageLimits};
 use crate::message::Message;
 use crate::model_errors::{classify_model_error, ModelErrorClass, ModelErrorKind};
 use crate::outcome::RunOutcome;
 
-/// Phase two's worker: one model answer for the loop it borrows. It holds
-/// no state of its own; the loop's engine, limits and hooks do the work.
+/// Phase two's worker: one model answer, streamed. It borrows the engine it
+/// streams from, and nothing else the loop owns beyond the handful of parts a
+/// model call actually spends — the limits, the control that can stop it, the
+/// retry policy, the compactor and the hooks (N5). It cannot reach the rest of
+/// the loop, which is the point: this phase needs a model, not a run.
 pub(super) struct ModelCaller<'a> {
-    lp: &'a mut AgentLoop,
+    pub(super) engine: &'a mut dyn AgentEngine,
+    /// Whether tools are registered: what makes a reply's calls worth reading.
+    pub(super) has_tools: bool,
+    pub(super) hooks: &'a HookChain,
+    pub(super) limits: &'a UsageLimits,
+    pub(super) control: &'a RunControl,
+    pub(super) retry: &'a RetryPolicy,
+    pub(super) compactor: &'a mut Option<Compactor>,
 }
 
 impl<'a> ModelCaller<'a> {
-    pub(super) fn new(lp: &'a mut AgentLoop) -> Self {
-        ModelCaller { lp }
-    }
-
     fn model_failed(
         &self,
         message: &str,
@@ -41,12 +47,25 @@ impl<'a> ModelCaller<'a> {
         em: &mut RunEmitter<'_>,
     ) -> ModelErrorClass {
         let v = classify_model_error(message, truncated);
-        self.lp.hooks.emit(
+        self.hooks.emit(
             HookEvent::OnModelRequestError,
             kw! {"error" => v.message, "kind" => v.kind.as_str(), "round_index" => round},
         );
         em.model_error(&v);
         v
+    }
+
+    /// The level a person's stop put the run at, `None` when it is unstopped.
+    fn halted(&self) -> Option<StopLevel> {
+        let level = self.control.stop_level();
+        (level > StopLevel::None).then_some(level)
+    }
+
+    /// Compact the history for a window that ran out, once per run (D40).
+    async fn compact_overflow(&mut self, rs: &mut RoundState<'_>, em: &mut RunEmitter<'_>) -> bool {
+        let mut ctx =
+            CompactCtx { compactor: &mut *self.compactor, engine: &mut *self.engine, hooks: self.hooks };
+        ctx.compact(Reason::Overflow, true, None, &mut rs.guard, em).await
     }
 
     /// One attempt at the stream, its deltas going out as they land. A
@@ -59,21 +78,21 @@ impl<'a> ModelCaller<'a> {
         rs: &mut RoundState<'_>,
         em: &mut RunEmitter<'_>,
     ) -> Attempt {
-        if let Err(e) = self.lp.limits.reserve(LimitKind::Request, 1.0) {
+        if let Err(e) = self.limits.reserve(LimitKind::Request, 1.0) {
             return Attempt::OverLimit(e);
         }
         rs.full_text.clear();
         let cancel = CancelToken::new();
-        self.lp.control.bind_abort(Some(cancel.clone()));
+        self.control.bind_abort(Some(cancel.clone()));
         let mut emitted = 0u64;
         let mut failed: Option<String> = None;
         let mut over: Option<LimitExceeded> = None;
         {
-            let mut stream = self.lp.engine.stream_response(rs.gen, cancel.clone());
+            let mut stream = self.engine.stream_response(rs.gen, cancel.clone());
             while let Some(item) = stream.next().await {
                 match item {
                     Ok(delta) => {
-                        if let Err(e) = self.lp.limits.reserve(LimitKind::OutputTokens, 1.0) {
+                        if let Err(e) = self.limits.reserve(LimitKind::OutputTokens, 1.0) {
                             over = Some(e);
                             break;
                         }
@@ -101,7 +120,7 @@ impl<'a> ModelCaller<'a> {
                 }
             }
         }
-        self.lp.control.bind_abort(None);
+        self.control.bind_abort(None);
         if let Some(e) = over {
             return Attempt::OverLimit(e);
         }
@@ -169,7 +188,7 @@ impl<'a> ModelCaller<'a> {
         em: &mut RunEmitter<'_>,
     ) -> Recovery {
         let verdict = self.model_failed(message, rs.round, false, em);
-        if verdict.is_retryable() && emitted == 0 && attempt < self.lp.retry.retries {
+        if verdict.is_retryable() && emitted == 0 && attempt < self.retry.retries {
             return match self.sleep_backoff(attempt, st, em).await {
                 Some(stopped) => Recovery::Settled(StepOutcome::Stop(stopped)),
                 None => Recovery::Again(attempt + 1),
@@ -189,21 +208,21 @@ impl<'a> ModelCaller<'a> {
         st: &RunState,
         em: &mut RunEmitter<'_>,
     ) -> Option<RunOutcome> {
-        let delay = self.lp.retry.delay(attempt);
-        let control = self.lp.control.clone();
+        let delay = self.retry.delay(attempt);
+        let control = self.control.clone();
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
             _ = control.stopped() => {}
         }
-        let level = self.lp.halted()?;
-        Some(em.stopped(level, st.final_text(), self.lp.engine.last_stats(), st))
+        let level = self.halted()?;
+        Some(em.stopped(level, st.final_text(), self.engine.last_stats(), st))
     }
 
     /// Give way to the next model in the chain, when there is one.
     fn switch_model(&mut self, verdict: &ModelErrorClass, em: &mut RunEmitter<'_>) -> bool {
-        let from = self.lp.engine.model_name();
-        let Some(to) = self.lp.engine.advance_model() else { return false };
-        let (position, chain_length) = self.lp.engine.chain_position();
+        let from = self.engine.model_name();
+        let Some(to) = self.engine.advance_model() else { return false };
+        let (position, chain_length) = self.engine.chain_position();
         em.emit(StreamEvent::ModelSwitch {
             from_model: from,
             to_model: to,
@@ -224,10 +243,7 @@ impl<'a> ModelCaller<'a> {
         rs: &mut RoundState<'_>,
         em: &mut RunEmitter<'_>,
     ) -> StepOutcome<T> {
-        if verdict.is_overflow()
-            && !rs.overflow_compacted
-            && self.lp.compact(Reason::Overflow, true, None, &mut rs.guard, em).await
-        {
+        if verdict.is_overflow() && !rs.overflow_compacted && self.compact_overflow(rs, em).await {
             rs.overflow_compacted = true;
             return StepOutcome::Retry;
         }
@@ -241,13 +257,13 @@ impl<'a> ModelCaller<'a> {
         req: &ModelRequest,
         em: &mut RunEmitter<'_>,
     ) -> RequestStats {
-        self.lp.limits.record(LimitKind::InputTokens, req.prompt_tokens as f64);
-        let stats = self.lp.engine.last_stats().clone();
+        self.limits.record(LimitKind::InputTokens, req.prompt_tokens as f64);
+        let stats = self.engine.last_stats().clone();
         if let Some(cost) = stats.cost {
-            self.lp.limits.record(LimitKind::Cost, cost);
-            em.emit(StreamEvent::CostUpdate { cost: self.lp.limits.usage().cost, currency: String::new() });
+            self.limits.record(LimitKind::Cost, cost);
+            em.emit(StreamEvent::CostUpdate { cost: self.limits.usage().cost, currency: String::new() });
         }
-        self.lp.hooks.emit(
+        self.hooks.emit(
             HookEvent::AfterModelRequest,
             kw! {
                 "round_index" => rs.round,
@@ -271,12 +287,12 @@ impl<'a> ModelCaller<'a> {
     ) -> StepOutcome<()> {
         // Interrupted mid-answer: what was said stays said, the calls it was
         // building are dropped, and the next round takes the message.
-        if self.lp.control.interrupt_pending() && self.lp.control.stop_level() == StopLevel::None {
+        if self.control.interrupt_pending() && self.control.stop_level() == StopLevel::None {
             self.keep_interrupted(rs);
             return StepOutcome::Retry;
         }
         // Cut by a force stop, or nobody is listening any more.
-        if cut && (self.lp.control.stop_level() == StopLevel::Force || !em.alive) {
+        if cut && (self.control.stop_level() == StopLevel::Force || !em.alive) {
             return StepOutcome::Stop(self.cut_short(st, rs, em));
         }
         if let Some(error) = &stats.error {
@@ -290,7 +306,7 @@ impl<'a> ModelCaller<'a> {
         // ran out: the same verdict as an overflow, once per run.
         if !rs.overflow_compacted
             && stopped_early_by_length(stats, rs.gen)
-            && self.lp.compact(Reason::Overflow, true, None, &mut rs.guard, em).await
+            && self.compact_overflow(rs, em).await
         {
             rs.overflow_compacted = true;
             return StepOutcome::Retry;
@@ -301,12 +317,12 @@ impl<'a> ModelCaller<'a> {
     /// An interrupted answer: the calls it was building are dropped, and
     /// what it said is kept as a partial turn.
     fn keep_interrupted(&mut self, rs: &RoundState<'_>) {
-        let _ = self.lp.engine.take_tool_calls();
+        let _ = self.engine.take_tool_calls();
         if !rs.full_text.trim().is_empty() {
             let mut m = Message::assistant(&rs.full_text);
             m.finish_reason = Some("interrupted".into());
             m.partial = true;
-            self.lp.engine.append(m);
+            self.engine.append(m);
         }
     }
 
@@ -316,13 +332,13 @@ impl<'a> ModelCaller<'a> {
         if !rs.full_text.trim().is_empty() {
             let mut m = Message::assistant(&rs.full_text);
             m.partial = true;
-            self.lp.engine.append(m);
+            self.engine.append(m);
         }
         st.set_final(&rs.full_text);
         if !em.alive {
             return RunOutcome::Stopped { soft: false, text_so_far: rs.full_text.clone() };
         }
-        em.stopped(StopLevel::Force, rs.full_text.clone(), self.lp.engine.last_stats(), st)
+        em.stopped(StopLevel::Force, rs.full_text.clone(), self.engine.last_stats(), st)
     }
 
     /// A stream that ended without a finish reason.
@@ -347,7 +363,7 @@ agents share one llama.cpp server, start it with interrupt_requests disabled.",
         em: &mut RunEmitter<'_>,
     ) -> ModelReply {
         st.set_final(&rs.full_text);
-        self.lp.hooks.emit(
+        self.hooks.emit(
             HookEvent::AfterModelResponse,
             kw! {"text" => rs.full_text, "round_index" => rs.round, "finish_reason" => stats.finish_reason},
         );
@@ -357,8 +373,8 @@ agents share one llama.cpp server, start it with interrupt_requests disabled.",
             finish_reason: stats.finish_reason.clone(),
         });
 
-        let calls = if self.lp.tools.is_some() {
-            rs.transport.extract_calls(&mut *self.lp.engine, &rs.full_text)
+        let calls = if self.has_tools {
+            rs.transport.extract_calls(&mut *self.engine, &rs.full_text)
         } else {
             Vec::new()
         };
@@ -367,7 +383,7 @@ agents share one llama.cpp server, start it with interrupt_requests disabled.",
         if rs.transport == Transport::Native {
             turn.tool_calls = calls.clone();
         }
-        self.lp.engine.append(turn);
+        self.engine.append(turn);
         // The reply owns the text from here; the buffer is cleared before the
         // next attempt anyway.
         ModelReply { text: std::mem::take(&mut rs.full_text), calls }

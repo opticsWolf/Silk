@@ -226,6 +226,47 @@ impl<'a> RoundState<'a> {
     }
 }
 
+/// Mid-round compaction, as a phase that does not hold the whole loop sees it:
+/// the compactor, the engine it rewrites, and the hooks that hear about it,
+/// borrowed on their own (N5). The one deliberate invalidation of the prefix
+/// (I11) lives here, so every phase that may compact gets it the same way.
+struct CompactCtx<'a> {
+    compactor: &'a mut Option<Compactor>,
+    engine: &'a mut dyn AgentEngine,
+    hooks: &'a HookChain,
+}
+
+impl CompactCtx<'_> {
+    /// Compact if the compactor agrees; whether the history changed.
+    async fn compact(
+        &mut self,
+        reason: Reason,
+        force: bool,
+        focus: Option<&str>,
+        guard: &mut PrefixGuard,
+        em: &mut RunEmitter<'_>,
+    ) -> bool {
+        let Some(compactor) = self.compactor.as_mut() else { return false };
+        let Some(report) = compactor.maybe_compact(&mut *self.engine, reason, force, focus).await else {
+            return false;
+        };
+        // The one deliberate invalidation of the prefix (I11).
+        guard.note_compaction();
+        self.hooks.emit(
+            HookEvent::AfterCompaction,
+            kw! {
+                "reason" => reason.as_str(),
+                "turns_dropped" => report.turns_dropped,
+                "tokens_before" => report.tokens_before,
+                "tokens_after" => report.tokens_after,
+                "summary_ref" => report.summary_ref,
+            },
+        );
+        em.compaction(reason, report);
+        true
+    }
+}
+
 pub struct AgentLoop {
     pub engine: Box<dyn AgentEngine>,
     pub tools: Option<Arc<dyn ToolRegistry>>,
@@ -349,24 +390,14 @@ has no price to quote -- and no bill either.",
         guard: &mut PrefixGuard,
         em: &mut RunEmitter<'_>,
     ) -> bool {
-        let Some(compactor) = self.compactor.as_mut() else { return false };
-        let Some(report) = compactor.maybe_compact(&mut *self.engine, reason, force, focus).await else {
-            return false;
-        };
-        // The one deliberate invalidation of the prefix (I11).
-        guard.note_compaction();
-        self.hooks.emit(
-            HookEvent::AfterCompaction,
-            kw! {
-                "reason" => reason.as_str(),
-                "turns_dropped" => report.turns_dropped,
-                "tokens_before" => report.tokens_before,
-                "tokens_after" => report.tokens_after,
-                "summary_ref" => report.summary_ref,
-            },
-        );
-        em.compaction(reason, report);
-        true
+        let mut ctx = self.compact_ctx();
+        ctx.compact(reason, force, focus, guard, em).await
+    }
+
+    /// This loop's compaction parts, borrowed separately so the phases that do
+    /// not hold it can compact too (N5).
+    fn compact_ctx(&mut self) -> CompactCtx<'_> {
+        CompactCtx { compactor: &mut self.compactor, engine: &mut *self.engine, hooks: &self.hooks }
     }
 
     fn take_steering(&mut self, em: &mut RunEmitter<'_>) {
@@ -403,7 +434,16 @@ has no price to quote -- and no bill either.",
                 StepOutcome::Retry => continue,
                 StepOutcome::Stop(outcome) => return outcome,
             };
-            let reply = match ModelCaller::new(self).call_model(st, &mut rs, req, em).await {
+            let mut caller = ModelCaller {
+                engine: &mut *self.engine,
+                has_tools: self.tools.is_some(),
+                hooks: &self.hooks,
+                limits: &self.limits,
+                control: &self.control,
+                retry: &self.retry,
+                compactor: &mut self.compactor,
+            };
+            let reply = match caller.call_model(st, &mut rs, req, em).await {
                 StepOutcome::Continue(reply) => reply,
                 StepOutcome::Retry => continue,
                 StepOutcome::Stop(outcome) => return outcome,

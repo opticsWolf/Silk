@@ -222,7 +222,9 @@ impl ChildSpec {
     /// The `PATH` [`ChildSpec::command`] hands the child, if the scrub leaves
     /// one: the same environment through the same scrub, so the spawn guard's
     /// classification cannot disagree with what the child resolves a bare
-    /// program name against (R10).
+    /// program name against (R10). `None` is a child whose environment carries
+    /// no `PATH` at all — which resolves no bare name, and is never a cue to
+    /// fall back to Silk's.
     fn child_path(&self) -> Option<OsString> {
         scrubbed_env(&self.secrets)
             .into_iter()
@@ -365,7 +367,9 @@ pub fn wrap(command: Command) -> CommandWrap {
 /// [`spawn_program`] instead: a `PermissionDenied` is then settled by looking at
 /// the program, rather than by the retry (N11).
 pub fn spawn(policy: SpawnPolicy, build: impl Fn() -> Command, what: &str) -> Result<Child, String> {
-    spawn_with(policy, None, None, build, what)
+    // No program to look at, so no `PATH` decides anything (E1): only a caller
+    // that names its program says which one its child searches (R10).
+    spawn_with(policy, None, ChildPath::Inherit, build, what)
 }
 
 /// [`spawn`], for a caller that knows the program the command names.
@@ -386,7 +390,7 @@ pub fn spawn_program(
     build: impl Fn() -> Command,
     what: &str,
 ) -> Result<Child, String> {
-    spawn_program_with_path(policy, program, None, build, what)
+    spawn_with(policy, Some(program), ChildPath::Inherit, build, what)
 }
 
 /// [`spawn_program`], with the `PATH` the child will be resolved against.
@@ -403,7 +407,7 @@ pub fn spawn_program_with_path(
     build: impl Fn() -> Command,
     what: &str,
 ) -> Result<Child, String> {
-    spawn_with(policy, Some(program), child_path, build, what)
+    spawn_with(policy, Some(program), ChildPath::from_option(child_path), build, what)
 }
 
 /// The one spawn path: *program* is how a `PermissionDenied` is settled,
@@ -412,7 +416,7 @@ pub fn spawn_program_with_path(
 fn spawn_with(
     policy: SpawnPolicy,
     program: Option<&Path>,
-    child_path: Option<&OsStr>,
+    child_path: ChildPath<'_>,
     build: impl Fn() -> Command,
     what: &str,
 ) -> Result<Child, String> {
@@ -434,6 +438,35 @@ fn spawn_with(
             // then the program's, which is how a `PermissionDenied` with no
             // program path to look at is settled.
             plain(build(), policy, what)
+        }
+    }
+}
+
+/// Which `PATH` a bare program name is resolved against (R10).
+///
+/// The two cases are different questions, and conflating them made a child with
+/// a rebuilt environment and no `PATH` at all be classified against Silk's own:
+/// `ChildSpec` clears the environment and hands over [`scrubbed_env`], so its
+/// child may inherit nothing — including no `PATH` — and then resolves no bare
+/// name, whatever Silk could run.
+#[derive(Clone, Copy)]
+enum ChildPath<'a> {
+    /// The child inherits this process's environment, so Silk's `PATH` is the
+    /// one it searches.
+    Inherit,
+    /// The child gets an environment of its own: this is the `PATH` it carries,
+    /// and `None` is one with no `PATH` in it.
+    Explicit(Option<&'a OsStr>),
+}
+
+impl<'a> ChildPath<'a> {
+    /// What a caller of [`spawn_program_with_path`] (or its blocking twin) said:
+    /// there, `None` is a child that inherits this process's environment, which
+    /// is what those functions have always promised.
+    fn from_option(child_path: Option<&'a OsStr>) -> ChildPath<'a> {
+        match child_path {
+            Some(path) => ChildPath::Explicit(Some(path)),
+            None => ChildPath::Inherit,
         }
     }
 }
@@ -464,10 +497,23 @@ fn spawn_with(
 /// *child_path* is the `PATH` the child is resolved against, which is what makes
 /// that evidence the child's: a bare program name is only "missing" relative to
 /// the `PATH` the child will search (R10).
-fn refused_the_program(error: &std::io::Error, program: Option<&Path>, child_path: Option<&OsStr>) -> bool {
+fn refused_the_program(error: &std::io::Error, program: Option<&Path>, child_path: ChildPath<'_>) -> bool {
+    refused_the_program_with(error, program, child_path, std::env::var_os("PATH").as_deref())
+}
+
+/// [`refused_the_program`] with Silk's own `PATH` handed in, so a test can say
+/// what an inheriting child would be resolved against without `set_var` (N18).
+fn refused_the_program_with(
+    error: &std::io::Error,
+    program: Option<&Path>,
+    child_path: ChildPath<'_>,
+    silk_path: Option<&OsStr>,
+) -> bool {
     match error.kind() {
         ErrorKind::NotFound | ErrorKind::InvalidInput => true,
-        ErrorKind::PermissionDenied => program.is_some_and(|program| !runnable(program, child_path)),
+        ErrorKind::PermissionDenied => {
+            program.is_some_and(|program| !runnable_with(program, child_path, silk_path))
+        }
         _ => false,
     }
 }
@@ -489,20 +535,25 @@ fn refused_the_program(error: &std::io::Error, program: Option<&Path>, child_pat
 /// resolution finds without `set_var` (N18).
 ///
 /// *child_path* is the `PATH` the child itself gets: the one its builder set,
-/// or `None` for a child that inherits this process's environment, which is the
-/// only case Silk's own `PATH` is the answer. Reading Silk's `PATH` for a child
-/// whose environment was rebuilt (`env_clear` plus [`scrubbed_env`], which is
-/// every `ChildSpec`) classified a bare name against a `PATH` that child never
-/// sees (R10).
-fn runnable(program: &Path, child_path: Option<&OsStr>) -> bool {
+/// or [`ChildPath::Inherit`] for a child that inherits this process's
+/// environment, which is the only case Silk's own `PATH` is the answer. Reading
+/// Silk's `PATH` for a child whose environment was rebuilt (`env_clear` plus
+/// [`scrubbed_env`], which is every `ChildSpec`) classified a bare name against
+/// a `PATH` that child never sees — and made a child with no `PATH` at all look
+/// like it could run what Silk can (R10).
+///
+/// *silk_path* is this process's own `PATH`, read only for an inheriting child,
+/// and handed in rather than read so a test can say what that resolution finds
+/// without `set_var` (N18).
+fn runnable_with(program: &Path, child_path: ChildPath<'_>, silk_path: Option<&OsStr>) -> bool {
     match child_path {
-        Some(path) => runnable_in(program, Some(path)),
-        None => runnable_in(program, std::env::var_os("PATH").as_deref()),
+        ChildPath::Explicit(path) => runnable_in(program, path),
+        ChildPath::Inherit => runnable_in(program, silk_path),
     }
 }
 
-/// [`runnable`] with the value of `PATH` it should search, `None` standing for a
-/// process whose environment has none.
+/// [`runnable_with`] with the value of `PATH` it should search, `None` standing
+/// for a process whose environment has none.
 fn runnable_in(program: &Path, path: Option<&OsStr>) -> bool {
     if !is_bare_name(program) {
         return executable(program);
@@ -698,7 +749,7 @@ pub fn spawn_std(
     build: impl Fn() -> std::process::Command,
     what: &str,
 ) -> Result<StdChild, String> {
-    spawn_std_with(policy, None, None, build, what)
+    spawn_std_with(policy, None, ChildPath::Inherit, build, what)
 }
 
 /// [`spawn_std`], for a caller that knows the program the command names: the
@@ -709,7 +760,7 @@ pub fn spawn_std_program(
     build: impl Fn() -> std::process::Command,
     what: &str,
 ) -> Result<StdChild, String> {
-    spawn_std_program_with_path(policy, program, None, build, what)
+    spawn_std_with(policy, Some(program), ChildPath::Inherit, build, what)
 }
 
 /// [`spawn_std_program`], with the `PATH` the child will be resolved against:
@@ -721,13 +772,13 @@ pub fn spawn_std_program_with_path(
     build: impl Fn() -> std::process::Command,
     what: &str,
 ) -> Result<StdChild, String> {
-    spawn_std_with(policy, Some(program), child_path, build, what)
+    spawn_std_with(policy, Some(program), ChildPath::from_option(child_path), build, what)
 }
 
 fn spawn_std_with(
     policy: SpawnPolicy,
     program: Option<&Path>,
-    child_path: Option<&OsStr>,
+    child_path: ChildPath<'_>,
     build: impl Fn() -> std::process::Command,
     what: &str,
 ) -> Result<StdChild, String> {
@@ -827,7 +878,7 @@ fn guarded(
     what: &str,
     guard: impl process_wrap::tokio::CommandWrapper + Clone + 'static,
 ) -> Result<Child, String> {
-    guarded_with(policy, None, None, build, what, guard)
+    guarded_with(policy, None, ChildPath::Inherit, build, what, guard)
 }
 
 /// [`guarded`], with the program a caller knows and the `PATH` its child is
@@ -837,7 +888,7 @@ fn guarded(
 fn guarded_with(
     policy: SpawnPolicy,
     program: Option<&Path>,
-    child_path: Option<&OsStr>,
+    child_path: ChildPath<'_>,
     build: impl Fn() -> Command,
     what: &str,
     guard: impl process_wrap::tokio::CommandWrapper + Clone + 'static,
@@ -919,9 +970,17 @@ async fn bounded<R: AsyncRead + Unpin>(mut r: R, cap: usize) -> (Vec<u8>, bool) 
 /// [`SpawnPolicy::FailClosed`], when its tree guard could not be established).
 pub async fn run(spec: &ChildSpec, cancel: impl Future<Output = ()>) -> Result<ChildOutput, String> {
     let what = format!("'{}'", spec.program.display());
+    // This spec rebuilds the child's environment, so the `PATH` it carries is
+    // the spec's own — and one with none at all is `ChildPath::Explicit(None)`,
+    // never a fall back to Silk's (R10).
     let child_path = spec.child_path();
-    let mut child =
-        spawn_program_with_path(spec.policy, &spec.program, child_path.as_deref(), || spec.command(), &what)?;
+    let mut child = spawn_with(
+        spec.policy,
+        Some(&spec.program),
+        ChildPath::Explicit(child_path.as_deref()),
+        || spec.command(),
+        &what,
+    )?;
     let out = child.take_stdout().expect("piped");
     let err = child.take_stderr().expect("piped");
     let cap = spec.output_cap;
@@ -1002,24 +1061,37 @@ mod tests {
         }
         // The classification itself, which is what the two arms share.
         for kind in [ErrorKind::NotFound, ErrorKind::InvalidInput] {
-            assert!(refused_the_program(&std::io::Error::from(kind), None, None), "{kind:?}");
+            assert!(refused_the_program(&std::io::Error::from(kind), None, ChildPath::Inherit), "{kind:?}");
         }
         assert!(
-            !refused_the_program(&std::io::Error::other("AssignProcessToJobObject failed"), None, None),
+            !refused_the_program(
+                &std::io::Error::other("AssignProcessToJobObject failed"),
+                None,
+                ChildPath::Inherit
+            ),
             "a guard's own error stays a guard failure"
         );
         // N11: `PermissionDenied` is the guard's as often as the program's, so
         // the kind alone never says it was the program...
         let denied = std::io::Error::from(ErrorKind::PermissionDenied);
-        assert!(!refused_the_program(&denied, None, None), "an unproven `PermissionDenied` is the guard's");
+        assert!(
+            !refused_the_program(&denied, None, ChildPath::Inherit),
+            "an unproven `PermissionDenied` is the guard's"
+        );
         // ... a program that is not there, or is not a file this user could
         // run, is the program's answer ...
         let missing = dir.path().join(name);
-        assert!(refused_the_program(&denied, Some(&missing), None), "a missing program is the program's");
+        assert!(
+            refused_the_program(&denied, Some(&missing), ChildPath::Inherit),
+            "a missing program is the program's"
+        );
         // ... and a program that is there and runnable is the guard's, which is
         // the side `LogAndContinue` has to act on.
         let runnable = std::env::current_exe().expect("this test binary");
-        assert!(!refused_the_program(&denied, Some(&runnable), None), "a runnable program is the guard's");
+        assert!(
+            !refused_the_program(&denied, Some(&runnable), ChildPath::Inherit),
+            "a runnable program is the guard's"
+        );
     }
 
     /// P12: a bare program name is resolved the way the OS resolves it — against
@@ -1084,18 +1156,66 @@ mod tests {
         // The child looks in a directory that holds it: the refusal was the
         // guard's, so `LogAndContinue` may run the command again.
         assert!(
-            !refused_the_program(&denied, Some(name), Some(child.path().as_os_str())),
+            !refused_the_program(&denied, Some(name), ChildPath::Explicit(Some(child.path().as_os_str()))),
             "the child's own PATH decides"
         );
         // The same bare name under a `PATH` that does not hold it is the
         // program's answer, whoever the `PATH` belongs to.
-        assert!(refused_the_program(&denied, Some(name), Some(elsewhere.path().as_os_str())));
+        assert!(refused_the_program(
+            &denied,
+            Some(name),
+            ChildPath::Explicit(Some(elsewhere.path().as_os_str()))
+        ));
         // And a child that sets no `PATH` of its own inherits Silk's, which
         // holds no temporary directory either.
         assert!(
-            refused_the_program(&denied, Some(name), None),
+            refused_the_program(&denied, Some(name), ChildPath::Inherit),
             "an inheriting child is classified against Silk's PATH"
         );
+    }
+
+    /// R10, the residual: a child whose environment was rebuilt with no `PATH`
+    /// in it at all resolves no bare name, and is never classified against
+    /// Silk's. Failing-first: every `ChildSpec` has that environment, and while
+    /// its absent `PATH` was passed as `None` — which meant "inherits" — the
+    /// bare name was resolved against Silk's `PATH` and a program this child
+    /// could never start was reported as the guard's failure, which
+    /// `LogAndContinue` then retried unguarded.
+    #[test]
+    fn a_child_with_no_path_in_its_environment_does_not_inherit_silks() {
+        let dir = tempfile::tempdir().unwrap();
+        // On Windows the loader appends `PATHEXT`, so the file carries one of
+        // the extensions a bare name may resolve to.
+        #[cfg(unix)]
+        let file = dir.path().join("silk-no-path-probe");
+        #[cfg(windows)]
+        let file = dir.path().join("silk-no-path-probe.EXE");
+        std::fs::write(&file, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let name = Path::new("silk-no-path-probe");
+        // A `PATH` that does hold the probe, so the two answers below can only
+        // differ in whose `PATH` was read.
+        let silk_path = dir.path().as_os_str();
+        let denied = std::io::Error::from(ErrorKind::PermissionDenied);
+
+        // An inheriting child searches it, so this name is the guard's answer.
+        assert!(
+            !refused_the_program_with(&denied, Some(name), ChildPath::Inherit, Some(silk_path)),
+            "an inheriting child searches Silk's PATH"
+        );
+        // A child of its own with no `PATH` searches nothing: the same name is
+        // missing for it, and the answer is the program's.
+        assert!(
+            refused_the_program_with(&denied, Some(name), ChildPath::Explicit(None), Some(silk_path)),
+            "a child with no PATH of its own does not fall back to Silk's"
+        );
+        // Which is the classification itself, not a side effect of the guard.
+        assert!(runnable_with(name, ChildPath::Inherit, Some(silk_path)), "Silk's PATH holds the probe");
+        assert!(!runnable_with(name, ChildPath::Explicit(None), Some(silk_path)), "no PATH resolves nothing");
     }
 
     /// E2 on Windows, without needing a parent job that denies breakaway: the
@@ -1340,7 +1460,7 @@ mod tests {
         let mut child = guarded_with(
             SpawnPolicy::LogAndContinue,
             Some(&program),
-            None,
+            ChildPath::Inherit,
             || marker_command(&marker),
             "'llama-server'",
             Denied,
@@ -1362,7 +1482,7 @@ mod tests {
         let error = guarded_with(
             SpawnPolicy::FailClosed,
             Some(&program),
-            None,
+            ChildPath::Inherit,
             || marker_command(&marker),
             "'tofu'",
             Denied,
