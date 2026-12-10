@@ -136,7 +136,7 @@ jobs:
       # gates.
       - name: pins (okfgraph)
         run: |
-          if cargo xtask pins --okfgraph okf-src/Cargo.toml; then
+          if cargo xtask pins --weave weave-src/Cargo.lock --okfgraph okf-src/Cargo.toml; then
             exit 0
           fi
           echo "::error::Silk and OKFgraph disagree on a shared pin (above); align one to the other and announce it under \"Pins\" in OKFgraph's CHANGELOG"
