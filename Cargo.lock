@@ -9418,7 +9418,7 @@ dependencies = [
 
 [[package]]
 name = "silk-acp"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -9437,7 +9437,7 @@ dependencies = [
 
 [[package]]
 name = "silk-cli"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -9458,7 +9458,7 @@ dependencies = [
 
 [[package]]
 name = "silk-core"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "async-trait",
  "futures",
@@ -9474,7 +9474,7 @@ dependencies = [
 
 [[package]]
 name = "silk-gpui"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "gpui-kit",
  "lace-gpui",
@@ -9487,7 +9487,7 @@ dependencies = [
 
 [[package]]
 name = "silk-ledger"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "macrame-db",
  "proptest",
@@ -9501,7 +9501,7 @@ dependencies = [
 
 [[package]]
 name = "silk-mcp"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "async-trait",
  "axum",
@@ -9520,7 +9520,7 @@ dependencies = [
 
 [[package]]
 name = "silk-models"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "async-trait",
  "bytes",
@@ -9543,7 +9543,7 @@ dependencies = [
 
 [[package]]
 name = "silk-nodes"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -9566,7 +9566,7 @@ dependencies = [
 
 [[package]]
 name = "silk-okf"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "libc",
  "okfgraph",
@@ -9580,7 +9580,7 @@ dependencies = [
 
 [[package]]
 name = "silk-onnx-serve"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -9596,7 +9596,7 @@ dependencies = [
 
 [[package]]
 name = "silk-runtime"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "async-trait",
  "reqwest 0.13.5",
@@ -9616,7 +9616,7 @@ dependencies = [
 
 [[package]]
 name = "silk-sandbox"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "cap-primitives",
  "cap-std",
@@ -9634,7 +9634,7 @@ dependencies = [
 
 [[package]]
 name = "silk-tools"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -9659,7 +9659,7 @@ dependencies = [
 
 [[package]]
 name = "silk-wire"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -13297,7 +13297,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.5.4"
+version = "0.5.5"
 
 [[package]]
 name = "y4m"
