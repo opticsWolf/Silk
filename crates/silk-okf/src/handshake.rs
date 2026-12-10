@@ -111,8 +111,11 @@ impl StartHandshake {
         let waiting = self.wait_for_owner(child_pid, &tail, &exit).await;
         // The rotation lock is held until this start's owner has published its
         // record (or gone): until then it is a live owner discovery cannot see
-        // yet, and a concurrent start must not take the lock and rotate it.
-        drop(rotation);
+        // yet, and a concurrent start must not take the lock and rotate it. A
+        // start whose wait timed out with the child still running keeps holding
+        // it until that child goes (R1, §4.1 #1): `wait_for_owner` gave up, the
+        // owner did not.
+        release_rotation_after(rotation, &waiting, child_pid, &exit);
         let found = self.settle(waiting, &tail).await?;
         Ok((found, tail))
     }
@@ -195,6 +198,38 @@ impl StartHandshake {
             }),
         }
     }
+}
+
+/// Let go of the rotation lock this start took — or, when its wait timed out
+/// with the child it spawned still alive, hand the lock to a small background
+/// task that releases it only once that child has gone (R1, §4.1 #1).
+///
+/// A child that has not published a record by the deadline is a live owner that
+/// discovery cannot see. Releasing the lock there lets the next start find no
+/// live owner, rotate `<db>.serve.err.log` to `.1` under the slow child, and
+/// carry off every line that child is still writing — the rotation R1 exists to
+/// prevent. The lock therefore outlives the start's own wait and dies with the
+/// child it was protecting. With no runtime to wait on, it goes with the start,
+/// as it always did.
+fn release_rotation_after(
+    rotation: Option<RotationLock>,
+    waiting: &Waiting,
+    child_pid: Option<u32>,
+    exit: &Exit,
+) {
+    let Some(rotation) = rotation else { return };
+    let slow_child =
+        matches!(waiting, Waiting::TimedOut) && exit.code().is_none() && child_pid.is_some_and(pid_alive);
+    if !slow_child {
+        return;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+    let gone = exit.clone();
+    handle.spawn(async move {
+        gone.wait_gone().await;
+        // The lock is released here: the child it protects has gone.
+        let _held = rotation;
+    });
 }
 
 /// A refused start: §12.2 connects to the holder instead of retrying. The
@@ -392,7 +427,12 @@ enum Waiting {
 
 /// A child's exit status, shared with the start loop.
 #[derive(Clone, Default)]
-struct Exit(Arc<Mutex<Option<std::process::ExitStatus>>>);
+struct Exit {
+    status: Arc<Mutex<Option<std::process::ExitStatus>>>,
+    /// A wake-up for whoever is waiting on the exit, so the rotation lock a
+    /// timed-out start holds is released the moment its child goes (R1).
+    gone: Arc<tokio::sync::Notify>,
+}
 
 impl Exit {
     /// Reap `child` whenever it goes: a daemon Silk started outlives this
@@ -413,13 +453,121 @@ impl Exit {
     }
 
     fn set(&self, status: std::process::ExitStatus) {
-        if let Ok(mut slot) = self.0.lock() {
+        if let Ok(mut slot) = self.status.lock() {
             *slot = Some(status);
         }
+        // After the status is in, so a waiter that is woken always reads it.
+        self.gone.notify_one();
     }
 
     /// `Some(code)` once it has exited; `None` while it runs.
     fn code(&self) -> Option<Option<i32>> {
-        self.0.lock().ok().and_then(|slot| slot.as_ref().map(|status| status.code()))
+        self.status.lock().ok().and_then(|slot| slot.as_ref().map(|status| status.code()))
+    }
+
+    /// Wait until the child has exited, however long that is.
+    async fn wait_gone(&self) {
+        loop {
+            // Checked with the wake-up already armed, so an exit that lands in
+            // between leaves its permit for `notified` rather than a missed
+            // signal.
+            let notified = self.gone.notified();
+            if self.code().is_some() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The exit status of a child that has already gone, built portably: a real
+    /// short-lived process is the only way to make one on Windows, and `cmd` /
+    /// `sh` are the two this workspace already depends on.
+    fn exited() -> std::process::ExitStatus {
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/c", "exit", "3"]);
+            command
+        } else {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "exit 3"]);
+            command
+        };
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("a command that exits at once")
+    }
+
+    fn lock_file() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::TempDir::new().expect("a temporary directory");
+        let lock = dir.path().join("okfgraph.db.serve.err.lock");
+        (dir, lock)
+    }
+
+    /// R1 (§4.1 #1): a start whose wait timed out with its `okf serve` child
+    /// still running keeps `<db>.serve.err.lock` until that child has gone, so
+    /// the next start cannot take the lock and rotate the stderr file out from
+    /// under the slow owner. Failing-first: the lock used to be dropped the
+    /// moment the wait returned, and the assertion below failed at once.
+    #[tokio::test]
+    async fn a_timed_out_start_holds_the_rotation_lock_until_its_child_goes() {
+        let (_dir, path) = lock_file();
+        let held = RotationLock::try_acquire(&path).expect("the first start takes the lock");
+        // The child the wait gave up on, still alive: only "a process that
+        // exists" is asked of the pid, so this test process stands in for it.
+        let exit = Exit::default();
+        release_rotation_after(Some(held), &Waiting::TimedOut, Some(std::process::id()), &exit);
+
+        assert!(
+            RotationLock::try_acquire(&path).is_none(),
+            "a later start must not take the lock while the slow child is alive"
+        );
+
+        // The child goes, and the lock goes with it.
+        exit.set(exited());
+        let mut freed = false;
+        for _ in 0..100 {
+            if RotationLock::try_acquire(&path).is_some() {
+                freed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(freed, "the lock is released once the child it protects has gone");
+    }
+
+    /// And a start that settled inside its window — a record, a refusal, an
+    /// exit — has nothing left to protect: the lock is released at once, so the
+    /// next rotation is not held up by a wait that already ended.
+    #[tokio::test]
+    async fn a_settled_start_releases_the_rotation_lock_at_once() {
+        let (_dir, path) = lock_file();
+        let held = RotationLock::try_acquire(&path).expect("the first start takes the lock");
+        let exit = Exit::default();
+        let settled = Waiting::Exited { status: Some(3), detail: String::new() };
+        release_rotation_after(Some(held), &settled, Some(std::process::id()), &exit);
+        assert!(
+            RotationLock::try_acquire(&path).is_some(),
+            "a start that settled releases the lock with its own wait"
+        );
+    }
+
+    /// A timed-out start whose child had already exited is the same case: there
+    /// is no owner left to rotate anything out from under.
+    #[tokio::test]
+    async fn a_timed_out_start_whose_child_is_gone_releases_the_lock_at_once() {
+        let (_dir, path) = lock_file();
+        let held = RotationLock::try_acquire(&path).expect("the first start takes the lock");
+        let exit = Exit::default();
+        exit.set(exited());
+        release_rotation_after(Some(held), &Waiting::TimedOut, Some(std::process::id()), &exit);
+        assert!(RotationLock::try_acquire(&path).is_some(), "nothing left to protect");
     }
 }

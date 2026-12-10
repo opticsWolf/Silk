@@ -191,31 +191,59 @@ impl Drop for RotationLock {
 }
 
 /// Which file an open handle refers to, independent of its name: `(dev, ino)`
-/// on Unix, `(volume serial, file index)` on Windows (R7).
+/// on Unix, `(volume serial, file id)` on Windows, with the file id wide enough
+/// for a volume whose ids are not 64 bits (R7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FileId(u64, u64);
+pub(crate) struct FileId(u64, u128);
 
 #[cfg(unix)]
 pub(crate) fn file_id(file: &std::fs::File) -> Option<FileId> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata().ok()?;
-    Some(FileId(meta.dev(), meta.ino()))
+    Some(FileId(meta.dev(), u128::from(meta.ino())))
 }
 
 #[cfg(windows)]
 pub(crate) fn file_id(file: &std::fs::File) -> Option<FileId> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, BY_HANDLE_FILE_INFORMATION,
+        FILE_ID_INFO,
+    };
 
-    // SAFETY: an all-zero `BY_HANDLE_FILE_INFORMATION` is a valid value.
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // `FileIdInfo` first: it is the only call that answers with the whole file
+    // id, 128 bits of it next to a 64-bit volume serial. ReFS and Dev Drive
+    // volumes issue ids that do not fit the older call's 32-bit index, so a
+    // tail that identified itself by `nFileIndexHigh/Low` there could take
+    // another file for its own (R7).
+    let mut info = FILE_ID_INFO::default();
     // SAFETY: `file` owns a live handle for the duration of the call, and
-    // `info` is a valid out-parameter of the right type.
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info) };
+    // `info` is a valid out-parameter of exactly the size passed.
+    let asked = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileIdInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if asked != 0 {
+        // The 16 bytes are compared as one number, which is all a `FileId` is
+        // for: which handle refers to which file.
+        return Some(FileId(info.VolumeSerialNumber, u128::from_le_bytes(info.FileId.Identifier)));
+    }
+
+    // A filesystem that does not answer `FileIdInfo` at all (FAT, and anything
+    // else without 128-bit ids) still answers the older call, where the 64-bit
+    // index is unique because there is nothing wider to confuse it with.
+    // SAFETY: as above, for the older call's own out-parameter.
+    let mut older: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` owns a live handle, and `older` is a valid out-parameter.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut older) };
     (ok != 0).then(|| {
-        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-        FileId(u64::from(info.dwVolumeSerialNumber), index)
+        let index = (u64::from(older.nFileIndexHigh) << 32) | u64::from(older.nFileIndexLow);
+        FileId(u64::from(older.dwVolumeSerialNumber), u128::from(index))
     })
 }
 
@@ -479,5 +507,31 @@ mod tests {
         assert!(!read.contains("later owner"), "never a stranger's log: {read}");
         let locked = tail.locked().expect("the refusal is found across the rotation");
         assert_eq!(locked.url(), Some("http://127.0.0.1:9000"));
+    }
+
+    /// R7: the identity a tail records is the file's own, not its name's. Two
+    /// handles to one file agree, two files do not, and a file rotated aside
+    /// keeps the identity it had. On Windows this is `FileIdInfo`'s 128-bit
+    /// answer where the filesystem has one, which is what makes the id unique
+    /// on ReFS and Dev Drive volumes — the older call's 32-bit index is not.
+    #[test]
+    fn a_file_is_identified_by_its_handle_not_its_name() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let one = dir.path().join("one.log");
+        let two = dir.path().join("two.log");
+        std::fs::write(&one, b"one\n").unwrap();
+        std::fs::write(&two, b"two\n").unwrap();
+
+        let handle = std::fs::OpenOptions::new().append(true).open(&one).unwrap();
+        let same = std::fs::OpenOptions::new().append(true).open(&one).unwrap();
+        let other = std::fs::OpenOptions::new().append(true).open(&two).unwrap();
+        let id = file_id(&handle).expect("an open file has an identity");
+        assert_eq!(file_id(&same), Some(id), "two handles to one file agree");
+        assert_ne!(file_id(&other), Some(id), "two files are not one file");
+
+        // A rotation renames the file; the handle still names the same one.
+        std::fs::rename(&one, rotated_path(&one)).unwrap();
+        assert_eq!(file_id(&handle), Some(id), "a rotation does not change identity");
+        assert!(Tail::of(&one, 0, &handle).open().is_some(), "the tail follows it");
     }
 }

@@ -227,7 +227,8 @@ pub struct ServerInfo {
 /// set on purpose, so a token nobody can read is the operator's problem to see:
 /// authenticating with `WEAVE_CONTROL_TOKEN` instead would send a credential
 /// they did not mean to use, and hide the mistake until Weave refused the
-/// handshake.
+/// handshake. A value that is blank names no file at all, and is read as unset
+/// (R6).
 pub fn control_token(explicit: Option<String>) -> Result<Option<String>, String> {
     control_token_with(explicit, |name| std::env::var_os(name))
 }
@@ -246,9 +247,14 @@ pub(crate) fn control_token_with(
     if let Some(token) = explicit.as_deref().and_then(given) {
         return Ok(Some(token));
     }
-    // A variable that is set and names no file at all (`WEAVE_CONTROL_TOKEN_FILE=`)
-    // is not a token file either, and the variable is next.
-    if let Some(path) = env("WEAVE_CONTROL_TOKEN_FILE").filter(|path| !path.is_empty()) {
+    // A variable that is set and names no file at all (`WEAVE_CONTROL_TOKEN_FILE=`,
+    // or blanks where a path would go) is not a token file either, and the
+    // variable is next. Emptiness is judged on the trimmed value, as Weave's own
+    // `main.rs` does, so `WEAVE_CONTROL_TOKEN_FILE=   ` is no path rather than a
+    // file named with spaces (R6).
+    if let Some(path) =
+        env("WEAVE_CONTROL_TOKEN_FILE").filter(|path| !path.to_string_lossy().trim().is_empty())
+    {
         let named = path.to_string_lossy().into_owned();
         let contents = std::fs::read_to_string(&path).map_err(|error| {
             format!("WEAVE_CONTROL_TOKEN_FILE names '{named}', and it cannot be read: {error}")
@@ -412,5 +418,28 @@ mod tests {
         // And no token at all stays no token: a `--no-auth` listener still
         // accepts a handshake that carries none.
         assert_eq!(control_token_with(None, |_| None), Ok(None));
+    }
+
+    /// R6: a `WEAVE_CONTROL_TOKEN_FILE` that holds only whitespace names no
+    /// path, exactly like an empty one — Weave's own `main.rs` judges it on
+    /// `!p.trim().is_empty()`. Failing-first: before this, the blank value was
+    /// taken for a path, its (unreadable) file was an error, and
+    /// `WEAVE_CONTROL_TOKEN` never got its turn. The environment is handed in,
+    /// so nothing here `set_var`s (N18).
+    #[test]
+    fn a_whitespace_only_token_file_variable_names_no_path() {
+        for blank in [" ", "\t", "   \r\n", ""] {
+            let blank = blank.to_string();
+            let env = move |name: &str| match name {
+                "WEAVE_CONTROL_TOKEN_FILE" => Some(blank.clone().into()),
+                "WEAVE_CONTROL_TOKEN" => Some("from-the-environment".into()),
+                _ => None,
+            };
+            assert_eq!(
+                control_token_with(None, env),
+                Ok(Some("from-the-environment".to_string())),
+                "a blank token-file variable falls through to the variable"
+            );
+        }
     }
 }
