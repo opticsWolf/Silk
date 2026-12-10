@@ -74,6 +74,7 @@
 
 mod client;
 mod discovery;
+mod slots;
 mod supervisor;
 mod types;
 
