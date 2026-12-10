@@ -54,6 +54,7 @@ pub mod binary;
 pub mod daemon;
 pub mod discovery;
 pub mod error;
+mod handshake;
 pub mod jobs;
 pub mod lanes;
 pub mod lease;
