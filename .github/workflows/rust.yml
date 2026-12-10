@@ -72,6 +72,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # `--workspace` below reaches `silk-gpui`, whose font stack asks
+      # pkg-config for fontconfig (yeslogic-fontconfig-sys) and whose tests
+      # link the X11/GL libraries: the runner image carries none of them, so
+      # clippy and the tests fail to build without this step (Plan 17 AM-4).
+      # The same six packages as coverage.yml's "Linux GUI system deps".
+      - name: Linux GUI system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev libfreetype6-dev \
+            libxkbcommon0 libxkbcommon-x11-0 libgl1 libegl1
+
       - name: rustfmt
         run: cargo fmt --all --check
 

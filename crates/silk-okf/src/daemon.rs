@@ -46,7 +46,7 @@ use crate::discovery::{DiscoveryRecord, LockedRefusal, LOCKED_EXIT};
 use crate::error::{Error, Result};
 use crate::lanes::LaneConfig;
 use crate::lease::{Attachments, LeaseKeeper};
-use crate::log_tail::{open_stderr, stderr_path, Tail};
+use crate::log_tail::{open_stderr, rotate_if_due, rotation_lock_path, stderr_path, RotationLock, Tail};
 use crate::ops::Ops;
 use crate::paths;
 
@@ -257,22 +257,68 @@ impl OkfDaemonManager {
         };
         let probed = binary::probe(&exe).await?;
         let args = serve_args(db, lane, options)?;
-        let stderr = stderr_path(db);
         // Opened for appending, never truncated, and the byte this start's own
         // lines will begin at is what the handshake below reads (P5): a start
         // can be *refused* — another process owns the database and holds the
-        // lock — and that owner is still writing this very file.
-        let log = open_stderr(&stderr).ok();
+        // lock — and that owner is still writing this very file. Rotated first
+        // only when no live owner holds the database (R1, `prepare_stderr`).
+        let StderrStart { path: stderr, log, rotation } = self.prepare_stderr(db).await;
         let start_offset = log.as_ref().map_or(0, |(_, start)| *start);
         let child = spawn_owner(db, &exe, &args, log.as_ref().map(|(file, _)| file))?;
         // The pid this start must see in the record, taken before the child is
         // handed to the reaper: the record of *this* child is the only one a
         // start may attach to (G18).
         let child_pid = child.id();
-        let tail = Tail::at(stderr, start_offset);
+        let tail = match &log {
+            Some((file, _)) => Tail::of(stderr, start_offset, file),
+            None => Tail::default(),
+        };
         let exit = Exit::reap(child);
         let waiting = self.wait_for_owner(db, child_pid, &tail, &exit, options.start_timeout).await;
+        // The rotation lock is held until this start's owner has published its
+        // record (or gone): until then it is a live owner discovery cannot see
+        // yet, and a concurrent start must not take the lock and rotate it.
+        drop(rotation);
         self.settle_start(db, waiting, probed, &tail).await
+    }
+
+    /// The stderr file a start hands its child, rotated first only when that
+    /// is safe (R1, Plan 17 AM-1).
+    ///
+    /// Under the advisory lock `<db>.serve.err.lock`, taken without waiting:
+    /// probe for a live owner, rotate `<db>.serve.err.log` to `.1` only when
+    /// there is none and the file has reached the cap, then open it for
+    /// appending. A start that cannot take the lock — another start is between
+    /// these steps, or waiting for the owner it spawned — or that finds a live
+    /// owner, skips rotation entirely and appends. The lock comes back in
+    /// [`StderrStart::rotation`] so the caller holds it until its own child has
+    /// published a record.
+    async fn prepare_stderr(&self, db: &Path) -> StderrStart {
+        let path = stderr_path(db);
+        let rotation = RotationLock::try_acquire(&rotation_lock_path(db));
+        if let Some(held) = &rotation {
+            if !self.owner_alive(db).await {
+                rotate_if_due(&path, held);
+            }
+        }
+        let log = open_stderr(&path).ok();
+        StderrStart { path, log, rotation }
+    }
+
+    /// Whether some owner may be holding `db` (and so writing its stderr
+    /// file): a record for it naming a live pid, or an owner that answers
+    /// discovery. Every doubt — an unreadable record, a path that is not
+    /// UTF-8, an owner of another contract — counts as alive, because the cost
+    /// of a wrong "alive" is one rotation skipped, and the cost of a wrong
+    /// "dead" is a running owner's log carried off to `.1`.
+    async fn owner_alive(&self, db: &Path) -> bool {
+        match DiscoveryRecord::read(db) {
+            Ok(Some(record)) if record.serves(db) && pid_alive(record.pid) => return true,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+        let Some(text) = db.to_str() else { return true };
+        !matches!(OkfClient::connect(text, self.inner.options.discover_timeout).await, Ok(None))
     }
 
     /// What a start's wait came to, as a daemon or the error that says why not.
@@ -493,6 +539,66 @@ fn spawn_owner(
             detail: format!("cannot run {}: {err}", exe.display()),
         },
     )
+}
+
+/// What [`OkfDaemonManager::prepare_stderr`] hands a start.
+struct StderrStart {
+    /// `<db>.serve.err.log`.
+    path: PathBuf,
+    /// The file opened for appending, and the byte this start's lines begin
+    /// at; `None` when it could not be opened (the child's stderr is then
+    /// discarded, not a failed start).
+    log: Option<(std::fs::File, u64)>,
+    /// The rotation lock, when this start got it: held until the child has
+    /// published its record.
+    rotation: Option<RotationLock>,
+}
+
+/// Whether a process with this pid exists. A pid that has been reused by an
+/// unrelated process reads as alive, which only ever skips a rotation.
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 checks for existence and permission and sends nothing.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    // EPERM: it exists, it just is not ours to signal.
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: OpenProcess takes plain values and returns a handle or null.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        // A process we may not query still exists.
+        // SAFETY: reads this thread's last-error value.
+        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    }
+    let mut code = 0u32;
+    // SAFETY: `handle` is the live process handle opened above and `code` a
+    // valid out-parameter; the handle is closed exactly once.
+    // A query that fails says nothing either way: count it as alive.
+    unsafe {
+        let queried = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        queried == 0 || code == STILL_ACTIVE as u32
+    }
+}
+
+/// No way to ask on this platform: assume alive, which only skips a rotation.
+#[cfg(not(any(windows, unix)))]
+fn pid_alive(_pid: u32) -> bool {
+    true
 }
 
 /// What the wait for a record came to.
@@ -965,5 +1071,101 @@ mod tests {
         assert_eq!(left.url(), right.url());
         assert_eq!(left.lease_id(), right.lease_id(), "one graph, one lease");
         assert_eq!(owner.leases(), 1);
+    }
+
+    /// A record for `db` naming `url` and this test's (live) pid.
+    fn write_live_record(db: &Path, url: &str) {
+        std::fs::write(
+            paths::record_path(db),
+            serde_json::json!({
+                "format": 1, "url": url, "pid": std::process::id(),
+                "db_path": db.display().to_string(), "started_at": 1, "contract": "okf-ops/1",
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    /// A `serve.err.log` past the rotation cap.
+    fn oversized_log(file: &Path) -> u64 {
+        let mut text = String::new();
+        let line = format!("{}\n", "x".repeat(1023));
+        while (text.len() as u64) <= crate::log_tail::MAX_STDERR_BYTES {
+            text.push_str(&line);
+        }
+        std::fs::write(file, &text).unwrap();
+        text.len() as u64
+    }
+
+    /// R1 (AM-1, AM-2): a start that runs while a live owner holds the
+    /// database must not rotate that owner's `serve.err.log` aside. The owner
+    /// keeps writing through the handle it was spawned with, so a rename would
+    /// carry every line it writes afterwards into `.1` -- and on Windows the
+    /// rename succeeds, because `std::fs::File` opens with `FILE_SHARE_DELETE`.
+    #[tokio::test]
+    async fn a_start_beside_a_live_owner_does_not_rotate_its_log() {
+        use std::io::Write;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = db_in(dir.path());
+        let owner = FakeOwner::start(State::for_db(&db));
+        write_live_record(&db, owner.url());
+        let file = stderr_path(&db);
+        let before = oversized_log(&file);
+        // The owner's own stderr handle, held open as a running owner holds it.
+        let mut owner_log = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+
+        let manager = OkfDaemonManager::with_options(options());
+        let start = manager.prepare_stderr(&db).await;
+        owner_log.write_all(b"the owner is still talking\n").unwrap();
+        drop(owner_log);
+
+        assert!(!crate::log_tail::rotated_path(&file).exists(), "a live owner's log is not rotated aside");
+        let whole = std::fs::read_to_string(&file).unwrap();
+        assert!(whole.ends_with("the owner is still talking\n"), "the owner's line is in serve.err.log");
+        assert_eq!(whole.len() as u64, before + "the owner is still talking\n".len() as u64);
+        let (_, from) = start.log.expect("the start still opens the log, for appending");
+        assert_eq!(from, before, "append, never truncate (P5)");
+    }
+
+    /// R1: with no owner and the lock free, an oversized log is still rotated
+    /// (Q5), the new file is opened empty for this start, and the lock comes
+    /// back to the caller held.
+    #[tokio::test]
+    async fn an_idle_databases_oversized_log_is_rotated_under_the_lock() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = db_in(dir.path());
+        let file = stderr_path(&db);
+        let before = oversized_log(&file);
+
+        let manager = OkfDaemonManager::with_options(options());
+        let start = manager.prepare_stderr(&db).await;
+        let rotated = crate::log_tail::rotated_path(&file);
+        assert_eq!(std::fs::metadata(&rotated).unwrap().len(), before, "the old log is kept as .1");
+        assert_eq!(start.log.as_ref().map(|(_, from)| *from), Some(0), "a fresh file for this start");
+        assert!(start.rotation.is_some(), "the start holds the rotation lock");
+        let lock = crate::log_tail::rotation_lock_path(&db);
+        assert!(RotationLock::try_acquire(&lock).is_none(), "nobody else gets it meanwhile");
+        drop(start);
+        assert!(RotationLock::try_acquire(&lock).is_some(), "dropped with the start");
+    }
+
+    /// R1: a start that cannot take the rotation lock (another start holds
+    /// it, between its probe and its spawn or waiting for its child's record)
+    /// skips rotation entirely and appends.
+    #[tokio::test]
+    async fn a_start_without_the_rotation_lock_never_rotates() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = db_in(dir.path());
+        let file = stderr_path(&db);
+        let before = oversized_log(&file);
+        let other = RotationLock::try_acquire(&crate::log_tail::rotation_lock_path(&db)).unwrap();
+
+        let manager = OkfDaemonManager::with_options(options());
+        let start = manager.prepare_stderr(&db).await;
+        assert!(!crate::log_tail::rotated_path(&file).exists(), "no rotation without the lock");
+        assert!(start.rotation.is_none());
+        assert_eq!(start.log.as_ref().map(|(_, from)| *from), Some(before), "appended, not truncated");
+        drop(other);
     }
 }

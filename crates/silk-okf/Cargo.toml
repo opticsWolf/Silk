@@ -17,6 +17,21 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "macros", "rt", "process", "fs", "io-util"] }
 okfgraph.workspace = true
 
+# R1/R7 (Plan 17 AM-1, AM-3): the non-blocking advisory lock that guards
+# `<db>.serve.err.log` rotation (`LockFileEx` / `flock`; `File::try_lock` is
+# Rust 1.89 and the MSRV is 1.88), a pid-liveness probe, and the stderr file's
+# identity on Windows. Both crates are already in the workspace lock.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "macros", "rt", "rt-multi-thread", "net", "io-util", "process"] }

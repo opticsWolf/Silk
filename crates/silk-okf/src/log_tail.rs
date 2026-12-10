@@ -3,6 +3,21 @@
 
 //! A detached `okf serve` owner's stderr: the file it goes to, its rotation,
 //! and the tail a start reads back out of it (N13, P5, Q5).
+//!
+//! Rotation is owner-safe (R1, Plan 17 AM-1): a start rotates the file only
+//! while it holds the advisory lock `<db>.serve.err.lock` ([`RotationLock`])
+//! and only once it has found no live owner for the database. A start that sees
+//! a live owner, or cannot take the lock at once, leaves the file where it is
+//! and appends. And a tail remembers *which* file it reads ([`FileId`]), so a
+//! rotation between a start's open and its read cannot point it at a stranger's
+//! log (R7, AM-3).
+//!
+//! A long-lived owner does **not** rotate its own log while it runs: nothing in
+//! Silk can move the file under the handle it writes to without carrying that
+//! owner's next lines away with it. `serve.err.log` therefore grows past
+//! [`MAX_STDERR_BYTES`] for as long as one owner lives, and is rotated by the
+//! first start that finds the database idle. Rotating during an owner's
+//! lifetime would have to be okfgraph's own (`okf serve` reopening its stderr).
 
 use std::path::{Path, PathBuf};
 
@@ -29,11 +44,185 @@ pub(crate) fn stderr_path(db: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Soft cap on `<db>.serve.err.log` before a fresh start rotates it to
-/// `<db>.serve.err.log.1` via rename (Q5). Rename never truncates an open file
-/// descriptor on Unix, and on Windows fails harmlessly if a running owner still
-/// holds the handle open.
-const MAX_STDERR_BYTES: u64 = 4 * 1024 * 1024;
+/// The advisory lock a start holds while it decides whether to rotate
+/// `<db>.serve.err.log`: `<db>.serve.err.lock`.
+///
+/// Never deleted: removing a lock file another process has open (or is about
+/// to open) would let two starts each hold "the" lock.
+pub(crate) fn rotation_lock_path(db: &Path) -> PathBuf {
+    let mut name = db.as_os_str().to_owned();
+    name.push(".serve.err.lock");
+    PathBuf::from(name)
+}
+
+/// Soft cap on `<db>.serve.err.log` before a start that finds the database idle
+/// rotates it to `<db>.serve.err.log.1` (Q5).
+///
+/// Rotation is a rename, and a rename does not stop an owner that holds the
+/// file open. On Unix its descriptor follows the inode; on Windows the rename
+/// **succeeds** too, because `std::fs::File` opens with `FILE_SHARE_DELETE`.
+/// Either way a running owner keeps writing into what is now `.1`, and its
+/// lines leave `serve.err.log`. That is why [`rotate_if_due`] runs only under
+/// [`RotationLock`] and only after the start has found no live owner (R1).
+pub(crate) const MAX_STDERR_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Where a rotated stderr file goes: `<file>.1`, one generation kept.
+pub(crate) fn rotated_path(file: &Path) -> PathBuf {
+    let mut rotated = file.as_os_str().to_owned();
+    rotated.push(".1");
+    PathBuf::from(rotated)
+}
+
+/// Rotate *file* to `<file>.1` when it has reached [`MAX_STDERR_BYTES`]; say
+/// whether it did.
+///
+/// `_held` is the proof the caller holds [`RotationLock`]: the caller must also
+/// have found no live owner for the database while holding it (R1). Nothing
+/// is truncated; a failed rename leaves the file to be appended to.
+pub(crate) fn rotate_if_due(file: &Path, _held: &RotationLock) -> bool {
+    match std::fs::metadata(file) {
+        Ok(meta) if meta.len() >= MAX_STDERR_BYTES => std::fs::rename(file, rotated_path(file)).is_ok(),
+        _ => false,
+    }
+}
+
+/// An exclusive advisory lock on `<db>.serve.err.lock`, taken without waiting
+/// and released when dropped (or when the process dies, so a crashed start
+/// leaves no stale lock behind).
+///
+/// `std::fs::File::try_lock` would do this, but it arrived in Rust 1.89 and the
+/// workspace's MSRV is 1.88: `LockFileEx` on Windows, `flock` elsewhere.
+pub(crate) struct RotationLock {
+    /// Owned only so the lock lives exactly as long as this guard.
+    #[cfg_attr(not(any(windows, unix)), allow(dead_code))]
+    file: std::fs::File,
+}
+
+impl RotationLock {
+    /// The lock, or `None` when another start holds it (or it cannot be
+    /// opened): a start that does not get it at once skips rotation.
+    pub(crate) fn try_acquire(path: &Path) -> Option<RotationLock> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .ok()?;
+        try_lock_exclusive(&file).then_some(RotationLock { file })
+    }
+}
+
+#[cfg(windows)]
+fn try_lock_exclusive(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    // SAFETY: an all-zero `OVERLAPPED` is a valid value for a synchronous call.
+    let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` owns a live handle for the duration of the call, and
+    // `overlapped` is a valid `OVERLAPPED` the call may write.
+    let locked = unsafe {
+        LockFileEx(
+            file.as_raw_handle() as HANDLE,
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            u32::MAX,
+            u32::MAX,
+            &mut overlapped,
+        )
+    };
+    locked != 0
+}
+
+#[cfg(unix)]
+fn try_lock_exclusive(file: &std::fs::File) -> bool {
+    use std::os::unix::io::AsRawFd;
+    loop {
+        // SAFETY: `file` keeps the descriptor open for the duration of the call.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return true;
+        }
+        // `EINTR` is not an answer; `EWOULDBLOCK` (held elsewhere) and every
+        // other failure are "not ours": skip rotation.
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
+}
+
+/// No advisory lock on this platform: never rotate.
+#[cfg(not(any(windows, unix)))]
+fn try_lock_exclusive(_file: &std::fs::File) -> bool {
+    false
+}
+
+#[cfg(windows)]
+impl Drop for RotationLock {
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+        use windows_sys::Win32::System::IO::OVERLAPPED;
+
+        // SAFETY: as in `try_lock_exclusive`. Closing the handle would release
+        // the lock anyway; this releases it before the handle goes.
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        // SAFETY: `self.file` still owns the handle the lock was taken on.
+        unsafe {
+            UnlockFileEx(self.file.as_raw_handle() as HANDLE, 0, u32::MAX, u32::MAX, &mut overlapped);
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RotationLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: `self.file` still owns the descriptor.
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+/// Which file an open handle refers to, independent of its name: `(dev, ino)`
+/// on Unix, `(volume serial, file index)` on Windows (R7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileId(u64, u64);
+
+#[cfg(unix)]
+pub(crate) fn file_id(file: &std::fs::File) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    Some(FileId(meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+pub(crate) fn file_id(file: &std::fs::File) -> Option<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+
+    // SAFETY: an all-zero `BY_HANDLE_FILE_INFORMATION` is a valid value.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` owns a live handle for the duration of the call, and
+    // `info` is a valid out-parameter of the right type.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info) };
+    (ok != 0).then(|| {
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        FileId(u64::from(info.dwVolumeSerialNumber), index)
+    })
+}
+
+#[cfg(not(any(windows, unix)))]
+pub(crate) fn file_id(_file: &std::fs::File) -> Option<FileId> {
+    None
+}
 
 /// Open the stderr file for the child that is about to write it, and say where
 /// its own bytes will begin.
@@ -45,14 +234,10 @@ const MAX_STDERR_BYTES: u64 = 4 * 1024 * 1024;
 /// offset 0, outside the tail the manager reads. Appending leaves every byte
 /// where it was, and the offset returned here is where this start's lines begin,
 /// which is what [`Tail`] reads, so a refusal is still this start's answer.
+///
+/// It never rotates: that is [`rotate_if_due`]'s, under [`RotationLock`] and
+/// only when no live owner holds the database (R1).
 pub(crate) fn open_stderr(file: &Path) -> std::io::Result<(std::fs::File, u64)> {
-    if let Ok(meta) = std::fs::metadata(file) {
-        if meta.len() >= MAX_STDERR_BYTES {
-            let mut rotated = file.as_os_str().to_owned();
-            rotated.push(".1");
-            let _ = std::fs::rename(file, PathBuf::from(rotated));
-        }
-    }
     let opened = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
     let start = opened.metadata()?.len();
     Ok((opened, start))
@@ -65,13 +250,41 @@ pub(crate) struct Tail {
     /// The byte the start this tail belongs to began writing at: everything
     /// before it is an earlier owner's (P5).
     from: u64,
+    /// The identity of the file `from` indexes into, when it was known at
+    /// open time (R7): a file of another identity under the same name is not
+    /// this tail's, whatever its length.
+    id: Option<FileId>,
 }
 
 impl Tail {
     /// The tail of *file* from *from* on, read on demand: the owner writes it,
-    /// Silk looks.
+    /// Silk looks. Whatever file holds that name when it is read.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn at(file: impl Into<PathBuf>, from: u64) -> Tail {
-        Tail { file: Some(file.into()), from }
+        Tail { file: Some(file.into()), from, id: None }
+    }
+
+    /// The tail of the file *opened* refers to, named *file*, from *from* on.
+    ///
+    /// The file's identity is taken from the handle the child writes to, so a
+    /// rotation between that open and a read cannot make the read index `from`
+    /// into a different file: the read finds this start's file under its own
+    /// name or as `<file>.1`, and otherwise reads nothing (R7, AM-3).
+    pub(crate) fn of(file: impl Into<PathBuf>, from: u64, opened: &std::fs::File) -> Tail {
+        Tail { file: Some(file.into()), from, id: file_id(opened) }
+    }
+
+    /// This tail's file, opened for reading: under its name, or — when it has
+    /// been rotated aside since this start opened it — as `<file>.1`.
+    fn open(&self) -> Option<std::fs::File> {
+        let path = self.file.as_ref()?;
+        let Some(id) = self.id else {
+            return std::fs::File::open(path).ok();
+        };
+        [path.clone(), rotated_path(path)].into_iter().find_map(|candidate| {
+            let file = std::fs::File::open(candidate).ok()?;
+            (file_id(&file) == Some(id)).then_some(file)
+        })
     }
 
     /// The tail as text, `None` when the child has said nothing.
@@ -81,7 +294,7 @@ impl Tail {
         // hours — and this start's half of it may sit behind an earlier owner's
         // — so only this start's bytes, and only the end of those, are read.
         const KEEP: u64 = 64 * 1024;
-        let mut file = std::fs::File::open(self.file.as_ref()?).ok()?;
+        let mut file = self.open()?;
         let length = file.metadata().ok()?.len();
         let from = self.from.min(length);
         let begin = from.max(length.saturating_sub(KEEP));
@@ -225,6 +438,46 @@ mod tests {
         let tail = Tail::at(&file, from);
         assert_eq!(tail.read().unwrap(), refusal.trim_end());
         let locked = tail.locked().expect("DB_LOCKED refusal must survive mid-line predecessor");
+        assert_eq!(locked.url(), Some("http://127.0.0.1:9000"));
+    }
+
+    /// R7: the tail belongs to the file this start opened, not to whatever
+    /// file holds its name when the tail is read. If `<db>.serve.err.log` is
+    /// rotated aside between the open and the read, and a later start's file
+    /// takes the name, `from` is an offset into the rotated file: the tail
+    /// reads it there, rather than indexing `from` into a stranger's log.
+    #[test]
+    fn a_tail_follows_its_own_file_across_a_rotation() {
+        use std::io::Write;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = db_in(dir.path());
+        let file = stderr_path(&db);
+        std::fs::write(&file, "an earlier owner's line\n").unwrap();
+
+        let (mut log, from) = open_stderr(&file).expect("the stderr file opens");
+        let tail = Tail::of(&file, from, &log);
+        log.write_all(b"this start's first line\n").unwrap();
+
+        // Rotated aside under the open handle, and a later start's file takes
+        // the name -- longer than `from`, so a path-based read would index
+        // into it and come back with somebody else's words.
+        std::fs::rename(&file, rotated_path(&file)).unwrap();
+        let mut later = String::new();
+        for line in 0..20 {
+            later.push_str(&format!("a later owner's line {line}\n"));
+        }
+        std::fs::write(&file, &later).unwrap();
+
+        // The owner keeps writing through its handle, into the rotated file.
+        let refusal = "{\"kind\":\"locked\",\"code\":\"DB_LOCKED\",\"db_path\":\"g.db\",\
+                       \"holder_pid\":42,\"holder_url\":\"http://127.0.0.1:9000\"}\n";
+        log.write_all(refusal.as_bytes()).unwrap();
+
+        let read = tail.read().expect("this start's bytes are still read");
+        assert_eq!(read, format!("this start's first line\n{}", refusal.trim_end()));
+        assert!(!read.contains("later owner"), "never a stranger's log: {read}");
+        let locked = tail.locked().expect("the refusal is found across the rotation");
         assert_eq!(locked.url(), Some("http://127.0.0.1:9000"));
     }
 }
