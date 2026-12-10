@@ -57,66 +57,33 @@ impl BinaryDiscovery {
     ///    for `cargo test` (`<exe_dir>` is `deps`) `<exe_dir>/../`;
     /// 3. `<root>/bin/` (`~/.weave/silk/bin/`);
     /// 4. `PATH`.
+    ///
+    /// Each step is its own answer: the ones that name a binary say so and stop
+    /// the search, and every path this walked past goes into the refusal.
     pub(super) fn discover(&self) -> Result<PathBuf, OnnxError> {
-        let name = if cfg!(windows) { format!("{BINARY_NAME}.exe") } else { BINARY_NAME.to_string() };
+        let name = binary_name();
         let name = name.as_str();
-        let mut tried: Vec<PathBuf> = Vec::new();
         if let Some(exe) = &self.configured {
-            if exe.is_file() {
-                return Ok(exe.clone());
-            }
-            return Err(OnnxError::NotFound {
-                detail: format!("the configured silk-onnx-serve '{}' does not exist", exe.display()),
-                tried: vec![exe.display().to_string()],
-            });
+            return configured(exe);
         }
-        if let Some(raw) = std::env::var_os("SILK_ONNX_SERVE") {
-            let raw = PathBuf::from(raw);
-            if !raw.as_os_str().is_empty() {
-                if raw.is_file() {
-                    return Ok(raw);
-                }
-                return Err(OnnxError::NotFound {
-                    detail: format!("SILK_ONNX_SERVE points at '{}', which is not a file", raw.display()),
-                    tried: vec![raw.display().to_string()],
-                });
-            }
+        if let Some(found) = from_env() {
+            return found;
         }
-        if let Ok(current) = std::env::current_exe() {
-            if let Some(dir) = current.parent() {
-                let mut siblings = vec![dir.join(name), dir.join("sidecars").join(name)];
-                if dir.file_name().is_some_and(|last| last == "deps") {
-                    if let Some(build) = dir.parent() {
-                        siblings.push(build.join(name));
-                    }
-                }
-                for candidate in siblings {
-                    if candidate.is_file() {
-                        return Ok(candidate);
-                    }
-                    tried.push(candidate);
-                }
-            }
+        let mut tried: Vec<PathBuf> = Vec::new();
+        if let Some(found) = beside_current(name, &mut tried) {
+            return Ok(found);
         }
         let installed = self.root.join("bin").join(name);
         if installed.is_file() {
             return Ok(installed);
         }
         tried.push(installed);
-        if let Some(path) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path) {
-                let candidate = dir.join(name);
-                if candidate.is_file() {
-                    return Ok(candidate);
-                }
-            }
+        if let Some(found) = on_path(name) {
+            return Ok(found);
         }
         tried.push(PathBuf::from("<every directory on PATH>"));
         Err(OnnxError::NotFound {
-            detail: format!(
-                "Silk cannot find {name}. Build it (cargo build -p silk-onnx-serve), copy it \
-                 beside silk, or set SILK_ONNX_SERVE"
-            ),
+            detail: missing(name),
             tried: tried.iter().map(|path| path.display().to_string()).collect(),
         })
     }
@@ -196,4 +163,81 @@ pub(super) fn embroider_version(text: &str) -> Option<&str> {
 /// nothing useful.
 pub(super) fn first_line(text: &str) -> String {
     text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("<no output>").to_string()
+}
+
+/// The executable's own name, with this platform's suffix.
+fn binary_name() -> String {
+    if cfg!(windows) {
+        format!("{BINARY_NAME}.exe")
+    } else {
+        BINARY_NAME.to_string()
+    }
+}
+
+/// Step 1a: the binary the config names. A configured path that is not there is
+/// an error of its own, not a step skipped: a test's binary is a request.
+fn configured(exe: &Path) -> Result<PathBuf, OnnxError> {
+    if exe.is_file() {
+        return Ok(exe.to_path_buf());
+    }
+    Err(OnnxError::NotFound {
+        detail: format!("the configured silk-onnx-serve '{}' does not exist", exe.display()),
+        tried: vec![exe.display().to_string()],
+    })
+}
+
+/// Step 1b: `SILK_ONNX_SERVE`. Some answer — including a refusal, because a
+/// variable that points at nothing is an error and never a silent
+/// fall-through — or `None` when it is unset or empty.
+fn from_env() -> Option<Result<PathBuf, OnnxError>> {
+    let raw = PathBuf::from(std::env::var_os("SILK_ONNX_SERVE")?);
+    if raw.as_os_str().is_empty() {
+        return None;
+    }
+    Some(if raw.is_file() {
+        Ok(raw)
+    } else {
+        Err(OnnxError::NotFound {
+            detail: format!("SILK_ONNX_SERVE points at '{}', which is not a file", raw.display()),
+            tried: vec![raw.display().to_string()],
+        })
+    })
+}
+
+/// Step 2: beside this executable — `<exe_dir>/`, `<exe_dir>/sidecars/`, and,
+/// for `cargo test` (`<exe_dir>` is `deps`), `<exe_dir>/../`.
+///
+/// Every candidate that was looked at and was not there goes into *tried*, so
+/// the refusal can name the places it walked past.
+fn beside_current(name: &str, tried: &mut Vec<PathBuf>) -> Option<PathBuf> {
+    let current = std::env::current_exe().ok()?;
+    let dir = current.parent()?;
+    let mut siblings = vec![dir.join(name), dir.join("sidecars").join(name)];
+    if dir.file_name().is_some_and(|last| last == "deps") {
+        if let Some(build) = dir.parent() {
+            siblings.push(build.join(name));
+        }
+    }
+    for candidate in siblings {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        tried.push(candidate);
+    }
+    None
+}
+
+/// Step 4: `PATH`.
+fn on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
+}
+
+/// The one sentence a host that is nowhere gets: what to build, and where to
+/// point Silk at it.
+fn missing(name: &str) -> String {
+    format!(
+        "Silk cannot find {name}. Build it (cargo build -p silk-onnx-serve), copy it \
+         beside silk, or set SILK_ONNX_SERVE"
+    )
 }
