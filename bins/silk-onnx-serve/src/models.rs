@@ -273,20 +273,24 @@ impl Engine {
     }
 
     fn drop_view(&self) -> usize {
-        let mut current = self.refcount.load(Ordering::SeqCst);
-        while current > 0 {
-            match self.refcount.compare_exchange_weak(
-                current,
-                current - 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return current - 1,
-                Err(actual) => current = actual,
-            }
-        }
-        0
+        drop_reference(&self.refcount)
     }
+}
+
+/// One reference given back, never below zero: an ad-hoc view was never pinned,
+/// so unloading it just closes it.
+///
+/// The one place a reference is counted down — an engine's views and a view's
+/// explicit loads are the same number, taken the same way.
+fn drop_reference(count: &AtomicUsize) -> usize {
+    let mut current = count.load(Ordering::SeqCst);
+    while current > 0 {
+        match count.compare_exchange_weak(current, current - 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return current - 1,
+            Err(actual) => current = actual,
+        }
+    }
+    0
 }
 
 /// One served handle over a shared engine.
@@ -408,19 +412,7 @@ impl View {
     /// Drop one explicit load. Never goes below zero: an ad-hoc view was never
     /// pinned, and unloading it just closes it.
     fn release(&self) -> usize {
-        let mut current = self.refcount.load(Ordering::SeqCst);
-        while current > 0 {
-            match self.refcount.compare_exchange_weak(
-                current,
-                current - 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return current - 1,
-                Err(actual) => current = actual,
-            }
-        }
-        0
+        drop_reference(&self.refcount)
     }
 }
 

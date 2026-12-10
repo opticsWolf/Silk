@@ -224,3 +224,73 @@ pub use pool_monitor::PoolMonitorKernel;
 pub fn parse_declaration(text: &str) -> Value {
     serde_json::from_str(text).expect("a kind's embedded declaration is JSON")
 }
+
+#[cfg(test)]
+pub(crate) mod samples {
+    //! What a kind's test module starts from: one evaluation of a kernel over a
+    //! [`RecordingSink`], in the shape that kind answers in.
+    //!
+    //! Nine modules wrote the same runner in their own `mod tests` — twelve
+    //! lines that differed by a uid, a port and a panic message: the four that
+    //! assemble one descriptor ([`super::endpoint`],
+    //! [`super::mcp_aggregator`], [`super::model`], [`super::model_endpoint`]),
+    //! the three that describe their rows ([`super::converter_settings`],
+    //! [`super::task`], [`super::worker`]), and the two loaders that show the
+    //! lines they read as they go ([`super::gguf_loader`],
+    //! [`super::hf_download`]).
+    //!
+    //! Each is one home for that body, so a test module keeps its cases and the
+    //! two facts that are its own — which kernel, and which port.
+
+    use super::*;
+    use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+    use crate::sinks::RecordingSink;
+
+    /// Run *kernel* on *inputs* in a detached context, and hand back what it put
+    /// on *port* with the status line it displayed.
+    ///
+    /// The evaluate-and-read shape `descriptor_node!` gives every kind whose
+    /// `compute` is "read the rows, show one line, put one value on one port":
+    /// the port is always written, so a missing one is a broken macro rather
+    /// than a case to assert about.
+    pub(crate) fn described(
+        kernel: &mut dyn SilkKernel,
+        inputs: PortValues,
+        uid: &str,
+        port: &str,
+    ) -> (Value, String) {
+        let mut sink = RecordingSink::new();
+        let value = {
+            let mut cx = SilkCx::detached(uid, &mut sink);
+            kernel
+                .compute(&inputs, &mut cx)
+                .expect("a descriptor kind reads its own ports")
+                .get(port)
+                .cloned()
+                .expect("a descriptor kind always produces its port")
+        };
+        let status = sink.last_display("status").and_then(Value::as_str).unwrap_or("").to_string();
+        (value, status)
+    }
+
+    /// The same run for a loader, whose `compute` answers the outcome itself —
+    /// an `Err` here is a state the node reports, never a test failure — and
+    /// shows every line it reads on the way, so a test reads the sequence.
+    pub(crate) fn shown(
+        kernel: &mut dyn SilkKernel,
+        inputs: PortValues,
+        uid: &str,
+    ) -> (Result<Outputs, NodeError>, Vec<String>) {
+        let mut sink = RecordingSink::new();
+        let result = {
+            let mut cx = SilkCx::detached(uid, &mut sink);
+            kernel.compute(&inputs, &mut cx)
+        };
+        let lines = sink
+            .displays("status")
+            .into_iter()
+            .filter_map(|value| value.as_str().map(str::to_string))
+            .collect();
+        (result, lines)
+    }
+}

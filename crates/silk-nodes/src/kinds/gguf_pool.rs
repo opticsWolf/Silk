@@ -276,6 +276,31 @@ pub fn eject(cx: &SilkCx<'_>, path: &Path) -> Result<Option<String>, NodeError> 
     }
 }
 
+/// A pool row with no live server behind it, which is what a pool row is: the
+/// one sample both pool kinds' tests start from — this kind builds its info map
+/// from it and [`super::pool_monitor`] shows the same row.
+#[cfg(test)]
+pub(crate) fn sample_status() -> PoolStatus {
+    PoolStatus {
+        id: "gguf:qwen3-8b".into(),
+        model: "qwen3-8b".into(),
+        model_path: PathBuf::from(r"C:\models\qwen3-8b.gguf"),
+        url: "http://127.0.0.1:8080/v1".into(),
+        state: silk_models::llama_pool::PoolState::Ready,
+        slots: 2,
+        restarts: 1,
+        backend: "CUDA".into(),
+        build: Some(4692),
+        affinity: silk_models::affinity::AffinityReport { slots: 2, ..Default::default() },
+        in_flight: 1,
+        pid: Some(4242),
+        gpu_layers: Some(33),
+        estimated_vram_mb: Some(6144),
+        log_tail: String::new(),
+        error: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,7 +395,7 @@ mod tests {
     fn both_pool_info_shapes_are_the_port_type() {
         let lazy = lazy_pool_info(Path::new("/models/x.gguf"));
         crate::ports::validate("pool_info", &lazy).expect("the not-started shape");
-        let live = started_info(&status());
+        let live = started_info(&sample_status());
         crate::ports::validate("pool_info", &live).expect("the live shape");
         let keys = |value: &Value| {
             let mut names: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
@@ -380,31 +405,9 @@ mod tests {
         assert_eq!(keys(&lazy), keys(&live), "one key set, two states");
     }
 
-    /// A pool status with no live server behind it, which is what a pool row is.
-    fn status() -> PoolStatus {
-        PoolStatus {
-            id: "gguf:qwen3-8b".into(),
-            model: "qwen3-8b".into(),
-            model_path: PathBuf::from(r"C:\models\qwen3-8b.gguf"),
-            url: "http://127.0.0.1:8080/v1".into(),
-            state: silk_models::llama_pool::PoolState::Ready,
-            slots: 2,
-            restarts: 1,
-            backend: "CUDA".into(),
-            build: Some(4692),
-            affinity: silk_models::affinity::AffinityReport { slots: 2, ..Default::default() },
-            in_flight: 1,
-            pid: Some(4242),
-            gpu_layers: Some(33),
-            estimated_vram_mb: Some(6144),
-            log_tail: String::new(),
-            error: None,
-        }
-    }
-
     #[test]
     fn a_started_snapshot_is_the_lazy_one_with_the_live_facts() {
-        let value = started_info(&status());
+        let value = started_info(&sample_status());
         assert_eq!(value["started"], true);
         assert_eq!(value["state"], "ready");
         assert_eq!(value["slots"], json!(2));
@@ -412,7 +415,7 @@ mod tests {
         let failed = started_info(&PoolStatus {
             log_tail: "port 8080 busy".into(),
             error: Some("the server exited".into()),
-            ..status()
+            ..sample_status()
         });
         assert_eq!(failed["log_tail"], "port 8080 busy");
         assert_eq!(failed["error"], "the server exited");

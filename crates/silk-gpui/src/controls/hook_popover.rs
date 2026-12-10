@@ -37,7 +37,7 @@ use crate::items::{ItemRows, Row};
 use crate::layout;
 use crate::style;
 
-use super::{choice_rows, frame, header, item_box, subscribe_choice};
+use super::{choice_rows, field_text, frame, header, item_box, subscribe_choice};
 
 /// The hook picker and its generated form.
 pub struct HookPopover {
@@ -186,8 +186,8 @@ impl HookPopover {
     /// Replace the whole value, as a host does when the parameter changes
     /// elsewhere. Does not call back.
     pub fn set_value(&mut self, value: J, cx: &mut Context<Self>) {
-        if let Some(hook) = value.get("hook").and_then(J::as_str) {
-            self.selected = Some(hook.to_string());
+        if let Some(hook) = field_text(&value, "hook") {
+            self.selected = Some(hook);
         }
         if let Some(config) = value.get("config").and_then(J::as_object) {
             self.config = config.clone();

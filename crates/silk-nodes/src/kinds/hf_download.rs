@@ -650,20 +650,11 @@ pub fn info_fields() -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kinds::samples;
     use crate::sinks::RecordingSink;
 
     fn compute(inputs: PortValues) -> (Result<Outputs, NodeError>, Vec<String>) {
-        let mut sink = RecordingSink::new();
-        let result = {
-            let mut cx = SilkCx::detached("uid-hf-download", &mut sink);
-            HFDownloadKernel::default().compute(&inputs, &mut cx)
-        };
-        let shown = sink
-            .displays("status")
-            .into_iter()
-            .filter_map(|value| value.as_str().map(str::to_string))
-            .collect();
-        (result, shown)
+        samples::shown(&mut HFDownloadKernel::default(), inputs, "uid-hf-download")
     }
 
     fn file(name: &str, size: Option<u64>) -> RepoFile {

@@ -111,23 +111,13 @@ descriptor_node! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kinds::samples;
     use crate::ports;
     use crate::sinks::RecordingSink;
     use serde_json::json;
 
     fn compute(inputs: PortValues) -> (Value, String) {
-        let mut sink = RecordingSink::new();
-        let value = {
-            let mut cx = SilkCx::detached("uid-model", &mut sink);
-            ModelKernel
-                .compute(&inputs, &mut cx)
-                .expect("the picker's ports are text, integers and booleans")
-                .get("model_obj")
-                .cloned()
-                .expect("model_obj is always produced")
-        };
-        let status = sink.last_display("status").and_then(Value::as_str).unwrap_or("").to_string();
-        (value, status)
+        samples::described(&mut ModelKernel, inputs, "uid-model", "model_obj")
     }
 
     fn endpoint() -> Value {

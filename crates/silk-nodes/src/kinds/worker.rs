@@ -392,21 +392,11 @@ fn commas(value: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kinds::samples;
     use crate::sinks::RecordingSink;
 
     fn compute(inputs: PortValues) -> (Value, String) {
-        let mut sink = RecordingSink::new();
-        let workers = {
-            let mut cx = SilkCx::detached("uid-worker", &mut sink);
-            WorkerKernel
-                .compute(&inputs, &mut cx)
-                .expect("a worker with text inputs does not fail")
-                .get("workers")
-                .cloned()
-                .unwrap_or(Value::Null)
-        };
-        let status = sink.last_display("status").and_then(Value::as_str).unwrap_or("").to_string();
-        (workers, status)
+        samples::described(&mut WorkerKernel, inputs, "uid-worker", "workers")
     }
 
     /// A local model, as the GGUF Loader writes one.

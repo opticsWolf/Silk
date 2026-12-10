@@ -155,21 +155,11 @@ impl EndpointSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kinds::samples;
     use crate::sinks::RecordingSink;
 
     fn compute(inputs: PortValues) -> (Value, String) {
-        let mut sink = RecordingSink::new();
-        let value = {
-            let mut cx = SilkCx::detached("uid-endpoint", &mut sink);
-            EndpointKernel
-                .compute(&inputs, &mut cx)
-                .expect("three text ports are readable")
-                .get("endpoint")
-                .cloned()
-                .expect("endpoint is always produced")
-        };
-        let status = sink.last_display("status").and_then(Value::as_str).unwrap_or("").to_string();
-        (value, status)
+        samples::described(&mut EndpointKernel, inputs, "uid-endpoint", "endpoint")
     }
 
     #[test]
