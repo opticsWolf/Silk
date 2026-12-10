@@ -1522,9 +1522,10 @@ mod tests {
         assert!(lane.rerank.is_none() && lane.image.is_none());
         // A bundle root of its own is the plan's to hand over now, not the
         // run layer's to withhold.
-        let own = super::plan(&form().with("bundle_root", "D:/elsewhere/bundle")).expect("lane A");
+        let own_root = if cfg!(windows) { "D:/elsewhere/bundle" } else { "/elsewhere/bundle" };
+        let own = super::plan(&form().with("bundle_root", own_root)).expect("lane A");
         let lane = lane_config(&own).expect("a bundle root of its own is served");
-        assert_eq!(own.bundle_root, PathBuf::from("D:/elsewhere/bundle"));
+        assert_eq!(own.bundle_root, PathBuf::from(own_root));
         assert_eq!(lane.bundle_root.as_deref(), Some(own.bundle_root.as_path()));
         lane.validate().expect("a bundle root is not a lane change");
     }
