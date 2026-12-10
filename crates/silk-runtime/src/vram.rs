@@ -379,6 +379,39 @@ impl VramSummary {
     }
 }
 
+/// A row the registry keeps: one fact about one target, which is the key it is
+/// stored under.
+///
+/// Both columns are keyed by the row's own target, so recording one is one
+/// function for both.
+trait Keyed: Clone {
+    /// The target this row is about.
+    fn target(&self) -> &str;
+}
+
+impl Keyed for VramPolicyEntry {
+    fn target(&self) -> &str {
+        &self.target
+    }
+}
+
+impl Keyed for VramEstimateEntry {
+    fn target(&self) -> &str {
+        &self.target
+    }
+}
+
+/// Record *entry* in *rows* under its own target, handing a copy back: the one
+/// place a registry row is written.
+///
+/// The lock is held for the insert alone, and a poisoned one is used anyway — a
+/// policy or an estimate is a fact about a target, so a panic elsewhere in the
+/// process says nothing about it.
+fn record<E: Keyed>(rows: &Mutex<BTreeMap<String, E>>, entry: E) -> E {
+    rows.lock().unwrap_or_else(|e| e.into_inner()).insert(entry.target().to_string(), entry.clone());
+    entry
+}
+
 /// The policy store, the loader reports, and the budget: one per process.
 ///
 /// Every field is behind its own lock, and none is held across a call to a
@@ -412,15 +445,16 @@ impl VramRegistry {
         estimated_vram_mb: Option<u64>,
         detail: impl Into<String>,
     ) -> VramPolicyEntry {
-        let entry = VramPolicyEntry {
-            target: target.into(),
-            policy,
-            device,
-            estimated_vram_mb,
-            detail: detail.into(),
-        };
-        self.policies.lock().unwrap_or_else(|e| e.into_inner()).insert(entry.target.clone(), entry.clone());
-        entry
+        record(
+            &self.policies,
+            VramPolicyEntry {
+                target: target.into(),
+                policy,
+                device,
+                estimated_vram_mb,
+                detail: detail.into(),
+            },
+        )
     }
 
     /// The entry recorded for *target*, when one is.
@@ -452,14 +486,15 @@ impl VramRegistry {
         estimated_mb: u64,
         note: impl Into<String>,
     ) -> VramEstimateEntry {
-        let entry = VramEstimateEntry {
-            target: target.into(),
-            device: device.into(),
-            estimated_mb,
-            note: note.into(),
-        };
-        self.estimates.lock().unwrap_or_else(|e| e.into_inner()).insert(entry.target.clone(), entry.clone());
-        entry
+        record(
+            &self.estimates,
+            VramEstimateEntry {
+                target: target.into(),
+                device: device.into(),
+                estimated_mb,
+                note: note.into(),
+            },
+        )
     }
 
     /// What was reported for *target*, when anything was.

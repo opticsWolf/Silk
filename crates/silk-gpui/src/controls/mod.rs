@@ -34,6 +34,8 @@ pub use preset_bar::PresetBar;
 pub use tool_tree::ToolTree;
 pub use toolchain_list::ToolchainList;
 
+use std::collections::BTreeSet;
+
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, SharedString, Subscription, Window};
@@ -181,6 +183,29 @@ pub(crate) fn item_box(
 /// and a value that is not a list are the same empty table in every one.
 pub(crate) fn rows_from<R>(value: &J, key: &str, row: fn(&J) -> R) -> Vec<R> {
     value.get(key).and_then(J::as_array).map(|entries| entries.iter().map(row).collect()).unwrap_or_default()
+}
+
+/// The text a control's value carries under *key*: `None` when the key is
+/// absent, when it carries something other than text, and when the value is not
+/// a map at all.
+///
+/// The reader a control's `set_value` takes its own rows back with, so a host
+/// value that names nothing leaves the control's choice alone rather than
+/// clearing it.
+pub(crate) fn field_text(value: &J, key: &str) -> Option<String> {
+    value.get(key).and_then(J::as_str).map(str::to_string)
+}
+
+/// Check or uncheck *name* in a checkable tree's set of checked names.
+///
+/// One tick is one name in or out of the set the parameter's list is read from,
+/// which is the whole of what either tree's `set_*` does to its own state.
+pub(crate) fn set_checked(set: &mut BTreeSet<String>, name: &str, on: bool) {
+    if on {
+        set.insert(name.to_string());
+    } else {
+        set.remove(name);
+    }
 }
 
 /// The listener an editable table keeps: an edit in the Lace table is one

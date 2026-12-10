@@ -455,6 +455,7 @@ impl PoolLoader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kinds::samples;
     use crate::sinks::RecordingSink;
     use std::path::PathBuf;
 
@@ -481,17 +482,7 @@ mod tests {
     }
 
     fn compute(inputs: PortValues) -> (Result<Outputs, NodeError>, Vec<String>) {
-        let mut sink = RecordingSink::new();
-        let result = {
-            let mut cx = SilkCx::detached("uid-gguf", &mut sink);
-            GGUFLoaderKernel::default().compute(&inputs, &mut cx)
-        };
-        let shown = sink
-            .displays("status")
-            .into_iter()
-            .filter_map(|value| value.as_str().map(str::to_string))
-            .collect();
-        (result, shown)
+        samples::shown(&mut GGUFLoaderKernel::default(), inputs, "uid-gguf")
     }
 
     #[test]

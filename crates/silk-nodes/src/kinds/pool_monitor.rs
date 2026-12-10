@@ -270,31 +270,9 @@ mod tests {
         assert_eq!(sink.last_display("display_prefix"), Some(&json!(NOTHING)));
     }
 
-    /// A pool status with no live server behind it, which is what a pool row is.
-    fn status() -> PoolStatus {
-        PoolStatus {
-            id: "gguf:qwen3-8b".into(),
-            model: "qwen3-8b".into(),
-            model_path: std::path::PathBuf::from(r"C:\models\qwen3-8b.gguf"),
-            url: "http://127.0.0.1:8080/v1".into(),
-            state: silk_models::llama_pool::PoolState::Ready,
-            slots: 2,
-            restarts: 1,
-            backend: "CUDA".into(),
-            build: Some(4692),
-            affinity: silk_models::affinity::AffinityReport { slots: 2, ..Default::default() },
-            in_flight: 1,
-            pid: Some(4242),
-            gpu_layers: Some(33),
-            estimated_vram_mb: Some(6144),
-            log_tail: String::new(),
-            error: None,
-        }
-    }
-
     #[test]
     fn the_pool_info_map_carries_the_facts_and_no_handle() {
-        let value = gguf_pool::started_info(&status());
+        let value = gguf_pool::started_info(&gguf_pool::sample_status());
         assert_eq!(value["id"], "gguf:qwen3-8b");
         assert_eq!(value["state"], "ready");
         assert_eq!(value["slots"], json!(2));
@@ -308,13 +286,14 @@ mod tests {
 
     #[test]
     fn the_display_lines_say_the_four_facts_python_showed() {
-        let row = status();
+        let row = gguf_pool::sample_status();
         assert_eq!(usage_note(&row), "0 bound  ·  2 idle  ·  capacity 2 slot(s)  ·  1 in flight  ·  ready");
         assert_eq!(flags_note(&row), "backend: CUDA  ·  restarts: 1  ·  build b4692");
         // Unmeasured is said as unmeasured, never as zero.
         assert_eq!(prefix_note(&row), "— (no requests measured yet)");
         assert_eq!(affinity_note(&row), "Session affinity: 2 slot(s), no requests yet.");
-        assert!(flags_note(&PoolStatus { backend: String::new(), ..status() }).contains("backend: ?"));
+        assert!(flags_note(&PoolStatus { backend: String::new(), ..gguf_pool::sample_status() })
+            .contains("backend: ?"));
     }
 
     #[test]
@@ -329,7 +308,7 @@ mod tests {
                 hold_s: 300.0,
                 grouping_rate: Some(0.75),
             },
-            ..status()
+            ..gguf_pool::sample_status()
         };
         assert_eq!(prefix_note(&row), "3 conversation(s) grouped  ·  1 on a slot  ·  1 idle expiry(ies)");
         assert!(affinity_note(&row).contains("grouped 75%"), "{}", affinity_note(&row));
@@ -338,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_pool_with_an_error_says_so_on_its_flags_line() {
-        let row = PoolStatus { error: Some("the server exited".into()), ..status() };
+        let row = PoolStatus { error: Some("the server exited".into()), ..gguf_pool::sample_status() };
         assert!(flags_note(&row).contains("the server exited"));
         assert_eq!(gguf_pool::started_info(&row)["error"], "the server exited");
     }

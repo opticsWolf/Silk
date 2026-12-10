@@ -123,22 +123,12 @@ descriptor_node! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kinds::samples;
     use crate::ports;
     use crate::sinks::RecordingSink;
 
     fn compute(inputs: PortValues) -> (Value, String) {
-        let mut sink = RecordingSink::new();
-        let settings = {
-            let mut cx = SilkCx::detached("uid-settings", &mut sink);
-            ConverterSettingsKernel
-                .compute(&inputs, &mut cx)
-                .expect("settings are always data")
-                .get("settings")
-                .cloned()
-                .unwrap_or(Value::Null)
-        };
-        let status = sink.last_display("status").and_then(Value::as_str).unwrap_or("").to_string();
-        (settings, status)
+        samples::described(&mut ConverterSettingsKernel, inputs, "uid-settings", "settings")
     }
 
     #[test]

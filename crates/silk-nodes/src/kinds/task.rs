@@ -278,21 +278,10 @@ fn has_suffix(path: &Path, suffix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sinks::RecordingSink;
+    use crate::kinds::samples;
 
     fn compute(inputs: PortValues) -> (Value, String) {
-        let mut sink = RecordingSink::new();
-        let plan = {
-            let mut cx = SilkCx::detached("uid-task", &mut sink);
-            TaskKernel
-                .compute(&inputs, &mut cx)
-                .expect("a scan of a temporary root does not fail")
-                .get("plan")
-                .cloned()
-                .unwrap_or(Value::Null)
-        };
-        let status = sink.last_display("status").and_then(Value::as_str).unwrap_or("").to_string();
-        (plan, status)
+        samples::described(&mut TaskKernel, inputs, "uid-task", "plan")
     }
 
     fn root_with_plans() -> tempfile::TempDir {

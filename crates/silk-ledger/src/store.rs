@@ -78,17 +78,26 @@ pub fn py_json(value: &J) -> String {
 /// goes when the last one is out of reach, not on a version number.
 struct PyFormatter;
 
+/// The `", "` between items, written once for arrays and objects alike.
+///
+/// Python's `json.dumps` spells both separators the same way, so an array's
+/// items and an object's keys are joined by this one function; only the first
+/// item of either carries no separator at all.
+fn comma<W: ?Sized + std::io::Write>(w: &mut W, first: bool) -> std::io::Result<()> {
+    if first {
+        Ok(())
+    } else {
+        w.write_all(b", ")
+    }
+}
+
 impl serde_json::ser::Formatter for PyFormatter {
     fn begin_array_value<W: ?Sized + std::io::Write>(
         &mut self,
         w: &mut W,
         first: bool,
     ) -> std::io::Result<()> {
-        if first {
-            Ok(())
-        } else {
-            w.write_all(b", ")
-        }
+        comma(w, first)
     }
 
     fn begin_object_key<W: ?Sized + std::io::Write>(
@@ -96,11 +105,7 @@ impl serde_json::ser::Formatter for PyFormatter {
         w: &mut W,
         first: bool,
     ) -> std::io::Result<()> {
-        if first {
-            Ok(())
-        } else {
-            w.write_all(b", ")
-        }
+        comma(w, first)
     }
 
     fn begin_object_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {

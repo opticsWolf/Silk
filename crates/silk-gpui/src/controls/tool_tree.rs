@@ -30,7 +30,7 @@ use crate::items::{ItemRows, Row};
 use crate::layout;
 use crate::style;
 
-use super::{SearchField, frame, header, item_box};
+use super::{SearchField, frame, header, item_box, set_checked};
 
 /// The agent's tool tree.
 pub struct ToolTree {
@@ -168,11 +168,7 @@ impl ToolTree {
 
     /// Check or uncheck one tool, and send the new value.
     pub fn set_enabled(&mut self, tool: &str, on: bool, cx: &mut Context<Self>) {
-        if on {
-            self.enabled.insert(tool.to_string());
-        } else {
-            self.enabled.remove(tool);
-        }
+        set_checked(&mut self.enabled, tool, on);
         self.refill(cx);
         self.emit(cx);
         cx.notify();

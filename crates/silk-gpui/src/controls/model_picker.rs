@@ -19,7 +19,7 @@ use crate::items::{ItemRows, Row};
 use crate::layout;
 use crate::style;
 
-use super::{SearchField, choice_rows, frame, header, item_box, subscribe_choice};
+use super::{SearchField, choice_rows, field_text, frame, header, item_box, subscribe_choice};
 
 /// One model in the picker's list.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -172,11 +172,11 @@ impl ModelPicker {
     /// Replace the whole value, as a host does when the parameter changes
     /// elsewhere. Does not call back.
     pub fn set_value(&mut self, value: J, cx: &mut Context<Self>) {
-        if let Some(model) = value.get("model").and_then(J::as_str) {
-            self.selected = Some(model.to_string());
+        if let Some(model) = field_text(&value, "model") {
+            self.selected = Some(model);
         }
-        if let Some(search) = value.get("search").and_then(J::as_str) {
-            self.search = search.to_string();
+        if let Some(search) = field_text(&value, "search") {
+            self.search = search;
         }
         self.refill(cx);
         cx.notify();

@@ -136,23 +136,12 @@ descriptor_node! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kinds::samples;
     use crate::ports;
-    use crate::sinks::RecordingSink;
     use serde_json::Value;
 
     fn compute(inputs: PortValues) -> (Value, String) {
-        let mut sink = RecordingSink::new();
-        let value = {
-            let mut cx = SilkCx::detached("uid-agg", &mut sink);
-            McpAggregatorKernel
-                .compute(&inputs, &mut cx)
-                .expect("a bundle with exclusions is never a failure")
-                .get("mcp")
-                .cloned()
-                .expect("mcp is always produced")
-        };
-        let status = sink.last_display("status").and_then(Value::as_str).unwrap_or("").to_string();
-        (value, status)
+        samples::described(&mut McpAggregatorKernel, inputs, "uid-agg", "mcp")
     }
 
     fn two_servers() -> Value {

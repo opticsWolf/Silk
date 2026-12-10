@@ -24,7 +24,7 @@ use crate::backend::ParamCallback;
 use crate::items::{ItemRows, Row};
 use crate::style;
 
-use crate::controls::{SearchField, frame, header, item_box};
+use crate::controls::{SearchField, frame, header, item_box, set_checked};
 
 /// The node whitelist dialog's tree.
 pub struct NodeWhitelist {
@@ -145,11 +145,7 @@ impl NodeWhitelist {
 
     /// Check or uncheck one kind, and send the new value.
     pub fn set_kind(&mut self, kind: &str, on: bool, cx: &mut Context<Self>) {
-        if on {
-            self.allowed.insert(kind.to_string());
-        } else {
-            self.allowed.remove(kind);
-        }
+        set_checked(&mut self.allowed, kind, on);
         self.refill(cx);
         self.emit(cx);
         cx.notify();
@@ -165,11 +161,7 @@ impl NodeWhitelist {
     pub fn set_group(&mut self, group: &str, on: bool, cx: &mut Context<Self>) {
         let Some((_, kinds)) = self.groups.iter().find(|(name, _)| name == group) else { return };
         for kind in kinds.clone() {
-            if on {
-                self.allowed.insert(kind);
-            } else {
-                self.allowed.remove(&kind);
-            }
+            set_checked(&mut self.allowed, &kind, on);
         }
         self.refill(cx);
         self.emit(cx);
