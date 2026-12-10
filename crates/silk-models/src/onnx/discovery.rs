@@ -6,17 +6,39 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use silk_sandbox::process::{self, SpawnPolicy};
+use tokio::sync::Mutex;
 
-use super::{OnnxError, OnnxSidecarManager, BINARY_NAME, EXPECTED_EMBROIDER_VERSION};
+use super::{OnnxConfig, OnnxError, BINARY_NAME, EXPECTED_EMBROIDER_VERSION};
 
-impl OnnxSidecarManager {
-    // -- the executable ----------------------------------------------------
+/// The search for `silk-onnx-serve` and its `--version` pin, with the one
+/// executable both settle on cached for the life of the manager.
+pub(crate) struct BinaryDiscovery {
+    /// An exact binary from the config (a test's), beating every other step.
+    configured: Option<PathBuf>,
+    /// Silk's state root: `<root>/bin` is step 3 of the search.
+    root: PathBuf,
+    /// The `--version` probe's bound.
+    probe_timeout: Duration,
+    /// The probed executable: discovery and `--version` happen once.
+    cached: Mutex<Option<PathBuf>>,
+}
+
+impl BinaryDiscovery {
+    pub(super) fn new(config: &OnnxConfig) -> BinaryDiscovery {
+        BinaryDiscovery {
+            configured: config.exe.clone(),
+            root: config.root.clone(),
+            probe_timeout: config.probe_timeout,
+            cached: Mutex::new(None),
+        }
+    }
 
     /// The pinned executable: discovered once, and probed once.
     pub(super) async fn executable(&self) -> Result<PathBuf, OnnxError> {
-        let mut cached = self.inner.exe.lock().await;
+        let mut cached = self.cached.lock().await;
         if let Some(exe) = cached.as_ref() {
             return Ok(exe.clone());
         }
@@ -35,11 +57,11 @@ impl OnnxSidecarManager {
     ///    for `cargo test` (`<exe_dir>` is `deps`) `<exe_dir>/../`;
     /// 3. `<root>/bin/` (`~/.weave/silk/bin/`);
     /// 4. `PATH`.
-    pub fn discover(&self) -> Result<PathBuf, OnnxError> {
+    pub(super) fn discover(&self) -> Result<PathBuf, OnnxError> {
         let name = if cfg!(windows) { format!("{BINARY_NAME}.exe") } else { BINARY_NAME.to_string() };
         let name = name.as_str();
         let mut tried: Vec<PathBuf> = Vec::new();
-        if let Some(exe) = &self.inner.config.exe {
+        if let Some(exe) = &self.configured {
             if exe.is_file() {
                 return Ok(exe.clone());
             }
@@ -76,7 +98,7 @@ impl OnnxSidecarManager {
                 }
             }
         }
-        let installed = self.inner.config.root.join("bin").join(name);
+        let installed = self.root.join("bin").join(name);
         if installed.is_file() {
             return Ok(installed);
         }
@@ -116,11 +138,8 @@ impl OnnxSidecarManager {
                 detail: format!("cannot run it (--version): {err}"),
             }
         })?;
-        let probed = tokio::time::timeout(
-            self.inner.config.probe_timeout,
-            child.wait_with_output(process::OUTPUT_CAP),
-        )
-        .await;
+        let probed =
+            tokio::time::timeout(self.probe_timeout, child.wait_with_output(process::OUTPUT_CAP)).await;
         let output = match probed {
             Ok(Ok(output)) => output,
             Ok(Err(err)) => {
@@ -132,10 +151,7 @@ impl OnnxSidecarManager {
             Err(_) => {
                 return Err(OnnxError::Start {
                     exe: exe.display().to_string(),
-                    detail: format!(
-                        "--version did not answer within {} ms",
-                        self.inner.config.probe_timeout.as_millis()
-                    ),
+                    detail: format!("--version did not answer within {} ms", self.probe_timeout.as_millis()),
                 })
             }
         };

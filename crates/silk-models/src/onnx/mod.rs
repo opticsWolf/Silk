@@ -77,18 +77,15 @@ mod discovery;
 mod supervisor;
 mod types;
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio::runtime::Handle;
-use tokio::sync::{watch, Mutex};
 
 use self::client::{number, text};
-use self::supervisor::{aligned_to_partner, Sidecar, Slot, SlotState};
+use self::supervisor::{aligned_to_partner, Sidecar, SidecarSupervisor};
 pub use self::types::{
     ConvertRequest, ConvertResponse, OnnxConfig, OnnxDevice, OnnxDevicePolicy, OnnxError, OnnxModelRequest,
     OnnxSidecarStatus,
@@ -245,7 +242,7 @@ impl Drop for OnnxConverterLease {
 /// What a lease's end has to do. One per lease; taken by `release()` or, when
 /// a lease is dropped instead, handed to a task.
 struct Release {
-    manager: OnnxSidecarManager,
+    supervisor: Arc<SidecarSupervisor>,
     sidecar: Arc<Sidecar>,
     /// The pin to give back, `None` for a converter (it pinned nothing).
     handle_id: Option<String>,
@@ -256,68 +253,50 @@ impl Release {
     async fn unload(self) {
         if let Some(handle_id) = self.handle_id.as_deref() {
             let _ = self
-                .manager
+                .supervisor
+                .client
                 .admin(
                     &self.sidecar,
                     "/admin/unload",
                     json!({ "handle_id": handle_id }),
-                    self.manager.inner.config.shutdown_timeout,
+                    self.supervisor.config.shutdown_timeout,
                 )
                 .await;
             // The host no longer serves it, so it can no longer be the lease a
             // vision slot aligns to.
             self.sidecar.pins.remove(handle_id);
         }
-        self.manager.release_lease(&self.sidecar).await;
+        self.supervisor.release_lease(&self.sidecar).await;
     }
 
     /// The [`Drop`] path: the caller went away, so the release does too — on
     /// the manager's runtime, where a leak would otherwise become a view that
     /// never unloads and a host that never idles out.
     fn detached(self) {
-        if let Some(handle) = self.manager.handle() {
+        if let Some(handle) = self.supervisor.handle() {
             handle.spawn(async move { self.unload().await });
         }
     }
 }
 
 /// The manager: cheap to clone, one per Silk process.
+///
+/// A thin facade: the process and lease state machine is the
+/// `SidecarSupervisor`'s, which owns the host's HTTP client
+/// (`SidecarClient`) and the executable's discovery
+/// (`BinaryDiscovery`). What lives here is the public surface and
+/// the shape of the two leases it hands out.
 #[derive(Clone)]
 pub struct OnnxSidecarManager {
-    inner: Arc<Inner>,
-}
-
-struct Inner {
-    /// How long a host with no lease stays up (`onnx_idle`).
-    idle: Duration,
-    config: OnnxConfig,
-    client: reqwest::Client,
-    /// The device the first `auto` host landed on. Set once, from `/health`.
-    resolved_auto: OnceLock<OnnxDevice>,
-    /// Serializes the cold `auto` resolution: one start decides the device for
-    /// the life of the process, so two requests racing for it cannot both
-    /// spawn a host — or file one under the device the other landed on.
-    cold_auto: Mutex<()>,
-    /// One slot per **resolved** device. Never `Auto`.
-    slots: Mutex<BTreeMap<OnnxDevice, Arc<Slot>>>,
-    /// The teardown's own flag, set once by [`OnnxSidecarManager::shutdown`].
-    /// A `watch` and not an `AtomicBool` alone, because a caller waiting for a
-    /// start has to be woken by it.
-    closing: watch::Sender<bool>,
-    /// The probed executable: discovery and `--version` happen once.
-    exe: Mutex<Option<PathBuf>>,
-    /// Where releases and idle timers run when nobody is inside this manager.
-    handle: OnceLock<Handle>,
-    /// Distinguishes the tokens of two hosts (see [`OnnxSidecarManager::token`]).
-    tokens: AtomicU64,
+    supervisor: Arc<SidecarSupervisor>,
 }
 
 impl std::fmt::Debug for OnnxSidecarManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OnnxSidecarManager")
-            .field("idle", &self.inner.idle)
-            .field("resolved_auto", &self.inner.resolved_auto.get())
-            .field("exe", &self.inner.config.exe)
+            .field("idle", &self.supervisor.idle)
+            .field("resolved_auto", &self.supervisor.resolved_auto())
+            .field("exe", &self.supervisor.config.exe)
             .finish_non_exhaustive()
     }
 }
@@ -336,44 +315,28 @@ impl OnnxSidecarManager {
 
     /// A manager with the caller's own knobs (a test's exact binary).
     pub fn with_config(idle: Duration, config: OnnxConfig) -> OnnxSidecarManager {
-        OnnxSidecarManager {
-            inner: Arc::new(Inner {
-                idle: config.idle.unwrap_or(idle),
-                client: reqwest::Client::builder()
-                    .connect_timeout(Duration::from_secs(5))
-                    .build()
-                    .unwrap_or_default(),
-                resolved_auto: OnceLock::new(),
-                cold_auto: Mutex::new(()),
-                slots: Mutex::new(BTreeMap::new()),
-                closing: watch::Sender::new(false),
-                exe: Mutex::new(None),
-                handle: OnceLock::new(),
-                tokens: AtomicU64::new(0),
-                config,
-            }),
-        }
+        OnnxSidecarManager { supervisor: Arc::new(SidecarSupervisor::new(idle, config)) }
     }
 
     /// The runtime releases (and idle timers) run on: the runtime's own, so a
     /// lease dropped outside async code still counts away.
     pub fn with_handle(self, handle: Handle) -> Self {
-        let _ = self.inner.handle.set(handle);
+        let _ = self.supervisor.handle.set(handle);
         self
     }
 
     pub fn config(&self) -> &OnnxConfig {
-        &self.inner.config
+        &self.supervisor.config
     }
 
     /// How long a host with no lease stays warm.
     pub fn idle(&self) -> Duration {
-        self.inner.idle
+        self.supervisor.idle
     }
 
     /// The device the first `auto` host landed on, once one has started.
     pub fn resolved_auto(&self) -> Option<OnnxDevice> {
-        self.inner.resolved_auto.get().copied()
+        self.supervisor.resolved_auto()
     }
 
     /// Whether [`shutdown`](Self::shutdown) has begun. From then on this
@@ -381,85 +344,71 @@ impl OnnxSidecarManager {
     /// [`OnnxError::ShuttingDown`], and a start already in flight is cancelled
     /// and killed.
     pub fn is_closing(&self) -> bool {
-        *self.inner.closing.borrow()
+        self.supervisor.is_closing()
     }
 
-    fn handle(&self) -> Option<Handle> {
-        self.inner.handle.get().cloned().or_else(|| Handle::try_current().ok())
+    /// Where `silk-onnx-serve[.exe]` is, in §11.2's order.
+    ///
+    /// 1. the configured binary (a test's), else `SILK_ONNX_SERVE` — a
+    ///    variable that points at nothing is an error, never a silent
+    ///    fall-through;
+    /// 2. beside this executable: `<exe_dir>/`, `<exe_dir>/sidecars/`, and
+    ///    for `cargo test` (`<exe_dir>` is `deps`) `<exe_dir>/../`;
+    /// 3. `<root>/bin/` (`~/.weave/silk/bin/`);
+    /// 4. `PATH`.
+    pub fn discover(&self) -> Result<PathBuf, OnnxError> {
+        self.supervisor.discovery.discover()
     }
 
     /// A model on the host for `req.device`: the pin and everything a caller
     /// needs to call it.
     pub async fn ensure_model(&self, req: OnnxModelRequest) -> Result<OnnxModelLease, OnnxError> {
-        let sidecar = self.lease_sidecar(req.device).await?;
+        let sidecar = self.supervisor.lease_sidecar(req.device).await?;
         let req = aligned_to_partner(&sidecar, req);
-        match self.load(&sidecar, &req).await {
-            Ok(answer) => {
-                let handle_id = text(&answer, "handle_id");
-                Ok(OnnxModelLease {
-                    endpoint: format!("{}/views/{handle_id}/v1", sidecar.base_url),
-                    base_url: sidecar.base_url.clone(),
-                    handle_id: handle_id.clone(),
-                    model_id: text(&answer, "model_id"),
-                    kind: text(&answer, "kind"),
-                    dim: number(&answer, "dim"),
-                    max_length: number(&answer, "max_length"),
-                    precision: text(&answer, "precision"),
-                    revision: text(&answer, "revision"),
-                    device: text(&answer, "device"),
-                    space: text(&answer, "space"),
-                    release: Some(Release { manager: self.clone(), sidecar, handle_id: Some(handle_id) }),
-                })
-            }
+        let answer = match self.supervisor.client.load(&sidecar, &req).await {
+            Ok(answer) => answer,
             Err(err) => {
                 // This call holds a lease it will not use.
-                self.release_lease(&sidecar).await;
-                Err(err)
+                self.supervisor.release_lease(&sidecar).await;
+                return Err(err);
             }
-        }
+        };
+        let handle_id = text(&answer, "handle_id");
+        Ok(OnnxModelLease {
+            endpoint: format!("{}/views/{handle_id}/v1", sidecar.base_url),
+            base_url: sidecar.base_url.clone(),
+            handle_id: handle_id.clone(),
+            model_id: text(&answer, "model_id"),
+            kind: text(&answer, "kind"),
+            dim: number(&answer, "dim"),
+            max_length: number(&answer, "max_length"),
+            precision: text(&answer, "precision"),
+            revision: text(&answer, "revision"),
+            device: text(&answer, "device"),
+            space: text(&answer, "space"),
+            release: Some(Release {
+                supervisor: self.supervisor.clone(),
+                sidecar,
+                handle_id: Some(handle_id),
+            }),
+        })
     }
 
     /// A host warm for bobine's `/v1/convert`. No `/admin/load`: the converter
     /// pool is the host's own.
     pub async fn ensure_converter(&self, device: OnnxDevicePolicy) -> Result<OnnxConverterLease, OnnxError> {
-        let sidecar = self.lease_sidecar(device).await?;
+        let sidecar = self.supervisor.lease_sidecar(device).await?;
         Ok(OnnxConverterLease {
             convert_url: format!("{}/v1/convert", sidecar.base_url),
             base_url: sidecar.base_url.clone(),
-            client: self.inner.client.clone(),
-            release: Some(Release { manager: self.clone(), sidecar, handle_id: None }),
+            client: self.supervisor.client.http.clone(),
+            release: Some(Release { supervisor: self.supervisor.clone(), sidecar, handle_id: None }),
         })
     }
 
     /// One row per live host, for `silk.runtime.status` (§17.3).
     pub async fn status(&self) -> Vec<OnnxSidecarStatus> {
-        let slots: Vec<Arc<Slot>> = self.inner.slots.lock().await.values().cloned().collect();
-        let mut out = Vec::new();
-        for slot in slots {
-            let (sidecar, draining) = {
-                let state = slot.state.lock().await;
-                match &*state {
-                    // A host that has not announced itself yet has no row: a
-                    // snapshot reports what is up, not what is coming up.
-                    SlotState::Empty | SlotState::Starting(_) => continue,
-                    SlotState::Ready(sidecar) => (sidecar.clone(), false),
-                    SlotState::Draining(sidecar) => (sidecar.clone(), true),
-                }
-            };
-            // A snapshot refreshes the host's own numbers; a host that does not
-            // answer keeps its last ones, and never holds the caller longer
-            // than `HEALTH_TIMEOUT`.
-            if !draining {
-                if let Ok(health) = self.health(&sidecar.base_url).await {
-                    if let Some(views) = health.get("views").and_then(Value::as_array) {
-                        sidecar.views.store(views.len(), Ordering::SeqCst);
-                    }
-                }
-            }
-            out.push(sidecar.status(draining));
-        }
-        out.sort_by(|left, right| left.device.cmp(&right.device));
-        out
+        self.supervisor.status().await
     }
 
     /// Every host stopped, bounded by `bound`: the number that went.
@@ -471,59 +420,7 @@ impl OnnxSidecarManager {
     /// bound cut anyway is killed outright — a process left in a `Draining`
     /// slot would outlive the Silk that owns it.
     pub async fn shutdown(&self, bound: Duration) -> usize {
-        self.inner.closing.send_replace(true);
-        let devices: Vec<OnnxDevice> = self.inner.slots.lock().await.keys().copied().collect();
-        if devices.is_empty() {
-            return 0;
-        }
-        let drains = async {
-            let mut set = tokio::task::JoinSet::new();
-            for device in devices {
-                let manager = self.clone();
-                set.spawn(async move { manager.drain(device, None).await });
-            }
-            let mut stopped = 0;
-            while let Some(joined) = set.join_next().await {
-                if joined.unwrap_or(false) {
-                    stopped += 1;
-                }
-            }
-            stopped
-        };
-        let stopped = tokio::time::timeout(bound, drains).await.unwrap_or(0);
-        stopped + self.kill_all().await
-    }
-
-    /// The fallback §4.1's bound owes the machine: kill every process still in
-    /// a slot, and clear the slot it sat in.
-    ///
-    /// A drain cut by the bound leaves its process behind in `Draining`, and a
-    /// `Starting` slot whose task was dropped leaves one in flight; neither
-    /// can be reached by the polite path any more, so this one does not
-    /// announce and does not wait.
-    async fn kill_all(&self) -> usize {
-        let slots: Vec<Arc<Slot>> = self.inner.slots.lock().await.values().cloned().collect();
-        let mut killed = 0;
-        for slot in slots {
-            let sidecar = {
-                let mut state = slot.state.lock().await;
-                let sidecar = match &*state {
-                    SlotState::Empty => continue,
-                    // Nothing to kill yet: the start's own task owns the child,
-                    // and `closing` is what stops it.
-                    SlotState::Starting(_) => None,
-                    SlotState::Ready(current) | SlotState::Draining(current) => Some(current.clone()),
-                };
-                *state = SlotState::Empty;
-                sidecar
-            };
-            slot.changed.send_modify(|generation| *generation += 1);
-            let Some(sidecar) = sidecar else { continue };
-            let Some(mut process) = sidecar.process.lock().await.take() else { continue };
-            process.child.kill_and_wait().await;
-            killed += 1;
-        }
-        killed
+        self.supervisor.shutdown(bound).await
     }
 }
 
@@ -535,9 +432,11 @@ mod tests {
     use std::process::Stdio;
     use std::sync::atomic::AtomicUsize;
 
+    use tokio::sync::Mutex;
+
     use super::client::read_announcement;
     use super::discovery::embroider_version;
-    use super::supervisor::{text_partner, Incoming, Pin, Pins};
+    use super::supervisor::{text_partner, Incoming, Pin, Pins, SlotState};
 
     #[test]
     fn a_version_is_compared_whole_not_as_a_prefix() {
@@ -550,8 +449,8 @@ mod tests {
     #[test]
     fn a_token_is_sixty_four_hex_characters_and_never_repeats() {
         let manager = OnnxSidecarManager::new(Duration::from_secs(600));
-        let first = manager.token();
-        let second = manager.token();
+        let first = manager.supervisor.token();
+        let second = manager.supervisor.token();
         assert_eq!(first.len(), 64, "{first}");
         assert!(first.chars().all(|c| c.is_ascii_hexdigit()), "{first}");
         assert_ne!(first, second, "no two hosts may share an admin token");
@@ -596,8 +495,9 @@ mod tests {
         // The shape of the race: `resolved_auto` already says `cuda` — some
         // other request got there first — and the host that just came up is a
         // CPU host.
-        let _ = manager.inner.resolved_auto.set(OnnxDevice::Cuda);
+        let _ = manager.supervisor.resolved_auto.set(OnnxDevice::Cuda);
         let lease = manager
+            .supervisor
             .lease_on(Incoming::Fresh(host(OnnxDevice::Cpu, "http://127.0.0.1:9")))
             .await
             .expect("the host is adopted");
@@ -608,10 +508,11 @@ mod tests {
             "the lease is the host it got, not the slot it was asked for"
         );
         assert!(
-            manager.find_slot(OnnxDevice::Cuda).await.is_none(),
+            manager.supervisor.find_slot(OnnxDevice::Cuda).await.is_none(),
             "a CPU host must not fill the CUDA slot"
         );
-        let cpu = manager.find_slot(OnnxDevice::Cpu).await.expect("the sidecar is filed under `cpu`");
+        let cpu =
+            manager.supervisor.find_slot(OnnxDevice::Cpu).await.expect("the sidecar is filed under `cpu`");
         assert!(
             matches!(&*cpu.state.lock().await, SlotState::Ready(current) if current.device == OnnxDevice::Cpu),
             "the `cpu` slot holds the host that landed there"
@@ -863,7 +764,8 @@ mod tests {
         let sidecar = self::host(OnnxDevice::Cpu, &host.base);
 
         let request = OnnxModelRequest::new(VISION).partner_max_length(4096);
-        let answer = manager.load(&sidecar, &request).await.expect("the host pins the slot");
+        let answer =
+            manager.supervisor.client.load(&sidecar, &request).await.expect("the host pins the slot");
         assert_eq!(text(&answer, "handle_id"), "view-2");
         let asked = host.asked(0);
         assert!(asked.starts_with("POST /admin/load HTTP/1.1"), "{asked}");
@@ -885,7 +787,7 @@ mod tests {
         let sidecar = self::host(OnnxDevice::Cpu, &host.base);
 
         let request = OnnxModelRequest::new(TEXT).max_length(4096);
-        manager.load(&sidecar, &request).await.expect("the host pins the text lease");
+        manager.supervisor.client.load(&sidecar, &request).await.expect("the host pins the text lease");
         let asked = host.asked(0);
         assert!(asked.contains("\"max_length\":4096"), "{asked}");
         assert!(!asked.contains("partner_max_length"), "an unnamed ceiling must not travel: {asked}");
