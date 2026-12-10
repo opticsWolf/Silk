@@ -44,7 +44,7 @@ use crate::calling::Transport;
 use crate::compaction::{Compactor, Reason};
 use crate::control::{merge_texts, Mode, RunControl, StopLevel};
 use crate::decision::DecisionScope;
-use crate::engine::{AgentEngine, GenParams};
+use crate::engine::{AgentEngine, GenParams, RequestStats};
 use crate::hooks::{HookChain, HookEvent};
 use crate::kw;
 use crate::limits::{LimitExceeded, LimitKind, UsageLimits};
@@ -57,9 +57,10 @@ use crate::tools::{align_results, BatchCtx, SignalBox, ToolRegistry};
 use crate::validate::OutputValidator;
 
 pub use self::config::{RetryPolicy, RunIds, RunInput, DEFAULT_MAX_ROUNDS};
-use self::events::Emitter;
+use self::events::RunEmitter;
 pub use self::events::{EventSink, FnSink, RunEvent};
 pub use self::model_call::stopped_early_by_length;
+use self::model_call::ModelCaller;
 
 #[derive(Default)]
 struct Progress {
@@ -125,6 +126,41 @@ impl RunState {
 
     fn rounds(&self) -> u32 {
         self.progress.lock().unwrap_or_else(|e| e.into_inner()).rounds
+    }
+
+    /// The run's ending as `run.result`, whatever the outcome.
+    fn run_result(&self, outcome: &RunOutcome, s: &RequestStats, limits: &UsageLimits) -> StreamEvent {
+        let text = match outcome {
+            RunOutcome::Final { .. } | RunOutcome::Stopped { .. } | RunOutcome::RoundsExhausted { .. } => {
+                outcome.text().to_string()
+            }
+            _ => self.final_text(),
+        };
+        let finish_reason = match outcome {
+            RunOutcome::UsageLimit { .. } => "usage_limit".to_string(),
+            _ => s.finish_reason.clone().unwrap_or_else(|| "stop".into()),
+        };
+        let error = match outcome {
+            RunOutcome::ModelError { message, .. } => Some(message.clone()),
+            RunOutcome::OutputInvalid { last_error, .. } => Some(last_error.clone()),
+            _ => None,
+        };
+        let mut usage = Map::new();
+        usage.insert("total_tokens".into(), json!(self.total_tokens));
+        usage.insert("elapsed_s".into(), json!(self.start.elapsed().as_secs_f64()));
+        usage.extend(limits.snapshot());
+        StreamEvent::RunResult {
+            text,
+            tokens: s.tokens.unwrap_or(self.total_tokens),
+            input_tokens: s.input_tokens.unwrap_or(0),
+            tps: s.tps.unwrap_or(0.0),
+            finish_reason,
+            tool_calls: self.tool_calls_made.clone(),
+            tool_results: self.tool_results_made.clone(),
+            error,
+            usage_stats: usage,
+            outcome: outcome.wire(),
+        }
     }
 }
 
@@ -235,7 +271,7 @@ impl AgentLoop {
             start,
             fired: false,
         };
-        let mut em = Emitter { sink, seq: 0, alive: true };
+        let mut em = RunEmitter::new(sink);
         let mut st = RunState {
             total_tokens: 0,
             tool_calls_made: Vec::new(),
@@ -266,18 +302,13 @@ impl AgentLoop {
                     limit_value: self.limits.caps.cost.unwrap_or(0.0),
                     current_value: 0.0,
                 });
-                em.emit(StreamEvent::Error {
-                    error: message,
-                    context: "usage_limits".into(),
-                    recoverable: false,
-                    kind: String::new(),
-                });
+                em.error(message, "usage_limits", false, "");
                 RunOutcome::UsageLimit { limit: LimitKind::Cost }
             }
             None => self.rounds(&input.gen, &mut em, &mut st).await,
         };
 
-        em.emit(self.run_result(&outcome, &st));
+        em.emit(st.run_result(&outcome, self.engine.last_stats(), &self.limits));
         after_run.fire();
         em.emit(StreamEvent::RunFinished {
             rounds: st.rounds(),
@@ -309,74 +340,6 @@ has no price to quote -- and no bill either.",
         (level > StopLevel::None).then_some(level)
     }
 
-    fn stopped(&self, level: StopLevel, text: String, em: &mut Emitter<'_>, st: &RunState) -> RunOutcome {
-        em.emit(self.final_result(&text, st));
-        RunOutcome::Stopped { soft: level == StopLevel::Soft, text_so_far: text }
-    }
-
-    fn final_result(&self, text: &str, st: &RunState) -> StreamEvent {
-        let s = self.engine.last_stats();
-        StreamEvent::FinalResult {
-            text: text.to_string(),
-            tokens: s.tokens.unwrap_or(st.total_tokens),
-            input_tokens: s.input_tokens.unwrap_or(0),
-            tps: s.tps.unwrap_or(0.0),
-            finish_reason: s.finish_reason.clone().unwrap_or_else(|| "stop".into()),
-            error: None,
-        }
-    }
-
-    fn run_result(&self, outcome: &RunOutcome, st: &RunState) -> StreamEvent {
-        let s = self.engine.last_stats();
-        let text = match outcome {
-            RunOutcome::Final { .. } | RunOutcome::Stopped { .. } | RunOutcome::RoundsExhausted { .. } => {
-                outcome.text().to_string()
-            }
-            _ => st.final_text(),
-        };
-        let finish_reason = match outcome {
-            RunOutcome::UsageLimit { .. } => "usage_limit".to_string(),
-            _ => s.finish_reason.clone().unwrap_or_else(|| "stop".into()),
-        };
-        let error = match outcome {
-            RunOutcome::ModelError { message, .. } => Some(message.clone()),
-            RunOutcome::OutputInvalid { last_error, .. } => Some(last_error.clone()),
-            _ => None,
-        };
-        let mut usage = Map::new();
-        usage.insert("total_tokens".into(), json!(st.total_tokens));
-        usage.insert("elapsed_s".into(), json!(st.start.elapsed().as_secs_f64()));
-        usage.extend(self.limits.snapshot());
-        StreamEvent::RunResult {
-            text,
-            tokens: s.tokens.unwrap_or(st.total_tokens),
-            input_tokens: s.input_tokens.unwrap_or(0),
-            tps: s.tps.unwrap_or(0.0),
-            finish_reason,
-            tool_calls: st.tool_calls_made.clone(),
-            tool_results: st.tool_results_made.clone(),
-            error,
-            usage_stats: usage,
-            outcome: outcome.wire(),
-        }
-    }
-
-    fn budget_stop(e: LimitExceeded, em: &mut Emitter<'_>) -> RunOutcome {
-        em.emit(StreamEvent::UsageLimit {
-            limit_type: e.kind.as_str().into(),
-            scope: e.scope.as_str().into(),
-            limit_value: e.limit,
-            current_value: e.used,
-        });
-        em.emit(StreamEvent::Error {
-            error: e.message,
-            context: "usage_limits".into(),
-            recoverable: false,
-            kind: String::new(),
-        });
-        RunOutcome::UsageLimit { limit: e.kind }
-    }
-
     /// Compact if the compactor agrees; whether the history changed.
     async fn compact(
         &mut self,
@@ -384,7 +347,7 @@ has no price to quote -- and no bill either.",
         force: bool,
         focus: Option<&str>,
         guard: &mut PrefixGuard,
-        em: &mut Emitter<'_>,
+        em: &mut RunEmitter<'_>,
     ) -> bool {
         let Some(compactor) = self.compactor.as_mut() else { return false };
         let Some(report) = compactor.maybe_compact(&mut *self.engine, reason, force, focus).await else {
@@ -402,18 +365,11 @@ has no price to quote -- and no bill either.",
                 "summary_ref" => report.summary_ref,
             },
         );
-        em.emit(StreamEvent::Compaction {
-            turns_dropped: report.turns_dropped,
-            tokens_before: report.tokens_before,
-            tokens_after: report.tokens_after,
-            prefill_tokens: report.prefill_tokens,
-            summary_ref: report.summary_ref,
-            reason: reason.as_str().into(),
-        });
+        em.compaction(reason, report);
         true
     }
 
-    fn take_steering(&mut self, em: &mut Emitter<'_>) {
+    fn take_steering(&mut self, em: &mut RunEmitter<'_>) {
         if !self.control.has_steering() {
             return;
         }
@@ -435,7 +391,7 @@ has no price to quote -- and no bill either.",
     /// run the tools it asked for, and settle an answer that asked for no
     /// more. Each phase returns a `StepOutcome`: `Retry` starts the next
     /// round, `Stop` ends the run.
-    async fn rounds(&mut self, gen: &GenParams, em: &mut Emitter<'_>, st: &mut RunState) -> RunOutcome {
+    async fn rounds(&mut self, gen: &GenParams, em: &mut RunEmitter<'_>, st: &mut RunState) -> RunOutcome {
         let transport = Transport::select(&*self.engine, self.tools.is_some());
         let max_rounds = self.role.max_rounds.unwrap_or(self.max_rounds);
         let mut rs = RoundState::new(gen, transport, self.role.gate());
@@ -447,7 +403,7 @@ has no price to quote -- and no bill either.",
                 StepOutcome::Retry => continue,
                 StepOutcome::Stop(outcome) => return outcome,
             };
-            let reply = match self.call_model(st, &mut rs, req, em).await {
+            let reply = match ModelCaller::new(self).call_model(st, &mut rs, req, em).await {
                 StepOutcome::Continue(reply) => reply,
                 StepOutcome::Retry => continue,
                 StepOutcome::Stop(outcome) => return outcome,
@@ -460,7 +416,7 @@ has no price to quote -- and no bill either.",
                     StepOutcome::Retry => continue,
                     StepOutcome::Stop(outcome) => return outcome,
                 };
-                em.emit(self.final_result(&reply.text, st));
+                em.final_result(self.engine.last_stats(), &reply.text, st);
                 return RunOutcome::Final { text: reply.text };
             }
             // The model asked for work: run it. `run_tools` is the round's
@@ -472,14 +428,14 @@ has no price to quote -- and no bill either.",
 
         // Out of rounds with the model still calling tools. There is a last
         // text, which is why this read as a clean finish (G13).
-        em.emit(StreamEvent::Error {
-            error: format!("max_rounds ({max_rounds}) reached without a final answer."),
-            context: "agent_loop".into(),
-            recoverable: true,
-            kind: String::new(),
-        });
+        em.error(
+            format!("max_rounds ({max_rounds}) reached without a final answer."),
+            "agent_loop",
+            true,
+            "",
+        );
         let text = st.final_text();
-        em.emit(self.final_result(&text, st));
+        em.final_result(self.engine.last_stats(), &text, st);
         RunOutcome::RoundsExhausted { text_so_far: text, rounds: st.rounds() }
     }
 
@@ -490,7 +446,7 @@ has no price to quote -- and no bill either.",
         &mut self,
         st: &mut RunState,
         rs: &mut RoundState<'_>,
-        em: &mut Emitter<'_>,
+        em: &mut RunEmitter<'_>,
     ) -> StepOutcome<ModelRequest> {
         if !em.alive {
             return StepOutcome::Stop(RunOutcome::Stopped { soft: false, text_so_far: st.final_text() });
@@ -499,7 +455,7 @@ has no price to quote -- and no bill either.",
         // steer joins it. Not before the first request: that one is the run.
         if rs.round > 0 {
             if let Some(level) = self.halted() {
-                return StepOutcome::Stop(self.stopped(level, st.final_text(), em, st));
+                return StepOutcome::Stop(em.stopped(level, st.final_text(), self.engine.last_stats(), st));
             }
         }
         self.take_steering(em);
@@ -519,14 +475,14 @@ has no price to quote -- and no bill either.",
 
         // Usage gates, separately, so each names its own cap (G7).
         if let Err(e) = self.limits.check(LimitKind::Request, 1.0) {
-            return StepOutcome::Stop(Self::budget_stop(e, em));
+            return StepOutcome::Stop(em.budget_stop(e));
         }
         let prompt_tokens = self.engine.count_prompt_tokens().await.unwrap_or(0);
         if let Err(e) = self.limits.check(LimitKind::InputTokens, prompt_tokens as f64) {
-            return StepOutcome::Stop(Self::budget_stop(e, em));
+            return StepOutcome::Stop(em.budget_stop(e));
         }
         if let Err(e) = self.limits.check(LimitKind::Cost, 0.0) {
-            return StepOutcome::Stop(Self::budget_stop(e, em));
+            return StepOutcome::Stop(em.budget_stop(e));
         }
 
         st.set_rounds(rs.round + 1);
@@ -556,7 +512,7 @@ has no price to quote -- and no bill either.",
         st: &mut RunState,
         rs: &mut RoundState<'_>,
         calls: Vec<ToolCall>,
-        em: &mut Emitter<'_>,
+        em: &mut RunEmitter<'_>,
     ) -> StepOutcome<Vec<ToolResult>> {
         let Some(tools) = self.tools.clone() else {
             // Unreachable: `calls` is only non-empty when tools are
@@ -565,12 +521,12 @@ has no price to quote -- and no bill either.",
         };
         if let Some(level) = self.halted() {
             // Work was left: calls the model asked for that will not run.
-            return StepOutcome::Stop(self.stopped(level, st.final_text(), em, st));
+            return StepOutcome::Stop(em.stopped(level, st.final_text(), self.engine.last_stats(), st));
         }
         // The whole batch is claimed before any of it runs: the budget may be
         // shared with sibling workers (D52.4).
         if let Err(e) = self.limits.reserve(LimitKind::ToolCalls, calls.len() as f64) {
-            return StepOutcome::Stop(Self::budget_stop(e, em));
+            return StepOutcome::Stop(em.budget_stop(e));
         }
         for c in &calls {
             em.emit(StreamEvent::ToolCall {
@@ -616,12 +572,7 @@ has no price to quote -- and no bill either.",
             return StepOutcome::Stop(RunOutcome::SignoffParked { plan });
         }
         if !notes.is_empty() && rs.reflections < self.reflection.max_retries {
-            em.emit(StreamEvent::Reflection {
-                retry_count: rs.reflections,
-                max_retries: self.reflection.max_retries,
-                error_type: "tool_validation".into(),
-                error_message: notes.join("; "),
-            });
+            em.reflection(rs.reflections, self.reflection.max_retries, "tool_validation", notes.join("; "));
             let nudge = format!("{}\n\n{}", self.reflection.tool_error_prompt, notes.join("\n"));
             rs.transport.append_nudge(&mut *self.engine, &nudge);
             rs.reflections += 1;
@@ -636,7 +587,7 @@ has no price to quote -- and no bill either.",
         &mut self,
         rs: &mut RoundState<'_>,
         reply: ModelReply,
-        em: &mut Emitter<'_>,
+        em: &mut RunEmitter<'_>,
     ) -> StepOutcome<ModelReply> {
         // Answered, and asked for nothing more. Unless a steer is waiting:
         // then the answer is not the last word.
@@ -647,12 +598,12 @@ has no price to quote -- and no bill either.",
         match validator.validate(&reply.text) {
             Ok(_) => StepOutcome::Continue(reply),
             Err(e) if rs.output_retries < self.reflection.max_output_retries => {
-                em.emit(StreamEvent::Reflection {
-                    retry_count: rs.output_retries,
-                    max_retries: self.reflection.max_output_retries,
-                    error_type: "output_validation".into(),
-                    error_message: e.clone(),
-                });
+                em.reflection(
+                    rs.output_retries,
+                    self.reflection.max_output_retries,
+                    "output_validation",
+                    e.clone(),
+                );
                 let nudge = format!("{}\n\nError: {e}", self.reflection.output_error_prompt);
                 rs.transport.append_nudge(&mut *self.engine, &nudge);
                 rs.output_retries += 1;
@@ -660,12 +611,7 @@ has no price to quote -- and no bill either.",
             }
             Err(e) => {
                 self.hooks.emit(HookEvent::OnOutputValidateError, kw! {"error" => e});
-                em.emit(StreamEvent::Error {
-                    error: format!("Output validation failed: {e}"),
-                    context: "output_validation".into(),
-                    recoverable: false,
-                    kind: String::new(),
-                });
+                em.error(format!("Output validation failed: {e}"), "output_validation", false, "");
                 StepOutcome::Stop(RunOutcome::OutputInvalid {
                     attempts: rs.output_retries + 1,
                     last_error: e,
@@ -681,7 +627,7 @@ has no price to quote -- and no bill either.",
         tools: &Arc<dyn ToolRegistry>,
         calls: &[ToolCall],
         gate: &RoleGate,
-        em: &mut Emitter<'_>,
+        em: &mut RunEmitter<'_>,
     ) -> Vec<ToolResult> {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let ctx = BatchCtx {

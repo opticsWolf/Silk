@@ -815,6 +815,30 @@ impl AgentKernel {
         let live = cx
             .detached_live()
             .ok_or_else(|| NodeError::new("this node was asked to detach without a live sink"))?;
+        self.execute_run(inputs, cx, DeliveryMode::Detached(live))
+    }
+
+    /// Run synchronously, through [`SilkCx::wait`], and answer with the outputs.
+    pub fn run_sync(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+        match self.execute_run(inputs, cx, DeliveryMode::Sync)? {
+            ComputeOutcome::Done(outputs) => Ok(outputs),
+            ComputeOutcome::Detached { .. } => unreachable!("a synchronous run answers in place"),
+        }
+    }
+
+    /// One run, either way it is delivered: the setup both share — the
+    /// runtime, the prepared inputs, the toolbox, the ledger's aim, the run's
+    /// id and spec, and the conversation it continues — then the delivery.
+    ///
+    /// A synchronous run restores a saved node's turns from the ledger before
+    /// it snapshots the history; a detached one does that on its own task, so
+    /// the token goes back without waiting on a file.
+    fn execute_run(
+        &mut self,
+        inputs: &PortValues,
+        cx: &mut SilkCx<'_>,
+        mode: DeliveryMode,
+    ) -> Result<ComputeOutcome, NodeError> {
         let runtime = cx.runtime_arc().ok_or_else(|| detached_error("running an agent"))?.clone();
         let prepared = match self.prepare(inputs) {
             Ok(prepared) => prepared,
@@ -826,9 +850,55 @@ impl AgentKernel {
         let toolbox = self.build_toolbox(&prepared, cx);
         let ledger_root = prepared.ledger_root();
         self.aim_transcript(ledger_root.as_deref());
+        if matches!(mode, DeliveryMode::Sync) {
+            // A saved node whose turns are not in its state resumes from the file.
+            if let Some(message) = self.restore_ledger(ledger_root.clone(), cx) {
+                cx.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
+            }
+        }
         let run_id = RunId::new(format!("agent-{}", next_id()));
-        let link = run_id.to_string();
         let spec = RunSpec::new(run_id.clone()).node(cx.node_uid().to_string()).agent(prepared.agent_name());
+        let job = RunJob {
+            runtime,
+            toolbox,
+            ledger_root,
+            run_id,
+            spec,
+            session: self.session_id.clone(),
+            conv: self.conv_id.clone(),
+            history: self.history.clone(),
+            engines: self.engines.clone(),
+            limits: self.shared_limits.clone(),
+            prepared,
+        };
+        match mode {
+            DeliveryMode::Sync => self.deliver_sync(job, cx).map(ComputeOutcome::Done),
+            DeliveryMode::Detached(live) => self.deliver_detached(job, live, cx),
+        }
+    }
+
+    /// Register the run now, then run it on a task of its own that forwards
+    /// every event to `live` and finishes it exactly once.
+    fn deliver_detached(
+        &mut self,
+        job: RunJob,
+        live: Arc<dyn DetachedLive>,
+        cx: &mut SilkCx<'_>,
+    ) -> Result<ComputeOutcome, NodeError> {
+        let RunJob {
+            runtime,
+            prepared,
+            toolbox,
+            ledger_root,
+            run_id,
+            spec,
+            session,
+            conv,
+            history,
+            engines,
+            limits,
+        } = job;
+        let link = run_id.to_string();
         // Refused (shutting down, or an id already live): a run that cannot be
         // registered cannot be stopped, so it must not be started either.
         let registration = match runtime.runs.start(spec) {
@@ -840,14 +910,10 @@ impl AgentKernel {
             }
         };
         self.show_status(cx, format!("Running ({})…", prepared.source.as_str()));
-        let session = self.session_id.clone();
-        let conv = self.conv_id.clone();
-        let mut history = self.history.clone();
+        let mut history = history;
         let mut transcript = self.transcript.clone();
-        let engines = self.engines.clone();
         let runtime_for_task = runtime.clone();
-        let live_for_task = live.clone();
-        let limits = self.shared_limits.clone();
+        let live_for_task = live;
         let agent = prepared.agent_name();
         runtime.handle().spawn(async move {
             // §7.4: a node saved with a conversation but no turns resumes from
@@ -881,64 +947,56 @@ impl AgentKernel {
                 }
             };
             let context = RunContext { conv: &conv, history: &history };
-            let (task, mut events) = Self::spawn(registration, engine, toolbox, &prepared, &context, limits);
+            let (task, events) = Self::spawn(registration, engine, toolbox, &prepared, &context, limits);
             let mut streamed = String::new();
             let mut tally = Tally::default();
-            while let Some(event) = events.recv().await {
-                forward(&live_for_task, &event, &mut streamed, &mut tally);
-            }
-            let ended = task.wait().await;
-            let (outputs, state) = match ended {
-                Ok((lp, outcome)) => {
-                    let turns = match serde_json::to_value(lp.engine.history()) {
-                        Ok(Value::Array(turns)) => turns,
-                        _ => Vec::new(),
-                    };
-                    let mut line = describe(&outcome);
-                    if let Some(root) = ledger_root.as_deref() {
-                        let saved = persist_transcript(
-                            &runtime_for_task.ledgers,
-                            &mut transcript,
-                            root,
-                            &turns,
-                            &agent,
-                            &link,
-                        )
-                        .await;
-                        if let Err(message) = saved {
-                            line = format!("{line} {}", not_saved(&message));
-                            live_for_task.stream(
-                                EVENTS_PORT,
-                                json!({"type": "transcript_ledger_failed", "message": message}),
-                            );
-                        }
-                    }
-                    // The ledger's own cursor travels with the turns: the host
-                    // applies both, and the next run appends rather than starts.
-                    let state = json!({
-                        "conv_id": conv,
-                        "session_id": session,
-                        "history": Value::Array(turns),
-                        "ledger_conv_id": transcript.conv_id,
-                        "ledger_root": transcript.root.as_ref().map(|root| root.display().to_string()),
-                        "persisted_turns": transcript.persisted_turns,
-                    });
-                    let text = answer(&outcome, &streamed);
-                    let displays = vec![(STATUS_CONTROL.to_string(), json!(line))];
-                    (final_outputs(&prepared, &text, &outcome, &tally), (state, displays))
-                }
-                Err(error) => {
-                    let failed = NodeError::new(format!("the run failed: {error}"));
+            let ended =
+                drive(task, events, |event| forward(&live_for_task, &event, &mut streamed, &mut tally)).await;
+            let (lp, outcome) = match ended {
+                Ok(ended) => ended,
+                Err(message) => {
+                    let failed = NodeError::new(message);
                     live_for_task.display(STATUS_CONTROL, json!(format!("Cannot run: {failed}")));
                     live_for_task.finish(DetachedOutcome::failed(&failed));
                     return;
                 }
             };
-            let (state, displays) = state;
+            let turns = match serde_json::to_value(lp.engine.history()) {
+                Ok(Value::Array(turns)) => turns,
+                _ => Vec::new(),
+            };
+            let mut line = describe(&outcome);
+            if let Some(root) = ledger_root.as_deref() {
+                let saved = persist_transcript(
+                    &runtime_for_task.ledgers,
+                    &mut transcript,
+                    root,
+                    &turns,
+                    &agent,
+                    &link,
+                )
+                .await;
+                if let Err(message) = saved {
+                    line = format!("{line} {}", not_saved(&message));
+                    live_for_task
+                        .stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
+                }
+            }
+            // The ledger's own cursor travels with the turns: the host applies
+            // both, and the next run appends rather than starts.
+            let state = json!({
+                "conv_id": conv,
+                "session_id": session,
+                "history": Value::Array(turns),
+                "ledger_conv_id": transcript.conv_id,
+                "ledger_root": transcript.root.as_ref().map(|root| root.display().to_string()),
+                "persisted_turns": transcript.persisted_turns,
+            });
+            let text = answer(&outcome, &streamed);
             live_for_task.finish(DetachedOutcome::Complete {
-                outputs,
+                outputs: final_outputs(&prepared, &text, &outcome, &tally),
                 pulses: vec![(DONE_PORT.to_string(), json!(true))],
-                displays,
+                displays: vec![(STATUS_CONTROL.to_string(), json!(line))],
                 state: Some(state),
             });
         });
@@ -947,55 +1005,38 @@ impl AgentKernel {
         Ok(ComputeOutcome::Detached { token: run_id.to_string() })
     }
 
-    /// Run synchronously, through [`SilkCx::wait`], and answer with the outputs.
-    pub fn run_sync(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let runtime = cx.runtime_arc().ok_or_else(|| detached_error("running an agent"))?.clone();
-        let prepared = match self.prepare(inputs) {
-            Ok(prepared) => prepared,
-            Err(message) => {
-                self.show_status(cx, format!("Cannot run: {message}"));
-                return Err(NodeError::new(message));
-            }
-        };
-        let toolbox = self.build_toolbox(&prepared, cx);
-        let ledger_root = prepared.ledger_root();
-        self.aim_transcript(ledger_root.as_deref());
-        // A saved node whose turns are not in its state resumes from the file.
-        if let Some(message) = self.restore_ledger(ledger_root.clone(), cx) {
-            cx.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
-        }
-        let run_id = RunId::new(format!("agent-{}", next_id()));
+    /// Run inside [`SilkCx::wait`], then replay the collected events and
+    /// answer with the outputs.
+    fn deliver_sync(&mut self, job: RunJob, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+        let RunJob {
+            runtime,
+            prepared,
+            toolbox,
+            ledger_root,
+            run_id,
+            spec,
+            session,
+            conv,
+            history,
+            engines,
+            limits,
+        } = job;
         let link = run_id.to_string();
-        let node = cx.node_uid().to_string();
-        let session = self.session_id.clone();
-        let conv = self.conv_id.clone();
-        let history = self.history.clone();
-        let engines = self.engines.clone();
-        let limits = self.shared_limits.clone();
         self.show_status(cx, format!("Running ({})…", prepared.source.as_str()));
-        let runtime_for_task = runtime.clone();
         let prepared_for_task = prepared.clone();
         let ran = cx.wait("an agent run", RUN_WAIT, async move {
-            let engine =
-                resolve_engine(engines.as_ref(), &runtime_for_task, &prepared_for_task, &session).await?;
+            let engine = resolve_engine(engines.as_ref(), &runtime, &prepared_for_task, &session).await?;
             let context = RunContext { conv: &conv, history: &history };
-            let spec = RunSpec::new(run_id).node(node).agent(prepared_for_task.agent_name());
-            let registration = runtime_for_task
+            let registration = runtime
                 .runs
                 .start(spec)
                 .map_err(|error| format!("this agent cannot start a run: {error}"))?;
-            let (task, mut events) =
+            let (task, events) =
                 Self::spawn(registration, engine, toolbox, &prepared_for_task, &context, limits);
             let mut collected = Vec::new();
-            while let Some(event) = events.recv().await {
-                collected.push(event);
-            }
-            let (lp, outcome) = match task.wait().await {
-                Ok(ended) => ended,
-                Err(error) => return Err(format!("the run failed: {error}")),
-            };
+            let (lp, outcome) = drive(task, events, |event| collected.push(event)).await?;
             let history = serde_json::to_value(lp.engine.history()).unwrap_or(Value::Null);
-            Ok((collected, outcome, history))
+            Ok::<_, String>((collected, outcome, history))
         })?;
         let (events, outcome, history) = ran.map_err(|message| {
             self.show_status(cx, format!("Cannot run: {message}"));
@@ -1177,6 +1218,43 @@ impl SilkKernel for AgentKernel {
 struct RunContext<'a> {
     conv: &'a str,
     history: &'a [Value],
+}
+
+/// How a run's answer reaches the graph.
+enum DeliveryMode {
+    /// Inside a blocking `compute`: the events are collected and replayed
+    /// when it returns.
+    Sync,
+    /// On a task of its own: each event goes to the live sink as it lands.
+    Detached(Arc<dyn DetachedLive>),
+}
+
+/// What [`AgentKernel::execute_run`] sets up for either delivery.
+struct RunJob {
+    runtime: Arc<SilkRuntime>,
+    prepared: Prepared,
+    toolbox: ToolBox,
+    ledger_root: Option<PathBuf>,
+    run_id: RunId,
+    spec: RunSpec,
+    session: String,
+    conv: String,
+    history: Vec<Value>,
+    engines: Option<EngineFactory>,
+    limits: Option<Arc<UsageLimits>>,
+}
+
+/// Hand every event of a spawned run to `on_event`, in order, then wait for
+/// the loop to come back.
+async fn drive(
+    task: silk_runtime::RunTask,
+    mut events: tokio::sync::mpsc::UnboundedReceiver<RunEvent>,
+    mut on_event: impl FnMut(RunEvent),
+) -> Result<(AgentLoop, RunOutcome), String> {
+    while let Some(event) = events.recv().await {
+        on_event(event);
+    }
+    task.wait().await.map_err(|error| format!("the run failed: {error}"))
 }
 
 /// The conversation a V6 node saved: `state["silk_agent"]["history"]`, oldest
