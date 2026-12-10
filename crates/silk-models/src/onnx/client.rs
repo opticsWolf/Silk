@@ -13,8 +13,8 @@ use tokio::io::AsyncBufReadExt;
 
 use super::supervisor::{Pin, Sidecar};
 use super::{
-    ConvertRequest, ConvertResponse, OnnxConverterLease, OnnxError, OnnxModelRequest, OnnxSidecarManager,
-    CONVERT_TIMEOUT, HEALTH_TIMEOUT, TAIL_LINES,
+    ConvertRequest, ConvertResponse, OnnxConverterLease, OnnxError, OnnxModelRequest, CONVERT_TIMEOUT,
+    HEALTH_TIMEOUT, TAIL_LINES,
 };
 
 impl OnnxConverterLease {
@@ -102,22 +102,36 @@ impl OnnxConverterLease {
     }
 }
 
-impl OnnxSidecarManager {
+/// The HTTP client every host call goes through, and the bound `/admin/load`
+/// gets. Cheap to clone: `reqwest::Client` is a handle.
+#[derive(Clone)]
+pub(crate) struct SidecarClient {
+    pub(super) http: reqwest::Client,
+    load_timeout: Duration,
+}
+
+impl SidecarClient {
+    pub(super) fn new(load_timeout: Duration) -> SidecarClient {
+        SidecarClient {
+            http: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .build()
+                .unwrap_or_default(),
+            load_timeout,
+        }
+    }
+
     /// One `/health` call, bounded: it never opens a model, so it answers at
     /// once or not at all.
     pub(super) async fn health(&self, base_url: &str) -> Result<Value, OnnxError> {
-        let answer = self
-            .inner
-            .client
-            .get(format!("{base_url}/health"))
-            .timeout(HEALTH_TIMEOUT)
-            .send()
-            .await
-            .map_err(|err| OnnxError::Admin {
-                call: format!("GET {base_url}/health"),
-                status: None,
-                detail: err.to_string(),
-            })?;
+        let answer =
+            self.http.get(format!("{base_url}/health")).timeout(HEALTH_TIMEOUT).send().await.map_err(
+                |err| OnnxError::Admin {
+                    call: format!("GET {base_url}/health"),
+                    status: None,
+                    detail: err.to_string(),
+                },
+            )?;
         let status = answer.status();
         let body: Value = answer.json().await.unwrap_or(Value::Null);
         if !status.is_success() {
@@ -140,8 +154,7 @@ impl OnnxSidecarManager {
     ) -> Result<Value, OnnxError> {
         let call = format!("POST {}{route}", sidecar.base_url);
         let answer = self
-            .inner
-            .client
+            .http
             .post(format!("{}{route}", sidecar.base_url))
             .bearer_auth(&sidecar.token)
             .json(&body)
@@ -184,7 +197,7 @@ impl OnnxSidecarManager {
                 body[key] = value;
             }
         }
-        let answer = self.admin(sidecar, "/admin/load", body, self.inner.config.load_timeout).await?;
+        let answer = self.admin(sidecar, "/admin/load", body, self.load_timeout).await?;
         let handle_id = text(&answer, "handle_id");
         if handle_id.is_empty() {
             return Err(OnnxError::Admin {
