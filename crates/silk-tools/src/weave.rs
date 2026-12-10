@@ -18,11 +18,14 @@
 //! agent's and undoes like their own (D72).
 //!
 //! A TCP listener authenticates its handshake, so [`Transport::tcp`] resolves
-//! the control token first — the explicit one, else `WEAVE_CONTROL_TOKEN`, else
-//! the file `WEAVE_CONTROL_TOKEN_FILE` names — and sends it as `params.token` in
-//! `weave.handshake` (A2). Those are the names Weave itself reads and no others
-//! (N14): a token variable generic enough to be somebody else's credential must
-//! never be sent to whatever address is configured. Without a token, Silk's
+//! the control token first — the explicit one, then the file
+//! `WEAVE_CONTROL_TOKEN_FILE` names, then `WEAVE_CONTROL_TOKEN` — and sends it as
+//! `params.token` in `weave.handshake` (A2). Those are the names Weave itself
+//! reads and no others (N14): a token variable generic enough to be somebody
+//! else's credential must never be sent to whatever address is configured. A
+//! `WEAVE_CONTROL_TOKEN_FILE` that is named but names no readable, non-empty
+//! token is an error carrying that path, never a quiet fallback to the variable
+//! (R6): the same answer Weave GPUI's own client gives. Without a token, Silk's
 //! `weave` tool could not reach a default Weave at all.
 
 use std::io::{BufRead, BufReader, Write};
@@ -129,9 +132,11 @@ impl Transport {
     /// A Weave listening for control connections on *addr*.
     ///
     /// The token is the one [`control_token`] resolves: an explicit one given
-    /// to [`tcp_with_token`](Self::tcp_with_token), else the environment, else
-    /// the token file. Without it a default Weave refuses the handshake with
-    /// `-32005` and the connection is closed.
+    /// to [`tcp_with_token`](Self::tcp_with_token), then the file
+    /// `WEAVE_CONTROL_TOKEN_FILE` names, then `WEAVE_CONTROL_TOKEN`. Without one
+    /// a default Weave refuses the handshake with `-32005` and the connection
+    /// is closed; a token file that is named but cannot be read is an error
+    /// here, before anything connects (R6).
     pub fn tcp(addr: &str) -> Result<Transport, ControlError> {
         Transport::tcp_with_token(addr, None)
     }
@@ -139,7 +144,7 @@ impl Transport {
     /// A Weave on *addr*, authenticating with *token* (and with
     /// [`control_token`]'s answer when that is `None`).
     pub fn tcp_with_token(addr: &str, token: Option<&str>) -> Result<Transport, ControlError> {
-        let token = control_token(token.map(str::to_string));
+        let token = control_token(token.map(str::to_string)).map_err(ControlError::transport)?;
         let s = TcpStream::connect(addr).map_err(|e| ControlError::transport(format!("{addr}: {e}")))?;
         let r = s.try_clone().map_err(|e| ControlError::transport(e.to_string()))?;
         Ok(Transport(Link::Lines {
@@ -205,7 +210,7 @@ pub struct ServerInfo {
     pub methods: Vec<String>,
 }
 
-/// The control token a TCP handshake authenticates with (A2, Q3).
+/// The control token a TCP handshake authenticates with (A2, Q3, R6).
 ///
 /// In order: *explicit* (what a caller named), the file
 /// `WEAVE_CONTROL_TOKEN_FILE` names (read and trimmed), then
@@ -216,22 +221,46 @@ pub struct ServerInfo {
 /// enough to pick up an unrelated credential and send it to whatever address
 /// was configured (N14). An empty answer is no token at all, and the handshake
 /// then carries none, which a listener started with `--no-auth` still accepts.
-pub fn control_token(explicit: Option<String>) -> Option<String> {
-    let given = |value: String| {
+///
+/// A `WEAVE_CONTROL_TOKEN_FILE` that is set and names a token file that is
+/// missing, unreadable or empty is `Err`, not a fallback (R6). The variable was
+/// set on purpose, so a token nobody can read is the operator's problem to see:
+/// authenticating with `WEAVE_CONTROL_TOKEN` instead would send a credential
+/// they did not mean to use, and hide the mistake until Weave refused the
+/// handshake.
+pub fn control_token(explicit: Option<String>) -> Result<Option<String>, String> {
+    control_token_with(explicit, |name| std::env::var_os(name))
+}
+
+/// [`control_token`] over an environment handed in rather than this process's
+/// own, so a test can name a token file without `set_var` in a multi-threaded
+/// test binary (N18).
+pub(crate) fn control_token_with(
+    explicit: Option<String>,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<String>, String> {
+    let given = |value: &str| {
         let value = value.trim().to_string();
         (!value.is_empty()).then_some(value)
     };
-    if let Some(token) = explicit.and_then(given) {
-        return Some(token);
+    if let Some(token) = explicit.as_deref().and_then(given) {
+        return Ok(Some(token));
     }
-    if let Some(path) = std::env::var_os("WEAVE_CONTROL_TOKEN_FILE") {
-        if let Ok(contents) = std::fs::read_to_string(path) {
-            if let Some(token) = given(contents) {
-                return Some(token);
-            }
-        }
+    // A variable that is set and names no file at all (`WEAVE_CONTROL_TOKEN_FILE=`)
+    // is not a token file either, and the variable is next.
+    if let Some(path) = env("WEAVE_CONTROL_TOKEN_FILE").filter(|path| !path.is_empty()) {
+        let named = path.to_string_lossy().into_owned();
+        let contents = std::fs::read_to_string(&path).map_err(|error| {
+            format!("WEAVE_CONTROL_TOKEN_FILE names '{named}', and it cannot be read: {error}")
+        })?;
+        return given(&contents).map(Some).ok_or_else(|| {
+            format!(
+                "WEAVE_CONTROL_TOKEN_FILE names '{named}', and it holds no token; write the token \
+                 to that file, or unset the variable to fall back to WEAVE_CONTROL_TOKEN"
+            )
+        });
     }
-    std::env::var("WEAVE_CONTROL_TOKEN").ok().and_then(given)
+    Ok(env("WEAVE_CONTROL_TOKEN").and_then(|value| given(&value.to_string_lossy())))
 }
 
 /// A client of one Weave. Cheap to clone; calls are serialised.
@@ -324,4 +353,64 @@ pub fn weave_dev_serve(
         args.push(p.to_string_lossy().into_owned());
     }
     Transport::spawn(weave_dev, &args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R6: a `WEAVE_CONTROL_TOKEN_FILE` that is set and names a token file that
+    /// is missing or empty is an error carrying that path — never a quiet
+    /// fallback to `WEAVE_CONTROL_TOKEN`, even when the variable is set too.
+    /// Failing-first: before this, the unreadable file was skipped and the
+    /// variable authenticated the handshake. The environment is handed in, so
+    /// nothing here `set_var`s (N18).
+    #[test]
+    fn a_named_token_file_that_holds_no_token_is_an_error_not_a_fallback() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let missing = dir.path().join("absent.token");
+        let empty = dir.path().join("empty.token");
+        std::fs::write(&empty, " \n").expect("an empty token file");
+
+        // The same environment every time: the variable holds a token, and only
+        // whether the named file can be read differs.
+        let env_naming = |file: &Path| {
+            let file = file.to_path_buf();
+            move |name: &str| match name {
+                "WEAVE_CONTROL_TOKEN_FILE" => Some(file.clone().into_os_string()),
+                "WEAVE_CONTROL_TOKEN" => Some("from-the-environment".into()),
+                _ => None,
+            }
+        };
+
+        // A file that is not there ...
+        let error = control_token_with(None, env_naming(&missing))
+            .expect_err("a token file that is not there is an error");
+        assert!(error.contains("WEAVE_CONTROL_TOKEN_FILE"), "{error}");
+        assert!(error.contains("absent.token"), "the path is named: {error}");
+        // ... and a file that is there and holds nothing.
+        let error =
+            control_token_with(None, env_naming(&empty)).expect_err("an empty token file is an error");
+        assert!(error.contains("WEAVE_CONTROL_TOKEN_FILE"), "{error}");
+        assert!(error.contains("empty.token"), "the path is named: {error}");
+
+        // The rest of the order is unchanged: a file that does hold one is that
+        // token, an explicit one is the caller's whatever the file says, and
+        // with no file named the variable is what is left.
+        let good = dir.path().join("good.token");
+        std::fs::write(&good, "from-a-file\n").expect("a token file");
+        assert_eq!(control_token_with(None, env_naming(&good)), Ok(Some("from-a-file".to_string())));
+        assert_eq!(
+            control_token_with(Some("named-by-the-caller".to_string()), env_naming(&missing)),
+            Ok(Some("named-by-the-caller".to_string()))
+        );
+        let variable_only = |name: &str| match name {
+            "WEAVE_CONTROL_TOKEN" => Some("from-the-environment".into()),
+            _ => None,
+        };
+        assert_eq!(control_token_with(None, variable_only), Ok(Some("from-the-environment".to_string())));
+        // And no token at all stays no token: a `--no-auth` listener still
+        // accepts a handshake that carries none.
+        assert_eq!(control_token_with(None, |_| None), Ok(None));
+    }
 }

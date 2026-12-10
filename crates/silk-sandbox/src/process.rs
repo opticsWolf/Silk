@@ -37,6 +37,7 @@
 //! transport speaks a line protocol and `silk-nodes`' toolchain probe polls
 //! `try_wait` from a synchronous node (E3).
 
+use std::ffi::{OsStr, OsString};
 use std::future::Future;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -218,6 +219,17 @@ impl ChildSpec {
         self
     }
 
+    /// The `PATH` [`ChildSpec::command`] hands the child, if the scrub leaves
+    /// one: the same environment through the same scrub, so the spawn guard's
+    /// classification cannot disagree with what the child resolves a bare
+    /// program name against (R10).
+    fn child_path(&self) -> Option<OsString> {
+        scrubbed_env(&self.secrets)
+            .into_iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+            .map(|(_, value)| value.into())
+    }
+
     /// The command this spec describes, rebuilt on demand: a guarded spawn
     /// may have to build it twice (see [`spawn`]).
     fn command(&self) -> Command {
@@ -353,7 +365,7 @@ pub fn wrap(command: Command) -> CommandWrap {
 /// [`spawn_program`] instead: a `PermissionDenied` is then settled by looking at
 /// the program, rather than by the retry (N11).
 pub fn spawn(policy: SpawnPolicy, build: impl Fn() -> Command, what: &str) -> Result<Child, String> {
-    spawn_with(policy, None, build, what)
+    spawn_with(policy, None, None, build, what)
 }
 
 /// [`spawn`], for a caller that knows the program the command names.
@@ -364,20 +376,43 @@ pub fn spawn(policy: SpawnPolicy, build: impl Fn() -> Command, what: &str) -> Re
 /// is missing or not runnable is the program's answer and is reported as one; a
 /// runnable one makes it the guard's, which is what
 /// [`SpawnPolicy::LogAndContinue`] then runs unguarded (N11).
+///
+/// A child that does not inherit this process's environment resolves a bare
+/// program name against its own `PATH`: say so with
+/// [`spawn_program_with_path`].
 pub fn spawn_program(
     policy: SpawnPolicy,
     program: &Path,
     build: impl Fn() -> Command,
     what: &str,
 ) -> Result<Child, String> {
-    spawn_with(policy, Some(program), build, what)
+    spawn_program_with_path(policy, program, None, build, what)
 }
 
-/// The one spawn path: *program* is how a `PermissionDenied` is settled, and
-/// `None` leaves that to `LogAndContinue`'s unguarded retry.
+/// [`spawn_program`], with the `PATH` the child will be resolved against.
+///
+/// *child_path* is the `PATH` the command's own environment carries — the one
+/// its builder set — and `None` is a child that inherits this process's, which
+/// is what [`spawn_program`] passes. It is read only when the guarded spawn
+/// fails with `PermissionDenied`, so the classification is the child's answer
+/// rather than Silk's (R10).
+pub fn spawn_program_with_path(
+    policy: SpawnPolicy,
+    program: &Path,
+    child_path: Option<&OsStr>,
+    build: impl Fn() -> Command,
+    what: &str,
+) -> Result<Child, String> {
+    spawn_with(policy, Some(program), child_path, build, what)
+}
+
+/// The one spawn path: *program* is how a `PermissionDenied` is settled,
+/// *child_path* the `PATH` that settles it, and `None` for either leaves the
+/// question to `LogAndContinue`'s unguarded retry.
 fn spawn_with(
     policy: SpawnPolicy,
     program: Option<&Path>,
+    child_path: Option<&OsStr>,
     build: impl Fn() -> Command,
     what: &str,
 ) -> Result<Child, String> {
@@ -389,7 +424,9 @@ fn spawn_with(
         Ok(inner) => Ok(Child { inner, policy }),
         // E1: nothing was ever started, so there is no process tree to guard
         // and no policy to consult — the OS's own answer is the answer.
-        Err(error) if refused_the_program(&error, program) => Err(format!("cannot start {what}: {error}")),
+        Err(error) if refused_the_program(&error, program, child_path) => {
+            Err(format!("cannot start {what}: {error}"))
+        }
         Err(error) => {
             policy.on_guard_failure(&error.to_string(), what)?;
             // LogAndContinue only: the child this platform could not guard is
@@ -423,10 +460,14 @@ fn spawn_with(
 /// answer; otherwise the guard's. Without a program path to look at (a caller
 /// that only hands over a builder), `LogAndContinue`'s unguarded retry is the
 /// arbiter instead — see [`SpawnPolicy::LogAndContinue`].
-fn refused_the_program(error: &std::io::Error, program: Option<&Path>) -> bool {
+///
+/// *child_path* is the `PATH` the child is resolved against, which is what makes
+/// that evidence the child's: a bare program name is only "missing" relative to
+/// the `PATH` the child will search (R10).
+fn refused_the_program(error: &std::io::Error, program: Option<&Path>, child_path: Option<&OsStr>) -> bool {
     match error.kind() {
         ErrorKind::NotFound | ErrorKind::InvalidInput => true,
-        ErrorKind::PermissionDenied => program.is_some_and(|program| !runnable(program)),
+        ErrorKind::PermissionDenied => program.is_some_and(|program| !runnable(program, child_path)),
         _ => false,
     }
 }
@@ -446,13 +487,23 @@ fn refused_the_program(error: &std::io::Error, program: Option<&Path>) -> bool {
 /// program started by bare name and handed the guard's refusal to the program
 /// (P12). `PATH` is handed in rather than read, so a test can say what
 /// resolution finds without `set_var` (N18).
-fn runnable(program: &Path) -> bool {
-    runnable_in(program, std::env::var_os("PATH").as_deref())
+///
+/// *child_path* is the `PATH` the child itself gets: the one its builder set,
+/// or `None` for a child that inherits this process's environment, which is the
+/// only case Silk's own `PATH` is the answer. Reading Silk's `PATH` for a child
+/// whose environment was rebuilt (`env_clear` plus [`scrubbed_env`], which is
+/// every `ChildSpec`) classified a bare name against a `PATH` that child never
+/// sees (R10).
+fn runnable(program: &Path, child_path: Option<&OsStr>) -> bool {
+    match child_path {
+        Some(path) => runnable_in(program, Some(path)),
+        None => runnable_in(program, std::env::var_os("PATH").as_deref()),
+    }
 }
 
 /// [`runnable`] with the value of `PATH` it should search, `None` standing for a
 /// process whose environment has none.
-fn runnable_in(program: &Path, path: Option<&std::ffi::OsStr>) -> bool {
+fn runnable_in(program: &Path, path: Option<&OsStr>) -> bool {
     if !is_bare_name(program) {
         return executable(program);
     }
@@ -647,7 +698,7 @@ pub fn spawn_std(
     build: impl Fn() -> std::process::Command,
     what: &str,
 ) -> Result<StdChild, String> {
-    spawn_std_with(policy, None, build, what)
+    spawn_std_with(policy, None, None, build, what)
 }
 
 /// [`spawn_std`], for a caller that knows the program the command names: the
@@ -658,12 +709,25 @@ pub fn spawn_std_program(
     build: impl Fn() -> std::process::Command,
     what: &str,
 ) -> Result<StdChild, String> {
-    spawn_std_with(policy, Some(program), build, what)
+    spawn_std_program_with_path(policy, program, None, build, what)
+}
+
+/// [`spawn_std_program`], with the `PATH` the child will be resolved against:
+/// the blocking half of [`spawn_program_with_path`] (R10).
+pub fn spawn_std_program_with_path(
+    policy: SpawnPolicy,
+    program: &Path,
+    child_path: Option<&OsStr>,
+    build: impl Fn() -> std::process::Command,
+    what: &str,
+) -> Result<StdChild, String> {
+    spawn_std_with(policy, Some(program), child_path, build, what)
 }
 
 fn spawn_std_with(
     policy: SpawnPolicy,
     program: Option<&Path>,
+    child_path: Option<&OsStr>,
     build: impl Fn() -> std::process::Command,
     what: &str,
 ) -> Result<StdChild, String> {
@@ -674,7 +738,9 @@ fn spawn_std_with(
     let mut wrapped = wrap_std(build());
     match wrapped.spawn() {
         Ok(inner) => Ok(StdChild { inner: Some(inner), policy }),
-        Err(error) if refused_the_program(&error, program) => Err(format!("cannot start {what}: {error}")),
+        Err(error) if refused_the_program(&error, program, child_path) => {
+            Err(format!("cannot start {what}: {error}"))
+        }
         Err(error) => {
             policy.on_guard_failure(&error.to_string(), what)?;
             let inner = plain_std(build, what)?;
@@ -761,15 +827,17 @@ fn guarded(
     what: &str,
     guard: impl process_wrap::tokio::CommandWrapper + Clone + 'static,
 ) -> Result<Child, String> {
-    guarded_with(policy, None, build, what, guard)
+    guarded_with(policy, None, None, build, what, guard)
 }
 
-/// [`guarded`], with the program a caller knows: the seam N11's classification
-/// is checked through, without a parent job that really denies the assignment.
+/// [`guarded`], with the program a caller knows and the `PATH` its child is
+/// resolved against: the seam N11's and R10's classification is checked through,
+/// without a parent job that really denies the assignment.
 #[cfg(test)]
 fn guarded_with(
     policy: SpawnPolicy,
     program: Option<&Path>,
+    child_path: Option<&OsStr>,
     build: impl Fn() -> Command,
     what: &str,
     guard: impl process_wrap::tokio::CommandWrapper + Clone + 'static,
@@ -778,7 +846,9 @@ fn guarded_with(
     wrapped.wrap(guard);
     match wrapped.spawn() {
         Ok(inner) => Ok(Child { inner, policy }),
-        Err(error) if refused_the_program(&error, program) => Err(format!("cannot start {what}: {error}")),
+        Err(error) if refused_the_program(&error, program, child_path) => {
+            Err(format!("cannot start {what}: {error}"))
+        }
         Err(error) => {
             policy.on_guard_failure(&error.to_string(), what)?;
             plain(build(), policy, what)
@@ -849,7 +919,9 @@ async fn bounded<R: AsyncRead + Unpin>(mut r: R, cap: usize) -> (Vec<u8>, bool) 
 /// [`SpawnPolicy::FailClosed`], when its tree guard could not be established).
 pub async fn run(spec: &ChildSpec, cancel: impl Future<Output = ()>) -> Result<ChildOutput, String> {
     let what = format!("'{}'", spec.program.display());
-    let mut child = spawn_program(spec.policy, &spec.program, || spec.command(), &what)?;
+    let child_path = spec.child_path();
+    let mut child =
+        spawn_program_with_path(spec.policy, &spec.program, child_path.as_deref(), || spec.command(), &what)?;
     let out = child.take_stdout().expect("piped");
     let err = child.take_stderr().expect("piped");
     let cap = spec.output_cap;
@@ -930,24 +1002,24 @@ mod tests {
         }
         // The classification itself, which is what the two arms share.
         for kind in [ErrorKind::NotFound, ErrorKind::InvalidInput] {
-            assert!(refused_the_program(&std::io::Error::from(kind), None), "{kind:?}");
+            assert!(refused_the_program(&std::io::Error::from(kind), None, None), "{kind:?}");
         }
         assert!(
-            !refused_the_program(&std::io::Error::other("AssignProcessToJobObject failed"), None),
+            !refused_the_program(&std::io::Error::other("AssignProcessToJobObject failed"), None, None),
             "a guard's own error stays a guard failure"
         );
         // N11: `PermissionDenied` is the guard's as often as the program's, so
         // the kind alone never says it was the program...
         let denied = std::io::Error::from(ErrorKind::PermissionDenied);
-        assert!(!refused_the_program(&denied, None), "an unproven `PermissionDenied` is the guard's");
+        assert!(!refused_the_program(&denied, None, None), "an unproven `PermissionDenied` is the guard's");
         // ... a program that is not there, or is not a file this user could
         // run, is the program's answer ...
         let missing = dir.path().join(name);
-        assert!(refused_the_program(&denied, Some(&missing)), "a missing program is the program's");
+        assert!(refused_the_program(&denied, Some(&missing), None), "a missing program is the program's");
         // ... and a program that is there and runnable is the guard's, which is
         // the side `LogAndContinue` has to act on.
         let runnable = std::env::current_exe().expect("this test binary");
-        assert!(!refused_the_program(&denied, Some(&runnable)), "a runnable program is the guard's");
+        assert!(!refused_the_program(&denied, Some(&runnable), None), "a runnable program is the guard's");
     }
 
     /// P12: a bare program name is resolved the way the OS resolves it — against
@@ -983,6 +1055,47 @@ mod tests {
         // A name with a directory part never goes through `PATH` at all.
         assert!(runnable_in(&file, Some(empty.path().as_os_str())), "a given path is asked as it is");
         assert!(!runnable_in(&empty.path().join("silk-bare-probe"), Some(dir.path().as_os_str())));
+    }
+
+    /// R10: the `PATH` a bare program name is classified against is the child's
+    /// own, not Silk's. The probe is runnable in the first temporary directory
+    /// and in neither the second nor Silk's `PATH`, so the answers below can
+    /// only differ if the child's `PATH` is the one that is read. Failing-first:
+    /// while `refused_the_program` still asked Silk's `PATH`, the first case
+    /// classified a program the child could run as missing.
+    #[test]
+    fn a_child_with_its_own_path_is_classified_against_it() {
+        let child = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        // On Windows the loader appends `PATHEXT`, so the file carries one of
+        // the extensions a bare name may resolve to.
+        #[cfg(unix)]
+        let file = child.path().join("silk-child-probe");
+        #[cfg(windows)]
+        let file = child.path().join("silk-child-probe.EXE");
+        std::fs::write(&file, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let name = Path::new("silk-child-probe");
+        let denied = std::io::Error::from(ErrorKind::PermissionDenied);
+        // The child looks in a directory that holds it: the refusal was the
+        // guard's, so `LogAndContinue` may run the command again.
+        assert!(
+            !refused_the_program(&denied, Some(name), Some(child.path().as_os_str())),
+            "the child's own PATH decides"
+        );
+        // The same bare name under a `PATH` that does not hold it is the
+        // program's answer, whoever the `PATH` belongs to.
+        assert!(refused_the_program(&denied, Some(name), Some(elsewhere.path().as_os_str())));
+        // And a child that sets no `PATH` of its own inherits Silk's, which
+        // holds no temporary directory either.
+        assert!(
+            refused_the_program(&denied, Some(name), None),
+            "an inheriting child is classified against Silk's PATH"
+        );
     }
 
     /// E2 on Windows, without needing a parent job that denies breakaway: the
@@ -1227,6 +1340,7 @@ mod tests {
         let mut child = guarded_with(
             SpawnPolicy::LogAndContinue,
             Some(&program),
+            None,
             || marker_command(&marker),
             "'llama-server'",
             Denied,
@@ -1248,6 +1362,7 @@ mod tests {
         let error = guarded_with(
             SpawnPolicy::FailClosed,
             Some(&program),
+            None,
             || marker_command(&marker),
             "'tofu'",
             Denied,

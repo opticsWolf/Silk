@@ -91,11 +91,17 @@ fn a_refused_token_is_a_clean_refusal() {
     assert_eq!(seen.join().expect("the listener finished")["token"], json!("a-guess"));
 }
 
-/// Where the token comes from when the caller names none: nothing (no
-/// `params.token` at all), `WEAVE_CONTROL_TOKEN_FILE` read and trimmed, and
-/// `WEAVE_CONTROL_TOKEN` when both are set — Weave's own two names, and no
-/// others. One test, because the environment is process-wide and a second test
-/// mutating it would race this one.
+/// Where the token comes from when the caller names none, end to end through
+/// `Transport::tcp`: no token at all (so no `params.token`), then
+/// `WEAVE_CONTROL_TOKEN` when no file is named, then the file
+/// `WEAVE_CONTROL_TOKEN_FILE` names — read and trimmed — when both are set. That
+/// is the whole order, "explicit, then the file, then the variable", over
+/// Weave's own two names and no others. One test, because the environment is
+/// process-wide and a second test mutating it would race this one; the case this
+/// cannot cover — a token file that is named but cannot be read, which is an
+/// error rather than a fallback to the variable (R6) — is `weave.rs`'s own unit
+/// test, which hands its environment in instead of leaving a broken path set
+/// here for every later `Transport::tcp` in this binary.
 #[test]
 fn the_token_comes_from_the_environment_or_the_token_file() {
     let names = ["WEAVE_CONTROL_TOKEN", "WEAVE_CONTROL_TOKEN_FILE", "WEAVE_TOKEN"];
