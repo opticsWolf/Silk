@@ -659,7 +659,7 @@ async fn handle_reconcile(
         .cloned()
         .collect();
     for key in stale {
-        close_session(slots.remove(&key)).await;
+        close_session(slots.remove(&key), "its node's configuration no longer describes this server").await;
     }
     // Open what is new, leave what is unchanged, restart what changed.
     for (server, spec) in wanted {
@@ -681,18 +681,13 @@ fn needs_open(slot: Option<&Slot>, spec: &McpServerSpec) -> bool {
     slot.session.is_none() && !matches!(slot.state, ServerState::Failed { .. } | ServerState::Connecting)
 }
 
+/// Why a waiter is told its slot went away: the node it belongs to was deleted
+/// (or every slot of it was closed) while its server was still connecting.
+const NODE_DELETED: &str = "the MCP node was deleted while its server was connecting";
+
 /// Close one slot (its node was deleted): whether it had a session.
 async fn handle_close(slots: &mut BTreeMap<SessionKey, Slot>, key: &SessionKey) -> bool {
-    let Some(mut slot) = slots.remove(key) else { return false };
-    let had = slot.session.is_some();
-    if let Some(session) = slot.session.take() {
-        session.close().await;
-    }
-    if let Some(waiting) = slot.waiting.take() {
-        let _ = waiting
-            .send(Err(McpError::Closed("the MCP node was deleted while its server was connecting".into())));
-    }
-    had
+    close_session(slots.remove(key), NODE_DELETED).await
 }
 
 /// Close every slot one node owns: how many sessions went.
@@ -700,18 +695,30 @@ async fn handle_close_node(slots: &mut BTreeMap<SessionKey, Slot>, node_uid: &st
     let keys: Vec<SessionKey> = slots.keys().filter(|(node, _)| node == node_uid).cloned().collect();
     let mut closed = 0;
     for key in keys {
-        if close_session(slots.remove(&key)).await {
+        if close_session(slots.remove(&key), NODE_DELETED).await {
             closed += 1;
         }
     }
     closed
 }
 
-/// Close a removed slot's session, if it has one: whether it did.
-async fn close_session(slot: Option<Slot>) -> bool {
-    let Some(session) = slot.and_then(|mut slot| slot.session.take()) else { return false };
-    session.close().await;
-    true
+/// Close a removed slot: whether it had a session.
+///
+/// The one way a slot goes away — its node was deleted, every slot of a node
+/// was closed, or a reconcile stopped describing it — so the caller of `open`
+/// is always answered with [`McpError::Closed`] and the reason a person can act
+/// on, rather than finding the channel dropped for a reason nobody recorded
+/// (R13, AM-7).
+async fn close_session(slot: Option<Slot>, reason: &str) -> bool {
+    let Some(mut slot) = slot else { return false };
+    let had = slot.session.is_some();
+    if let Some(session) = slot.session.take() {
+        session.close().await;
+    }
+    if let Some(waiting) = slot.waiting.take() {
+        let _ = waiting.send(Err(McpError::Closed(reason.to_string())));
+    }
+    had
 }
 
 // Validate, then start a connect (or re-use a healthy session).
@@ -910,5 +917,38 @@ mod tests {
         assert!(line.starts_with("github: connected, 4 tool(s)"), "{line}");
         assert!(line.contains("1 resource(s)"), "{line}");
         assert!(line.ends_with("! it writes files"), "{line}");
+    }
+
+    /// R13: a slot a reconcile stops describing answers the caller waiting on
+    /// its connect with `McpError::Closed` and the reason, the same answer a
+    /// deleted node gives. Failing-first: while `close_session` only dropped
+    /// the slot, the waiter's channel was dropped instead, so this receiver saw
+    /// a bare `RecvError` — "closed" with nothing a person can act on.
+    #[tokio::test]
+    async fn a_reconciled_away_slot_closes_its_waiter_with_a_reason() {
+        let config = SupervisorConfig::new(Arc::new(Secrets::environment_only()));
+        // Nothing is sent on this channel: the reconcile describes no server,
+        // so it only ever closes what it finds.
+        let (tx, _rx) = mpsc::channel(1);
+        let key = key_of("n1", "github");
+        let mut slot = Slot::new(McpServerSpec::stdio("github", "weave-mcp", &[]));
+        let (waiting, answer) = oneshot::channel();
+        slot.waiting = Some(waiting);
+        let mut slots = BTreeMap::new();
+        slots.insert(key.clone(), slot);
+
+        handle_reconcile(&mut slots, "n1", Vec::new(), &config, &tx).await;
+
+        assert!(!slots.contains_key(&key), "a slot it no longer describes is gone");
+        let error = answer
+            .await
+            .expect("the waiter is answered rather than dropped")
+            .expect_err("a connect that was closed cannot succeed");
+        match error {
+            McpError::Closed(reason) => {
+                assert!(reason.contains("no longer describes"), "the reason says why: {reason}");
+            }
+            other => panic!("a closed slot says so: {other:?}"),
+        }
     }
 }
