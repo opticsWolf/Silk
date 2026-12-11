@@ -513,7 +513,13 @@ async fn a_host_that_dies_on_its_way_up_fails_fast() {
     let started = Instant::now();
     let err = manager.ensure_converter(OnnxDevicePolicy::Cpu).await.expect_err("a dead host is not a lease");
     let elapsed = started.elapsed();
-    assert!(elapsed < Duration::from_secs(5), "a crash must not wait for the bound: {elapsed:?}");
+    // Ten seconds against a twenty second bound: what this rules out is a crash
+    // answered at `start_timeout`, not a machine's own pace. The floor is not
+    // the manager's to choose — the `--version` probe and the host spawn ahead
+    // of the wait, plus one `/health` that spends its whole budget because
+    // Windows keeps a dead loopback port hanging instead of refusing it — and
+    // under a loaded suite those add up past five.
+    assert!(elapsed < Duration::from_secs(10), "a crash must not wait for the bound: {elapsed:?}");
     assert!(err.to_string().contains("exited"), "the failure says what happened: {err}");
     assert!(manager.status().await.is_empty());
 }

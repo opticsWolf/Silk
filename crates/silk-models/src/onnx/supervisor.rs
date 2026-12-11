@@ -11,7 +11,7 @@
 
 use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -582,8 +582,8 @@ impl SidecarSupervisor {
         let token = self.token();
         let exe_name = exe.display().to_string();
         let (mut process, tail, pid) = spawn_host(&self.config, &exe, policy, &token).await?;
-        let ready = match bring_up(&self.client, &self.table, &self.config, policy, &mut process, &tail).await
-        {
+        let ctx = StartCtx { client: &self.client, table: &self.table, config: &self.config };
+        let ready = match bring_up(&ctx, policy, &mut process, &tail).await {
             Ok(ready) => ready,
             Err(StartFailure::Detail(detail)) => {
                 return Err(killed(OnnxError::Start { exe: exe_name, detail }, process).await)
@@ -690,24 +690,54 @@ async fn spawn_host(
     Ok((Process { child, stdin }, tail, pid))
 }
 
+/// Everything a start borrows from the manager: the client its routes go
+/// through, the slot table its progress is announced to, and the config — the
+/// start's own bound among it — every host is held to.
+struct StartCtx<'a> {
+    client: &'a SidecarClient,
+    table: &'a SlotTable,
+    config: &'a OnnxConfig,
+}
+
+impl StartCtx<'_> {
+    /// How long a host gets from spawn to a `/health` worth filing.
+    fn bound(&self) -> Duration {
+        self.config.start_timeout
+    }
+}
+
+/// A host that has announced itself: the child its `/health` is probed on, the
+/// url it announced, and the stderr tail that explains it when it dies.
+struct HealthWait<'a> {
+    child: &'a mut Child,
+    base_url: &'a str,
+    tail: &'a Tail,
+}
+
+impl HealthWait<'_> {
+    /// The status the child exited with, when it is already gone. `try_wait`
+    /// reaps it too, so a crash leaves no zombie behind.
+    fn exited(&mut self) -> Option<ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+}
+
 /// Everything between the spawn and a host worth filing: its announcement, its
 /// `/health`, and the two pins that `/health` must agree with.
 async fn bring_up(
-    client: &SidecarClient,
-    table: &SlotTable,
-    config: &OnnxConfig,
+    ctx: &StartCtx<'_>,
     policy: OnnxDevicePolicy,
     process: &mut Process,
     tail: &Tail,
 ) -> Result<HostReady, StartFailure> {
-    let announcement = await_announcement(table, config.start_timeout, process, tail).await?;
+    let announcement = await_announcement(ctx, process, tail).await?;
     let Some(base_url) =
         announcement.get("url").and_then(Value::as_str).map(|url| url.trim_end_matches('/').to_string())
     else {
         return Err(StartFailure::Detail(format!("it announced no url: {announcement}")));
     };
-    let health =
-        wait_health_ready(client, table, config.start_timeout, &mut process.child, &base_url, tail).await?;
+    let mut host = HealthWait { child: &mut process.child, base_url: &base_url, tail };
+    let health = wait_health_ready(ctx, &mut host).await?;
     let (engine_version, resolved) = verify_health(policy, &health)?;
     Ok(HostReady {
         base_url,
@@ -718,20 +748,20 @@ async fn bring_up(
     })
 }
 
-/// The `{url, pid}` line a host prints when it is up, bounded by
-/// `start_timeout` and cut short by the teardown.
+/// The `{url, pid}` line a host prints when it is up, bounded by the start's
+/// bound and cut short by the teardown.
 async fn await_announcement(
-    table: &SlotTable,
-    bound: Duration,
+    ctx: &StartCtx<'_>,
     process: &mut Process,
     tail: &Tail,
 ) -> Result<Value, StartFailure> {
+    let bound = ctx.bound();
     let announcement = tokio::select! {
         biased;
         // A start the teardown interrupted is not a start: the host it spawned
         // goes with the answer, so no sidecar is born after §4.1 step 4 has
         // finished.
-        _ = table.closing_signal() => return Err(StartFailure::As(OnnxError::ShuttingDown)),
+        _ = ctx.table.closing_signal() => return Err(StartFailure::As(OnnxError::ShuttingDown)),
         announcement = tokio::time::timeout(bound, read_announcement(process.child.take_stdout())) => {
             match announcement {
                 Ok(Ok((line, _printed))) => line,
@@ -757,48 +787,45 @@ async fn await_announcement(
 
 /// [`wait_health`], with the reason a start failed: the teardown, or the host's
 /// own stderr.
-async fn wait_health_ready(
-    client: &SidecarClient,
-    table: &SlotTable,
-    bound: Duration,
-    child: &mut Child,
-    base_url: &str,
-    tail: &Tail,
-) -> Result<Value, StartFailure> {
-    match wait_health(client, table, bound, child, base_url).await {
+async fn wait_health_ready(ctx: &StartCtx<'_>, host: &mut HealthWait<'_>) -> Result<Value, StartFailure> {
+    match wait_health(ctx, host).await {
         Ok(health) => Ok(health),
-        Err(_) if table.is_closing() => Err(StartFailure::As(OnnxError::ShuttingDown)),
-        Err(detail) => Err(StartFailure::Detail(format!("{detail}; stderr: {}", tail.text()))),
+        Err(_) if ctx.table.is_closing() => Err(StartFailure::As(OnnxError::ShuttingDown)),
+        Err(detail) => Err(StartFailure::Detail(format!("{detail}; stderr: {}", host.tail.text()))),
     }
 }
 
-/// The host's `/health`, retried until `bound`: the announcement line is printed
-/// after the bind, so the router answers a moment later.
+/// The host's `/health`, retried until the start's bound: the announcement line
+/// is printed after the bind, so the router answers a moment later.
 ///
 /// It gives up early on the two things that are not a slow host: a process that
 /// is already gone (a crash deserves a reason now, not the whole `START_TIMEOUT`
 /// later) and a manager that is closing.
-async fn wait_health(
-    client: &SidecarClient,
-    table: &SlotTable,
-    bound: Duration,
-    child: &mut Child,
-    base_url: &str,
-) -> Result<Value, String> {
-    let deadline = Instant::now() + bound;
+///
+/// The process check happens before every probe **and** right after one that
+/// failed: a host that died while it was answering is gone by the time the
+/// answer arrives, and sleeping out the retry first would report the crash a
+/// poll late — a whole extra probe at a port nothing serves.
+async fn wait_health(ctx: &StartCtx<'_>, host: &mut HealthWait<'_>) -> Result<Value, String> {
+    let deadline = Instant::now() + ctx.bound();
     loop {
         // A host that died on its way up never answers `/health`, so waiting
-        // for the bound would turn a crash into a minute of silence. `try_wait`
-        // reaps it too.
-        if let Ok(Some(status)) = child.try_wait() {
+        // for the bound would turn a crash into a minute of silence.
+        if let Some(status) = host.exited() {
             return Err(format!("it exited ({status}) before answering /health"));
         }
-        if table.is_closing() {
+        if ctx.table.is_closing() {
             return Err("the manager began shutting down".to_string());
         }
-        match client.health(base_url).await {
+        match ctx.client.health(host.base_url).await {
             Ok(health) => return Ok(health),
             Err(err) => {
+                // The probe's own answer may be the last thing this host did:
+                // checked here, a crash ends the wait instead of one more
+                // probe at a port nothing serves.
+                if let Some(status) = host.exited() {
+                    return Err(format!("it exited ({status}) before answering /health"));
+                }
                 if Instant::now() >= deadline {
                     return Err(err.to_string());
                 }
