@@ -664,15 +664,13 @@ impl AgentKernel {
         let toolbox = build_toolbox(&self.mounts, &prepared, cx);
         let ledger_root = prepared.ledger_root();
         aim_transcript(&mut self.transcript, ledger_root.as_deref());
-        let node = cx.node_uid();
-        let job = RunJob::open(runtime, prepared, toolbox, ledger_root, node, DeliveryMode::Detached(live))
-            .identified(
-                &self.conv_id,
-                &self.session_id,
-                &self.history,
-                self.engines.clone(),
-                self.shared_limits.clone(),
-            );
+        let job = RunJob::open(cx, runtime, prepared, toolbox, DeliveryMode::Detached(live)).identified(
+            &self.conv_id,
+            &self.session_id,
+            &self.history,
+            self.engines.clone(),
+            self.shared_limits.clone(),
+        );
         let run_id = job.deliver_detached(self.transcript.clone(), cx)?;
         self.active = Some(run_id.clone());
         self.pending_prompt = None;
@@ -694,8 +692,7 @@ impl AgentKernel {
         {
             cx.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
         }
-        let node = cx.node_uid();
-        let job = RunJob::open(runtime, prepared, toolbox, ledger_root, node, DeliveryMode::Sync).identified(
+        let job = RunJob::open(cx, runtime, prepared, toolbox, DeliveryMode::Sync).identified(
             &self.conv_id,
             &self.session_id,
             &self.history,
@@ -835,9 +832,10 @@ impl SilkKernel for AgentKernel {
     }
 }
 
-/// What one spawned run needs from the kernel while it builds its loop: the
-/// conversation its events are stamped with, and the turns to restore.
+/// What one spawned run builds its loop from: the ports it answers with, the
+/// conversation its events are stamped with, and the turns it restores.
 struct RunContext<'a> {
+    prepared: &'a Prepared,
     conv: &'a str,
     history: &'a [Value],
 }
@@ -931,6 +929,15 @@ struct Delivered {
     cleared: bool,
 }
 
+/// Where one run's turns are written, and the names they are filed under: the
+/// sandbox root whose `.silk/` holds the ledger, the run that produced them, and
+/// the agent that wrote them.
+struct LedgerWrite<'a> {
+    root: &'a Path,
+    run_id: &'a str,
+    agent: &'a str,
+}
+
 /// One run, from the node's own state to the host: the runtime it registers on,
 /// the identity it registers under, the conversation it continues, and how its
 /// frames reach the host.
@@ -955,24 +962,28 @@ struct RunJob {
 }
 
 impl RunJob {
-    /// The run a delivery is about to make: the ports already prepared, the
-    /// toolbox their mounts add, the ledger it aims at, and how its frames reach
-    /// the host.
+    /// The run a delivery is about to make: the runtime it registers on, the
+    /// ports already prepared, the toolbox their mounts add, and how its frames
+    /// reach the host.
+    ///
+    /// The node it registers under is the context's, and the ledger it aims at
+    /// is the ports' own root — read here as well as at the node's cursor, so a
+    /// job can never write to a ledger its ports do not name.
     fn open(
+        cx: &SilkCx<'_>,
         runtime: Arc<SilkRuntime>,
         prepared: Prepared,
         toolbox: ToolBox,
-        ledger_root: Option<PathBuf>,
-        node: &str,
         mode: DeliveryMode,
     ) -> RunJob {
+        let ledger_root = prepared.ledger_root();
         RunJob {
             runtime,
             prepared,
             toolbox,
             ledger_root,
             run_id: RunId::new(format!("agent-{}", next_id())),
-            node: node.to_string(),
+            node: cx.node_uid().to_string(),
             session: String::new(),
             conv: String::new(),
             history: Vec::new(),
@@ -1036,13 +1047,12 @@ impl RunJob {
         let prepared_for_task = prepared.clone();
         let ran = cx.wait("an agent run", RUN_WAIT, async move {
             let engine = resolve_engine(engines.as_ref(), &runtime, &prepared_for_task, &session).await?;
-            let context = RunContext { conv: &conv, history: &history };
+            let context = RunContext { prepared: &prepared_for_task, conv: &conv, history: &history };
             let registration = runtime
                 .runs
                 .start(spec)
                 .map_err(|error| format!("this agent cannot start a run: {error}"))?;
-            let (task, events) =
-                spawn_run(registration, engine, toolbox, &prepared_for_task, &context, limits);
+            let (task, events) = spawn_run(registration, engine, toolbox, &context, limits);
             let mut collected = Vec::new();
             let (lp, outcome) = drive(task, events, |event| collected.push(event)).await?;
             let history = serde_json::to_value(lp.engine.history()).unwrap_or(Value::Null);
@@ -1076,9 +1086,9 @@ impl RunJob {
         }
         let outcome_line = describe(&outcome);
         let mut line = outcome_line.clone();
-        if let Some(note) =
-            save_turns(&mut transcript, &history, ledger_root.as_ref(), &link, &prepared.agent_name(), cx)
-        {
+        let agent = prepared.agent_name();
+        let wire = ledger_root.as_deref().map(|root| LedgerWrite { root, run_id: &link, agent: &agent });
+        if let Some(note) = save_turns(&mut transcript, &history, wire.as_ref(), cx) {
             line = format!("{line} {note}");
         }
         show_status(cx, line.clone());
@@ -1091,111 +1101,134 @@ impl RunJob {
     /// every event to the host and finishes it exactly once. Answers the run's
     /// id, which the node files as its active run.
     fn deliver_detached(self, transcript: TranscriptState, cx: &mut SilkCx<'_>) -> Result<RunId, NodeError> {
-        let spec = self.spec();
         let live = self.delivery.sink().ok_or_else(|| NodeError::new("a detached run needs a live sink"))?;
-        let RunJob {
-            runtime,
-            prepared,
-            toolbox,
-            ledger_root,
-            run_id,
-            session,
-            conv,
-            history,
-            engines,
-            limits,
-            delivery,
-            ..
-        } = self;
-        let link = run_id.to_string();
         // Refused (shutting down, or an id already live): a run that cannot be
         // registered cannot be stopped, so it must not be started either.
-        let registration = match runtime.runs.start(spec) {
+        let registration = match self.runtime.runs.start(self.spec()) {
             Ok(registration) => registration,
             Err(error) => {
                 show_status(cx, format!("Cannot run: {error}"));
                 return Err(NodeError::new(format!("this agent cannot start a run: {error}")));
             }
         };
-        show_status(cx, format!("Running ({})…", prepared.source.as_str()));
-        let mut history = history;
-        let mut transcript = transcript;
-        let runtime_for_task = runtime.clone();
-        let live_for_task = live;
-        let agent = prepared.agent_name();
-        runtime.handle().spawn(async move {
-            let mut delivery = delivery;
-            // §7.4: a node saved with a conversation but no turns resumes from
-            // the file, here rather than before the token goes back.
-            if history.is_empty() {
-                if let (Some(root), Some(conv_id)) = (ledger_root.as_deref(), transcript.conv_id.clone()) {
-                    match restore_transcript(&runtime_for_task.ledgers, &mut transcript, root, &conv_id).await
-                    {
-                        Ok(turns) => history = turns,
-                        Err(message) => {
-                            live_for_task.stream(
-                                EVENTS_PORT,
-                                json!({"type": "transcript_ledger_failed", "message": message}),
-                            );
-                        }
-                    }
-                }
-            }
-            let engine = match resolve_engine(engines.as_ref(), &runtime_for_task, &prepared, &session).await
-            {
+        show_status(cx, format!("Running ({})…", self.prepared.source.as_str()));
+        let run_id = self.run_id.clone();
+        let link = run_id.to_string();
+        let runtime = self.runtime.clone();
+        runtime.handle().spawn(async move { self.delivered(registration, live, transcript, link).await });
+        Ok(run_id)
+    }
+
+    /// The task a detached run gets: resume what it continues, resolve its
+    /// engine, hand every event the loop makes to the host as it lands, then
+    /// settle what the run produced.
+    ///
+    /// Every way out ends the host's wait exactly once: a run that could not
+    /// resolve a model, or one that failed, says so rather than leaving a token
+    /// behind.
+    async fn delivered(
+        mut self,
+        registration: silk_runtime::RunRegistration,
+        live: Arc<dyn DetachedLive>,
+        mut transcript: TranscriptState,
+        link: String,
+    ) {
+        // §7.4: a node saved with a conversation but no turns resumes from the
+        // file, here rather than before the token goes back.
+        self.resume(&live, &mut transcript).await;
+        let engine =
+            match resolve_engine(self.engines.as_ref(), &self.runtime, &self.prepared, &self.session).await {
                 Ok(engine) => engine,
                 Err(message) => {
                     // Never a stuck token: a run that could not even resolve a
                     // model says so, ends, and drops its registration — which is
                     // also what takes its entry out of the registry.
-                    finish_failed(&live_for_task, &message);
+                    finish_failed(&live, &message);
                     drop(registration);
                     return;
                 }
             };
-            let context = RunContext { conv: &conv, history: &history };
-            let (task, events) = spawn_run(registration, engine, toolbox, &prepared, &context, limits);
-            let ended = drive(task, events, |event| delivery.take(&live_for_task, &event)).await;
-            let (lp, outcome) = match ended {
-                Ok(ended) => ended,
-                Err(message) => {
-                    finish_failed(&live_for_task, &message);
-                    return;
-                }
-            };
-            let turns = match serde_json::to_value(lp.engine.history()) {
-                Ok(Value::Array(turns)) => turns,
-                _ => Vec::new(),
-            };
-            let mut line = describe(&outcome);
-            if let Some(root) = ledger_root.as_deref() {
-                let saved = persist_transcript(
-                    &runtime_for_task.ledgers,
-                    &mut transcript,
-                    root,
-                    &turns,
-                    &agent,
-                    &link,
-                )
-                .await;
-                if let Err(message) = saved {
-                    line = format!("{line} {}", not_saved(&message));
-                    live_for_task
-                        .stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
-                }
+        let ended = match self.drain(registration, engine, &live).await {
+            Ok(ended) => ended,
+            Err(message) => {
+                finish_failed(&live, &message);
+                return;
             }
-            // The ledger's own cursor travels with the turns: the host applies
-            // both, and the next run appends rather than starts.
-            let state = run_state(&conv, &session, turns, &transcript);
-            let text = delivery.answer(&outcome);
-            live_for_task.finish(DetachedOutcome::Complete {
-                outputs: delivery.outputs(&prepared, &text, &outcome),
-                pulses: vec![(DONE_PORT.to_string(), json!(true))],
-                displays: vec![(STATUS_CONTROL.to_string(), json!(line))],
-                state: Some(state),
-            });
+        };
+        let (lp, outcome) = ended;
+        let turns = match serde_json::to_value(lp.engine.history()) {
+            Ok(Value::Array(turns)) => turns,
+            _ => Vec::new(),
+        };
+        let mut line = describe(&outcome);
+        if let Some(note) = self.write_turns(&live, &mut transcript, &turns, &link).await {
+            line = format!("{line} {note}");
+        }
+        // The ledger's own cursor travels with the turns: the host applies
+        // both, and the next run appends rather than starts.
+        let state = run_state(&self.conv, &self.session, turns, &transcript);
+        let text = self.delivery.answer(&outcome);
+        live.finish(DetachedOutcome::Complete {
+            outputs: self.delivery.outputs(&self.prepared, &text, &outcome),
+            pulses: vec![(DONE_PORT.to_string(), json!(true))],
+            displays: vec![(STATUS_CONTROL.to_string(), json!(line))],
+            state: Some(state),
         });
-        Ok(run_id)
+    }
+
+    /// Take the turns a saved node kept in its ledger, when its state has the
+    /// conversation's id but not the turns themselves.
+    async fn resume(&mut self, live: &Arc<dyn DetachedLive>, transcript: &mut TranscriptState) {
+        if !self.history.is_empty() {
+            return;
+        }
+        let (Some(root), Some(conv_id)) = (self.ledger_root.clone(), transcript.conv_id.clone()) else {
+            return;
+        };
+        match restore_transcript(&self.runtime.ledgers, transcript, &root, &conv_id).await {
+            Ok(turns) => self.history = turns,
+            Err(message) => {
+                live.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
+            }
+        }
+    }
+
+    /// Spawn the run's loop and hand every event it makes to the host as it
+    /// lands, then wait for the loop to come back.
+    async fn drain(
+        &mut self,
+        registration: silk_runtime::RunRegistration,
+        engine: Box<dyn AgentEngine>,
+        live: &Arc<dyn DetachedLive>,
+    ) -> Result<(AgentLoop, RunOutcome), String> {
+        // The loop takes the toolbox; nothing on this side of the spawn reads it.
+        let toolbox = std::mem::take(&mut self.toolbox);
+        let context = RunContext { prepared: &self.prepared, conv: &self.conv, history: &self.history };
+        let (task, events) = spawn_run(registration, engine, toolbox, &context, self.limits.clone());
+        drive(task, events, |event| self.delivery.take(live, &event)).await
+    }
+
+    /// Write the turns the run produced to its ledger, and answer the note the
+    /// status line carries when they could not be written — `None` when they
+    /// were, or when this run keeps no ledger.
+    ///
+    /// A ledger is never an error a person loses an answer to (§7.4, "never
+    /// fails a run"): the host is told on `events`, and the run's own answer
+    /// still finishes the delivery.
+    async fn write_turns(
+        &self,
+        live: &Arc<dyn DetachedLive>,
+        transcript: &mut TranscriptState,
+        turns: &[Value],
+        link: &str,
+    ) -> Option<String> {
+        let root = self.ledger_root.as_deref()?;
+        let agent = self.prepared.agent_name();
+        let wire = LedgerWrite { root, run_id: link, agent: &agent };
+        let message = persist_transcript(&self.runtime.ledgers, transcript, &wire, turns).await.err()?;
+        let note = not_saved(&message);
+        live.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
+        Some(note)
     }
 }
 
@@ -1317,19 +1350,19 @@ fn restore_ledger(
 fn save_turns(
     transcript: &mut TranscriptState,
     history: &[Value],
-    root: Option<&PathBuf>,
-    run_id: &str,
-    agent: &str,
+    wire: Option<&LedgerWrite<'_>>,
     cx: &mut SilkCx<'_>,
 ) -> Option<String> {
-    let root = root?.clone();
+    let wire = wire?;
+    let root = wire.root.to_path_buf();
     let mut cursor = transcript.clone();
     let history = history.to_vec();
-    let agent = agent.to_string();
-    let run = run_id.to_string();
+    let agent = wire.agent.to_string();
+    let run = wire.run_id.to_string();
     let runtime = cx.runtime_arc()?.clone();
     let waited = cx.wait(SAVING, LEDGER_WAIT, async move {
-        let saved = persist_transcript(&runtime.ledgers, &mut cursor, &root, &history, &agent, &run).await;
+        let wire = LedgerWrite { root: &root, run_id: &run, agent: &agent };
+        let saved = persist_transcript(&runtime.ledgers, &mut cursor, &wire, &history).await;
         (cursor, saved)
     });
     let note = match waited {
@@ -1353,10 +1386,10 @@ fn spawn_run(
     registration: silk_runtime::RunRegistration,
     engine: Box<dyn AgentEngine>,
     toolbox: ToolBox,
-    prepared: &Prepared,
     context: &RunContext<'_>,
     shared: Option<Arc<UsageLimits>>,
 ) -> (silk_runtime::RunTask, tokio::sync::mpsc::UnboundedReceiver<RunEvent>) {
+    let prepared = context.prepared;
     let mut engine = engine;
     for message in restored(context.history) {
         engine.append(message);
@@ -1580,7 +1613,7 @@ async fn resolve_engine(
     }
 }
 
-/// Append the turns in *history* past *cursor*'s offset to *root*'s transcript
+/// Append the turns in *history* past *cursor*'s offset to *wire*'s transcript
 /// ledger, creating `<root>/.silk/` with the first turn that needs it.
 ///
 /// The one place both paths write (§7.4): a synchronous run calls it through
@@ -1594,15 +1627,13 @@ async fn resolve_engine(
 async fn persist_transcript(
     ledgers: &LedgerRegistry,
     cursor: &mut TranscriptState,
-    root: &Path,
+    wire: &LedgerWrite<'_>,
     history: &[Value],
-    agent: &str,
-    run_id: &str,
 ) -> Result<(), String> {
     if history.len() <= cursor.persisted_turns {
         return Ok(());
     }
-    let state_dir = root.join(STATE_DIR);
+    let state_dir = wire.root.join(STATE_DIR);
     let path = LedgerKind::Transcript.path_in(&state_dir);
     std::fs::create_dir_all(&state_dir).map_err(|error| at(&state_dir, error))?;
     // §7.4: a conversation is not a source file. The folder is Silk's, so it
@@ -1619,7 +1650,7 @@ async fn persist_transcript(
         Some(id) if transcript.head(&id, None).await.map_err(|error| at(&path, error))?.is_some() => id,
         _ => {
             let id = transcript
-                .create(&format!("{agent} conversation"), agent)
+                .create(&format!("{} conversation", wire.agent), wire.agent)
                 .await
                 .map_err(|error| at(&path, error))?;
             cursor.conv_id = Some(id.clone());
@@ -1638,7 +1669,7 @@ async fn persist_transcript(
             continue;
         };
         transcript
-            .append(&conv, message, Links { run_id: Some(run_id), files: &[] })
+            .append(&conv, message, Links { run_id: Some(wire.run_id), files: &[] })
             .await
             .map_err(|error| at(&path, error))?;
         cursor.persisted_turns = index + 1;
