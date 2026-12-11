@@ -32,6 +32,7 @@
 //! supervisor, the ledger registry and the tool loader are theirs, and the
 //! fields below are those types.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -40,28 +41,28 @@ use silk_core::secrets::SecretResolver;
 use silk_core::toolbox::{ApprovalPolicy, GrantStore, ToolBox};
 use silk_ledger::events::RunSink;
 use silk_ledger::registry::LedgerRegistry;
-use silk_mcp::supervisor::{McpSupervisor, SupervisorConfig};
-use silk_models::llama_pool::LlamaPoolManager;
+use silk_mcp::supervisor::{McpSupervisor, ServerStatus, SupervisorConfig};
+use silk_models::llama_pool::{LlamaPoolManager, PoolStatus};
 use silk_models::registry::ModelRegistry;
-use silk_okf::daemon::{OkfDaemonManager, Stop};
+use silk_okf::daemon::{DaemonStatus, OkfDaemonManager, Stop};
 use silk_sandbox::pins::PinStore;
 use silk_sandbox::Sandbox;
 use silk_tools::weave::WeaveControlClient;
 use tokio::runtime::{Handle, Runtime as TokioRuntime, RuntimeFlavor};
 use tokio::sync::{watch, Mutex as AsyncMutex};
 
-use crate::config::RuntimeConfig;
+use crate::config::{Limits, RuntimeConfig};
 use crate::decisions::DecisionRegistry;
-use crate::onnx::{OnnxConfig, OnnxSidecarManager};
+use crate::onnx::{OnnxConfig, OnnxSidecarManager, OnnxSidecarStatus};
 use crate::runs::{RunError, RunRegistry};
 use crate::status::{
     BoundsRow, GrantsRow, McpRow, OkfRow, OnnxRow, PoolRow, RuntimeStatus, ThreadsRow, ToolsRow, WeaveRow,
 };
 use crate::tools::{ToolCatalog, ToolFactory};
 use crate::vram::{
-    eviction_order, used_mb, VramAction, VramActionRow, VramBudgetReport, VramEstimateEntry, VramPolicy,
-    VramPolicyEntry, VramRegistry, VramSummary, VramTarget,
+    VramActionRow, VramBudgetReport, VramEstimateEntry, VramPolicy, VramPolicyEntry, VramRegistry, VramTarget,
 };
+use crate::vram_ops;
 
 /// The version a status line carries: the crate that built the runtime.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -397,131 +398,32 @@ impl SilkRuntime {
     /// §17.3 `silk.runtime.status`: a snapshot of every manager, taken without
     /// stopping any of them.
     pub async fn status(&self) -> RuntimeStatus {
-        let mut models: Vec<PoolRow> = Vec::new();
-        if let Some(pools) = self.models.pools() {
-            for pool in pools.status().await {
-                // The device is read from the row before its fields move out.
-                let device = pool.device().to_string();
-                let vram_policy = self.vram.policy(&pool.id).as_str().to_string();
-                models.push(PoolRow {
-                    id: pool.id.clone(),
-                    model: pool.model,
-                    url: pool.url,
-                    state: pool.state.as_str().to_string(),
-                    slots: pool.slots,
-                    in_flight: pool.in_flight,
-                    restarts: pool.restarts,
-                    backend: pool.backend,
-                    pid: pool.pid,
-                    device,
-                    gpu_layers: pool.gpu_layers,
-                    estimated_vram_mb: pool.estimated_vram_mb,
-                    vram_policy,
-                    error: pool.error,
-                });
-            }
-        }
-        let onnx: Vec<OnnxRow> = self
-            .onnx
-            .status()
-            .await
-            .into_iter()
-            .map(|sidecar| OnnxRow {
-                estimated_vram_mb: self
-                    .vram
-                    .estimate(&onnx_target(&sidecar.device))
-                    .map(|row| row.estimated_mb),
-                vram_policy: self.vram.policy(&onnx_target(&sidecar.device)).as_str().to_string(),
-                device: sidecar.device,
-                url: sidecar.url,
-                pid: sidecar.pid,
-                state: sidecar.state,
-                leases: sidecar.leases,
-                engine_version: sidecar.engine_version,
-                views: sidecar.views,
-            })
-            .collect();
-        let mut okf: Vec<OkfRow> = self
-            .okf
-            .status()
-            .await
-            .into_iter()
-            .map(|daemon| {
-                let db = daemon.db.display().to_string();
-                OkfRow {
-                    estimated_vram_mb: self.vram.estimate(&okf_target(&db)).map(|row| row.estimated_mb),
-                    vram_policy: self.vram.policy(&okf_target(&db)).as_str().to_string(),
-                    db,
-                    url: daemon.url,
-                    owned: daemon.owned,
-                    version: daemon.version,
-                    contract: daemon.contract,
-                    pid: daemon.pid,
-                    leases: daemon.leases,
-                    jobs: daemon.jobs,
-                    idle_exit: daemon.idle_exit,
-                }
-            })
-            .collect();
-        okf.sort_by(|left, right| left.db.cmp(&right.db));
-        let vram = self.vram_summary(&models, &onnx, &okf);
-        let mcp: Vec<McpRow> = self
-            .mcp
-            .status(None)
-            .await
-            .into_iter()
-            .map(|server| McpRow {
-                node: server.node_uid,
-                server: server.server_id,
-                state: server.state.label(),
-                tools: server.tools,
-                last_error: server.last_error,
-                notice: server.notice,
-            })
-            .collect();
-        let pins = self.pins().all().len();
+        let models = pool_rows(self.models.pools(), &self.vram).await;
+        let onnx = onnx_rows(&self.onnx, &self.vram).await;
+        let okf = okf_rows(&self.okf, &self.vram).await;
+        let vram = vram_ops::summary(&self.vram, &models, &onnx, &okf);
+        let mcp = mcp_rows(&self.mcp).await;
         RuntimeStatus {
             version: CRATE_VERSION.to_string(),
             root: self.config.root.display().to_string(),
             runs_dir: self.config.runs_dir.display().to_string(),
             secrets_file: self.config.secrets_file.as_ref().map(|path| path.display().to_string()),
             shutting_down: self.is_shutting_down(),
-            threads: ThreadsRow {
-                external_handle: self.owned.lock().map(|owned| owned.is_none()).unwrap_or(true),
-                worker_threads: self.config.limits.worker_threads,
-                blocking_threads: self.config.limits.blocking_threads,
-            },
-            bounds: BoundsRow {
-                runs_ms: self.config.limits.runs.as_millis() as u64,
-                decisions_ms: self.config.limits.decisions.as_millis() as u64,
-                mcp_ms: self.config.limits.mcp.as_millis() as u64,
-                sidecars_ms: self.config.limits.sidecars.as_millis() as u64,
-                ledgers_ms: self.config.limits.ledgers.as_millis() as u64,
-            },
+            threads: threads_row(&self.owned, &self.config.limits),
+            bounds: bounds_row(&self.config.limits),
             models,
             onnx,
             okf,
             vram,
             mcp,
             ledgers: self.ledgers.paths().await,
-            tools: ToolsRow {
-                pins_file: self.pins().path.display().to_string(),
-                loaded: self.tools.loaded(),
-                refused: self.tools.refused(),
-            },
+            tools: tools_row(&self.tools, self.pins()),
             runs: self.runs.snapshots(),
             runs_finished: self.runs.finished(),
             decisions: self.decisions.list(),
-            grants: GrantsRow {
-                always: self.grants.standing(),
-                grants_file: self.config.grants_file.display().to_string(),
-                records: self.grants.all_grants(),
-            },
-            pins,
-            weave: self.weave.as_ref().map(|client| WeaveRow {
-                revision: client.info().revision.clone(),
-                methods: client.info().methods.len(),
-            }),
+            grants: grants_row(&self.grants, &self.config.grants_file),
+            pins: self.pins().all().len(),
+            weave: weave_row(self.weave.as_ref()),
         }
     }
 
@@ -539,29 +441,7 @@ impl SilkRuntime {
     /// policy out, and [`enforce_vram_budget`](Self::enforce_vram_budget) is
     /// what holds a ceiling.
     pub fn set_vram_policy(&self, target: impl Into<String>, policy: VramPolicy) -> VramPolicyEntry {
-        let target = target.into();
-        // What is already reported is the only fact a synchronous call can
-        // stand behind; a pool's own numbers are read by `apply` and by
-        // `status`, which have a manager to ask.
-        let reported = self.vram.estimate(&target);
-        let detail = match policy {
-            VramPolicy::Default => "the loader's own placement stands".to_string(),
-            VramPolicy::PinGpu => {
-                "pinned: a budget may not take it, and a demote is undone when the policy is applied"
-                    .to_string()
-            }
-            VramPolicy::DemoteCpu => {
-                "asks for the CPU: applying it restarts a llama-server pool with --n-gpu-layers 0".to_string()
-            }
-            VramPolicy::Evictable => "may be stopped to make room, once nothing is in flight".to_string(),
-        };
-        self.vram.set_policy(
-            target,
-            policy,
-            reported.as_ref().map(|row| row.device.clone()),
-            reported.as_ref().map(|row| row.estimated_mb),
-            detail,
-        )
+        vram_ops::set_policy(&self.vram, target, policy)
     }
 
     /// The policy recorded for *target*, when one is.
@@ -595,41 +475,7 @@ impl SilkRuntime {
     /// from [`status`](Self::status), so a budget and the panel beside it can
     /// never disagree.
     pub async fn vram_targets(&self) -> Vec<VramTarget> {
-        let status = self.status().await;
-        let mut targets = Vec::with_capacity(status.models.len() + status.onnx.len() + status.okf.len());
-        for pool in &status.models {
-            targets.push(VramTarget {
-                target: pool.id.clone(),
-                kind: "pool".to_string(),
-                device: pool.device.clone(),
-                estimated_vram_mb: pool.estimated_vram_mb,
-                idle: pool.state == "ready" && pool.in_flight == 0,
-                policy: VramPolicy::parse(&pool.vram_policy).unwrap_or_default(),
-            });
-        }
-        for sidecar in &status.onnx {
-            targets.push(VramTarget {
-                target: onnx_target(&sidecar.device),
-                kind: "onnx".to_string(),
-                device: sidecar.device.clone(),
-                estimated_vram_mb: sidecar.estimated_vram_mb,
-                idle: sidecar.leases == 0,
-                policy: VramPolicy::parse(&sidecar.vram_policy).unwrap_or_default(),
-            });
-        }
-        for daemon in &status.okf {
-            targets.push(VramTarget {
-                target: okf_target(&daemon.db),
-                kind: "okf".to_string(),
-                // A graph owner is a database process: it holds no GPU context,
-                // and saying so is what keeps it out of a GPU total.
-                device: "cpu".to_string(),
-                estimated_vram_mb: daemon.estimated_vram_mb,
-                idle: daemon.leases.unwrap_or(0) == 0,
-                policy: VramPolicy::parse(&daemon.vram_policy).unwrap_or_default(),
-            });
-        }
-        targets
+        vram_ops::targets(&self.status().await)
     }
 
     /// Stop one `llama-server` pool, giving back the room it held (§20).
@@ -639,22 +485,7 @@ impl SilkRuntime {
     /// answer names the policy to change. A pool that is already gone answers
     /// the way a second eject always has.
     pub async fn evict_pool(&self, target: &str) -> Result<String, String> {
-        if self.vram.policy(target).pinned() {
-            return Err(format!(
-                "{target} is pinned to the GPU ({}); set it back to default before evicting it",
-                VramPolicy::PinGpu.as_str()
-            ));
-        }
-        let Some(pools) = self.models.pools() else {
-            return Err(format!(
-                "this runtime has no llama-server pool manager, so '{target}' cannot be stopped"
-            ));
-        };
-        let cut = pools.eject(target).await?;
-        Ok(match cut.is_empty() {
-            true => format!("{target}: stopped"),
-            false => format!("{target}: stopped ({cut})"),
-        })
+        vram_ops::evict(&self.vram, self.models.pools(), target).await
     }
 
     /// Carry out *target*'s recorded policy, and say what it did (§20).
@@ -671,232 +502,23 @@ impl SilkRuntime {
     /// Nothing is ever moved for a target with no policy: `Default` is the
     /// absence of a decision.
     pub async fn apply_vram_policy(&self, target: &str) -> Result<VramActionRow, String> {
-        let policy = self.vram.policy(target);
-        let status = self.status().await;
-        let pool = status.models.iter().find(|row| row.id == target);
-        let row = match pool {
-            Some(pool) => {
-                let device = pool.device.clone();
-                let estimate = pool.estimated_vram_mb.unwrap_or(0);
-                match policy {
-                    VramPolicy::DemoteCpu if pool.device != "cpu" => {
-                        let pools = self
-                            .models
-                            .pools()
-                            .ok_or_else(|| "this runtime has no llama-server pool manager".to_string())?;
-                        let detail = pools.relaunch_with_gpu_layers(target, Some(0)).await?;
-                        VramActionRow {
-                            target: target.to_string(),
-                            action: VramAction::DemoteCpu,
-                            device_before: device,
-                            device_after: "cpu".to_string(),
-                            freed_mb: estimate,
-                            detail,
-                        }
-                    }
-                    VramPolicy::PinGpu if pool.gpu_layers == Some(0) => {
-                        let pools = self
-                            .models
-                            .pools()
-                            .ok_or_else(|| "this runtime has no llama-server pool manager".to_string())?;
-                        let detail = pools.relaunch_with_gpu_layers(target, None).await?;
-                        VramActionRow {
-                            target: target.to_string(),
-                            action: VramAction::PinGpu,
-                            device_before: device,
-                            device_after: "gpu".to_string(),
-                            freed_mb: 0,
-                            detail,
-                        }
-                    }
-                    _ => keep(target, &device, policy, ""),
-                }
-            }
-            None => {
-                // A sidecar's device belongs to the process that loaded the
-                // model, and an unknown name is not a pool to restart.
-                let device = status
-                    .onnx
-                    .iter()
-                    .find(|sidecar| onnx_target(&sidecar.device) == target)
-                    .map(|sidecar| sidecar.device.clone())
-                    .or_else(|| {
-                        status
-                            .okf
-                            .iter()
-                            .find(|daemon| okf_target(&daemon.db) == target)
-                            .map(|_| "cpu".to_string())
-                    });
-                match device {
-                    Some(device) => keep(target, &device, policy, "its device is its own loader's to choose"),
-                    None => keep(
-                        target,
-                        "unknown",
-                        policy,
-                        "nothing is running under that name: the policy is recorded for when it is",
-                    ),
-                }
-            }
-        };
-        // The store keeps the facts the decision was carried out against, so a
-        // later report can say what it was pinned at.
-        if self.vram.entry(target).is_some() {
-            let reported = self.vram.estimate(target);
-            let device = reported
-                .as_ref()
-                .map(|entry| entry.device.clone())
-                .or_else(|| Some(row.device_after.clone()));
-            let estimated = reported.as_ref().map(|entry| entry.estimated_mb);
-            self.vram.set_policy(target.to_string(), policy, device, estimated, row.detail.clone());
-        }
-        Ok(row)
+        vram_ops::apply_policy(&self.vram, self.models.pools(), &self.status().await, target).await
     }
 
     /// Hold a ceiling: demote what a person marked `demote_cpu`, then stop
     /// `evictable` pools until the estimate fits (§20, M8).
     ///
-    /// The rules are [`eviction_order`]'s, and they are deliberately dull: an
-    /// idle target goes before a busy one, the largest first, a pinned one
-    /// never, an unmeasured one never (evicting on a guess is how a model that
-    /// fitted gets stopped), and nothing at all is touched without a budget.
-    /// Passing `Some(mb)` also records the budget; `None` uses the one already
-    /// recorded, and enforces nothing when there is none.
+    /// The rules are [`eviction_order`](crate::vram::eviction_order)'s, and they
+    /// are deliberately dull: an idle target goes before a busy one, the largest
+    /// first, a pinned one never, an unmeasured one never (evicting on a guess is
+    /// how a model that fitted gets stopped), and nothing at all is touched
+    /// without a budget. Passing `Some(mb)` also records the budget; `None` uses
+    /// the one already recorded, and enforces nothing when there is none.
     pub async fn enforce_vram_budget(&self, budget_mb: Option<u64>) -> VramBudgetReport {
         if budget_mb.is_some() {
             self.vram.set_budget(budget_mb);
         }
-        let budget = budget_mb.or_else(|| self.vram.budget());
-        let targets = self.vram_targets().await;
-        let used = used_mb(&targets);
-        let pinned: Vec<String> = targets
-            .iter()
-            .filter(|target| target.policy.pinned() && target.on_gpu())
-            .map(|target| target.target.clone())
-            .collect();
-        let unmeasured: Vec<String> = targets
-            .iter()
-            .filter(|target| target.estimated_vram_mb.is_none())
-            .map(|target| target.target.clone())
-            .collect();
-        let Some(budget) = budget else {
-            return VramBudgetReport {
-                budget_mb: None,
-                used_mb: used,
-                over_budget: false,
-                actions: Vec::new(),
-                pinned,
-                unmeasured,
-                note: "no budget is set, so nothing was moved: a ceiling has to be asked for".to_string(),
-            };
-        };
-        let mut remaining = used;
-        let mut actions = Vec::new();
-        // 1. what a person explicitly asked for the CPU.
-        for target in &targets {
-            if remaining <= budget {
-                break;
-            }
-            if !target.policy.demotes() || !target.on_gpu() || target.kind != "pool" {
-                continue;
-            }
-            match self.apply_vram_policy(&target.target).await {
-                Ok(row) => {
-                    if row.action == VramAction::DemoteCpu {
-                        remaining = remaining.saturating_sub(target.estimate_mb());
-                    }
-                    actions.push(row);
-                }
-                Err(error) => actions.push(VramActionRow {
-                    target: target.target.clone(),
-                    action: VramAction::Keep,
-                    device_before: target.device.clone(),
-                    device_after: target.device.clone(),
-                    freed_mb: 0,
-                    detail: format!("could not be demoted: {error}"),
-                }),
-            }
-        }
-        // 2. the pools a person marked evictable, largest idle first.
-        for victim in eviction_order(&targets, budget) {
-            if remaining <= budget {
-                break;
-            }
-            if victim.kind != "pool" {
-                continue;
-            }
-            match self.evict_pool(&victim.target).await {
-                Ok(detail) => {
-                    remaining = remaining.saturating_sub(victim.estimate_mb());
-                    actions.push(VramActionRow {
-                        target: victim.target.clone(),
-                        action: VramAction::Evict,
-                        device_before: victim.device.clone(),
-                        device_after: "stopped".to_string(),
-                        freed_mb: victim.estimate_mb(),
-                        detail,
-                    });
-                }
-                Err(error) => actions.push(VramActionRow {
-                    target: victim.target.clone(),
-                    action: VramAction::Keep,
-                    device_before: victim.device.clone(),
-                    device_after: victim.device.clone(),
-                    freed_mb: 0,
-                    detail: error,
-                }),
-            }
-        }
-        let over_budget = remaining > budget;
-        let note = if over_budget {
-            format!(
-                "still {remaining} MiB against {budget}: nothing evictable is left, and a pinned or \
-                 unmeasured target is not taken"
-            )
-        } else if actions.is_empty() {
-            format!("inside the {budget} MiB budget: nothing was moved")
-        } else {
-            format!("back inside the {budget} MiB budget")
-        };
-        VramBudgetReport {
-            budget_mb: Some(budget),
-            used_mb: used,
-            over_budget,
-            actions,
-            pinned,
-            unmeasured,
-            note,
-        }
-    }
-
-    /// The totals behind `status().vram`, from the three lists of rows.
-    fn vram_summary(&self, models: &[PoolRow], onnx: &[OnnxRow], okf: &[OkfRow]) -> VramSummary {
-        let mut summary =
-            VramSummary { pools: models.len(), sidecars: onnx.len() + okf.len(), ..Default::default() };
-        let mut devices: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for row in models {
-            tally(&mut summary, &mut devices, &row.device, row.estimated_vram_mb);
-        }
-        for row in onnx {
-            tally(&mut summary, &mut devices, &row.device, row.estimated_vram_mb);
-        }
-        for row in okf {
-            tally(&mut summary, &mut devices, "cpu", row.estimated_vram_mb);
-        }
-        summary.devices = devices.into_iter().collect();
-        // The policies come from the store, not the rows: a decision about a
-        // pool that is not running yet is still a decision, and a row's policy
-        // is only ever the store's word restated.
-        for entry in self.vram.policies() {
-            match entry.policy {
-                VramPolicy::PinGpu => summary.pinned += 1,
-                VramPolicy::Evictable => summary.evictable += 1,
-                VramPolicy::DemoteCpu => summary.demoted += 1,
-                VramPolicy::Default => {}
-            }
-        }
-        summary.budget_mb = self.vram.budget();
-        summary.over_budget = summary.budget_mb.is_some_and(|budget| summary.estimated_mb > budget);
-        summary
+        vram_ops::enforce(&self.vram, self.models.pools(), &self.status().await, budget_mb).await
     }
 
     /// §4.1: the lifecycle, in order and bounded.
@@ -1120,59 +742,144 @@ impl SilkRuntime {
     }
 }
 
-/// The target name a `silk-onnx-serve` host is filed under: `onnx:cuda`.
-fn onnx_target(device: &str) -> String {
-    format!("onnx:{device}")
-}
-
-/// The target name a `okf serve` owner is filed under: `okf:<db>`.
-fn okf_target(db: &str) -> String {
-    format!("okf:{db}")
-}
-
-/// A [`VramActionRow`] that changed nothing, with the sentence saying why.
-fn keep(target: &str, device: &str, policy: VramPolicy, why: &str) -> VramActionRow {
-    let mut detail = match policy {
-        VramPolicy::Default => "no policy is set, so the loader's placement stands".to_string(),
-        VramPolicy::PinGpu => "pinned: nothing to move".to_string(),
-        VramPolicy::DemoteCpu => "already on the CPU".to_string(),
-        VramPolicy::Evictable => "marked evictable: a budget may stop it, and nothing else does".to_string(),
+/// The `llama-server` pools, each with the policy a person set for it (§20).
+async fn pool_rows(pools: Option<&LlamaPoolManager>, vram: &VramRegistry) -> Vec<PoolRow> {
+    let Some(pools) = pools else {
+        return Vec::new();
     };
-    if !why.is_empty() {
-        detail.push_str(&format!(" — {why}"));
-    }
-    VramActionRow {
-        target: target.to_string(),
-        action: VramAction::Keep,
-        device_before: device.to_string(),
-        device_after: device.to_string(),
-        freed_mb: 0,
-        detail,
+    pools.status().await.into_iter().map(|pool| pool_row(pool, vram)).collect()
+}
+
+/// One pool's row. The device is read from the row before its fields move out.
+fn pool_row(pool: PoolStatus, vram: &VramRegistry) -> PoolRow {
+    let device = pool.device().to_string();
+    let vram_policy = vram.policy(&pool.id).as_str().to_string();
+    PoolRow {
+        id: pool.id.clone(),
+        model: pool.model,
+        url: pool.url,
+        state: pool.state.as_str().to_string(),
+        slots: pool.slots,
+        in_flight: pool.in_flight,
+        restarts: pool.restarts,
+        backend: pool.backend,
+        pid: pool.pid,
+        device,
+        gpu_layers: pool.gpu_layers,
+        estimated_vram_mb: pool.estimated_vram_mb,
+        vram_policy,
+        error: pool.error,
     }
 }
 
-/// Add one row's facts to a [`VramSummary`]: the estimate, the device it is on
-/// and the policy beside it.
-fn tally(
-    summary: &mut VramSummary,
-    devices: &mut std::collections::BTreeSet<String>,
-    device: &str,
-    estimated_vram_mb: Option<u64>,
-) {
-    if !device.is_empty() && device != "unknown" {
-        devices.insert(device.to_string());
+/// The `silk-onnx-serve` hosts, each with the estimate its own loader reported
+/// and the policy beside it (§11.2, §20).
+async fn onnx_rows(onnx: &OnnxSidecarManager, vram: &VramRegistry) -> Vec<OnnxRow> {
+    onnx.status().await.into_iter().map(|sidecar| onnx_row(sidecar, vram)).collect()
+}
+
+/// One host's row: `None` when nothing reported an estimate, never a zero.
+fn onnx_row(sidecar: OnnxSidecarStatus, vram: &VramRegistry) -> OnnxRow {
+    let target = vram_ops::onnx_target(&sidecar.device);
+    OnnxRow {
+        estimated_vram_mb: vram.estimate(&target).map(|row| row.estimated_mb),
+        vram_policy: vram.policy(&target).as_str().to_string(),
+        device: sidecar.device,
+        url: sidecar.url,
+        pid: sidecar.pid,
+        state: sidecar.state,
+        leases: sidecar.leases,
+        engine_version: sidecar.engine_version,
+        views: sidecar.views,
     }
-    match estimated_vram_mb {
-        Some(mb) => {
-            summary.estimated_mb += mb;
-            if device == "cpu" {
-                summary.cpu_mb += mb;
-            } else {
-                summary.gpu_mb += mb;
-            }
-        }
-        None => summary.unmeasured += 1,
+}
+
+/// The `okf serve` owners, sorted by database path so a dock's diff shows what
+/// changed rather than a reshuffled list (§12.2).
+async fn okf_rows(okf: &OkfDaemonManager, vram: &VramRegistry) -> Vec<OkfRow> {
+    let mut rows: Vec<OkfRow> = okf.status().await.into_iter().map(|daemon| okf_row(daemon, vram)).collect();
+    rows.sort_by(|left, right| left.db.cmp(&right.db));
+    rows
+}
+
+/// One graph owner's row. It is filed under `okf:<db>`, which is the name a
+/// policy about it uses.
+fn okf_row(daemon: DaemonStatus, vram: &VramRegistry) -> OkfRow {
+    let db = daemon.db.display().to_string();
+    let target = vram_ops::okf_target(&db);
+    OkfRow {
+        estimated_vram_mb: vram.estimate(&target).map(|row| row.estimated_mb),
+        vram_policy: vram.policy(&target).as_str().to_string(),
+        db,
+        url: daemon.url,
+        owned: daemon.owned,
+        version: daemon.version,
+        contract: daemon.contract,
+        pid: daemon.pid,
+        leases: daemon.leases,
+        jobs: daemon.jobs,
+        idle_exit: daemon.idle_exit,
     }
+}
+
+/// One row per MCP session (§13).
+async fn mcp_rows(mcp: &McpSupervisor) -> Vec<McpRow> {
+    mcp.status(None).await.into_iter().map(mcp_row).collect()
+}
+
+/// One MCP session's row: the state word a dock shows, and the last error it
+/// reported, if one is still standing.
+fn mcp_row(server: ServerStatus) -> McpRow {
+    McpRow {
+        node: server.node_uid,
+        server: server.server_id,
+        state: server.state.label(),
+        tools: server.tools,
+        last_error: server.last_error,
+        notice: server.notice,
+    }
+}
+
+/// Which runtime the managers are on (§4.3): Weave's, or the one this object
+/// built.
+fn threads_row(owned: &Mutex<Option<TokioRuntime>>, limits: &Limits) -> ThreadsRow {
+    ThreadsRow {
+        external_handle: owned.lock().map(|owned| owned.is_none()).unwrap_or(true),
+        worker_threads: limits.worker_threads,
+        blocking_threads: limits.blocking_threads,
+    }
+}
+
+/// The bound §4.1 gives each teardown step, in milliseconds.
+fn bounds_row(limits: &Limits) -> BoundsRow {
+    BoundsRow {
+        runs_ms: limits.runs.as_millis() as u64,
+        decisions_ms: limits.decisions.as_millis() as u64,
+        mcp_ms: limits.mcp.as_millis() as u64,
+        sidecars_ms: limits.sidecars.as_millis() as u64,
+        ledgers_ms: limits.ledgers.as_millis() as u64,
+    }
+}
+
+/// The tools row: where the pins live, what was bound, what a person loaded and
+/// could not be bound for a run.
+fn tools_row(tools: &ToolCatalog, pins: &PinStore) -> ToolsRow {
+    ToolsRow { pins_file: pins.path.display().to_string(), loaded: tools.loaded(), refused: tools.refused() }
+}
+
+/// The standing grants (D35), with the file they live in.
+fn grants_row(grants: &GrantStore, grants_file: &Path) -> GrantsRow {
+    GrantsRow {
+        always: grants.standing(),
+        grants_file: grants_file.display().to_string(),
+        records: grants.all_grants(),
+    }
+}
+
+/// §9.6: Weave's control client, when this process runs inside Weave.
+fn weave_row(weave: Option<&WeaveControlClient>) -> Option<WeaveRow> {
+    let client = weave?;
+    Some(WeaveRow { revision: client.info().revision.clone(), methods: client.info().methods.len() })
 }
 
 impl Drop for SilkRuntime {

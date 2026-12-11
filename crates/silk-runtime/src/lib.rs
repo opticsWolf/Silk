@@ -65,6 +65,7 @@ pub mod runtime;
 pub mod status;
 pub mod tools;
 pub mod vram;
+mod vram_ops;
 
 pub use config::{Limits, RuntimeConfig, BLOCKING_THREADS, MAX_WORKERS, ONNX_IDLE};
 pub use decisions::{DecisionRegistry, DecisionTicket};
