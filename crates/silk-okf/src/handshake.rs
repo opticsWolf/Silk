@@ -367,9 +367,10 @@ pub(crate) struct StderrStart {
 }
 
 /// Whether a process with this pid exists. A pid that has been reused by an
-/// unrelated process reads as alive, which only ever skips a rotation.
+/// unrelated process reads as alive, which only ever skips a rotation or a
+/// reaping decision.
 #[cfg(unix)]
-fn pid_alive(pid: u32) -> bool {
+pub fn pid_alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
     if pid <= 0 {
         return false;
@@ -383,7 +384,7 @@ fn pid_alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn pid_alive(pid: u32) -> bool {
+pub fn pid_alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -407,9 +408,10 @@ fn pid_alive(pid: u32) -> bool {
     }
 }
 
-/// No way to ask on this platform: assume alive, which only skips a rotation.
+/// No way to ask on this platform: assume alive, which only skips a rotation
+/// or a reaping decision.
 #[cfg(not(any(windows, unix)))]
-fn pid_alive(_pid: u32) -> bool {
+pub fn pid_alive(_pid: u32) -> bool {
     true
 }
 

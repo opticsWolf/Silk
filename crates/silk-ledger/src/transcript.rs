@@ -521,7 +521,9 @@ impl TranscriptLedger {
             let bytes = self.read_blob(&sha).await?;
             let value = match m.get("content") {
                 Some(J::String(_)) => J::String(String::from_utf8_lossy(&bytes).into_owned()),
-                _ => serde_json::from_slice(&bytes).unwrap_or(J::Null),
+                _ => serde_json::from_slice(&bytes).map_err(|e| {
+                    LedgerError::Invalid(format!("transcript blob {sha} is not valid JSON: {e}"))
+                })?,
             };
             m.insert("content".into(), value);
             m.remove("content_blob");

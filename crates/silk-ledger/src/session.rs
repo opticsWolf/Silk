@@ -15,15 +15,33 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use silk_okf::contract::{HistoryReapParams, HistoryRunsParams};
-use silk_okf::{Daemon, DaemonOptions, OkfDaemonManager, Ops, Stop};
+use silk_okf::{pid_alive, Daemon, DaemonOptions, OkfDaemonManager, Ops, Stop};
 
 use crate::error::{LedgerError, Result};
 use crate::registry::LedgerKind;
 
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(0);
 
-/// Why a workspace's session database could not be opened, or one store
-/// attached to it.
+/// The pid from a `silk:<pid>:<counter>` owner tag; `None` for any other
+/// shape, which this store leaves alone.
+fn silk_owner_pid(owner: &str) -> Option<u32> {
+    let mut parts = owner.split(':');
+    if parts.next()? != "silk" {
+        return None;
+    }
+    let pid = parts.next()?.parse::<u32>().ok().filter(|pid| *pid != 0)?;
+    let counter = parts.next()?;
+    if counter.is_empty() || !counter.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(pid)
+}
+
+/// A workspace's session database: the attached `okf serve` handle, its lease,
+/// and the owner tag this store puts on the runs it starts.
 pub struct SessionStore {
     path: PathBuf,
     daemon: Daemon,
@@ -98,9 +116,11 @@ impl SessionStore {
         self.daemon.ops()
     }
 
-    /// Reap running runs whose owner is no longer this process (a crashed
+    /// Reap running runs whose owner is a dead Silk process (a crashed
     /// window, a dead CLI): their claims are released so the workspace is not
-    /// stuck behind them. `history_reap` takes one owner at a time.
+    /// stuck behind them. Live Silk processes, this process's own stores and
+    /// owners of any other shape are left alone. `history_reap` takes one
+    /// owner at a time.
     async fn reap_foreign_owners(&self) -> Result<()> {
         let ops = self.ops();
         let runs = ops
@@ -111,10 +131,15 @@ impl SessionStore {
             })
             .await
             .map_err(|source| self.op_error("history_runs", source))?;
+        let me = std::process::id();
         let owners: BTreeSet<String> = runs
             .into_iter()
             .filter_map(|run| run.owner)
             .filter(|owner| !owner.is_empty() && owner != &self.owner)
+            .filter(|owner| match silk_owner_pid(owner) {
+                Some(pid) => pid != me && !pid_alive(pid),
+                None => false,
+            })
             .collect();
         for owner in owners {
             ops.history_reap(&HistoryReapParams { owner, ..Default::default() })

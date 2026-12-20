@@ -69,6 +69,7 @@ pub use binary::{find_okf, OkfBinary, OkfVersion};
 pub use daemon::{Daemon, DaemonOptions, DaemonStatus, OkfDaemonManager, Stop};
 pub use discovery::{DiscoveryRecord, LockedRefusal};
 pub use error::{Error, Result};
+pub use handshake::pid_alive;
 pub use jobs::Watch;
 pub use lanes::{Counter, External, Identity, Lane, LaneConfig, Refusal};
 pub use lease::LeaseKeeper;
