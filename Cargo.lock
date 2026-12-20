@@ -1043,9 +1043,9 @@ dependencies = [
 
 [[package]]
 name = "bobine"
-version = "0.10.1"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fa4a07b27573ffa3cb60d849c5f3fb0274d6fed5dcd1c1d588ccc9c5b9eea5f"
+checksum = "52672d0ce6acf5a57bc4af2a9332ff954718f33a3647f391c40e567b9cc4ca9a"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2537,9 +2537,9 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "embroider"
-version = "0.16.1"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2a79cedbe263782d438cf7174d2bda3d59c2a54b4d53fc770f67b7be3ad9761"
+checksum = "18acd9b6291d10380f04c92ffc2be252989cdc7e83f1227149249b394c1e8e8f"
 dependencies = [
  "anyhow",
  "hf-hub",
@@ -7121,11 +7121,12 @@ dependencies = [
 
 [[package]]
 name = "okfgraph"
-version = "0.18.1"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6be6a4a8a080baae709242343b94b46161cf762ccf2487107988a32faa8b4b75"
+checksum = "09451208c41f827b40b6d03839993541dd173946949012c71050d418f321b3c6"
 dependencies = [
  "base64 0.22.1",
+ "blake3",
  "embroider",
  "glob",
  "libloading 0.8.9",

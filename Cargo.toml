@@ -103,7 +103,7 @@ silk-runtime = { path = "crates/silk-runtime" }
 # LadybugDB, SQLite, embroider runtime or ORT, because `client` is the whole
 # feature set. `cargo tree -p silk-okf -e normal` and `cargo xtask pins` both
 # hold that line.
-okfgraph = { version = "0.18.1", default-features = false, features = ["client"] }
+okfgraph = { version = "0.19.0", default-features = false, features = ["client"] }
 # Model clients (SILK_RUST_PLAN §10.1) and silk-mcp's Streamable HTTP.
 # rustls, never native-tls: the workspace has no OpenSSL to link. `query` and
 # `form` are opt-in in 0.13 and nothing here builds a query string or a form
@@ -159,11 +159,14 @@ cap-primitives = "4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # `silk-onnx-serve` (SILK_RUST_PLAN §11.2, M-S7). The only place ONNX Runtime
 # enters the workspace: embroider and bobine link `ort`, and this binary is the
-# process boundary that keeps it out of every library crate. embroider 0.16.1
-# pins `ort = "=2.0.0-rc.13"` itself (0.16.0 did not, and 2.0-rc.15 does not
-# compile against it), so nothing in this workspace names `ort` directly.
-embroider = "=0.16.1"
-bobine = "0.10"
+# process boundary that keeps it out of every library crate. embroider 0.17.1
+# pins `ort = "=2.0.0-rc.13"` itself (2.0-rc.15 does not compile against it),
+# so nothing in this workspace names `ort` directly. 0.17.1 also drops the
+# `/MT` `esaxx-rs` archive that broke Windows links (LNK2038). bobine 0.13
+# keeps the same `ort` pin; its config and hook structs are `#[non_exhaustive]`
+# since 0.11, so they are built through their builders.
+embroider = "=0.17.1"
+bobine = "0.13"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

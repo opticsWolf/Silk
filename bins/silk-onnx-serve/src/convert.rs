@@ -222,13 +222,13 @@ pub fn progress_hooks<'a>(
     on_page: impl Fn(usize, usize) + 'a,
 ) -> ProgressHooks<'a> {
     let answer = tx.clone();
-    ProgressHooks {
-        // bobine asks this before each page: a client that hung up closes the
-        // answer channel, and its conversion must stop and free the converter
-        // instead of running to the end for nobody.
-        should_continue: Box::new(move || !answer.is_closed()),
-        on_page: Box::new(on_page),
-    }
+    // bobine asks the gate before each page: a client that hung up closes the
+    // answer channel, and its conversion must stop and free the converter
+    // instead of running to the end for nobody. `ProgressHooks` is
+    // `#[non_exhaustive]` since bobine 0.11, so it is built, not spelled out.
+    ProgressHooks::new()
+        .with_should_continue(move || !answer.is_closed())
+        .with_on_page(on_page)
 }
 
 /// Convert one document, reporting each page through *hooks*.

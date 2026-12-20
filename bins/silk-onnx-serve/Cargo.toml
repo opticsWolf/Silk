@@ -11,7 +11,7 @@ publish.workspace = true
 # This is the one crate allowed ONNX Runtime: embroider and bobine link `ort`,
 # and every other crate in this workspace must stay free of it. `deny.toml`
 # and `cargo xtask pins` both grant the exception only to this package. It does
-# not name `ort` itself: embroider 0.16.1 pins `=2.0.0-rc.13` in its own
+# not name `ort` itself: embroider 0.17.1 pins `=2.0.0-rc.13` in its own
 # manifest, so the version is decided there and not here.
 [[bin]]
 name = "silk-onnx-serve"
@@ -20,7 +20,7 @@ path = "src/main.rs"
 [dependencies]
 embroider.workspace = true
 bobine.workspace = true
-# No `ort` here: embroider 0.16.1 requires `ort = "=2.0.0-rc.13"` itself, and
+# No `ort` here: embroider 0.17.1 requires `ort = "=2.0.0-rc.13"` itself, and
 # embroider is built against that API (2.0-rc.15 does not compile against it).
 axum.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }

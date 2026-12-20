@@ -99,7 +99,7 @@ fn banned_for_runtime(name: &str) -> bool {
 /// what drifts when they do not: `(crate, reason)`.
 const OKFGRAPH_SHARED: [(&str, &str); 6] = [
     ("embroider", "lane B parity: silk-onnx-serve and okfgraph's embed lane must load the same models and write the same vectors"),
-    ("ort", "the ONNX Runtime ABI embroider links (2.0.0-rc.15 does not compile against embroider 0.16)"),
+    ("ort", "the ONNX Runtime ABI embroider links (embroider 0.17.1 pins ort =2.0.0-rc.13)"),
     ("bobine", "PDF and Office import must produce the same documents on both sides"),
     ("mordant", "the converter engine bobine drives"),
     ("rmcp", "silk-mcp and okf-mcp must speak the same protocol"),
@@ -206,7 +206,7 @@ fn parse_manifest_pins(text: &str) -> BTreeMap<String, String> {
             continue;
         };
         // Two shapes, both from OKFgraph: `[dependencies]` with an inline table
-        // (`embroider = { version = "=0.16.1" }`), which is the checked-out
+        // (`embroider = { version = "=0.17.1" }`), which is the checked-out
         // manifest, and `[dependencies.embroider]` with a `version` key, which
         // is what `cargo publish` writes and so what `~/.cargo/registry` holds.
         let (name, requirement) = match section.as_str() {
