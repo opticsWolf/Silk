@@ -11,8 +11,9 @@
 //!    Cargo builds two copies of each.
 //! 2. No crate that must stay out of Silk's libraries reaches one: ONNX
 //!    Runtime and LadybugDB live in sidecars, PyO3 and Qt are gone with the
-//!    Python app, and a second SQLite next to macrame's libsql (R5) is
-//!    banned. `silk-onnx-serve` (Phase 4, M-S7) is the one binary allowed
+//!    Python app, and SQLite is banned outright: the session database lives
+//!    in OKFgraph's `okf serve` (D3). `silk-onnx-serve` (Phase 4, M-S7) is
+//!    the one binary allowed
 //!    `ort`: the rule is "no workspace member except the allow-list depends
 //!    on it, directly or transitively", which is the `cargo tree -e normal`
 //!    answer for every library crate, read out of the lock instead of built.
@@ -32,7 +33,7 @@
 //! that one edge and says so. Everything else stays name-exact: a future
 //! `okfgraph` with `embed` would put `ort` directly under `okfgraph` in the
 //! lock, which is not cut and is caught. The feature-aware confirmation is
-//! `cargo tree -p silk-okf -e normal` (no `ort`, no `lbug`, no `rusqlite`).
+//! `cargo tree -p silk-okf -e normal` (no `ort`, no `lbug`, no SQLite).
 //!
 //! Without `--weave`, the Weave lock file is looked for where Weave's
 //! `weave/plugins/silk` submodule puts this checkout, then in `$WEAVE_LOCK`.
@@ -49,12 +50,10 @@ const SHARED: [&str; 8] =
 
 /// Crates that must stay out of every workspace member but the named ones:
 /// `(crate, allowed members, reason)`.
-const BANNED: [(&str, &[&str], &str); 6] = [
+const BANNED: [(&str, &[&str], &str); 4] = [
     ("ort", &["silk-onnx-serve"], "ONNX Runtime runs in silk-onnx-serve, never in a library crate"),
     ("lbug", &[], "LadybugDB runs in okf serve (okfgraph's client feature has none)"),
     ("pyo3", &[], "Rust Silk has no Python"),
-    ("rusqlite", &[], "macrame (libsql) is the only SQLite (R5)"),
-    ("libsqlite3-sys", &[], "macrame (libsql) is the only SQLite (R5)"),
     ("qt_core", &[], "no Qt in Rust Silk"),
 ];
 
@@ -85,9 +84,9 @@ const EDGE_CUTS: [(&str, &str, &str); 1] = [(
 const RUNTIMES: [&str; 3] = ["silk-runtime", "silk-nodes", "silk-gpui"];
 
 /// What the runtime may not reach: ONNX Runtime and LadybugDB (sidecars),
-/// PyO3 and Qt (gone with the Python app), a second SQLite (R5), and any
-/// `llama*` crate (the pool talks to `llama-server`, it never links llama.cpp).
-const RUNTIME_BANNED: [&str; 6] = ["ort", "lbug", "pyo3", "rusqlite", "libsqlite3-sys", "qt_core"];
+/// PyO3 and Qt (gone with the Python app), and any `llama*` crate (the pool
+/// talks to `llama-server`, it never links llama.cpp).
+const RUNTIME_BANNED: [&str; 4] = ["ort", "lbug", "pyo3", "qt_core"];
 
 /// Whether `name` is one of §3.3 invariant 2's banned crates: the list above,
 /// or the `qt*` and `llama*` families the plan names.
@@ -626,11 +625,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     fn dependency_entries_parse_both_shapes() {
         let packages = lock(
             &(SHIPPED.to_string()
-                + "\n[[package]]\nname = \"libsqlite3-sys\"\nversion = \"0.30.1\"\n"
-                + "source = \"registry+x\"\ndependencies = [\n \"vcpkg 0.2.15\",\n]\n"),
+                + "\n[[package]]\nname = \"vcpkg\"\nversion = \"0.2.15\"\n"
+                + "source = \"registry+x\"\ndependencies = [\n \"cc 1.0.83\",\n]\n"),
         );
-        let found = packages.iter().find(|package| package.name == "libsqlite3-sys").expect("package");
-        assert_eq!(found.dependencies, vec!["vcpkg".to_string()]);
+        let found = packages.iter().find(|package| package.name == "vcpkg").expect("package");
+        assert_eq!(found.dependencies, vec!["cc".to_string()]);
     }
 
     /// OKFgraph's manifest shape: exact pins in `[dependencies]`, ranges and
@@ -777,7 +776,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         // The `qt*` and `llama*` families are banned by prefix, not by name.
         assert!(banned_for_runtime("qt_core") && banned_for_runtime("qt_gui"));
         assert!(banned_for_runtime("llama-cpp-sys") && banned_for_runtime("llamafile"));
-        assert!(!banned_for_runtime("tokio") && !banned_for_runtime("macrame"));
+        assert!(!banned_for_runtime("tokio") && !banned_for_runtime("serde"));
     }
 
     /// A version Silk resolves differently from OKFgraph's pin names both.

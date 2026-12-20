@@ -65,10 +65,10 @@ deny = [
   { crate = "ort", wrappers = ["embroider", "bobine"], reason = "ONNX Runtime stays in the silk-onnx-serve sidecar" },
   { crate = "lbug", reason = "LadybugDB stays in okf serve" },
   { crate = "pyo3", reason = "Rust Silk has no Python" },
-  # macrame (libsql) is Silk's only SQLite: a second statically linked
-  # SQLite in weave-gpui.exe clashes with it (R5).
-  { crate = "rusqlite", reason = "macrame is the only task store (R5)" },
-  { crate = "libsqlite3-sys", reason = "macrame's libsql is the only SQLite (R5)" },
+  # No SQLite in Silk: the session database is OKFgraph's `okf serve` (D3).
+  { crate = "rusqlite", reason = "SQLite is not used in Silk; OKFgraph serves the session database" },
+  { crate = "libsqlite3-sys", reason = "no SQLite in Silk; OKFgraph serves the session database" },
+  { crate = "libsql", reason = "no libsql/SQLite in Silk; OKFgraph serves the session database" },
 ]
 
 [sources]
