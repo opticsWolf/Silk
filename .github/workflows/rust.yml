@@ -24,7 +24,7 @@ env:
   # The Weave branch the Rust port tracks.
   WEAVE_REF: main
   # The OKFgraph release Silk pins (OKFGRAPH_INTEGRATION_PLAN.md, OKF-11).
-  OKFGRAPH_REF: v0.18.1
+  OKFGRAPH_REF: v0.20.0
 
 jobs:
   rust:
@@ -98,6 +98,25 @@ jobs:
       - name: Fetch the fn-guest fixture's dependencies
         run: cargo fetch --manifest-path crates/silk-tools/tests/fixtures/fn-guest/Cargo.toml
 
+      # Since M2 the session-store tests talk to a real `okf serve`. The
+      # release asset is what the okf-live job verifies, so the main job uses
+      # the same checked binary rather than a build from source.
+      - name: Download the OKFgraph release binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${OKFGRAPH_REF#v}"
+          asset="okfgraph-$version-x86_64-unknown-linux-gnu.tar.gz"
+          mkdir -p "$RUNNER_TEMP/okf-release"
+          gh release download "$OKFGRAPH_REF" --repo opticsWolf/OKFgraph \
+            --pattern "$asset" --pattern SHA256SUMS --dir "$RUNNER_TEMP/okf-release"
+          cd "$RUNNER_TEMP/okf-release"
+          sha256sum -c --ignore-missing SHA256SUMS
+          tar -xzf "$asset"
+          binary="$PWD/okfgraph-$version-x86_64-unknown-linux-gnu/okf"
+          test -x "$binary" || { echo "::error::$asset holds no executable okf at $binary"; exit 1; }
+          echo "SILK_OKF=$binary" >> "$GITHUB_ENV"
+
       - name: tests
         env:
           WEAVE_CONTRACTS: ${{ github.workspace }}/weave-src/crates/weave-contracts/contracts
@@ -114,7 +133,7 @@ jobs:
       # binding. silk-onnx-serve is the process boundary that may.
       - name: dependency hygiene
         run: |
-          banned='^(ort|ort-.*|gpui|gpui-.*|lace|lace-.*|pyo3|pyo3-.*|lbug|rusqlite|libsqlite3-sys|llama.*)$'
+          banned='^(ort|ort-.*|gpui|gpui-.*|lace|lace-.*|pyo3|pyo3-.*|lbug|libsql.*|rusqlite|llama.*)$'
           status=0
           for pkg in silk-runtime silk-nodes; do
             found=$(cargo tree -p "$pkg" -e normal --target all --prefix none |
@@ -124,16 +143,16 @@ jobs:
               echo "::error::$pkg links $offenders — §3.3 invariant 2 keeps them out of the runtime and its nodes"
               status=1
             else
-              echo "$pkg links no ort*/gpui*/lace*/pyo3*/lbug/rusqlite/libsqlite3-sys/llama* crate"
+              echo "$pkg links no ort*/gpui*/lace*/pyo3*/lbug/libsql*/rusqlite/llama* crate"
             fi
           done
           exit "$status"
 
       # The pins Silk and OKFgraph share (OKF-11): embroider, ort, bobine,
       # mordant, rmcp and image, compared with what Silk resolves. OKFgraph
-      # v0.18.1 pins `embroider =0.16.1` and `ort =2.0.0-rc.13` exactly as
-      # Silk does, so a mismatch here is a real disagreement and this step
-      # gates.
+      # v0.20.0 pins `embroider =0.17.1`, `mordant =0.12.0`, `image =0.25.10`,
+      # `rmcp =3.11.0` and `ort =2.0.0-rc.13` exactly as Silk does, so a
+      # mismatch here is a real disagreement and this step gates.
       - name: pins (okfgraph)
         run: |
           if cargo xtask pins --weave weave-src/Cargo.lock --okfgraph okf-src/Cargo.toml; then
