@@ -226,9 +226,7 @@ pub fn progress_hooks<'a>(
     // answer channel, and its conversion must stop and free the converter
     // instead of running to the end for nobody. `ProgressHooks` is
     // `#[non_exhaustive]` since bobine 0.11, so it is built, not spelled out.
-    ProgressHooks::new()
-        .with_should_continue(move || !answer.is_closed())
-        .with_on_page(on_page)
+    ProgressHooks::new().with_should_continue(move || !answer.is_closed()).with_on_page(on_page)
 }
 
 /// Convert one document, reporting each page through *hooks*.
