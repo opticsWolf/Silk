@@ -1611,272 +1611,94 @@ top-level agents**, whose streams share no port and never will (rule 3).
 
 ---
 
-## 17. Persistence -- the Macrame ledger
+## 17. Persistence -- the session database
 
-Adopted for **task management** and **agent history**: `macrame-db`
-(github.com/opticsWolf/Macrame) -- an embedded, single-file bitemporal graph
-ledger on libSQL. Concepts (id/title/content) linked by typed, weighted
-edges; two independent clocks per row (*valid time* -- when a fact held;
-*transaction time* -- when the ledger learned it), addressable separately
-(`as_of_valid`, `as_of_recorded`, `reconstruct`); branching with **merge
-refused by doctrine**; DiskANN vector search + FTS5 + hybrid RRF; one Write
-Actor serialising all writes; typed error taxonomy. The Python surface is
-**synchronous with the GIL released** -- which is exactly what Silk needs,
-since agents run on `ThreadedNode` workers with no event loop -- and writes
-are sub-millisecond (assert_edge ~220 us, concept upsert ~193 us), so an
-agent run writing a few hundred rows is noise.
+**M2 update (2026-12-20).** Silk's session store is no longer Macrame
+(libSQL/SQLite). It is OKFgraph's `okf serve` protocol against one
+**session database per workspace**, `<workspace>/.silk/session.okf`, served by
+`okf serve` through `silk-okf`'s typed session ops (`transcript_*`,
+`blob_*`, `plan_*`, `task_*`, `history_*`) and `silk-ledger`'s
+`SessionStore`.
 
-The verdict is asymmetric: for history the fit is structural; for tasks the
-ledger subsumes the existing store's semantics but forces one architectural
-renegotiation (the sole-writer rule, D62).
+The workspace's one session database holds:
 
-### Why history fits structurally
+- the **task ledger** (`TaskLedger`: plans, tasks, goal revisions and
+  deviations, with `expected_revision` compare-and-swap writes);
+- the **transcript ledger** (`TranscriptLedger`: conversations, messages,
+  compaction/fork/rewind/redaction, content blobs);
+- the **history ledger** (`HistoryLedger`: runs, turns, compactions,
+  touched/used facts and keyword recall).
 
-- **I11 and Macrame's Doctrine III are the same invariant.** Silk: the
-  model-visible prefix grows only at the tail; compaction is the single
-  deliberate invalidation. Macrame: assertions are never rewritten, only
-  *superseded*. So compaction (§12, D24/D25) stops being destructive: the
-  engine's history-replace becomes a **supersession event in the ledger**,
-  and the pre-compaction conversation stays addressable --
-  `as_of_recorded(t)` answers *"what did the model actually see at round
-  7"*, which is what the D41 measurement and the D42 tests want and cannot
-  have while history lives in `self._history` on the node and dies with it.
-- **History becomes memory, not storage.** `hybrid_search` (FTS5 + vectors,
-  RRF) over past turns/runs is a `recall` tool on the ToolBox -- long-term
-  agent memory across sessions, graph-linked: turn -> run -> task -> files
-  touched -> agent. FTS5 works day one with no embedding model; vectors
-  arrived on **2026-09-03**, and what produces them is a GGUF handle --
-  an *embedding* model wired to the ToolSet's `embedding_model` port, not
-  the chat model the agent is talking to (a separate file, and embedding
-  through the agent's own model would push its KV cache out from under
-  it). With one wired, `recall` is `hybrid_search`: FTS5 and DiskANN
-  fused by RRF, and each hit says which arm found it (`via`: `keyword`,
-  `vector`, `both`), because a hit both arms found is a different kind of
-  hit and the fused score cannot say which. Without one, `recall` is the
-  keyword search it always was -- and an embedder that cannot embed (a
-  chat model on that port, a server built without embedding support)
-  disables itself after one attempt and memory carries on, because the
-  optional half of a search index must never fail a run. Side effect:
-  G2's BM25 gains a ranked search to be measured against (it is no longer a
-  fake -- it was implemented in its own right on 2026-09-02).
-- **Identity maps 1:1 onto D46/D60.** `agent:<uuid>`, `session:<id>`,
-  `run:<run_id>`, `turn:<id>` as concepts; `IN_RUN`, `DELEGATED_TO`
-  (run -> run, carrying D54's correlation), `CLAIMED_BY`, `TOUCHED`
-  (run -> file) as edges. The identity plumbing D60 mandates for
-  observability is the same plumbing the ledger wants as keys.
+`LedgerRegistry` owns one `SessionStore` (and therefore one
+`OkfDaemonManager` lease) per canonical session database per process (D62).
+Opening starts or attaches to `okf serve`; a workspace with no `okf` binary
+fails with a typed error carrying the reason and fix (D4), without writing
+`<workspace>/.silk` or the database. Shutdown releases the lease
+(`LEDGERS_SHUTDOWN`); the server flushes and exits on its own idle timer.
 
-**The writer, 2026-09-03.** For a while the ledger knew how to record a
-run and nothing in a running graph called it, so `recall` searched an
-empty table and answered *nothing remembered matches that* forever -- the
-one failure that looks exactly like working correctly. The `remember`
-hook closes it: it rides the run lifecycle Silk already emits
-(`before_run` for the task, `after_model_response` for each answer,
-`after_tool_execute` for what was touched, `after_run` for the outcome),
-so remembering is not a new path through the loop. It is selectable in
-the hook catalog rather than a default, because a run that silently
-starts writing turns to disk is a surprise.
+### Why the session database fits
 
-Its keys come from the node, not from itself: the Agent node binds this
-run's `RunIdentity` (run id, agent title, agent uuid, session) onto the
-toolset the way it binds the decision seam, and unbinds it at run end. A
-run id invented inside the hook would not be the one on the events port,
-and D60's whole claim is that the identity plumbing observability needs
-*is* the plumbing the ledger wants as keys. A run with no bound identity
-is therefore not remembered at all, which is better than turns nothing can
-be joined to. And a ledger that raises is dropped for the rest of the run
-after one line: memory is a side effect of doing the work, never part of
-it.
+- **History is memory, not storage.** The model-visible prefix grows at the
+  tail; compaction moves the head and keeps the superseded entries, so past
+  turns stay addressable. `recall` searches history through the server's
+  keyword index (FTS/BM25), with room for vectors later. The identity keys
+  (`run:<id>`, `turn:<run>:<n>`, touched/used files) join history to the
+  transcript and the events port (D60).
+- **Tasks fit structurally.** Plans keep their revision log; `load(as_of)`
+  answers "what did the plan look like at 14:00" from revisions; claims and
+  task transitions are validated by the server, and conflicts name the
+  winner. Goal revisions, task edits and claims no longer need a per-file
+  lock.
+- **One server serialises writes.** Concurrent agents in one process share
+  the registry's handle; the daemon owns serialisation. Read-modify-write
+  decisions use `expected_revision` (or the server's claim operation) and
+  retry on conflict rather than racing.
 
-A compaction is remembered too, as an assertion rather than a deletion:
-the loop emits `after_compaction` (a new wired event — the compaction
-*event* on the stream reaches a monitor, not a hook), and the hook records
-why it happened, how many history messages went and what the token count
-fell to. What it deliberately does not claim is *which remembered turns*
-those messages were: the loop counts messages, tool results included, and
-the hook counts the turns it chose to remember. Inventing a mapping would
-put supersession edges nothing can later correct into an append-only
-ledger. The turns stay readable either way, which is the point.
+**D62. `LedgerRegistry` -- one handle per session database, process-wide.**
+`silk-ledger`'s registry maps canonical session path -> `SessionStore`,
+which holds the daemon lease. Nodes, tools, the hub and the compactor open
+only through the registry; none opens a database file itself. The registry
+releases leases on close/shutdown; a dead or refused server surfaces as a
+typed `LedgerError::Session` / `Okf` error.
 
-*Boundary:* the raw `tool_events` firehose does **not** go into the ledger
--- events are a log, not belief. T7's JSONL sink remains their home. The
-ledger gets the distilled layer: turns, runs, task transitions, sign-offs,
-compaction events.
+**D63. Lineage discipline.** Main remains durable belief; worker/fork
+isolation has no separate branch primitive in the session ops yet. Worker
+outputs return as messages and are promoted by the orchestrator or human;
+there is no merge of worker state.
 
-### Why tasks fit -- and what it collides with
+**D64. Read-modify-write: optimistic revision, server adjudication.**
+Compound task operations send `expected_revision`; a stale revision is
+re-read and retried, and a losing claim is refused naming the holder.
+Transcript appends carry the expected parent/sequence and are atomic; a
+compaction, rewind or fork moves the head without deleting entries.
 
-`SqliteTaskStore`'s semantics are a hand-rolled subset of what the ledger
-gives natively: the revision log -> transaction time; `claimed_by` -> an
-edge; parent pointers -> `SUBTASK_OF` / `DEPENDS_ON` as a real graph;
-sign-off -> an assertion with the human as actor; status transitions ->
-superseded `HAS_STATUS` edges, so *"what did the plan look like at 14:00"*
-(`as_of_valid`) and *"what did we believe then"* (`as_of_recorded`) are one
-call each. And branching maps onto fan-out exactly (D63).
+**D65. Turn-shaped writes.** A turn's transcript messages are appended as a
+batch; the history ledger records the run/turn and its touched/used facts;
+discrete task transitions are individual revisioned writes. The event
+firehose still lives in its own JSONL file (T7), not the session database.
 
-The collision: the old store's sharing model is *"any process finds
-`plan-*.db` by newest-file; SQLite file locking arbitrates"* -- explicitly
-cross-process. Macrame is **one Write Actor, one process**; two processes
-opening one ledger is outside its contract. For Silk today this is fine --
-all agents are threads in one Weave process -- but it changes how D58's hub
-reads (D62), and it resurfaces if Weave's multiprocess nodes ever host
-agents. Stated once, here: **the ledger is a per-process resource.**
-
-*Constraint sharpened (ruling):* the limit is **not** one agent per turn.
-The Write Actor serialises writes *within* the process -- N agent threads
-call write methods on the shared handle concurrently and the actor queues
-them, sub-millisecond each. Concurrent agents writing is already safe;
-what the architecture must manage is not write *access* but write
-*discipline*: who asserts what, on which lineage, and how read-modify-write
-races settle. That is D62-D66.
-
-**D62. `LedgerRegistry` -- one handle per file, process-wide.** Qt-free, in
-`functions/ledger.py`: a process-singleton mapping path -> open `Database`
-handle, refcounted. Opening goes **only** through the registry -- nodes,
-tools, the hub, the compactor never call `Database.open` themselves --
-so double-open of a live ledger is impossible by construction: the
-sole-writer rule enforced at the only place it can be. Filesystem
-discovery (T4, D58) still *finds* ledger files; the registry answers "is
-this one already open here" and hands back the shared handle. The registry
-owns `close()` ordering (Macrame: close has exactly one owner): plugin
-unload / graph close closes; no node or run ever does. A dead handle
-surfaces as a typed `MacrameError` on the next call -- the same failure
-surface as G6.
-
-*Amendment to D58/D60(2):* with the ledger backend active, the Task Hub's
-"scan" is **discovery of files + registry lookup of handles**, never a
-second open of a live ledger. `scan_all()` as specified remains the
-mechanism for the SQLite fallback backend (D66).
-
-**D63. Lineage discipline -- main is durable belief; workers get branches.**
-
-| Writer | Writes | Lineage |
-|---|---|---|
-| Top-level agent (own run) | its turns, run/session concepts, status transitions on tasks it claimed | main |
-| Orchestrator | delegation edges; fork/abandon of worker branches | main + branch admin |
-| Fan-out worker | everything it does | **its own branch** (`worker/<correlation_id>`, via `on_branch`) -- *unbuilt: macrame-db 0.9.0 has no branch primitive, see §17* |
-| Human (Task Hub / Sign-Off / decision UI) | sign-off assertions, goal revisions | main, high priority |
-| Compactor | supersession events | main |
-| Nobody | deletion -- archive path only (Macrame Doctrine V) | -- |
-
-A worker forks its branch, works entirely on it, and its *result* returns
-as an `AgentMessage` -- exactly as §15 already rules. What survives is
-**promoted by re-assertion on main** (by the orchestrator, or by the human
-via sign-off), never merged. This is not a workaround: Macrame *refuses*
-merge by doctrine, and Silk independently decided worker results come back
-as messages, never as merged state. The branch discipline wires two
-independently-made identical calls together. An abandoned branch is one
-transaction, full audit retained.
-
-**D64. Read-modify-write: a lock for prevention, the ledger for
-adjudication.** Both cheap because single-process is guaranteed by D62.
-
-- *Prevention:* compound operations that must be atomic **as a decision**
-  -- claim a task, park for sign-off, advance a status with a precondition
-  -- go through the `TaskLedger` adapter, which holds a plain
-  `threading.Lock` around read-check-assert. One process means one lock is
-  *complete* correctness -- it replaces what `BEGIN IMMEDIATE` did
-  cross-process for the old store. Multi-row writes use
-  `write_bulk_atomic`.
-- *Adjudication:* if a race slips past (or two claims arrive by design),
-  do not prevent -- **record both and let the ledger arbitrate**: winner =
-  earliest `recorded_at`; the loser's claim stays in history as an audited
-  near-miss. Under Doctrine III a conflict is evidence, not corruption.
-
-**D65. Turn-shaped writes.** Per run: assert the `run` concept at start;
-stream single asserts for genuinely discrete facts (status transition,
-claim, sign-off request -- the things `plan_changed_event` fires on); batch
-the turn's bookkeeping (turn concept, `IN_RUN` / `TOUCHED` / `USED` edges)
-into **one `write_bulk_atomic` at turn end**, from the same hook that emits
-`run_finished`. Keeps the hot loop at ~2-3 ledger calls per turn; keeps a
-turn atomic in transaction time (a turn either happened or did not -- which
-is what makes `as_of_recorded` round-replay clean); keeps the event
-firehose out (T7).
-
-**D66. Seam and fallback.** Nodes and tools never import `macrame` -- only
-`functions/ledger.py` does. `TaskLedger` implements the **existing
-task-store protocol** (`Plan` / `Task` / ops, `plan_to_json`,
-`plan_changed_event`), so the Plan Viewer, Sign-Off flow and the D58 hub do
-not change; `HistoryLedger` adds turns/runs and the `recall` search used by
-the memory tool. `macrame-db` is a **declared optional extra** -- Silk's
-first declared binary dependency, which forces the G5 fix as a
-precondition rather than a lingering gap. Floor `macrame-db>=0.16`
-(raised 2026-09-09, tested against 0.16.0): macrame 0.13.2 (W7.1, D-174)
-split the traversal `as_of` kwarg into the bitemporal pair
-`as_of_valid` / `as_of_recorded`, and `ledger.py::_when` names both —
-a time-travelling read here always wants the same instant on both
-halves. Absent, `SqliteTaskStore` remains
-the backend and history stays in-node: the graph degrades to today's
-behaviour, loudly (one log line), never silently.
+**D66. Seam and availability (D4).** Nodes and tools never touch `okf` or the
+database file directly -- only `SessionStore` and the ledgers call
+`silk-okf`. There is no SQLite or Macrame fallback. With no `okf` binary on
+`SILK_OKF`, `PATH`, or the managed location, opening a chat fails with a
+typed error carrying the fix text and writes nothing; it never silently
+degrades to another store.
 
 ```
 agents / orchestrator / hub / human UI
-        |  (task-store protocol . recall API)
-   TaskLedger . HistoryLedger        <- RMW lock, turn batching, identity stamps
+        |  (task-store protocol . recall / transcript API)
+   TaskLedger . HistoryLedger . TranscriptLedger
+        |                         (wire types, expected_revision, batching)
+   LedgerRegistry (1 SessionStore per session path)
         |
-   LedgerRegistry (1 handle/file)    <- sole-writer rule lives here
-        |
-   macrame Write Actor               <- Macrame's own serialisation, priority queues
+   silk-okf Ops  ->  okf serve  ->  <workspace>/.silk/session.okf
 ```
 
-Net: Silk adds **no locking for write throughput** (Macrame's actor is the
-serialiser), one small lock for *decisions*, one registry for *ownership*
--- and gets branch-isolated workers, bitemporal plan audit, promoted-by-
-assertion sign-off, and cross-session searchable memory in exchange.
-
-**Implemented (2026-09-02), except branch isolation.** `functions/ledger.py`
-grew `TaskLedger` (the SQLite store's protocol exactly -- parity is
-pinned field-by-field, refusal wording included, in
-`tests/test_silk_task_ledger.py`), `HistoryLedger` (runs, turns,
-compaction-as-supersession, `recall`), and `open_task_store` /
-`open_history`, the seam that picks a backend from `SILK_TASK_BACKEND`
-and falls back to SQLite with one warning line. The agent reaches memory
-through `functions/tools/recall_tool.py`, mounted by the ToolBox node's
-`enable_recall` port; no node and no tool imports `macrame`.
-
-The D64 lock is one `RLock` per ledger file around read-check-assert --
-eight threads racing one claim leave one winner and seven `Conflict`s
-naming it, and a refused decision writes nothing. D65's turn shape is
-there: discrete facts as they happen, the turn's bookkeeping edges as one
-`write_bulk_atomic`. `load(as_of=t)` is the payoff -- the plan at a past
-instant as a read.
-
-Not built: **D63's worker branches** (`on_branch`, fork/abandon,
-promotion by re-assertion). The reason recorded here was that they need
-the fan-out orchestrator to have a lineage to fork from -- a §15 change,
-not a storage one. **That was not the whole reason (checked 2026-09-03):**
-`macrame-db 0.9.0`, the version this depends on, exposes no branch
-primitive at all -- neither `macrame` nor `macrame.Database` has anything
-branch-shaped -- so `on_branch` is a call to a method that does not
-exist. D63's branch half is blocked on the library, not on §15.
-
-If worker isolation is wanted before the library grows one, the shape
-that *is* available is a tag rather than a branch: `EdgeAssertion` takes
-`properties`, so a worker's assertions can be stamped with its
-correlation id and a reader can filter on it. That gives the "whose work
-was this" question an answer and leaves abandonment as a filter rather
-than a discard. It is a weaker promise than a branch -- an abandoned
-worker's facts are still in the ledger, merely marked -- so it is written
-down here as the available alternative, not adopted.
-
-The discovery half is **done (2026-09-03)**. `functions/plan_discovery.py`
-scans both kinds of plan file into one list and lets **the extension name
-the backend**: `plan-*.db` is SQLite, `ledger.macrame` / `plan-*.macrame`
-is a ledger, and `history.macrame` is the root's memory rather than one of
-its plans. Nothing new is stored and nothing has to be kept in step -- a
-row that came out of a scan reopens by reading its own path, which is what
-`PlanRef.store()` now does, and a named plan outranks whatever backend the
-process prefers (opening "the plan I was given" through some other reader
-is opening the wrong file). The Task node names new plans with the suffix
-its backend asks for.
-
-The default backend stays `sqlite`, but as a *choice* rather than a
-blocker: flipping it makes every graph with no Task node create a ledger
-plan, and that is a data decision to make when the ledger extra is
-something an install has rather than opts into.
-
-*Placement (default, revisable):* one **task ledger per sandbox root**
-(working dir), preserving T4/D58 discovery. Whether *history* shares that
-file or lives in a per-user memory ledger (`~/.weave/silk/memory.db`) for
-cross-project recall is open (§22 q7).
+*Placement:* one session database per sandbox root (working dir),
+`<root>/.silk/session.okf`; old `plan-*.db`, `*.macrame` and
+`history.macrame` files are ignored by discovery (D3/D58). A per-user memory
+database (`~/.weave/silk/memory.db`) stays rejected (§22 q7: memory follows
+the sandbox roots).
 
 **D86. One wire format, and the proxy is how everything else reaches it
 (D45, the remote half).** OpenRouter, LM Studio, a llama.cpp or vLLM
@@ -2435,7 +2257,7 @@ gate exactly like every other tool (the D56 property). Consequences worth
 naming: a graph-authoring call appears in the Hook Monitor like any tool
 call; a delegated worker inherits the whitelist through the toolset it was
 given, and its placements are gated by D36's deny-without-a-UI rule; and the
-Macrame history ledger (§17) records placements as ordinary run facts, so
+The session database's history ledger (§17) records placements as ordinary run facts, so
 *"what did the agent build, and when"* is answerable after the fact.
 
 Interaction with Weave's hot-load work (`docs/HOT_RELOAD_PLAN.md`): the
@@ -2568,7 +2390,7 @@ survivable.
 | Resource | Why it cannot overlap |
 |---|---|
 | `GGUFModelPool` | it is a `python -m llama_cpp.server` **child process** holding model weights and a port (`functions/model_pool.py`); two live pools mean double VRAM and an orphan that outlives its parent. `cleanup()` already exists and is the release hook. |
-| Macrame ledger handles (D62) | one write actor per process is the entire concurrency model; two processes on one file breaks D64's earliest-`recorded_at` adjudication and Doctrine III's supersession order. Close the `LedgerRegistry` handles explicitly -- never rely on GC during interpreter teardown. |
+| Session database leases (D62) | one `okf serve` lease per workspace session database is the concurrency model; two writers on one file break D64's earliest-`recorded_at` adjudication and Doctrine III's supersession order. Release the `LedgerRegistry`/`SessionStore` leases explicitly on shutdown -- never rely on GC at process teardown. |
 | MCP server subprocesses (§10) | started per connect and re-resolving credentials at connect (D22), so the child reconnects cleanly -- provided the parent's servers are actually stopped. |
 | File write locks (D67) | advisory and per-process, so they simply do not span the handoff. That is not a defect: it is the same reason durable ownership is a **ledger claim** and not a lock (D68). |
 
@@ -2606,9 +2428,9 @@ participants) plus three live-Qt checks in
 `tests/test_silk_graph_canvas.py`.
 
 D80's participants are registered where the resource is: the model pool
-and the task store already were, and the Macrame `LedgerRegistry` and each
-MCP session now register too -- explicitly, because interpreter teardown is
-not a guarantee and a ledger handle closed late loses its final snapshot.
+and the task store already were, and the session database `LedgerRegistry` and each
+MCP session now register too -- explicitly, because process teardown is
+not a guarantee and a session lease released late can miss the server's flush.
 
 **D83. What Silk needs from Weave is a list, checked at load (G20).** Silk
 reaches into Weave internals that carry no version and no promise:
@@ -2771,10 +2593,10 @@ MCP Server node's status line. Three rules, matching D71 and
 7. `functions/ledger.py` (§17, D62–D66): `LedgerRegistry`, `TaskLedger`
     behind the existing task-store protocol, `HistoryLedger` + `recall`
     tool (FTS5 first). Preceded by declaring dependencies (G5) — the
-    ledger is Silk's first declared binary dependency. **Done 2026-09-02**
+    ledger was Silk's first declared binary dependency. **Done 2026-09-02**
     (D63's worker branches excepted). Ledger-aware plan discovery landed
-    2026-09-03; the default backend stays `sqlite` as a choice rather than
-    a blocker.
+    2026-09-03; M2 (2026-12-20) replaced Macrame/SQLite with OKFgraph's
+    session database (`<root>/.silk/session.okf`), with no SQLite fallback.
 8. Graph authoring (§18, D69–D74): the `MainThreadCall` seam generalised
     from D49, the whitelist widget on the ToolBox node, the six tools, the
     self-modification guard. Strictly after the Phase 2 seam — it is the
@@ -2829,7 +2651,7 @@ cannot be chosen before it runs.
 | 4. Task Node (D23) | `nodes/task.py` |
 | 5. Task Hub (D58, D60(2)) | `nodes/task_hub.py` |
 | 6. Decision Inbox (D59) | `functions/decision_registry.py` + the dock |
-| 7. Ledger (D62–D66) | `functions/ledger.py` — D63's worker branches excepted (macrame-db exposes no branch primitive) |
+| 7. Ledger (D62–D66) | `silk-ledger` over OKFgraph's session database (`<root>/.silk/session.okf`) — D63's worker branches excepted (no branch primitive) |
 | 8. Graph authoring (D69–D74) | `functions/graph_author.py` |
 | 9. Self-modification (D75–D81) | `functions/self_modify.py`, `load_floor.py` |
 
@@ -2974,11 +2796,11 @@ with no `.git`. A quarantine record can name a build now.
    with the rest of the parked-state machinery, and the hub inherited the
    *viewing* half only -- nothing is parked, so nothing is signed off
    outside the turn that asks.
-7. ~~Ledger placement for *history* (§17).~~ **Answered (2026-09-02).**
-   History is its own file (`history.macrame`) beside the task ledger
-   under the same root, not shared with it: one Write Actor each keeps a
-   per-turn writer from queueing behind a plan read, and a graph can drop
-   its memory while keeping its plan.
+7. ~~Ledger placement for *history* (§17).~~ **Answered (2026-09-02); backend superseded by M2 (2026-12-20).**
+   History, tasks and transcripts share the workspace's one session database
+   (`<root>/.silk/session.okf`) served by `okf serve`; the server serialises
+   writes and each ledger has typed ops. The old separate
+   `history.macrame` and task ledger files are gone.
 
    The *scope* half is answered too, and the per-user memory ledger
    (`~/.weave/silk/memory.db`) is **rejected**. It crosses the boundary
@@ -2997,8 +2819,8 @@ with no `.git`. A quarantine record can name a build now.
    ledger would create one in a folder nobody asked to remember.
 
    Still open and untouched: which embedding model stamps turn vectors,
-   and whether embedding versioning (Macrame stores per-model tables)
-   tracks the pool's loaded model -- `recall` is FTS5-only today. That is
+   and how embedding versioning tracks the pool's loaded model -- `recall`
+   is keyword (FTS/BM25) search today. That is
    on the "Later" list with the rest of the hybrid-search work, not a
    placement question.
 8. ~~Whether the sandbox consults ledger claims as *dynamic* write policy

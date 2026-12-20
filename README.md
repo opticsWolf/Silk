@@ -30,7 +30,7 @@ Cargo.toml          the workspace: 12 crates, 2 binaries, xtask
 crates/
   silk-wire         the values on a Silk wire: serde types only, no socket or pool in them
   silk-core         the agent loop, tool box, roles, hooks, compaction, usage limits
-  silk-ledger       what Silk remembers: task, history and cost ledgers (Macrame)
+  silk-ledger       what Silk remembers: session database (OKFgraph), task, history and cost ledgers
   silk-sandbox      what a tool may touch, checked where it is touched
   silk-tools        the Tier 1 tools: files, search, plan, context, toolchain, wasm
   silk-acp          Silk as an ACP agent, and an ACP client for external agents

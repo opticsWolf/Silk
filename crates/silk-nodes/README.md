@@ -172,5 +172,5 @@ a copy of a constant it cannot see.
 ## Not here
 
 No renderer (`silk-gpui`), no runtime manager (`silk-runtime`), no Weave types.
-`silk-nodes` reaches none of `ort`, `lbug`, `pyo3`, `rusqlite` or Qt, and
+`silk-nodes` reaches none of `ort`, `lbug`, `pyo3`, SQLite or Qt, and
 `cargo xtask pins` now checks that alongside `silk-runtime` (§3.3 invariant 2).

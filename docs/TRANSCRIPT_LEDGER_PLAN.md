@@ -1,8 +1,8 @@
-# Transcript ledger: the full context as a tree, on Macrame
+# Transcript ledger: the full context as a tree, in the session database
 
-Status: design, 2026-11-17. Nothing built. Decision numbers are to be
-assigned when this lands in [DESIGN_SPEC_DRAFT.md](DESIGN_SPEC_DRAFT.md)
-§17 (Persistence -- the Macrame ledger).
+Status: design, 2026-11-17; implemented on OKFgraph's session database
+(M2, 2026-12-20). It lives in [DESIGN_SPEC_DRAFT.md](DESIGN_SPEC_DRAFT.md)
+§17 (Persistence -- the session database).
 
 ## 1. Problem
 
@@ -14,7 +14,7 @@ What exists today:
 | Agent node state (`nodes/agent.py`, `self._history`, saved as `silk_agent.history`) | The live message list, tool calls and results included | Only the current window: compaction rewrites its head (`GraphEngine.replace_history_prefix`), and *Clear context* empties it |
 | `<root>/.silk/spill/*.md` (`functions/spill.py`) | Large tool results; the compacted transcript when a spill writer is wired | Rendered text, not messages; swept after 14 days / 256 MB |
 | `~/.weave/silk/runs/*.jsonl` (`functions/event_sink.py`) | Every event of a run, in order | Metadata only by design: text becomes its length, tool args their key names and size; newest runs only |
-| `<root>/history.macrame` (`functions/remember.py`, opt-in hook) | User and assistant turn text, tool names, touched paths | No tool args or results, no system prompt, no message structure; filtered by `min_chars`; keyed by run, not by conversation |
+| `<root>/.silk/session.okf` (history ledger in `silk-ledger`) | User and assistant turn text, tool names, touched paths | No tool args or results, no system prompt, no message structure; filtered by `min_chars`; keyed by run, not by conversation |
 
 So a compacted run cannot be replayed, a conversation cannot be rewound
 to an earlier point, and there is no way to try two continuations of the
@@ -34,14 +34,14 @@ Goals:
   ledger at any node of the tree, so rewind/fork change what the model
   sees next, not only what a viewer shows.
 - **Time travel**: "the context as it stood at 14:00" is one read
-  (Macrame's bitemporal `as_of_valid` / `as_of_recorded`).
+  (the session server's `as_of` reads over stored revisions/entries).
 - **Never fails a run**: like `remember`, a broken transcript disables
   itself for the run and says so once.
 
 Non-goals:
 
-- Replacing `history.macrame` / `recall`. Memory search stays on the
-  turns `remember` writes; the transcript is not embedded (§8).
+- Replacing the history ledger / `recall`. Memory search stays on the
+  history runs and turns; the transcript is not embedded (§8).
 - Cross-machine sync or sharing. Files stay under the sandbox root.
 - Changing how compaction decides *what* to drop (`functions/compaction.py`
   keeps its planner, I9 cut rule and summary prompt).
@@ -79,12 +79,13 @@ was the model actually shown" exact rather than inferred.
 
 ## 4. Data model
 
-One file per sandbox root: `<root>/transcript.macrame`, opened through
-the existing `LedgerRegistry` (one handle per file per process, D62).
-Plan discovery already skips `history.macrame` by stem; it must skip
-`transcript` the same way (`functions/plan_discovery.py`, `HISTORY_STEM`).
+One session database per sandbox root: `<root>/.silk/session.okf`, opened
+through `SessionStore` and `LedgerRegistry` (one daemon lease per database
+per process, D62). The transcript ledger shares it with the task and history
+ledgers; old `*.macrame` files are ignored by discovery.
 
-Concepts (ids are stable strings, like the task ledger's):
+Records (ids are stable strings, like the task ledger's; the server ops
+live in `silk-okf::ops`):
 
 | Concept | Id | Payload |
 |---|---|---|
@@ -96,7 +97,7 @@ Concepts (ids are stable strings, like the task ledger's):
 | branch summary | `bsum:<conv>:<seq>` | summary of an abandoned branch, from-leaf, common ancestor |
 | blob | `blob:<sha256>` | large content (§6), referenced by hash |
 
-Edges (Macrame types are `[A-Z0-9]+`, as in `ledger.py`):
+Links (typed references carried by the session records):
 
 | Edge | From → to | Meaning |
 |---|---|---|
@@ -104,7 +105,7 @@ Edges (Macrame types are `[A-Z0-9]+`, as in `ledger.py`):
 | `INCONV` | entry → conversation | membership, for listing |
 | `SENT` | request → leaf message | the context it was built from |
 | `REPLACES` | compaction → each message it stands in for | lets a viewer show what a summary covers without walking |
-| `INRUN` | message → `run:<run_id>` | joins `history.macrame` / the events port (D60 identity) |
+| `INRUN` | message → `run:<run_id>` | joins the history ledger / the events port (D60 identity) |
 | `TOUCHED` | message → `file:<path>` | same file keys `remember` uses, so "which runs touched this file" works across both ledgers |
 
 `seq` is a per-conversation counter, so ids sort in write order and two
@@ -114,9 +115,9 @@ branches never collide.
 
 ### 5.1 Append
 
-Each observed mutation writes its concept, then one atomic batch of its
-edges (`write_bulk_atomic`, as the task ledger does, D65), then
-supersedes `head:<conv>`. A crash between the two leaves an orphan
+Each observed mutation appends its message/parent entry and moves the
+conversation head through the transcript ops (`transcript_append` and
+friends, D65); the server commits the entry and head atomically. A crash between the two leaves an orphan
 message that reads as "written, not yet on the path" -- the same honest
 failure `record_turn` documents.
 
@@ -159,7 +160,7 @@ Two shapes, both without copying messages:
 - **In place**: a new head for a new conversation whose first entry's
   `PARENT` is the fork point in the source conversation. Building its
   context walks across the conversation boundary.
-- **Detached** (export): copy the active path into a new file, for
+- **Detached** (export): copy the active path into a new database, for
   sharing or archiving. Explicit only, because it duplicates content
   (and any secret in it).
 
@@ -180,8 +181,8 @@ scene restores when the transcript ledger is off or unavailable.
 
 Tool results and file reads are the bulk. Content above a threshold
 (the spill threshold, `DEFAULT_THRESHOLD = 4000` chars, is the natural
-default) goes to a **blob**: stored once by SHA-256 under
-`<root>/.silk/transcript/blobs/<aa>/<sha>`, referenced from the message.
+default) goes to a **blob** in the session database (`blob_put` / `blob_get`
+in the server's content-addressed store), referenced from the message.
 Identical content (the same file read twice) is stored once. System
 prompts are blobs too, so a request records a hash, not 10 kB of
 repeated text.
@@ -194,31 +195,31 @@ is purged (§7).
 
 A verbatim record holds whatever a tool read: keys in a `.env`, tokens in
 a command's output. The event sink keeps content out for exactly this
-reason (`event_sink.py`: "Metadata only, always"), and Macrame never
-deletes (Doctrine V). So:
+reason (`event_sink.py`: "Metadata only, always"), and the session
+server keeps superseded records (no destructive edit). So:
 
 - **Opt-in per Agent node**, off by default, like the `remember` hook.
   The node's Info says when it is on and where the file is.
-- **Under the sandbox root**, read through the same grants as
-  `history.macrame` (I6): an agent that cannot read a project's files
+- **Under the sandbox root**, read through the same grants as the
+  session database (I6): an agent that cannot read a project's files
   cannot read its transcript.
 - **Redaction without deletion**: a message's content can be superseded
-  by a redacted version. Because content above the threshold lives in a
-  blob, deleting the blob file removes the plain text from disk while the
-  ledger keeps the fact that a message existed and was redacted. Small
+  by a redacted version (`transcript_redact`). Because content above the
+  threshold lives in a blob, replacing the blob removes the plain text while
+  the ledger keeps the fact that a message existed and was redacted. Small
   inline content is the open question (§11 q2).
-- **Purge a conversation**: close it, delete its blobs, and supersede its
-  concepts with tombstones. The ledger file itself still holds the old
-  versions until Macrame offers compaction of history; say so in the UI
+- **Purge a conversation**: close it, delete its blobs, and mark the
+  conversation redacted. The session database still holds superseded
+  versions until the server offers history compaction; say so in the UI
   rather than promise more than is true.
 - Never written to `~/.weave` -- user-wide storage would cross the
   per-project boundary that memory already respects (`recall_tool.py`).
 
 ## 8. Relation to remember and recall
 
-Independent. `remember` keeps writing filtered turns to `history.macrame`
-and `recall` keeps searching them (FTS5, plus vectors when an embedder is
-wired). The transcript is not embedded: one or two ledger writes per
+Independent. The history ledger keeps writing filtered runs and turns to
+the session database's history ops, and `recall` searches them (keyword
+FTS/BM25 today, vectors when an embedder is wired). The transcript is not embedded: one or two ledger writes per
 message are cheap, an embedding per message is not.
 
 The join is by key: transcript messages carry the same `run:<run_id>`
@@ -249,8 +250,9 @@ Silk's I9 (`round_boundaries`, enforced again in
 `replace_history_prefix`), and both carry the previous summary and the
 read/modified file lists forward.
 
-What Macrame adds over JSONL: time-travel reads, typed edges shared with
-the task and history ledgers, and one write actor per file (D64).
+What the session database adds over JSONL: time-travel reads, typed
+records shared with the task and history ledgers, and one server serialising
+writes per database (D64).
 
 What pi leaves open that this plan must not: per-project placement and
 secrets (pi's docs cover neither, and its share commands upload sessions
@@ -259,7 +261,7 @@ as they are).
 ## 10. Phases
 
 1. **Observer and writer.** The `HistoryObserver` protocol, the three
-   engine call sites, `TranscriptLedger` in `functions/ledger.py` (append,
+   engine call sites, `TranscriptLedger` over `SessionStore` (append,
    head, build context), blob store. Agent node opt-in row. Tests:
    build-context equals `engine.history` after every mutation, across
    native and fenced tool calls and across compactions.
@@ -277,11 +279,9 @@ a verbatim, compaction-proof record of every run.
 
 ## 11. Open questions
 
-1. **Threading.** The ledger hang (`test_only_one_agent_wins_a_contested_claim`,
-   eight threads writing one task ledger) is not explained yet. A
-   per-message writer runs on agents' worker threads, several agents per
-   root. Phase 1 needs that hang understood, or the writer funnels its
-   writes through one thread per file.
+1. **Threading.** Resolved by the session server: one `okf serve` per
+   session database serialises writes, and `LedgerRegistry` shares its
+   handle across agent worker threads.
 2. **Small secrets.** Content under the blob threshold is inline in the
    ledger and cannot be removed from the file. Lower the threshold for
    tool results (always blob them), or accept it and say so?
@@ -289,9 +289,9 @@ a verbatim, compaction-proof record of every run.
    the engine appends it), or also partial text from a stopped stream?
    Today a stopped turn is appended with what arrived; recording that is
    the honest default.
-4. **One file or two.** `transcript.macrame` beside `history.macrame`,
-   or new kinds inside `history.macrame`? Separate keeps purge and size
-   independent of memory; one file keeps edges between them local.
+4. **One file or two.** Resolved: transcript, task and history ledgers
+   share the workspace's one session database (`<root>/.silk/session.okf`),
+   keeping their run/turn/file joins local.
 5. **Multi-agent.** A conversation per Agent node is clear. A worker
    spawned by an orchestrator: its own conversation with a `PARENT` link
    to the orchestrator's message that spawned it, or a branch of it?
