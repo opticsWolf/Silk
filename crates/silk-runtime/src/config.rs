@@ -38,8 +38,8 @@ pub const MCP_SHUTDOWN: Duration = Duration::from_secs(2);
 /// ONNX manager's own teardown reads the same number from beside itself
 /// (`silk_models::onnx::SIDECARS_SHUTDOWN`), so the bound is one value.
 pub use silk_models::onnx::SIDECARS_SHUTDOWN;
-/// Flushing every ledger is one `macrame` close per file; 5 s covers a large
-/// transcript on a slow disk.
+/// Releasing every open session database's daemon lease is one local HTTP
+/// call per workspace; 5 s covers a slow teardown.
 pub const LEDGERS_SHUTDOWN: Duration = Duration::from_secs(5);
 /// §4.1: how long a warm `silk-onnx-serve` with no lease stays up. Ten
 /// minutes: long enough that two nodes in one graph share a process, short
@@ -73,7 +73,7 @@ pub struct Limits {
     /// How long an `silk-onnx-serve` with no lease stays warm (`onnx_idle`);
     /// a test says 50 ms to watch the idle timer fire.
     pub onnx_idle: Duration,
-    /// How long `shutdown()` waits for the ledgers to flush.
+    /// How long `shutdown()` waits for the session leases to be released.
     pub ledgers: Duration,
 }
 
@@ -120,6 +120,9 @@ pub struct RuntimeConfig {
     pub grants_file: PathBuf,
     /// The bounds and thread counts.
     pub limits: Limits,
+    /// How the runtime's ledger registry finds or starts the session
+    /// database's `okf serve`.
+    pub ledger_daemon: silk_okf::DaemonOptions,
 }
 
 impl Default for RuntimeConfig {
@@ -141,6 +144,7 @@ impl RuntimeConfig {
             pins_file: root.join("suite_pins.json"),
             grants_file: root.join("grants.json"),
             limits: Limits::default(),
+            ledger_daemon: silk_okf::DaemonOptions::default(),
             root,
         }
     }
@@ -154,6 +158,13 @@ impl RuntimeConfig {
     /// The bounds, replaced as a whole.
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// The daemon options for the session databases the ledger registry opens
+    /// (a short idle exit for tests, or an explicit `okf` binary).
+    pub fn with_ledger_daemon(mut self, options: silk_okf::DaemonOptions) -> Self {
+        self.ledger_daemon = options;
         self
     }
 

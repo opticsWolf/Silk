@@ -8,13 +8,14 @@
 //! roots, the Plan Viewer as one plan — and both need the same three things, so
 //! they are here once instead of twice:
 //!
-//! * [`load`] / [`newest_in`]: the read. A plan file is a Macrame ledger, so
-//!   the read goes through `silk-ledger`'s `TaskLedger` **opened on the
-//!   runtime's registry** — one handle per file per process (D62) — and never
-//!   through a database of this crate's own. That is why every read here takes
-//!   the node's context: a context without a runtime is the one case that
-//!   answers with [`NO_RUNTIME`] instead of a plan, and a context with one
-//!   waits for the actor through [`SilkCx::wait`].
+//! * [`load`] / [`newest_in`]: the read. A workspace's plan lives in its
+//!   session database (`<root>/.silk/session.okf`), so the read goes through
+//!   `silk-ledger`'s `TaskLedger` **opened on the runtime's registry** — one
+//!   handle per session database per process (D62) — and never through a
+//!   database of this crate's own. That is why every read here takes the
+//!   node's context: a context without a runtime is the one case that answers
+//!   with [`NO_RUNTIME`] instead of a plan, and a context with one waits for
+//!   the actor through [`SilkCx::wait`].
 //! * [`to_json`] / [`from_json`]: Python's `plan_to_json` / `plan_from_json`,
 //!   which is the `plan_json` output port's shape and how a plan arrives on the
 //!   `plan` input.
@@ -81,18 +82,19 @@ pub fn load(db_path: &str, cx: &SilkCx<'_>) -> Result<Option<Plan>, String> {
     read(PathBuf::from(db_path), cx)
 }
 
-/// The plan under *root*, which is `<root>/ledger.macrame` (§7.6: the ledger is
-/// the only task store).
+/// The plan under *root*, which is `<root>/.silk/session.okf` (D3: the
+/// workspace's one session database).
 pub fn newest_in(root: &str, cx: &SilkCx<'_>) -> Result<Option<Plan>, String> {
     read(LedgerKind::Tasks.path_in(root), cx)
 }
 
 /// One read, from a compute thread.
 ///
-/// Macrame's write actor is a tokio task, so opening or reading a ledger is
+/// The session database is served by `okf serve`, so opening or reading it is
 /// `async` and a kernel — which `weave-silk` calls on a compute thread, not from
 /// inside a runtime (§15.3) — has to wait for it: [`SilkCx::wait`] is that wait,
-/// and the owner of the ledger is the runtime's registry, not this crate's.
+/// and the owner of the database handle is the runtime's registry, not this
+/// crate's.
 fn read(path: PathBuf, cx: &SilkCx<'_>) -> Result<Option<Plan>, String> {
     let Some(runtime) = cx.runtime_arc() else {
         return Err(NO_RUNTIME.to_string());
@@ -467,7 +469,7 @@ mod tests {
     fn a_read_without_a_runtime_says_which_service_it_needs() {
         let mut sink = crate::sinks::RecordingSink::new();
         let cx = SilkCx::detached("uid-plan", &mut sink);
-        assert_eq!(load("/nowhere/ledger.macrame", &cx).unwrap_err(), NO_RUNTIME);
+        assert_eq!(load("/nowhere/.silk/session.okf", &cx).unwrap_err(), NO_RUNTIME);
         assert_eq!(newest_in("/nowhere", &cx).unwrap_err(), NO_RUNTIME);
         // The sentence is the bridge's own, so the two cannot spell it
         // differently and a reader of either error sees the same boundary.

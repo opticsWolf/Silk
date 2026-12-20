@@ -18,7 +18,7 @@
 //!    because that is the point of the reference: a root only says *where* to
 //!    look, and looking picks the newest plan there, which is the wrong plan as
 //!    soon as a second one exists;
-//! 3. a `root` working directory, whose plan is `<root>/ledger.macrame`.
+//! 3. a `root` working directory, whose plan lives in `<root>/.silk/session.okf`.
 //!
 //! ## Sign-off actions
 //!
@@ -104,14 +104,6 @@ fn snapshot(value: &Value) -> Option<silk_ledger::Plan> {
     Some(plan_store::from_json(value))
 }
 
-/// Why a named file was not read: the one store this build has.
-fn sqlite_plan(path: &str) -> String {
-    format!(
-        "'{path}' is a SQLite plan; this build reads the ledger store (R5: `silk-cli migrate \
-         tasks` converts one)"
-    )
-}
-
 /// The kernel.
 #[derive(Debug, Default)]
 pub struct PlanViewerKernel {
@@ -137,12 +129,6 @@ impl PlanViewerKernel {
         if let Some(reference) =
             self.plan_ref.clone().filter(|ref_| ref_.is_explicit() || !ref_.root.is_empty())
         {
-            if reference.is_explicit() && !reference.db_path.ends_with(".macrame") {
-                // A plan file this build cannot open is not a reason to fall
-                // through to a *different* plan: the reference was explicit.
-                self.note = Some(sqlite_plan(&reference.db_path));
-                return None;
-            }
             let read = if reference.is_explicit() {
                 plan_store::load(&reference.db_path, cx)
             } else {
@@ -329,7 +315,7 @@ mod tests {
         // rather than the viewer falling back to a root.
         let inputs = PortValues::new()
             .with("root", "/somewhere")
-            .with("plan_ref", json!({"root": "/somewhere", "db_path": "/somewhere/plan-a.macrame"}));
+            .with("plan_ref", json!({"root": "/somewhere", "db_path": "/somewhere/.silk/session.okf"}));
         let (_outputs, view) = compute(&mut kernel, inputs);
         assert!(view.contains(plan_store::NO_RUNTIME), "{view}");
     }
@@ -338,29 +324,29 @@ mod tests {
     fn a_named_plan_that_holds_nothing_does_not_become_another_plan() {
         // Python returned as soon as the reference was usable: a `root` is *not*
         // consulted for a plan the reference already named, whatever came back.
-        // The two sources answer differently here, which is what makes the
-        // difference visible.
+        // An explicit reference is read as the session database path it names;
+        // without a runtime the read fails and names the runtime, not the root.
         let mut kernel = PlanViewerKernel::default();
         let inputs = PortValues::new()
             .with("root", "/somewhere")
             .with("plan_ref", json!({"root": "/somewhere", "db_path": "/somewhere/plan-1.db"}));
         let (_outputs, view) = compute(&mut kernel, inputs);
-        assert!(view.contains("is a SQLite plan"), "{view}");
-        assert!(!view.contains(plan_store::NO_RUNTIME), "the root was consulted too: {view}");
+        assert!(view.contains(plan_store::NO_RUNTIME), "{view}");
     }
 
     #[test]
-    fn a_sqlite_plan_is_named_as_one_this_build_cannot_read() {
+    fn an_explicit_reference_is_accepted_whatever_the_file_is_called() {
         let mut kernel = PlanViewerKernel::default();
         let inputs = PortValues::new().with("plan_ref", json!({"root": "/r", "db_path": "/r/plan-1.db"}));
         let (_outputs, view) = compute(&mut kernel, inputs);
-        assert!(view.contains("is a SQLite plan"), "{view}");
-        assert!(view.contains("`silk-cli migrate tasks`"), "{view}");
+        assert!(view.contains(plan_store::NO_RUNTIME), "{view}");
+        assert!(!view.contains("SQLite"), "{view}");
     }
 
     #[test]
     fn a_reference_is_coerced_from_a_map_and_from_a_bare_root() {
-        let from_map = coerce(&json!({"root": "/r", "db_path": "/r/plan.macrame", "label": "plan"})).unwrap();
+        let from_map =
+            coerce(&json!({"root": "/r", "db_path": "/r/.silk/session.okf", "label": "plan"})).unwrap();
         assert_eq!(from_map.root, "/r");
         assert!(from_map.is_explicit());
         assert_eq!(from_map.label, "plan");

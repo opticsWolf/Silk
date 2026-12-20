@@ -3,12 +3,19 @@
 
 //! The ledgers' behaviour, one store at a time.
 
+use std::time::Duration;
+
 use serde_json::{json, Map, Value as J};
 use silk_ledger::history::KIND_TURN;
 use silk_ledger::{
     Commit, CostLedger, HistoryLedger, LedgerError, LedgerKind, LedgerRegistry, RunInfo, RunSink, Spend,
     SpillWriter, TaskLedger, TaskSpec,
 };
+use silk_okf::DaemonOptions;
+
+fn registry() -> LedgerRegistry {
+    LedgerRegistry::with_options(DaemonOptions { idle_exit: Duration::from_secs(1), ..Default::default() })
+}
 
 fn reason(c: &Commit) -> String {
     c.conflict().map(|c| c.reason.clone()).unwrap_or_else(|| format!("not a conflict: {c:?}"))
@@ -17,7 +24,7 @@ fn reason(c: &Commit) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plan_starts_changes_and_remembers_every_revision() {
     let dir = tempfile::tempdir().unwrap();
-    let reg = LedgerRegistry::new();
+    let reg = registry();
     let ledger = TaskLedger::open_at(&reg, LedgerKind::Tasks.path_in(dir.path())).await.unwrap();
 
     assert!(ledger.load(None).await.unwrap().is_none());
@@ -34,7 +41,7 @@ async fn a_plan_starts_changes_and_remembers_every_revision() {
         )
         .await
         .unwrap();
-    assert_eq!(plan.revision, 2);
+    assert_eq!(plan.revision, 1);
     assert_eq!(plan.tasks.len(), 2);
     assert_eq!(plan.tasks[1].title, "t2", "an empty title falls back to the id");
     assert_eq!(plan.tasks[1].parent.as_deref(), Some("t1"));
@@ -45,12 +52,12 @@ async fn a_plan_starts_changes_and_remembers_every_revision() {
 
     let c = ledger.add_task("parse", Some("t9"), "", "agent", None, "why").await.unwrap();
     assert_eq!(reason(&c), "parent task 't9' does not exist");
-    assert_eq!(c.conflict().unwrap().current_revision, 2);
+    assert_eq!(c.conflict().unwrap().current_revision, 1);
 
     let c = ledger.add_task("parse", None, "", "agent", None, "needed").await.unwrap();
     let p = c.plan().unwrap();
-    assert_eq!(p.revision, 3);
-    assert_eq!(p.task("t3").unwrap().order, 2);
+    assert_eq!(p.revision, 2);
+    assert_eq!(p.task("t3").unwrap().order, 3);
 
     for (status, want) in [
         ("done", "use task_complete to mark a task done (it requires a rationale)"),
@@ -137,10 +144,10 @@ async fn a_plan_starts_changes_and_remembers_every_revision() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn load_as_of_reads_the_plan_as_it_stood() {
     let dir = tempfile::tempdir().unwrap();
-    let reg = LedgerRegistry::new();
+    let reg = registry();
     let ledger = TaskLedger::open_at(&reg, LedgerKind::Tasks.path_in(dir.path())).await.unwrap();
     ledger.start("g", &[], &[TaskSpec::new("a")], "agent", None).await.unwrap();
-    let then = silk_ledger::store::now(ledger.handle().db());
+    let then = ledger.load(None).await.unwrap().unwrap().updated_at;
     ledger.update_task("t1", Some("blocked"), None, None, "agent", None).await.unwrap();
     ledger.add_task("b", None, "", "agent", None, "r").await.unwrap();
 
@@ -156,34 +163,32 @@ async fn load_as_of_reads_the_plan_as_it_stood() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_registry_shares_one_handle_and_refuses_the_wrong_kind() {
+async fn the_registry_shares_one_handle_for_one_session_database() {
     let dir = tempfile::tempdir().unwrap();
-    let reg = LedgerRegistry::new();
-    let path = dir.path().join("history.macrame");
+    let reg = registry();
+    let path = LedgerKind::History.path_in(dir.path());
     let a = reg.acquire(&path, LedgerKind::History).await.unwrap();
-    let spelled = dir.path().join(".").join("history.macrame");
+    let spelled = dir.path().join(".silk").join(".").join("session.okf");
     let b = reg.acquire(&spelled, LedgerKind::History).await.unwrap();
-    assert!(std::sync::Arc::ptr_eq(&a, &b), "two spellings of one file are one handle");
+    assert!(std::sync::Arc::ptr_eq(&a, &b), "two spellings of one database are one handle");
     assert_eq!(a.refs(), 2);
     assert_eq!(reg.release(&path).await, 1);
 
-    let wrong = reg.acquire(&path, LedgerKind::Tasks).await.unwrap_err();
-    assert!(wrong.to_string().contains("is a history ledger, not a tasks ledger"), "{wrong}");
+    // There is one session database, so another kind is the same handle.
+    let same = reg.acquire(&path, LedgerKind::Tasks).await.unwrap();
+    assert!(std::sync::Arc::ptr_eq(&a, &same));
+    drop(same);
 
     assert!(matches!(reg.close(&path).await, Err(LedgerError::InUse { holders: 2, .. })));
     drop((a, b));
     assert!(reg.close(&path).await.unwrap());
-
-    // Reopened cold, the stamp still says what the file is.
-    let err = reg.acquire(&path, LedgerKind::Transcript).await.unwrap_err();
-    assert!(err.to_string().contains("is a history ledger, not a transcript ledger"), "{err}");
     assert!(reg.is_empty().await);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_keeps_runs_turns_and_compactions_and_recalls_them() {
     let dir = tempfile::tempdir().unwrap();
-    let reg = LedgerRegistry::new();
+    let reg = registry();
     let h = HistoryLedger::open_at(&reg, LedgerKind::History.path_in(dir.path())).await.unwrap();
     h.start_run("r1", "coder", "s1", "fix the lexer", None).await.unwrap();
     h.record_turn("r1", 0, "user", "please fix the lexer bug", &[], &[], None).await.unwrap();

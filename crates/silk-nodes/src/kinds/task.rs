@@ -18,29 +18,18 @@
 //! ## What this kernel does and does not do yet
 //!
 //! Python's `compute` scans the root for plan files and then opens each one to
-//! read its goal and open-task count. This kernel does both — the scan (file
-//! names and the `.silk/plan` fallback directory, exactly as
-//! `functions/plan_discovery.py` does) and the store read, through
-//! `silk-ledger` — so the status line is Python's `<label> · <goal> ·
-//! <open>/<total> open`. That read needs the runtime's ledger registry (§5,
-//! D62), and a context without one (a CLI, a test) keeps the line the foundation
-//! shipped, `<label> · <file>`, rather than reporting `0/0 open` about a plan
-//! nobody read. The port value is identical either way, which is what the wire
-//! carries and what `fixtures/v7/`'s toolbox graph wires.
-//!
-//! Two smaller differences, both deliberate:
-//!
-//! * the extension is always `.macrame`. V6 chose it from the process's backend
-//!   (`requested_backend()`), because a SQLite plan and a ledger plan are
-//!   different files; in Rust the ledger is the only task store (§7.6, R5), so
-//!   there is nothing to choose;
-//! * plan files are listed in name order rather than mtime order, so the same
-//!   directory gives the same status line on every run. Order only decides which
-//!   label is shown first; the unnamed case still leaves the choice to the store.
-
-use std::path::{Path, PathBuf};
+//! read its goal and open-task count. A workspace now has one session database
+//! (`<root>/.silk/session.okf`, D3) holding its one plan, so this kernel
+//! reads that plan through `silk-ledger` and shows the status line
+//! `<label> · <goal> · <open>/<total> open`. That read needs the runtime's
+//! ledger registry (§5, D62), and a context without one (a CLI, a test) keeps
+//! the line the foundation shipped, `<label> · <file>`, rather than reporting
+//! `0/0 open` about a plan nobody read. The port value is identical either
+//! way, which is what the wire carries and what `fixtures/v7/`'s toolbox graph
+//! wires.
 
 use serde_json::{json, Value};
+use silk_ledger::LedgerKind;
 
 use crate::kernel::{NodeError, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
@@ -55,12 +44,6 @@ pub const NEW_PLAN: &str = "(new plan)";
 
 /// The unnamed case: the store's newest plan under the root.
 pub const NEWEST: &str = "(newest under root)";
-
-/// The file that is a root's *memory*, not one of its plans (§17).
-const HISTORY_STEM: &str = "history";
-
-/// The suffix a plan file has: the ledger is the only task store (§7.6).
-const PLAN_SUFFIX: &str = "macrame";
 
 /// `silk.task`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry { id: "silk.task", declaration: DECLARATION, make: new_kernel };
@@ -196,9 +179,11 @@ pub fn plan_ref(root: &str, choice: &str, name: &str, rows: &[PlanRow]) -> PlanR
             label: row.label.clone(),
         };
     }
-    // A new plan, at a path this node names: naming it is what makes it findable
-    // again after a restart, where a generated stem would not be.
-    let stem = if name.is_empty() {
+    // A new plan lives in the workspace's one session database; the label is
+    // the plan's name, and naming it is what keeps it findable on the node.
+    let stem = if choice == "default" {
+        "default".to_string()
+    } else if name.is_empty() {
         "plan-graph".to_string()
     } else if name.starts_with("plan-") {
         name.to_string()
@@ -207,72 +192,26 @@ pub fn plan_ref(root: &str, choice: &str, name: &str, rows: &[PlanRow]) -> PlanR
     };
     PlanRef {
         root: root.to_string(),
-        db_path: plan_path(root, &stem).display().to_string(),
+        db_path: LedgerKind::Tasks.path_in(root).display().to_string(),
         label: stem,
         ..PlanRef::default()
     }
 }
 
-/// Every plan file under *root*, in name order.
+/// The one plan row under *root*: its session database, when it exists.
 ///
-/// `functions/plan_discovery.py`'s two directories, and its one exclusion: the
-/// root itself, then `.silk/plan`, and never `history.macrame`, which is the
-/// same root's memory rather than a plan.
+/// There are no per-plan files to scan any more (D3): a workspace's plan is
+/// the `default` plan inside `<root>/.silk/session.okf`.
 pub fn scan(root: &str) -> Vec<PlanRow> {
-    let base = Path::new(root);
-    let mut rows = Vec::new();
-    for directory in [base.to_path_buf(), base.join(".silk").join("plan")] {
-        if !directory.is_dir() {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(&directory) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() || !has_suffix(&path, PLAN_SUFFIX) {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            if stem.eq_ignore_ascii_case(HISTORY_STEM) {
-                continue;
-            }
-            rows.push(PlanRow {
-                label: stem.to_string(),
-                db_path: path.display().to_string(),
-                plan_id: String::new(),
-            });
-        }
+    let path = LedgerKind::Tasks.path_in(root);
+    if !path.is_file() {
+        return Vec::new();
     }
-    rows.sort_by(|left, right| left.db_path.cmp(&right.db_path));
-    rows
-}
-
-/// Where a named plan file goes: beside the root, else under `.silk/plan`.
-fn plan_path(root: &str, stem: &str) -> PathBuf {
-    let base = Path::new(root);
-    let file = format!("{stem}.{PLAN_SUFFIX}");
-    if writable_dir(base) {
-        base.join(file)
-    } else {
-        base.join(".silk").join("plan").join(file)
-    }
-}
-
-/// Whether *path* is a directory this process can write in (Python's
-/// `SqliteTaskStore._writable_dir`, which creates it first).
-fn writable_dir(path: &Path) -> bool {
-    if std::fs::create_dir_all(path).is_err() {
-        return false;
-    }
-    std::fs::metadata(path).map(|meta| meta.is_dir() && !meta.permissions().readonly()).unwrap_or(false)
-}
-
-/// Whether *path*'s extension is *suffix*, ignoring case (`PLAN.MACRAME`).
-fn has_suffix(path: &Path, suffix: &str) -> bool {
-    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case(suffix))
+    vec![PlanRow {
+        label: "default".to_string(),
+        db_path: path.display().to_string(),
+        plan_id: String::new(),
+    }]
 }
 
 #[cfg(test)]
@@ -284,14 +223,12 @@ mod tests {
         samples::described(&mut TaskKernel, inputs, "uid-task", "plan")
     }
 
-    fn root_with_plans() -> tempfile::TempDir {
+    /// A root with a workspace session database already present.
+    fn root_with_session() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("plan-alpha.macrame"), b"").unwrap();
-        std::fs::write(root.path().join("history.macrame"), b"").unwrap();
-        std::fs::write(root.path().join("notes.txt"), b"").unwrap();
-        let nested = root.path().join(".silk").join("plan");
-        std::fs::create_dir_all(&nested).unwrap();
-        std::fs::write(nested.join("plan-beta.macrame"), b"").unwrap();
+        let silk = root.path().join(".silk");
+        std::fs::create_dir_all(&silk).unwrap();
+        std::fs::write(silk.join("session.okf"), b"").unwrap();
         root
     }
 
@@ -304,55 +241,57 @@ mod tests {
 
     #[test]
     fn the_folder_list_wins_over_the_root_text() {
-        let root = root_with_plans();
+        let root = tempfile::tempdir().unwrap();
         let inputs = PortValues::new()
             .with("root", "/nowhere")
             .with("root_paths", json!([root.path().display().to_string()]));
         let (plan, status) = compute(inputs);
         assert_eq!(plan["root"], json!(root.path().display().to_string()));
         assert_eq!(plan["label"], "plan-graph");
-        assert!(plan["db_path"].as_str().unwrap().ends_with("plan-graph.macrame"), "{status}");
+        let db_path = plan["db_path"].as_str().unwrap();
+        assert!(db_path.contains(".silk") && db_path.ends_with("session.okf"), "{status}");
         assert!(status.ends_with("plan-graph · new plan, not created yet"), "{status}");
     }
 
     #[test]
-    fn a_plan_named_by_label_is_pinned_to_its_own_file() {
-        let root = root_with_plans();
+    fn a_plan_named_by_label_is_pinned_to_the_session_database() {
+        let root = root_with_session();
         let inputs = PortValues::new()
             .with("root_paths", json!([root.path().display().to_string()]))
-            .with("plan_choice", "plan-alpha");
+            .with("plan_choice", "default");
         let (plan, status) = compute(inputs);
-        assert!(plan["db_path"].as_str().unwrap().ends_with("plan-alpha.macrame"));
-        assert_eq!(plan["label"], "plan-alpha");
+        assert!(plan["db_path"].as_str().unwrap().ends_with("session.okf"), "{}", plan["db_path"]);
+        assert_eq!(plan["label"], "default");
         assert_eq!(plan["plan_id"], "");
-        assert!(status.starts_with("plan-alpha · "), "{status}");
+        assert!(status.starts_with("default · "), "{status}");
     }
 
     #[test]
-    fn a_plan_in_the_fallback_directory_is_found_too() {
-        let root = root_with_plans();
+    fn a_root_without_a_session_database_points_at_its_session_path() {
+        let root = tempfile::tempdir().unwrap();
         let inputs = PortValues::new()
             .with("root_paths", json!([root.path().display().to_string()]))
-            .with("plan_choice", "plan-beta");
+            .with("plan_choice", "default");
         let (plan, _status) = compute(inputs);
         assert!(plan["db_path"].as_str().unwrap().contains(".silk"), "{}", plan["db_path"]);
+        assert_eq!(plan["label"], "default");
     }
 
     #[test]
     fn the_unnamed_case_stays_unnamed() {
-        let root = root_with_plans();
+        let root = root_with_session();
         let inputs = PortValues::new()
             .with("root_paths", json!([root.path().display().to_string()]))
             .with("plan_choice", NEWEST);
         let (plan, status) = compute(inputs);
         assert_eq!(plan["db_path"], "");
         assert_eq!(plan["label"], NEWEST);
-        assert_eq!(status, "newest of 2 plan(s) under the root — shared discovery, not a named plan");
+        assert_eq!(status, "newest of 1 plan(s) under the root — shared discovery, not a named plan");
     }
 
     #[test]
     fn a_named_new_plan_gets_the_plan_prefix() {
-        let root = root_with_plans();
+        let root = tempfile::tempdir().unwrap();
         let inputs = PortValues::new()
             .with("root_paths", json!([root.path().display().to_string()]))
             .with("plan_name", "refactor-parser");
@@ -369,21 +308,25 @@ mod tests {
     }
 
     #[test]
-    fn the_history_ledger_is_not_a_plan() {
-        let root = root_with_plans();
+    fn a_root_without_a_session_database_has_no_plans() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("plan-alpha.macrame"), b"").unwrap();
+        assert!(scan(&root.path().display().to_string()).is_empty());
+    }
+
+    #[test]
+    fn a_session_database_is_one_plan_named_default() {
+        let root = root_with_session();
         let rows = scan(&root.path().display().to_string());
-        assert_eq!(
-            rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(),
-            vec!["plan-beta", "plan-alpha"],
-            "name order, and no history.macrame: {rows:?}"
-        );
+        assert_eq!(rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(), vec!["default"]);
+        assert!(rows[0].db_path.ends_with("session.okf"));
     }
 
     #[test]
     fn a_chosen_plan_read_from_its_file_shows_pythons_line() {
         let row = PlanRow {
-            label: "plan-alpha".into(),
-            db_path: "/r/plan-alpha.macrame".into(),
+            label: "default".into(),
+            db_path: "/r/.silk/session.okf".into(),
             plan_id: String::new(),
         };
         let plan = plan_store::from_json(&serde_json::json!({
@@ -394,13 +337,13 @@ mod tests {
                 {"id": "t3", "title": "c", "status": "blocked", "order": 3},
             ],
         }));
-        assert_eq!(chosen_status(&row, Some(&plan)), "plan-alpha · ship the kinds · 2/3 open");
+        assert_eq!(chosen_status(&row, Some(&plan)), "default · ship the kinds · 2/3 open");
         // A plan with no goal says so, as Python's `or 'no goal yet'` did.
         let empty = plan_store::from_json(&serde_json::json!({}));
-        assert_eq!(chosen_status(&row, Some(&empty)), "plan-alpha · no goal yet · 0/0 open");
+        assert_eq!(chosen_status(&row, Some(&empty)), "default · no goal yet · 0/0 open");
         // And with nothing read, the line names the file rather than inventing a
         // count.
-        assert_eq!(chosen_status(&row, None), "plan-alpha · /r/plan-alpha.macrame");
+        assert_eq!(chosen_status(&row, None), "default · /r/.silk/session.okf");
     }
 
     #[test]

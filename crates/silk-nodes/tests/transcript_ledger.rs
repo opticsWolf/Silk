@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The transcript ledger on `silk.agent` and `silk.orchestrator` (§7.4, §15.4,
-//! T11): the turns a run keeps in `<sandbox_root>/.silk/transcript.macrame`.
+//! T11): the turns a run keeps in `<sandbox_root>/.silk/session.okf`.
 //!
 //! The unit tests in `kinds::agent` prove the half that needs no runtime — the
 //! toggle's default, the root a run would write to, what Clear does to the
-//! cursor. What they cannot prove is the file: that a wired root really gets a
+//! cursor. What they cannot prove is the session database: that a wired root really gets a
 //! transcript, that the second run appends instead of repeating, that a reload
 //! continues the same conversation at the same offset, and that a `.silk/` which
 //! cannot be written costs the record and not the answer.
@@ -20,6 +20,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+use silk_okf::DaemonOptions;
 
 use serde_json::{json, Value};
 use silk_core::fake::{FakeEngine, Reply};
@@ -38,7 +40,9 @@ use silk_runtime::{RuntimeConfig, SilkRuntime};
 /// `~/.weave/silk` and off the network's defaults.
 fn runtime() -> (tempfile::TempDir, Arc<SilkRuntime>) {
     let state = tempfile::tempdir().expect("a temporary root");
-    let config = RuntimeConfig::at(state.path().join("silk")).environment_only();
+    let config = RuntimeConfig::at(state.path().join("silk"))
+        .environment_only()
+        .with_ledger_daemon(DaemonOptions { idle_exit: Duration::from_secs(1), ..Default::default() });
     let runtime = SilkRuntime::builder().config(config).build().expect("a Silk runtime");
     (state, runtime)
 }
@@ -104,10 +108,9 @@ fn entries(dir: &Path) -> Vec<String> {
 /// reads them: through the process's one registry (D62).
 fn context(runtime: &Arc<SilkRuntime>, root: &Path, conv: &str) -> Vec<Value> {
     runtime.handle().block_on(async {
-        let ledger =
-            TranscriptLedger::open_at(&runtime.ledgers, LedgerKind::Transcript.path_in(state_dir(root)))
-                .await
-                .expect("a transcript ledger");
+        let ledger = TranscriptLedger::open_at(&runtime.ledgers, LedgerKind::Transcript.path_in(root))
+            .await
+            .expect("a transcript ledger");
         ledger
             .build_context(conv, None)
             .await
@@ -226,7 +229,7 @@ fn a_wired_root_gets_the_turns_lazily_and_only_once() {
     assert_eq!(answer, json!("the first answer"));
     assert!(state_dir(root).is_dir(), "the first write creates .silk/");
     assert!(
-        state_dir(root).join("transcript.macrame").is_file(),
+        state_dir(root).join("session.okf").is_file(),
         "and the transcript itself: {:?}",
         entries(&state_dir(root))
     );

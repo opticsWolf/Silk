@@ -242,7 +242,7 @@ fn mcp_servers() {
 fn silk_plan() {
     passes("silk_plan", json!(null));
     passes("silk_plan", json!({}));
-    passes("silk_plan", json!({"root": "/w", "db_path": "/w/plan-x.macrame", "label": "plan-x"}));
+    passes("silk_plan", json!({"root": "/w", "db_path": "/w/.silk/session.okf", "label": "plan-x"}));
     let message = refusal("silk_plan", json!(["plan-x"]));
     assert!(message.contains("needs a map naming the plan"), "{message}");
     assert!(message.contains("wire a Silk Plan node"), "{message}");

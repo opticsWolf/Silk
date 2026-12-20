@@ -14,13 +14,17 @@ use std::time::{Duration, Instant};
 use silk_core::decision::{Decision, DecisionRequest};
 use silk_core::toolbox::{ApprovalPolicy, Floor};
 use silk_ledger::registry::{LedgerKind, LedgerRegistry};
+use silk_okf::DaemonOptions;
 use silk_runtime::runs::RunSpec;
 use silk_runtime::{Limits, RuntimeConfig, ShutdownStep, SilkRuntime, StepOutcome};
 use silk_sandbox::Sandbox;
 
 /// A runtime over a fresh temporary root, on the test's own tokio runtime.
 fn built(root: &std::path::Path, limits: Limits) -> std::sync::Arc<SilkRuntime> {
-    let config = RuntimeConfig::at(root).environment_only().with_limits(limits);
+    let config = RuntimeConfig::at(root)
+        .environment_only()
+        .with_limits(limits)
+        .with_ledger_daemon(DaemonOptions { idle_exit: Duration::from_secs(1), ..Default::default() });
     SilkRuntime::builder()
         .config(config)
         .handle(tokio::runtime::Handle::current())
@@ -69,7 +73,7 @@ async fn status_serialises_every_manager() {
         .expect("the runtime is not closing");
     run.request_stop(true);
     let _ticket = rt.decisions.open(request("d1", "run-a", "write_file"));
-    let ledger = rt.ledgers.acquire(tmp.path().join("transcript.macrame"), LedgerKind::Transcript).await;
+    let ledger = rt.ledgers.acquire(LedgerKind::Transcript.path_in(tmp.path()), LedgerKind::Transcript).await;
     assert!(ledger.is_ok(), "a temporary ledger opens");
 
     let status = rt.status().await;
@@ -178,7 +182,7 @@ async fn shutdown_stops_runs_denies_decisions_and_closes_ledgers() {
     let rt = built(&tmp.path().join("silk"), Limits::default());
     let run = rt.runs.start(RunSpec::new("run-a").agent("silk")).expect("the runtime is not closing");
     let ticket = rt.decisions.open(request("d1", "run-a", "write_file"));
-    let ledger = rt.ledgers.acquire(tmp.path().join("transcript.macrame"), LedgerKind::Transcript).await;
+    let ledger = rt.ledgers.acquire(LedgerKind::Transcript.path_in(tmp.path()), LedgerKind::Transcript).await;
     assert!(ledger.is_ok());
     drop(ledger); // the session that opened it is gone; the registry still holds it
 
@@ -460,7 +464,7 @@ async fn the_registry_keeps_one_sink_per_run() {
 async fn a_shared_ledger_that_someone_still_holds_is_not_closed_silently() {
     let tmp = tempfile::tempdir().unwrap();
     let rt = built(&tmp.path().join("silk"), Limits::default());
-    let path = tmp.path().join("transcript.macrame");
+    let path = LedgerKind::Transcript.path_in(tmp.path());
     let held = rt.ledgers.acquire(&path, LedgerKind::Transcript).await.expect("it opens");
     let report = rt.shutdown().await;
     // The registry cannot close a file another holder shares; it says so
@@ -474,8 +478,11 @@ async fn a_shared_ledger_that_someone_still_holds_is_not_closed_silently() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_ledger_shared_by_two_holders_is_closed_when_both_let_go() {
     let tmp = tempfile::tempdir().unwrap();
-    let registry = LedgerRegistry::new();
-    let path = tmp.path().join("history.macrame");
+    let registry = LedgerRegistry::with_options(DaemonOptions {
+        idle_exit: Duration::from_secs(1),
+        ..Default::default()
+    });
+    let path = LedgerKind::History.path_in(tmp.path());
     let one = registry.acquire(&path, LedgerKind::History).await.expect("it opens");
     let two = registry.acquire(&path, LedgerKind::History).await.expect("the same handle comes back");
     assert!(std::sync::Arc::ptr_eq(&one, &two), "one handle per file, refcounted (D62)");
@@ -491,10 +498,8 @@ async fn shutdown_flushes_a_transcript_that_a_later_reader_finds() {
     use silk_ledger::transcript::{Links, TranscriptLedger};
 
     let tmp = tempfile::tempdir().unwrap();
-    let state = tmp.path().join("state");
-    std::fs::create_dir_all(&state).unwrap();
     let rt = built(&tmp.path().join("silk"), Limits::default());
-    let path = LedgerKind::Transcript.path_in(&state);
+    let path = LedgerKind::Transcript.path_in(tmp.path());
     let transcript = TranscriptLedger::open_at(&rt.ledgers, &path).await.expect("the transcript opens");
     let conversation = transcript.create("a test conversation", "silk").await.expect("a conversation");
     let mut message = serde_json::Map::new();
@@ -508,7 +513,8 @@ async fn shutdown_flushes_a_transcript_that_a_later_reader_finds() {
 
     // A fresh registry opening the same file sees the turn: the flush wrote it,
     // the close did not lose it.
-    let reopened = Registry::new();
+    let reopened =
+        Registry::with_options(DaemonOptions { idle_exit: Duration::from_secs(1), ..Default::default() });
     let reader = TranscriptLedger::open_at(&reopened, &path).await.expect("it reopens");
     let turns = reader.build_context(&conversation, None).await.expect("the context reads back");
     assert_eq!(turns.len(), 1, "{turns:?}");

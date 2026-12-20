@@ -49,7 +49,7 @@ version = "0.5.6"
 edition = "2021"
 license = "AGPL-3.0-only"
 authors = ["opticsWolf"]
-# macrame-db and okfgraph need 1.88.
+# okfgraph needs 1.88.
 rust-version = "1.88"
 # Silk is an application, not a set of crates on crates.io: nothing here is
 # published. cargo-deny's `allow-wildcard-paths` only covers crates that say
@@ -77,9 +77,6 @@ futures = { version = "0.3", default-features = false, features = ["std", "async
 async-trait = "0.1"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 silk-wire = { path = "crates/silk-wire" }
-# Python Silk's `macrame-db>=0.22` is this crate behind PyO3, so a ledger
-# file either side writes opens on the other (R5: the only task store).
-macrame-db = "0.22"
 silk-core = { path = "crates/silk-core" }
 silk-ledger = { path = "crates/silk-ledger" }
 silk-sandbox = { path = "crates/silk-sandbox" }
@@ -102,8 +99,8 @@ silk-runtime = { path = "crates/silk-runtime" }
 # contract `okf-ops/1`, discovery and the async `OkfClient` -- and no
 # LadybugDB, SQLite, embroider runtime or ORT, because `client` is the whole
 # feature set. `cargo tree -p silk-okf -e normal` and `cargo xtask pins` both
-# hold that line.
-okfgraph = { version = "0.19.0", default-features = false, features = ["client"] }
+# hold that line. 0.20.0 adds schema v12 and the session ops (D3).
+okfgraph = { version = "0.20.0", default-features = false, features = ["client"] }
 # Model clients (SILK_RUST_PLAN §10.1) and silk-mcp's Streamable HTTP.
 # rustls, never native-tls: the workspace has no OpenSSL to link. `query` and
 # `form` are opt-in in 0.13 and nothing here builds a query string or a form

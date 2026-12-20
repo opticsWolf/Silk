@@ -1,37 +1,31 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! One open handle per ledger file, for the life of the process (D62).
+//! One open session database per workspace, for the life of the process.
 //!
-//! Python's `LedgerRegistry`: refcounted rather than opened and closed per
-//! user, because several agents in one sandbox root share one task ledger
-//! and Macrame's write actor is one per file. Closing is never automatic
-//! when the count reaches zero; the owner (graph close, plugin unload)
-//! calls [`LedgerRegistry::close_all`], which writes each file's final
-//! snapshot.
-//!
-//! Each file is stamped with what it is (`silk.ledger.kind`) and the schema
-//! that wrote it (`silk.ledger.schema`), so opening a history file as a task
-//! ledger fails saying so instead of reading as an empty plan. Python does
-//! not stamp its files; an unstamped file is taken to be what it is opened
-//! as, and stamped then.
+//! There is one session database (`<workspace>/.silk/session.okf`, D3), so the
+//! old per-kind stamps are gone (D62): a workspace has one path, one
+//! [`SessionStore`], and one daemon lease. The registry still refcounts the
+//! shared handle so several agents in one workspace use one connection, and
+//! closing is explicit: releasing the last handle returns the daemon lease,
+//! and the server flushes and exits on its own idle timer.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use macrame::Database;
+use silk_okf::{DaemonOptions, OkfDaemonManager};
+
 use tokio::sync::Mutex;
 
 use crate::error::{LedgerError, Result};
+use crate::session::SessionStore;
 
-/// The kv key naming what a file is.
-pub const KIND_KEY: &str = "silk.ledger.kind";
-/// The kv key naming the schema that wrote it.
-pub const SCHEMA_KEY: &str = "silk.ledger.schema";
-/// The schema this crate writes and reads: Python's model (`ledger.py`).
-pub const SCHEMA: u32 = 1;
+/// The folder under a workspace root that holds its session database.
+pub const SESSION_DIR: &str = ".silk";
+/// The session database's file name inside [`SESSION_DIR`].
+pub const SESSION_FILE: &str = "session.okf";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LedgerKind {
@@ -49,18 +43,15 @@ impl LedgerKind {
         }
     }
 
-    /// The file under a sandbox root, as Python names it (`ledger_path`,
-    /// `history_path`, T11 §4).
+    /// One session database now serves every ledger; the old per-kind file
+    /// names all resolve to `session.okf`.
     pub fn file_name(self) -> &'static str {
-        match self {
-            LedgerKind::Tasks => "ledger.macrame",
-            LedgerKind::History => "history.macrame",
-            LedgerKind::Transcript => "transcript.macrame",
-        }
+        SESSION_FILE
     }
 
+    /// The workspace's session database: `<root>/.silk/session.okf`.
     pub fn path_in(self, root: impl AsRef<Path>) -> PathBuf {
-        root.as_ref().join(self.file_name())
+        root.as_ref().join(SESSION_DIR).join(self.file_name())
     }
 }
 
@@ -70,66 +61,86 @@ impl std::fmt::Display for LedgerKind {
     }
 }
 
-/// One open file: the database, and the decision lock every adapter on it
-/// shares (D64: read-check-assert is one decision per file).
+/// One open session database: its [`SessionStore`], its canonical path and
+/// the refcount every adapter in this process shares.
 pub struct Ledger {
-    db: Database,
-    path: PathBuf,
+    store: SessionStore,
     kind: LedgerKind,
     refs: AtomicUsize,
-    decision: Mutex<()>,
 }
 
 impl Ledger {
-    pub fn db(&self) -> &Database {
-        &self.db
-    }
-
     pub fn path(&self) -> &Path {
-        &self.path
+        self.store.path()
     }
 
     pub fn kind(&self) -> LedgerKind {
         self.kind
     }
 
-    /// Take the per-file decision lock.
-    pub async fn decide(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.decision.lock().await
-    }
-
-    /// Adapters holding a share (Python's `refs`); not a lifetime.
+    /// Adapters holding a share of this handle; not a lifetime.
     pub fn refs(&self) -> usize {
         self.refs.load(Ordering::Relaxed)
+    }
+
+    /// The session store under this handle.
+    pub fn store(&self) -> &SessionStore {
+        &self.store
+    }
+
+    /// Give the daemon's lease back and wait for its acknowledgement.
+    pub async fn release(&self) {
+        let _ = self.store.release().await;
     }
 }
 
 impl std::fmt::Debug for Ledger {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Ledger").field("path", &self.path).field("kind", &self.kind).finish()
+        f.debug_struct("Ledger").field("path", &self.store.path()).field("kind", &self.kind).finish()
     }
 }
 
 pub type LedgerHandle = Arc<Ledger>;
 
-#[derive(Default)]
 pub struct LedgerRegistry {
     open: Mutex<HashMap<String, LedgerHandle>>,
+    daemon: OkfDaemonManager,
+}
+
+impl Default for LedgerRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 static GLOBAL: OnceLock<LedgerRegistry> = OnceLock::new();
 
 impl LedgerRegistry {
     pub fn new() -> Self {
-        Self::default()
+        LedgerRegistry { open: Mutex::new(HashMap::new()), daemon: OkfDaemonManager::new() }
     }
 
-    /// The process's registry (Python's module-level `REGISTRY`).
+    /// A registry whose daemon manager uses *options* (idle exit, timeouts,
+    /// a specific `okf` binary).
+    pub fn with_options(options: DaemonOptions) -> Self {
+        LedgerRegistry { open: Mutex::new(HashMap::new()), daemon: OkfDaemonManager::with_options(options) }
+    }
+
+    pub fn with_manager(daemon: OkfDaemonManager) -> Self {
+        LedgerRegistry { open: Mutex::new(HashMap::new()), daemon }
+    }
+
+    /// The process's registry.
     pub fn global() -> &'static LedgerRegistry {
         GLOBAL.get_or_init(LedgerRegistry::new)
     }
 
-    /// One canonical string per file: two spellings of one file are one
+    /// The daemon manager this registry opens session databases through.
+    pub fn daemon(&self) -> &OkfDaemonManager {
+        &self.daemon
+    }
+
+    /// One canonical string per file: two spellings of one path are one
     /// entry, case folded on Windows as `os.path.normcase` does.
     pub fn key(path: impl AsRef<Path>) -> String {
         let path = path.as_ref();
@@ -138,7 +149,6 @@ impl LedgerRegistry {
         } else {
             std::env::current_dir().map(|d| d.join(path)).unwrap_or_else(|_| path.to_path_buf())
         };
-        // The file may not exist yet; its directory usually does.
         let resolved = match (abs.parent(), abs.file_name()) {
             (Some(dir), Some(name)) => {
                 std::fs::canonicalize(dir).map(|d| d.join(name)).unwrap_or_else(|_| abs.clone())
@@ -154,38 +164,20 @@ impl LedgerRegistry {
         }
     }
 
-    /// The shared handle for `path`, opening it once if needed and checking
-    /// it is a `kind` ledger.
+    /// The shared handle for *path*, opening the session database if needed.
+    ///
+    /// The kind is kept for callers' labels; there is only one session
+    /// database, so it no longer selects or stamps a file.
     pub async fn acquire(&self, path: impl AsRef<Path>, kind: LedgerKind) -> Result<LedgerHandle> {
         let path = path.as_ref();
         let key = Self::key(path);
         let mut open = self.open.lock().await;
         if let Some(l) = open.get(&key) {
-            if l.kind != kind {
-                return Err(LedgerError::WrongKind {
-                    path: l.path.clone(),
-                    found: l.kind.as_str().into(),
-                    wanted: kind,
-                });
-            }
             l.refs.fetch_add(1, Ordering::Relaxed);
             return Ok(l.clone());
         }
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir)?;
-        }
-        let db = Database::open(path).await?;
-        if let Err(e) = stamp(&db, path, kind).await {
-            let _ = db.close().await;
-            return Err(e);
-        }
-        let ledger = Arc::new(Ledger {
-            db,
-            path: path.to_path_buf(),
-            kind,
-            refs: AtomicUsize::new(1),
-            decision: Mutex::new(()),
-        });
+        let store = SessionStore::open_path_with_manager(path, &self.daemon).await?;
+        let ledger = Arc::new(Ledger { store, kind, refs: AtomicUsize::new(1) });
         open.insert(key, ledger.clone());
         Ok(ledger)
     }
@@ -195,7 +187,6 @@ impl LedgerRegistry {
         let open = self.open.lock().await;
         match open.get(&Self::key(path)) {
             Some(l) => {
-                // Under the map lock, so nothing races this read-modify-write.
                 let n = l.refs().saturating_sub(1);
                 l.refs.store(n, Ordering::Relaxed);
                 n
@@ -204,7 +195,7 @@ impl LedgerRegistry {
         }
     }
 
-    /// The handle for `path` if this process already has it open.
+    /// The handle for *path* if this process already has it open.
     pub async fn get(&self, path: impl AsRef<Path>) -> Option<LedgerHandle> {
         self.open.lock().await.get(&Self::key(path)).cloned()
     }
@@ -227,32 +218,31 @@ impl LedgerRegistry {
         self.len().await == 0
     }
 
-    /// Close one ledger, writing its final snapshot. Owner only.
+    /// Close one session database: release its lease and forget the handle.
     ///
-    /// Python closes regardless of who still holds the handle; here a handle
-    /// still shared by a live adapter cannot be closed under it, so the file
-    /// stays registered and the refusal says how many hold it.
+    /// A handle still shared by a live adapter cannot be closed under it, so
+    /// the refusal says how many hold it and the database stays registered.
     pub async fn close(&self, path: impl AsRef<Path>) -> Result<bool> {
         let key = Self::key(path);
-        let mut open = self.open.lock().await;
-        let Some(ledger) = open.remove(&key) else {
+        let ledger = self.open.lock().await.remove(&key);
+        let Some(ledger) = ledger else {
             return Ok(false);
         };
         match Arc::try_unwrap(ledger) {
             Ok(l) => {
-                l.db.close().await?;
+                l.store.release().await;
                 Ok(true)
             }
             Err(shared) => {
                 let holders = Arc::strong_count(&shared) - 1;
-                let path = shared.path.clone();
-                open.insert(key, shared);
+                let path = shared.path().to_path_buf();
+                self.open.lock().await.insert(key, shared);
                 Err(LedgerError::InUse { path, holders })
             }
         }
     }
 
-    /// Close every ledger nobody else holds; returns how many closed. The
+    /// Close every database nobody else holds; returns how many closed. The
     /// first refusal is returned after the rest have been tried.
     pub async fn close_all(&self) -> Result<usize> {
         let keys: Vec<String> = self.open.lock().await.keys().cloned().collect();
@@ -272,25 +262,4 @@ impl LedgerRegistry {
             None => Ok(closed),
         }
     }
-}
-
-/// Check the file's marks, or make them on a file that has none.
-async fn stamp(db: &Database, path: &Path, kind: LedgerKind) -> Result<()> {
-    match db.kv_get(KIND_KEY).await? {
-        Some(found) if found != kind.as_str() => {
-            return Err(LedgerError::WrongKind { path: path.to_path_buf(), found, wanted: kind });
-        }
-        Some(_) => {}
-        None => db.kv_put(KIND_KEY, kind.as_str()).await?,
-    }
-    match db.kv_get(SCHEMA_KEY).await? {
-        Some(v) => {
-            let found = v.trim().parse::<u32>().unwrap_or(u32::MAX);
-            if found > SCHEMA {
-                return Err(LedgerError::Schema { path: path.to_path_buf(), found, supported: SCHEMA });
-            }
-        }
-        None => db.kv_put(SCHEMA_KEY, SCHEMA.to_string()).await?,
-    }
-    Ok(())
 }

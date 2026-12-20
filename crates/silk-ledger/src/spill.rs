@@ -23,7 +23,7 @@ use std::time::SystemTime;
 
 use regex::Regex;
 
-use crate::store;
+use crate::time;
 
 pub const SPILL_DIR: &str = ".silk/spill";
 pub const DEFAULT_THRESHOLD: usize = 4000;
@@ -139,7 +139,7 @@ impl SpillWriter {
     /// Write `text`; its path, or `None` if it could not be written.
     pub fn write(&mut self, text: &str, tool_name: &str, label: &str) -> Option<PathBuf> {
         self.n += 1;
-        let stamp = store::timestamp_compact(&store::now_iso(), 'T');
+        let stamp = time::timestamp_compact(&time::now_iso(), 'T');
         let mut name = format!("{stamp}-{}-{:02}", slug(tool_name, 40), self.n);
         if !label.is_empty() {
             name = format!("{name}-{}", slug(label, 40));

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The plan tools (Python `task_tracker.py`), on the Macrame task ledger.
+//! The plan tools (Python `task_tracker.py`), on the session database's task ledger.
 //!
 //! Four mutations (add, complete, rescope, revise-goal) take a required,
 //! non-blank rationale, so the plan never changes without a reason. Every

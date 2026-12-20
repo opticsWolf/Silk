@@ -1,36 +1,32 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The plan as a ledger (Python `ledger.TaskLedger`, D63–D66).
+//! The plan over the session database's `plan_*` / `task_*` ops (Python
+//! `ledger.TaskLedger`, D63–D66).
 //!
-//! The on-disk model is Python's, concept for concept, so a plan either side
-//! wrote opens on the other:
+//! The server keeps one plan per workspace (`plan_id: "default"`), its tasks
+//! and its revision log. Every mutation names the revision it read as
+//! `expected_revision`; a stale read or a claim held by someone else comes
+//! back as data (`{"status":"conflict", …}`), which this crate turns into
+//! the [`Commit`] wordings callers already know. Nothing is deleted (Doctrine
+//! V): a dropped task is a status, a revision is a row.
 //!
-//! | concept | id | payload |
-//! |---|---|---|
-//! | head | `silk:plan:head` | `{plan_id}` |
-//! | plan | `plan:<pid>` | `{plan_id, created_at, updated_at, revision, goal}` |
-//! | task | `task:<pid>:<tid>` | `{id, status, parent, order, note, origin, …}`; the title is the concept's |
-//! | revision | `rev:<pid>:<n>` | `{revision, at, actor, op, args, rationale, deviation}` |
-//! | agent | `agent:<actor>` | `{actor}` |
-//!
-//! Edges: `HASTASK`, `HASREVISION`, `SUBTASKOF`, `CLAIMEDBY`, `DONEBY`.
-//!
-//! Every mutation is read-check-assert under the file's decision lock, so
-//! a contested claim has exactly one winner; the loser gets a
-//! [`Conflict`] and nothing is written. Nothing is ever deleted (Doctrine
-//! V): a dropped task is a superseded status.
+//! The public [`Plan`], [`Task`], [`Goal`], [`Deviation`] and [`Conflict`]
+//! shapes are unchanged, and `load(as_of)` still reads the plan as it stood.
 
 use std::path::Path;
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value as J};
-use sha2::{Digest, Sha256};
+use serde_json::{json, Value as J};
+use silk_okf::contract::{
+    GoalReviseParams, PlanGetParams, PlanRevisionsParams, PlanStartParams, TaskAddParams, TaskClaimParams,
+    TaskCompleteParams, TaskRescopeParams, TaskUpdateParams,
+};
+use silk_okf::ops::{PlanOutcome, SessionConflict, SessionPlan, SessionRevision, SessionTask};
 
 use crate::error::{LedgerError, Result};
 use crate::registry::{LedgerHandle, LedgerKind, LedgerRegistry};
-use crate::store::{self, Payload};
+use crate::time;
 
 pub const EDGE_HAS_TASK: &str = "HASTASK";
 pub const EDGE_HAS_REVISION: &str = "HASREVISION";
@@ -57,14 +53,12 @@ pub const OP_RESCOPE: &str = "task_rescope";
 pub const OP_GOAL: &str = "goal_revise";
 pub const OP_CLAIM: &str = "task_claim";
 
-/// A task status's glyph, as the plan's markdown shows it: an emoji shortcode a
-/// markdown renderer expands.
-///
-/// One table, next to [`STATUSES`], because Python had three — `_STATUS_GLYPH`
-/// in the plan store, `_LANE_GLYPH` in the Task Hub and the plan tool's own —
-/// and a status that gained a glyph in one of them read differently in the
-/// other two. `""` is a status this ledger does not know, which is what a
-/// hand-edited plan file can carry.
+/// How many plan revisions `load`/`history` read in one call.
+const REVISION_FETCH: i64 = 1_000_000;
+/// How many times a mutation retries a stale revision before giving up.
+const MAX_TRIES: usize = 256;
+
+/// A task status's glyph, as the plan's markdown shows it.
 pub fn status_glyph(status: &str) -> &'static str {
     match status {
         "pending" => ":white_large_square:",
@@ -114,22 +108,6 @@ pub struct Task {
     pub done_by: Option<String>,
     pub created_at: String,
     pub updated_at: String,
-}
-
-impl Task {
-    /// The payload Python's `_task_body` writes (the title is the concept's).
-    fn body(&self) -> Payload {
-        let J::Object(m) = json!({
-            "id": self.id, "status": self.status, "parent": self.parent,
-            "order": self.order, "note": self.note, "origin": self.origin,
-            "added_by": self.added_by, "claimed_by": self.claimed_by,
-            "done_by": self.done_by, "created_at": self.created_at,
-            "updated_at": self.updated_at,
-        }) else {
-            unreachable!()
-        };
-        m
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -182,12 +160,6 @@ pub struct Conflict {
     pub target: Option<String>,
 }
 
-impl Conflict {
-    fn new(reason: impl Into<String>, target: impl Into<String>) -> Self {
-        Conflict { current_revision: 0, reason: reason.into(), target: Some(target.into()) }
-    }
-}
-
 /// What a mutation came to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Commit {
@@ -231,35 +203,92 @@ impl TaskSpec {
     }
 }
 
-/// A decided mutation: the writes, and what the revision log says of it.
-struct Work {
-    op: J,
-    goal: Option<J>,
-    deviation: Option<J>,
-    writes: Vec<Write>,
-}
-
-enum Write {
-    Put { id: String, title: String, body: Payload },
-    Assert { source: String, target: String, kind: &'static str },
-    Link { source: String, target: String, kind: &'static str },
-    Agent(String),
-}
-
 pub struct TaskLedger {
     ledger: LedgerHandle,
-    pid: Mutex<Option<String>>,
+}
+
+fn task_from_session(t: SessionTask) -> Task {
+    Task {
+        id: t.id,
+        title: t.title,
+        status: t.status,
+        parent: t.parent,
+        order: t.order,
+        note: t.note.unwrap_or_default(),
+        origin: t.origin,
+        added_by: t.added_by.unwrap_or_default(),
+        claimed_by: t.claimed_by,
+        done_by: t.done_by,
+        created_at: t.created_at,
+        updated_at: t.updated_at,
+    }
+}
+
+fn deviation_from_revision(rev: SessionRevision) -> Option<Deviation> {
+    let dev = rev.deviation?;
+    let obj = dev.as_object()?;
+    if obj.is_empty() {
+        return None;
+    }
+    let text = |key: &str| obj.get(key).and_then(J::as_str).unwrap_or_default().to_string();
+    let target = if obj.contains_key("target") {
+        text("target")
+    } else if obj.contains_key("task_id") {
+        text("task_id")
+    } else {
+        "goal".to_string()
+    };
+    let from_val = obj
+        .get("from")
+        .cloned()
+        .unwrap_or_else(|| obj.get("from_status").map(|status| json!({"status": status})).unwrap_or(J::Null));
+    let to_val = obj.get("to").cloned().unwrap_or(J::Null);
+    Some(Deviation {
+        at: rev.at,
+        actor: rev.actor,
+        kind: text("kind"),
+        target,
+        from_val,
+        to_val,
+        rationale: rev.rationale.unwrap_or_default(),
+    })
+}
+
+fn plan_from_session(plan: SessionPlan, revisions: Vec<SessionRevision>, as_of: Option<&str>) -> Plan {
+    let mut tasks: Vec<Task> = plan.tasks.into_iter().map(task_from_session).collect();
+    tasks.sort_by(|a, b| (a.order, &a.id).cmp(&(b.order, &b.id)));
+    let mut chronological = revisions;
+    chronological.reverse();
+    let deviations = chronological
+        .into_iter()
+        .filter(|rev| as_of.is_none_or(|ts| time::at_or_before(&rev.at, ts)))
+        .filter_map(deviation_from_revision)
+        .collect();
+    Plan {
+        plan_id: plan.plan_id,
+        created_at: plan.created_at,
+        updated_at: plan.updated_at,
+        revision: plan.revision,
+        goal: Goal {
+            text: plan.goal.text,
+            original_text: plan.goal.original_text,
+            acceptance: plan.goal.acceptance,
+            revised: plan.goal.revised,
+        },
+        tasks,
+        deviations,
+    }
 }
 
 impl TaskLedger {
-    /// `root`'s task ledger (`<root>/ledger.macrame`) in the process registry.
+    /// `root`'s plan in its session database (`<root>/.silk/session.okf`).
     pub async fn open(root: impl AsRef<Path>) -> Result<Self> {
         Self::open_at(LedgerRegistry::global(), LedgerKind::Tasks.path_in(root)).await
     }
 
     pub async fn open_at(registry: &LedgerRegistry, path: impl AsRef<Path>) -> Result<Self> {
         let ledger = registry.acquire(path, LedgerKind::Tasks).await?;
-        Ok(TaskLedger { ledger, pid: Mutex::new(None) })
+        Ok(TaskLedger { ledger })
     }
 
     pub fn handle(&self) -> &LedgerHandle {
@@ -270,133 +299,58 @@ impl TaskLedger {
         self.ledger.path()
     }
 
-    fn cached_pid(&self) -> Option<String> {
-        self.pid.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    fn error(&self, op: &str, source: silk_okf::Error) -> LedgerError {
+        self.ledger.store().error(op, source)
     }
 
-    fn set_pid(&self, pid: Option<String>) {
-        *self.pid.lock().unwrap_or_else(|e| e.into_inner()) = pid;
-    }
-
-    /// The plan id the head points at.
-    async fn head(&self) -> Result<Option<String>> {
-        if let Some(pid) = self.cached_pid() {
-            return Ok(Some(pid));
+    async fn revision_log(&self, as_of: Option<&str>) -> Result<Vec<SessionRevision>> {
+        let ops = self.ledger.store().ops();
+        let mut rows = ops
+            .plan_revisions(&PlanRevisionsParams {
+                plan_id: None,
+                limit: Some(REVISION_FETCH),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| self.error("plan_revisions", e))?;
+        if let Some(ts) = as_of {
+            rows.retain(|rev| time::at_or_before(&rev.at, ts));
         }
-        let Some(node) = store::concept(self.ledger.db(), HEAD_ID, None).await? else {
-            return Ok(None);
-        };
-        let pid = store::payload(&node)
-            .get("plan_id")
-            .and_then(J::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        self.set_pid(pid.clone());
-        Ok(pid)
+        Ok(rows)
     }
 
     /// The plan now, or as it stood at `as_of` (a canonical timestamp).
     pub async fn load(&self, as_of: Option<&str>) -> Result<Option<Plan>> {
-        let db = self.ledger.db();
-        let Some(pid) = self.head().await? else {
+        let ops = self.ledger.store().ops();
+        let out = ops
+            .plan_get(&PlanGetParams {
+                plan_id: None,
+                as_of: as_of.map(|ts| json!(ts)),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| self.error("plan_get", e))?;
+        let Some(plan) = out.plan else {
             return Ok(None);
         };
-        let Some(plan_node) = store::concept(db, &plan_cid(&pid), as_of).await? else {
-            return Ok(None);
-        };
-        let head = store::payload(&plan_node);
-        let goal = head.get("goal").and_then(J::as_object).cloned().unwrap_or_default();
-
-        let mut tasks = Vec::new();
-        for node in store::related(db, &plan_cid(&pid), EDGE_HAS_TASK, as_of).await? {
-            let b = store::payload(&node);
-            if b.is_empty() {
-                continue;
-            }
-            tasks.push(Task {
-                id: s(&b, "id", ""),
-                title: node.title.clone(),
-                status: s(&b, "status", "pending"),
-                parent: opt(&b, "parent"),
-                order: b.get("order").and_then(J::as_i64).unwrap_or(0),
-                note: s(&b, "note", ""),
-                origin: s(&b, "origin", "added"),
-                added_by: s(&b, "added_by", "agent"),
-                claimed_by: opt(&b, "claimed_by"),
-                done_by: opt(&b, "done_by"),
-                created_at: s(&b, "created_at", ""),
-                updated_at: s(&b, "updated_at", ""),
-            });
-        }
-        tasks.sort_by(|a, b| (a.order, &a.id).cmp(&(b.order, &b.id)));
-
-        let mut deviations = Vec::new();
-        for entry in self.revisions(&pid, as_of).await? {
-            let Some(dev) = entry.get("deviation").and_then(J::as_object).filter(|d| !d.is_empty()) else {
-                continue;
-            };
-            deviations.push(Deviation {
-                at: s(&entry, "at", ""),
-                actor: s(&entry, "actor", ""),
-                kind: s(dev, "kind", ""),
-                target: s(dev, "target", ""),
-                from_val: dev.get("from").cloned().unwrap_or(J::Null),
-                to_val: dev.get("to").cloned().unwrap_or(J::Null),
-                rationale: s(&entry, "rationale", ""),
-            });
-        }
-
-        Ok(Some(Plan {
-            plan_id: pid,
-            created_at: s(&head, "created_at", ""),
-            updated_at: s(&head, "updated_at", ""),
-            revision: head.get("revision").and_then(J::as_i64).unwrap_or(0),
-            goal: Goal {
-                text: s(&goal, "text", ""),
-                original_text: s(&goal, "original_text", ""),
-                acceptance: goal
-                    .get("acceptance")
-                    .and_then(J::as_array)
-                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-                    .unwrap_or_default(),
-                revised: goal.get("revised").and_then(J::as_bool).unwrap_or(false),
-            },
-            tasks,
-            deviations,
-        }))
-    }
-
-    /// The revision log, oldest first.
-    async fn revisions(&self, pid: &str, as_of: Option<&str>) -> Result<Vec<Payload>> {
-        let mut entries: Vec<Payload> =
-            store::related(self.ledger.db(), &plan_cid(pid), EDGE_HAS_REVISION, as_of)
-                .await?
-                .iter()
-                .map(store::payload)
-                .filter(|b| !b.is_empty())
-                .collect();
-        entries.sort_by_key(|e| e.get("revision").and_then(J::as_i64).unwrap_or(0));
-        Ok(entries)
+        let revisions = self.revision_log(as_of).await?;
+        Ok(Some(plan_from_session(plan, revisions, as_of)))
     }
 
     /// Recent revision-log entries, newest first.
     pub async fn history(&self, limit: Option<usize>) -> Result<Vec<J>> {
-        let Some(pid) = self.head().await? else {
-            return Ok(Vec::new());
-        };
         let rows: Vec<J> = self
-            .revisions(&pid, None)
+            .revision_log(None)
             .await?
             .into_iter()
-            .rev()
             .map(|e| {
                 json!({
-                    "revision": e.get("revision").cloned().unwrap_or(json!(0)),
-                    "at": e.get("at").cloned().unwrap_or(json!("")),
-                    "actor": e.get("actor").cloned().unwrap_or(json!("")),
-                    "op": e.get("op").cloned().unwrap_or(json!("")),
-                    "args": e.get("args").filter(|a| !a.is_null()).cloned().unwrap_or(json!({})),
-                    "rationale": e.get("rationale").cloned().unwrap_or(J::Null),
+                    "revision": e.revision,
+                    "at": e.at,
+                    "actor": e.actor,
+                    "op": e.op,
+                    "args": if e.args.is_null() { json!({}) } else { e.args },
+                    "rationale": e.rationale,
                 })
             })
             .collect();
@@ -413,153 +367,116 @@ impl TaskLedger {
         acceptance: &[String],
         tasks: &[TaskSpec],
         actor: &str,
-        now: Option<&str>,
+        _now: Option<&str>,
     ) -> Result<Plan> {
-        let now = now.map_or_else(store::now_iso, str::to_string);
-        let _decision = self.ledger.decide().await;
-        if self.load(None).await?.is_some() {
-            return Err(LedgerError::Invalid(
-                "A plan already exists; use task_add / task_update / … instead of plan_start.".into(),
-            ));
-        }
-        let db = self.ledger.db();
-        let pid = new_pid(self.ledger.path());
-
-        store::put(
-            db,
-            &plan_cid(&pid),
-            goal,
-            &json!({
-                "plan_id": pid, "created_at": now, "updated_at": now,
-                "revision": tasks.len(),
-                "goal": {"text": goal, "original_text": goal,
-                         "acceptance": acceptance, "revised": false},
-            }),
-        )
-        .await?;
-        let mut edges = Vec::new();
-        for (index, spec) in tasks.iter().enumerate() {
-            let tid = format!("t{}", index + 1);
-            let title = spec.title.trim();
-            let title = if title.is_empty() { tid.as_str() } else { title };
-            store::put(
-                db,
-                &task_cid(&pid, &tid),
-                title,
-                &json!({
-                    "id": tid, "status": "pending", "parent": spec.parent,
-                    "order": index, "note": spec.note,
-                    "origin": "initial", "added_by": actor, "claimed_by": null,
-                    "done_by": null, "created_at": now, "updated_at": now,
-                }),
-            )
-            .await?;
-            let at = store::now(db);
-            edges.push(store::edge(&plan_cid(&pid), &task_cid(&pid, &tid), EDGE_HAS_TASK, &at));
-            if let Some(parent) = spec.parent.as_deref().filter(|p| !p.is_empty()) {
-                edges.push(store::edge(&task_cid(&pid, &tid), &task_cid(&pid, parent), EDGE_SUBTASK_OF, &at));
+        let ops = self.ledger.store().ops();
+        let tasks_json: Vec<J> = tasks
+            .iter()
+            .enumerate()
+            .map(|(index, spec)| {
+                let tid = format!("t{}", index + 1);
+                let title = spec.title.trim();
+                let title = if title.is_empty() { tid } else { title.to_string() };
+                json!({"title": title, "parent": spec.parent, "note": spec.note})
+            })
+            .collect();
+        let out = ops
+            .plan_start(&PlanStartParams {
+                goal: goal.to_string(),
+                actor: actor.to_string(),
+                acceptance: Some(acceptance.to_vec()),
+                tasks: if tasks_json.is_empty() { None } else { Some(tasks_json) },
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| self.error("plan_start", e))?;
+        match out.status.as_str() {
+            "applied" => self
+                .load(None)
+                .await?
+                .ok_or_else(|| LedgerError::Invalid("the plan just written did not read back".into())),
+            "conflict" => {
+                let reason = out.conflict.map(|c| c.reason).unwrap_or_default();
+                if reason == "plan_exists" {
+                    Err(LedgerError::Invalid(
+                        "A plan already exists; use task_add / task_update / … instead of plan_start.".into(),
+                    ))
+                } else {
+                    Err(LedgerError::Invalid(format!("plan_start refused: {reason}")))
+                }
             }
+            other => Err(LedgerError::Invalid(format!("plan_start returned unexpected status '{other}'"))),
         }
-        if !edges.is_empty() {
-            db.write_bulk_atomic(edges).await?;
-        }
-        self.set_pid(Some(pid.clone()));
-        self.record(
-            &pid,
-            actor,
-            &now,
-            OP_START,
-            json!({"goal": goal, "acceptance": acceptance, "tasks": tasks.len()}),
-            None,
-            None,
-        )
-        .await?;
-        store::put(db, HEAD_ID, "current plan", &json!({"plan_id": pid})).await?;
-        self.load(None)
-            .await?
-            .ok_or_else(|| LedgerError::Invalid("the plan just written did not read back".into()))
     }
 
-    /// Append one revision-log entry, numbered by its place in the log.
-    #[allow(clippy::too_many_arguments)]
-    async fn record(
-        &self,
-        pid: &str,
-        actor: &str,
-        now: &str,
-        op: &str,
-        args: J,
-        rationale: Option<&str>,
-        deviation: Option<J>,
-    ) -> Result<()> {
-        let db = self.ledger.db();
-        let n = self.revisions(pid, None).await?.len() as i64 + 1;
-        let rid = revision_cid(pid, n);
-        store::put(
-            db,
-            &rid,
-            op,
-            &json!({
-                "revision": n, "at": now, "actor": actor, "op": op,
-                "args": args, "rationale": rationale, "deviation": deviation,
-            }),
-        )
-        .await?;
-        db.assert_edge(store::edge(&plan_cid(pid), &rid, EDGE_HAS_REVISION, &store::now(db))).await?;
-        Ok(())
+    fn conflict_wording(&self, op: &str, plan: &Plan, conflict: SessionConflict) -> Conflict {
+        let target_value = conflict.target.as_ref();
+        let target_id = target_value.and_then(|target| {
+            target
+                .get("task_id")
+                .and_then(J::as_str)
+                .or_else(|| target.get("plan_id").and_then(J::as_str))
+                .map(str::to_string)
+        });
+        let reason = match conflict.reason.as_str() {
+            "claimed" => {
+                let by = target_value
+                    .and_then(|target| target.get("claimed_by").and_then(J::as_str))
+                    .unwrap_or("another");
+                let id = target_id.clone().unwrap_or_default();
+                format!("task '{id}' is claimed by {by}")
+            }
+            "task_closed" => {
+                let id = target_id.clone().unwrap_or_default();
+                let status = target_value.and_then(|target| target.get("status").and_then(J::as_str));
+                let task = plan.task(&id);
+                match status {
+                    Some("done") => {
+                        let by = task
+                            .and_then(|task| task.done_by.as_deref())
+                            .filter(|by| !by.is_empty())
+                            .unwrap_or("unknown");
+                        format!("task '{id}' is already done (by {by})")
+                    }
+                    Some("dropped") if op == OP_COMPLETE => {
+                        format!("task '{id}' was dropped; cannot complete")
+                    }
+                    Some("dropped") => format!("task '{id}' is already dropped"),
+                    _ => format!("task '{id}' is closed"),
+                }
+            }
+            "plan_exists" => {
+                "A plan already exists; use task_add / task_update / … instead of plan_start.".to_string()
+            }
+            other => other.to_string(),
+        };
+        Conflict {
+            current_revision: conflict.current_revision,
+            reason,
+            target: target_id.or_else(|| (op == OP_GOAL).then(|| "goal".to_string())),
+        }
     }
 
-    /// Read-check-assert under the decision lock (D64).
-    async fn commit(
-        &self,
-        actor: &str,
-        now: &str,
-        op: &str,
-        rationale: Option<&str>,
-        decide: impl FnOnce(&Plan) -> std::result::Result<Work, Conflict>,
-    ) -> Result<Commit> {
-        let _decision = self.ledger.decide().await;
-        let Some(plan) = self.load(None).await? else {
-            return Ok(Commit::NoPlan);
-        };
-        let work = match decide(&plan) {
-            Ok(w) => w,
-            Err(mut c) => {
-                c.current_revision = plan.revision;
-                return Ok(Commit::Conflict(c));
+    /// Fold one server outcome into a [`Commit`]; `Ok(None)` asks the caller
+    /// to re-read and retry because the revision moved under it.
+    async fn finish_outcome(&self, op: &str, plan: &Plan, out: PlanOutcome) -> Result<Option<Commit>> {
+        match out.status.as_str() {
+            "applied" => {
+                let plan = self.load(None).await?.ok_or_else(|| {
+                    LedgerError::Invalid("the plan vanished after an applied mutation".into())
+                })?;
+                Ok(Some(Commit::Applied(plan)))
             }
-        };
-        let db = self.ledger.db();
-        for w in work.writes {
-            match w {
-                Write::Put { id, title, body } => {
-                    store::put(db, &id, &title, &J::Object(body)).await?;
+            "no_plan" => Ok(Some(Commit::NoPlan)),
+            "conflict" => {
+                let conflict = out.conflict.unwrap_or_default();
+                if conflict.reason == "stale_revision" {
+                    return Ok(None);
                 }
-                Write::Assert { source, target, kind } => {
-                    db.assert_edge(store::edge(&source, &target, kind, &store::now(db))).await?;
-                }
-                Write::Link { source, target, kind } => store::link(db, &source, &target, kind).await?,
-                Write::Agent(actor) => ensure_agent(db, &actor).await?,
+                Ok(Some(Commit::Conflict(self.conflict_wording(op, plan, conflict))))
             }
+            other => Err(LedgerError::Invalid(format!("{op} returned an unexpected plan status '{other}'"))),
         }
-        let pc = plan_cid(&plan.plan_id);
-        let mut head = match store::concept(db, &pc, None).await? {
-            Some(n) => store::payload(&n),
-            None => Map::new(),
-        };
-        head.insert("revision".into(), json!(plan.revision + 1));
-        head.insert("updated_at".into(), json!(now));
-        if let Some(goal) = work.goal {
-            head.insert("goal".into(), goal);
-        }
-        let title =
-            head.get("goal").and_then(|g| g.get("text")).and_then(J::as_str).unwrap_or("").to_string();
-        store::put(db, &pc, &title, &J::Object(head)).await?;
-        self.record(&plan.plan_id, actor, now, op, work.op, rationale, work.deviation).await?;
-        Ok(match self.load(None).await? {
-            Some(p) => Commit::Applied(p),
-            None => Commit::NoPlan,
-        })
     }
 
     pub async fn add_task(
@@ -568,52 +485,43 @@ impl TaskLedger {
         parent: Option<&str>,
         note: &str,
         actor: &str,
-        now: Option<&str>,
+        _now: Option<&str>,
         rationale: &str,
     ) -> Result<Commit> {
-        let now = now.map_or_else(store::now_iso, str::to_string);
-        let stamp = now.clone();
-        self.commit(actor, &now, OP_ADD, Some(rationale), |plan| {
+        let ops = self.ledger.store().ops();
+        for _ in 0..MAX_TRIES {
+            let Some(plan) = self.load(None).await? else {
+                return Ok(Commit::NoPlan);
+            };
             if let Some(p) = parent {
                 if plan.task(p).is_none() {
-                    return Err(Conflict::new(format!("parent task '{p}' does not exist"), p));
+                    return Ok(Commit::Conflict(Conflict {
+                        current_revision: plan.revision,
+                        reason: format!("parent task '{p}' does not exist"),
+                        target: Some(p.to_string()),
+                    }));
                 }
             }
             let tid = plan.next_task_id();
-            let order = plan.tasks.iter().map(|t| t.order).max().unwrap_or(-1) + 1;
-            let pid = &plan.plan_id;
             let trimmed = title.trim();
-            let J::Object(body) = json!({
-                "id": tid, "status": "pending", "parent": parent,
-                "order": order, "note": note, "origin": "added",
-                "added_by": actor, "claimed_by": null, "done_by": null,
-                "created_at": stamp, "updated_at": stamp,
-            }) else {
-                unreachable!()
-            };
-            let mut writes = vec![
-                Write::Put {
-                    id: task_cid(pid, &tid),
-                    title: if trimmed.is_empty() { tid.clone() } else { trimmed.to_string() },
-                    body,
-                },
-                Write::Assert { source: plan_cid(pid), target: task_cid(pid, &tid), kind: EDGE_HAS_TASK },
-            ];
-            if let Some(p) = parent.filter(|p| !p.is_empty()) {
-                writes.push(Write::Assert {
-                    source: task_cid(pid, &tid),
-                    target: task_cid(pid, p),
-                    kind: EDGE_SUBTASK_OF,
-                });
+            let send_title = if trimmed.is_empty() { tid.as_str() } else { trimmed };
+            let out = ops
+                .task_add(&TaskAddParams {
+                    title: send_title.to_string(),
+                    actor: actor.to_string(),
+                    parent: parent.map(str::to_string),
+                    note: Some(note.to_string()),
+                    rationale: Some(rationale.to_string()),
+                    expected_revision: Some(plan.revision),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| self.error("task_add", e))?;
+            if let Some(commit) = self.finish_outcome(OP_ADD, &plan, out).await? {
+                return Ok(commit);
             }
-            Ok(Work {
-                op: json!({"id": tid, "title": title, "parent": parent}),
-                goal: None,
-                deviation: None,
-                writes,
-            })
-        })
-        .await
+        }
+        Err(LedgerError::Invalid("the plan kept changing; try again".into()))
     }
 
     pub async fn update_task(
@@ -623,13 +531,19 @@ impl TaskLedger {
         title: Option<&str>,
         note: Option<&str>,
         actor: &str,
-        now: Option<&str>,
+        _now: Option<&str>,
     ) -> Result<Commit> {
-        let now = now.map_or_else(store::now_iso, str::to_string);
-        let stamp = now.clone();
-        self.commit(actor, &now, OP_UPDATE, None, |plan| {
+        let ops = self.ledger.store().ops();
+        for _ in 0..MAX_TRIES {
+            let Some(plan) = self.load(None).await? else {
+                return Ok(Commit::NoPlan);
+            };
             let Some(task) = plan.task(task_id) else {
-                return Err(Conflict::new(format!("task '{task_id}' does not exist"), task_id));
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: format!("task '{task_id}' does not exist"),
+                    target: Some(task_id.to_string()),
+                }));
             };
             if let Some(st) = status.filter(|st| !UPDATE_STATUSES.contains(st)) {
                 let reason = match st {
@@ -637,70 +551,102 @@ impl TaskLedger {
                     "dropped" => "use task_rescope to drop a task (it requires a rationale)".to_string(),
                     _ => format!("invalid status '{st}'"),
                 };
-                return Err(Conflict::new(reason, task_id));
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason,
+                    target: Some(task_id.to_string()),
+                }));
             }
             if status.is_none() && title.is_none() && note.is_none() {
-                return Err(Conflict::new("nothing to update", task_id));
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: "nothing to update".into(),
+                    target: Some(task_id.to_string()),
+                }));
             }
-            let mut body = task.body();
-            if let Some(st) = status {
-                body.insert("status".into(), json!(st));
+            if task.status == "done" {
+                let by = task.done_by.as_deref().filter(|by| !by.is_empty()).unwrap_or("unknown");
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: format!("task '{task_id}' is already done (by {by})"),
+                    target: Some(task_id.to_string()),
+                }));
             }
-            if let Some(n) = note {
-                body.insert("note".into(), json!(n));
+            if task.status == "dropped" {
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: format!("task '{task_id}' is already dropped"),
+                    target: Some(task_id.to_string()),
+                }));
             }
-            body.insert("updated_at".into(), json!(stamp));
-            Ok(Work {
-                op: json!({"id": task_id, "status": status, "title": title, "note": note}),
-                goal: None,
-                deviation: None,
-                writes: vec![Write::Put {
-                    id: task_cid(&plan.plan_id, task_id),
-                    title: title.unwrap_or(&task.title).to_string(),
-                    body,
-                }],
-            })
-        })
-        .await
+            let out = ops
+                .task_update(&TaskUpdateParams {
+                    task_id: task_id.to_string(),
+                    actor: actor.to_string(),
+                    status: status.map(str::to_string),
+                    title: title.map(str::to_string),
+                    note: note.map(str::to_string),
+                    expected_revision: Some(plan.revision),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| self.error("task_update", e))?;
+            if let Some(commit) = self.finish_outcome(OP_UPDATE, &plan, out).await? {
+                return Ok(commit);
+            }
+        }
+        Err(LedgerError::Invalid("the plan kept changing; try again".into()))
     }
 
     pub async fn complete_task(
         &self,
         task_id: &str,
         actor: &str,
-        now: Option<&str>,
+        _now: Option<&str>,
         rationale: &str,
     ) -> Result<Commit> {
-        let now = now.map_or_else(store::now_iso, str::to_string);
-        let stamp = now.clone();
-        self.commit(actor, &now, OP_COMPLETE, Some(rationale), |plan| {
+        let ops = self.ledger.store().ops();
+        for _ in 0..MAX_TRIES {
+            let Some(plan) = self.load(None).await? else {
+                return Ok(Commit::NoPlan);
+            };
             let Some(task) = plan.task(task_id) else {
-                return Err(Conflict::new(format!("task '{task_id}' does not exist"), task_id));
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: format!("task '{task_id}' does not exist"),
+                    target: Some(task_id.to_string()),
+                }));
             };
             if task.status == "done" {
-                let by = task.done_by.as_deref().filter(|s| !s.is_empty()).unwrap_or("unknown");
-                return Err(Conflict::new(format!("task '{task_id}' is already done (by {by})"), task_id));
+                let by = task.done_by.as_deref().filter(|by| !by.is_empty()).unwrap_or("unknown");
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: format!("task '{task_id}' is already done (by {by})"),
+                    target: Some(task_id.to_string()),
+                }));
             }
             if task.status == "dropped" {
-                return Err(Conflict::new(format!("task '{task_id}' was dropped; cannot complete"), task_id));
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: format!("task '{task_id}' was dropped; cannot complete"),
+                    target: Some(task_id.to_string()),
+                }));
             }
-            let mut body = task.body();
-            body.insert("status".into(), json!("done"));
-            body.insert("done_by".into(), json!(actor));
-            body.insert("updated_at".into(), json!(stamp));
-            let tc = task_cid(&plan.plan_id, task_id);
-            Ok(Work {
-                op: json!({"id": task_id}),
-                goal: None,
-                deviation: None,
-                writes: vec![
-                    Write::Put { id: tc.clone(), title: task.title.clone(), body },
-                    Write::Agent(actor.to_string()),
-                    Write::Link { source: tc, target: agent_cid(actor), kind: EDGE_DONE_BY },
-                ],
-            })
-        })
-        .await
+            let out = ops
+                .task_complete(&TaskCompleteParams {
+                    task_id: task_id.to_string(),
+                    actor: actor.to_string(),
+                    rationale: rationale.to_string(),
+                    expected_revision: Some(plan.revision),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| self.error("task_complete", e))?;
+            if let Some(commit) = self.finish_outcome(OP_COMPLETE, &plan, out).await? {
+                return Ok(commit);
+            }
+        }
+        Err(LedgerError::Invalid("the plan kept changing; try again".into()))
     }
 
     pub async fn rescope_task(
@@ -709,38 +655,74 @@ impl TaskLedger {
         new_title: Option<&str>,
         new_status: &str,
         actor: &str,
-        now: Option<&str>,
+        _now: Option<&str>,
         rationale: &str,
     ) -> Result<Commit> {
-        let now = now.map_or_else(store::now_iso, str::to_string);
-        let stamp = now.clone();
-        self.commit(actor, &now, OP_RESCOPE, Some(rationale), |plan| {
+        let ops = self.ledger.store().ops();
+        for _ in 0..MAX_TRIES {
+            let Some(plan) = self.load(None).await? else {
+                return Ok(Commit::NoPlan);
+            };
             let Some(task) = plan.task(task_id) else {
-                return Err(Conflict::new(format!("task '{task_id}' does not exist"), task_id));
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: format!("task '{task_id}' does not exist"),
+                    target: Some(task_id.to_string()),
+                }));
             };
             if !STATUSES.contains(&new_status) {
-                return Err(Conflict::new(format!("invalid status '{new_status}'"), task_id));
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: format!("invalid status '{new_status}'"),
+                    target: Some(task_id.to_string()),
+                }));
             }
             if task.status == "dropped" && new_status == "dropped" {
-                return Err(Conflict::new(format!("task '{task_id}' is already dropped"), task_id));
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: format!("task '{task_id}' is already dropped"),
+                    target: Some(task_id.to_string()),
+                }));
             }
-            let before = json!({"title": task.title, "status": task.status});
-            let mut body = task.body();
-            body.insert("status".into(), json!(new_status));
-            body.insert("updated_at".into(), json!(stamp));
-            let title = new_title.unwrap_or(&task.title).to_string();
-            Ok(Work {
-                op: json!({"id": task_id, "new_status": new_status, "new_title": new_title}),
-                goal: None,
-                deviation: Some(json!({
-                    "kind": if new_status == "dropped" { DEV_DROP } else { DEV_RESCOPE },
-                    "target": task_id, "from": before,
-                    "to": {"title": title, "status": new_status},
-                })),
-                writes: vec![Write::Put { id: task_cid(&plan.plan_id, task_id), title, body }],
-            })
-        })
-        .await
+            let out = if new_status == "dropped" {
+                ops.task_rescope(&TaskRescopeParams {
+                    task_id: task_id.to_string(),
+                    actor: actor.to_string(),
+                    rationale: rationale.to_string(),
+                    drop: Some(true),
+                    expected_revision: Some(plan.revision),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| self.error("task_rescope", e))?
+            } else if new_status == "done" {
+                ops.task_complete(&TaskCompleteParams {
+                    task_id: task_id.to_string(),
+                    actor: actor.to_string(),
+                    rationale: rationale.to_string(),
+                    expected_revision: Some(plan.revision),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| self.error("task_complete", e))?
+            } else {
+                ops.task_update(&TaskUpdateParams {
+                    task_id: task_id.to_string(),
+                    actor: actor.to_string(),
+                    status: Some(new_status.to_string()),
+                    title: new_title.map(str::to_string),
+                    rationale: Some(rationale.to_string()),
+                    expected_revision: Some(plan.revision),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| self.error("task_update", e))?
+            };
+            if let Some(commit) = self.finish_outcome(OP_RESCOPE, &plan, out).await? {
+                return Ok(commit);
+            }
+        }
+        Err(LedgerError::Invalid("the plan kept changing; try again".into()))
     }
 
     pub async fn revise_goal(
@@ -749,11 +731,14 @@ impl TaskLedger {
         acceptance_add: Option<&[String]>,
         acceptance_remove: Option<&[String]>,
         actor: &str,
-        now: Option<&str>,
+        _now: Option<&str>,
         rationale: &str,
     ) -> Result<Commit> {
-        let now = now.map_or_else(store::now_iso, str::to_string);
-        self.commit(actor, &now, OP_GOAL, Some(rationale), |plan| {
+        let ops = self.ledger.store().ops();
+        for _ in 0..MAX_TRIES {
+            let Some(plan) = self.load(None).await? else {
+                return Ok(Commit::NoPlan);
+            };
             let before_acc = plan.goal.acceptance.clone();
             let mut acceptance = before_acc.clone();
             let text = new_text.unwrap_or(&plan.goal.text).to_string();
@@ -768,84 +753,66 @@ impl TaskLedger {
                 }
             }
             if text == plan.goal.text && acceptance == before_acc {
-                return Err(Conflict::new("goal_revise changed nothing", "goal"));
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: "goal_revise changed nothing".into(),
+                    target: Some("goal".into()),
+                }));
             }
-            Ok(Work {
-                op: json!({"new_text": new_text, "acceptance_add": acceptance_add,
-                           "acceptance_remove": acceptance_remove}),
-                goal: Some(json!({
-                    "text": text, "original_text": plan.goal.original_text,
-                    "acceptance": acceptance,
-                    "revised": plan.goal.revised || text != plan.goal.original_text,
-                })),
-                deviation: Some(json!({
-                    "kind": if text != plan.goal.text { DEV_GOAL } else { DEV_ACCEPT },
-                    "target": "goal",
-                    "from": {"text": plan.goal.text, "acceptance": before_acc},
-                    "to": {"text": text, "acceptance": acceptance},
-                })),
-                writes: Vec::new(),
-            })
-        })
-        .await
+            let text_changed = text != plan.goal.text;
+            let acceptance_changed = acceptance != before_acc;
+            let out = ops
+                .goal_revise(&GoalReviseParams {
+                    actor: actor.to_string(),
+                    rationale: rationale.to_string(),
+                    text: text_changed.then(|| text.clone()),
+                    acceptance: acceptance_changed.then(|| acceptance.clone()),
+                    expected_revision: Some(plan.revision),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| self.error("goal_revise", e))?;
+            if let Some(commit) = self.finish_outcome(OP_GOAL, &plan, out).await? {
+                return Ok(commit);
+            }
+        }
+        Err(LedgerError::Invalid("the plan kept changing; try again".into()))
     }
 
-    /// Claim a task: the compound decision the lock exists for (D64).
-    pub async fn claim_task(&self, task_id: &str, actor: &str, now: Option<&str>) -> Result<Commit> {
-        let now = now.map_or_else(store::now_iso, str::to_string);
-        let stamp = now.clone();
-        self.commit(actor, &now, OP_CLAIM, None, |plan| {
+    /// Claim a task: a concurrent claim has exactly one winner.
+    pub async fn claim_task(&self, task_id: &str, actor: &str, _now: Option<&str>) -> Result<Commit> {
+        let ops = self.ledger.store().ops();
+        for _ in 0..MAX_TRIES {
+            let Some(plan) = self.load(None).await? else {
+                return Ok(Commit::NoPlan);
+            };
             let Some(task) = plan.task(task_id) else {
-                return Err(Conflict::new(format!("task '{task_id}' does not exist"), task_id));
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: format!("task '{task_id}' does not exist"),
+                    target: Some(task_id.to_string()),
+                }));
             };
             if let Some(holder) = task.claimed_by.as_deref().filter(|h| !h.is_empty() && *h != actor) {
-                return Err(Conflict::new(format!("task '{task_id}' is claimed by {holder}"), task_id));
+                return Ok(Commit::Conflict(Conflict {
+                    current_revision: plan.revision,
+                    reason: format!("task '{task_id}' is claimed by {holder}"),
+                    target: Some(task_id.to_string()),
+                }));
             }
-            let mut body = task.body();
-            body.insert("claimed_by".into(), json!(actor));
-            body.insert("updated_at".into(), json!(stamp));
-            let tc = task_cid(&plan.plan_id, task_id);
-            Ok(Work {
-                op: json!({"id": task_id}),
-                goal: None,
-                deviation: None,
-                writes: vec![
-                    Write::Put { id: tc.clone(), title: task.title.clone(), body },
-                    Write::Agent(actor.to_string()),
-                    Write::Link { source: tc, target: agent_cid(actor), kind: EDGE_CLAIMED_BY },
-                ],
-            })
-        })
-        .await
+            let out = ops
+                .task_claim(&TaskClaimParams {
+                    task_id: task_id.to_string(),
+                    actor: actor.to_string(),
+                    expected_revision: Some(plan.revision),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| self.error("task_claim", e))?;
+            if let Some(commit) = self.finish_outcome(OP_CLAIM, &plan, out).await? {
+                return Ok(commit);
+            }
+        }
+        Err(LedgerError::Invalid("the plan kept changing; try again".into()))
     }
-}
-
-/// An edge needs both ends, so an actor is a concept too.
-pub(crate) async fn ensure_agent(db: &macrame::Database, actor: &str) -> Result<()> {
-    if store::concept(db, &agent_cid(actor), None).await?.is_none() {
-        store::put(db, &agent_cid(actor), actor, &json!({"actor": actor})).await?;
-    }
-    Ok(())
-}
-
-/// Sixteen hex digits, as Python's `secrets.token_hex(8)`. Unpredictability
-/// is not the point (the id is not a secret); uniqueness is.
-fn new_pid(path: &Path) -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let mut h = Sha256::new();
-    h.update(path.to_string_lossy().as_bytes());
-    h.update(std::process::id().to_le_bytes());
-    h.update(N.fetch_add(1, Ordering::Relaxed).to_le_bytes());
-    h.update(store::epoch_now().to_le_bytes());
-    let digest = h.finalize();
-    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn s(m: &Map<String, J>, key: &str, default: &str) -> String {
-    m.get(key).and_then(J::as_str).unwrap_or(default).to_string()
-}
-
-fn opt(m: &Map<String, J>, key: &str) -> Option<String> {
-    m.get(key).and_then(J::as_str).map(str::to_string)
 }

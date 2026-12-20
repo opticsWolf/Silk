@@ -28,6 +28,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use silk_okf::DaemonOptions;
+
 use serde_json::{json, Value};
 use silk_ledger::{LedgerKind, TaskLedger, TaskSpec};
 use silk_nodes::kernel::{PortValues, SilkCx, SilkKernel};
@@ -41,7 +43,9 @@ use silk_runtime::{RuntimeConfig, SilkRuntime};
 /// written under it.
 fn runtime() -> (tempfile::TempDir, Arc<SilkRuntime>) {
     let state = tempfile::tempdir().expect("a temporary root");
-    let config = RuntimeConfig::at(state.path().join("silk")).environment_only();
+    let config = RuntimeConfig::at(state.path().join("silk"))
+        .environment_only()
+        .with_ledger_daemon(DaemonOptions { idle_exit: Duration::from_secs(1), ..Default::default() });
     let runtime = SilkRuntime::builder().config(config).build().expect("a Silk runtime");
     (state, runtime)
 }
@@ -84,7 +88,7 @@ fn a_task_node_reads_a_live_ledger_through_the_bridge() {
                     .with("root", root.path().display().to_string())
                     // The plan the ledger wrote, by the label the scan finds it
                     // under: an unnamed Task node starts a new plan instead.
-                    .with("plan_choice", "ledger"),
+                    .with("plan_choice", "default"),
                 &mut cx,
             )
             .expect("a plan file the runtime can read is not a failure")
@@ -92,11 +96,11 @@ fn a_task_node_reads_a_live_ledger_through_the_bridge() {
 
     // The line a person reads: which plan, what it is for, how much is left.
     let status = sink.last_display("status").and_then(Value::as_str).unwrap_or("");
-    assert_eq!(status, "ledger · Ship the graph · 1/2 open", "{status}");
+    assert_eq!(status, "default · Ship the graph · 1/2 open", "{status}");
     // And the wire is the plan's own reference, pinned to that file.
     let plan = outputs.get("plan").expect("a plan reference");
     assert_eq!(plan["db_path"], json!(path.display().to_string()));
-    assert_eq!(plan["label"], "ledger");
+    assert_eq!(plan["label"], "default");
     assert_eq!(plan["root"], json!(root.path().display().to_string()));
 
     drop(state);

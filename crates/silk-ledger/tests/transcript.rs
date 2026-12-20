@@ -13,11 +13,17 @@
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use proptest::prelude::*;
 use serde_json::{json, Map, Value as J};
 use silk_ledger::transcript::BLOB_THRESHOLD;
 use silk_ledger::{EntryKind, LedgerKind, LedgerRegistry, Links, TranscriptLedger};
+use silk_okf::DaemonOptions;
+
+fn registry() -> LedgerRegistry {
+    LedgerRegistry::with_options(DaemonOptions { idle_exit: Duration::from_secs(1), ..Default::default() })
+}
 
 fn msg(role: &str, content: impl Into<String>) -> Map<String, J> {
     let J::Object(m) = json!({"role": role, "content": content.into()}) else { unreachable!() };
@@ -64,12 +70,15 @@ fn maps(h: &History) -> Vec<Map<String, J>> {
 
 async fn check(ops: Vec<Op>) -> Result<(), TestCaseError> {
     let dir = tempfile::tempdir().unwrap();
-    let reg = LedgerRegistry::new();
+    let reg = registry();
     let t = TranscriptLedger::open_at(&reg, LedgerKind::Transcript.path_in(dir.path())).await.unwrap();
 
     let mut convs: Vec<(String, History)> = vec![(t.create("main", "coder").await.unwrap(), Vec::new())];
     let mut snaps: HashMap<String, History> = HashMap::new();
-    let mut entries: Vec<String> = Vec::new();
+    // Entry ids each conversation itself created; the server's rewind only
+    // follows a conversation's own chain (itself and its ancestors), so a
+    // rewind in a property case must pick from the conversation it rewinds.
+    let mut own: Vec<Vec<String>> = vec![Vec::new()];
     let mut checkpoints: Vec<Checkpoint> = Vec::new();
     let pick_target = |entries: &Vec<String>, pick: usize| -> Option<String> {
         let n = pick % (entries.len() + 1);
@@ -93,7 +102,7 @@ async fn check(ops: Vec<Op>) -> Result<(), TestCaseError> {
                     .unwrap();
                 convs[c].1.push((Some(id.clone()), m));
                 snaps.insert(id.clone(), convs[c].1.clone());
-                entries.push(id);
+                own[c].push(id);
             }
             Op::Compact { conv, pick } => {
                 let c = conv % convs.len();
@@ -116,11 +125,11 @@ async fn check(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 h.extend(convs[c].1[k..].iter().cloned());
                 convs[c].1 = h;
                 snaps.insert(id.clone(), convs[c].1.clone());
-                entries.push(id);
+                own[c].push(id);
             }
             Op::Rewind { conv, pick, summary } => {
                 let c = conv % convs.len();
-                let to = pick_target(&entries, pick);
+                let to = pick_target(&own[c], pick);
                 let mut h = to.as_ref().map(|id| snaps[id].clone()).unwrap_or_default();
                 let bsum = summary.then(|| msg("user", format!("left a branch at step {step}")));
                 let leaf = t.rewind(&convs[c].0, to.as_deref(), bsum.clone()).await.unwrap();
@@ -128,7 +137,7 @@ async fn check(ops: Vec<Op>) -> Result<(), TestCaseError> {
                     let id = leaf.clone().unwrap();
                     h.push((Some(id.clone()), b));
                     snaps.insert(id.clone(), h.clone());
-                    entries.push(id);
+                    own[c].push(id);
                 }
                 prop_assert_eq!(t.head(&convs[c].0, None).await.unwrap().unwrap().leaf, leaf);
                 convs[c].1 = h;
@@ -138,14 +147,16 @@ async fn check(ops: Vec<Op>) -> Result<(), TestCaseError> {
                     continue;
                 }
                 let c = conv % convs.len();
-                let at = pick_target(&entries, pick);
+                let at = pick_target(&own[c], pick);
                 let h = at.as_ref().map(|id| snaps[id].clone()).unwrap_or_default();
                 let new = t.fork_in_place(&convs[c].0, at.as_deref(), "fork").await.unwrap();
                 convs.push((new, h));
+                own.push(Vec::new());
             }
             Op::Checkpoint { conv } => {
                 let c = conv % convs.len();
-                let ts = silk_ledger::store::now(t.handle().db());
+                let head = t.head(&convs[c].0, None).await.unwrap().unwrap();
+                let ts = head.valid_from().to_string();
                 checkpoints.push((convs[c].0.clone(), ts, maps(&convs[c].1)));
             }
         }
@@ -174,7 +185,7 @@ proptest! {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn large_content_and_tool_results_are_blobs_read_back_whole() {
     let dir = tempfile::tempdir().unwrap();
-    let reg = LedgerRegistry::new();
+    let reg = registry();
     let t = TranscriptLedger::open_at(&reg, LedgerKind::Transcript.path_in(dir.path())).await.unwrap();
     let conv = t.create("c", "a").await.unwrap();
     let big = "y".repeat(BLOB_THRESHOLD + 1);
@@ -205,7 +216,7 @@ async fn large_content_and_tool_results_are_blobs_read_back_whole() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rewind_keeps_the_abandoned_branch_and_redact_keeps_the_fact() {
     let dir = tempfile::tempdir().unwrap();
-    let reg = LedgerRegistry::new();
+    let reg = registry();
     let t = TranscriptLedger::open_at(&reg, LedgerKind::Transcript.path_in(dir.path())).await.unwrap();
     let conv = t.create("c", "a").await.unwrap();
     let m1 = t.append(&conv, msg("user", "one"), Links::default()).await.unwrap();

@@ -278,7 +278,7 @@ pub struct SilkRuntime {
     pub okf: OkfDaemonManager,
     /// §13: one session per `(node_uid, server_id)`, kept across runs.
     pub mcp: McpSupervisor,
-    /// §4.2 `LedgerRegistry`: one `macrame` file handle per canonical path.
+    /// §4.2 `LedgerRegistry`: one session database handle per canonical path.
     pub ledgers: LedgerRegistry,
     /// §9: native tool factories and the pin-checked WASM components.
     pub tools: ToolCatalog,
@@ -531,8 +531,8 @@ impl SilkRuntime {
     /// 4. **sidecars** — the `llama-server` pools and the `okf serve` owners
     ///    (5 s). Nothing is killed: `okf` leases go back and the daemon exits on
     ///    its own idle timer (§12.2).
-    /// 5. **ledgers** — every open `macrame` file is closed, which writes its
-    ///    final snapshot.
+    /// 5. **ledgers** — every open session database releases its daemon
+    ///    lease; the server flushes and exits on its own idle timer.
     ///
     /// Idempotent: the second call returns the first call's report with
     /// `repeated` set, and touches nothing.
@@ -720,18 +720,19 @@ impl SilkRuntime {
         }
     }
 
-    /// §4.1 step 5.
+    /// §4.1 step 5: release the session lease of every open session database.
     async fn shutdown_ledgers(&self) -> StepReport {
         let started = Instant::now();
         let bound = self.config.limits.ledgers;
         let open = self.ledgers.len().await;
         let closed = tokio::time::timeout(bound, self.ledgers.close_all()).await;
         let (outcome, detail) = match closed {
-            Ok(Ok(closed)) => (StepOutcome::Done, format!("{closed} of {open} ledger(s) closed")),
+            Ok(Ok(closed)) => (StepOutcome::Done, format!("{closed} of {open} session lease(s) released")),
             Ok(Err(e)) => (StepOutcome::Failed, format!("{open} open: {e}")),
-            Err(_) => {
-                (StepOutcome::TimedOut, format!("{open} ledger(s) still open after {} ms", bound.as_millis()))
-            }
+            Err(_) => (
+                StepOutcome::TimedOut,
+                format!("{open} session lease(s) still held after {} ms", bound.as_millis()),
+            ),
         };
         StepReport {
             step: ShutdownStep::Ledgers,
@@ -1027,6 +1028,7 @@ impl RuntimeBuilder {
             None => ToolCatalog::new(config.pins()),
         };
         drop(entered);
+        let ledger_daemon = config.ledger_daemon.clone();
         Ok(Arc::new(SilkRuntime {
             rt,
             owned: Mutex::new(owned),
@@ -1036,7 +1038,7 @@ impl RuntimeBuilder {
             onnx,
             okf: OkfDaemonManager::new(),
             mcp,
-            ledgers: LedgerRegistry::new(),
+            ledgers: LedgerRegistry::with_options(ledger_daemon),
             tools,
             runs: RunRegistry::with_grants(grants.clone()),
             decisions: DecisionRegistry::new(),

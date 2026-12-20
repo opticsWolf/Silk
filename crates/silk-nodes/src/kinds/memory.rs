@@ -9,21 +9,17 @@
 //! a node rather than a field on `silk.agent`: a memory two agents share is a
 //! wire between them, and a memory nobody shares is a wire into one.
 //!
-//! ## Why append-only JSON Lines, and not a `macrame` ledger
+//! ## Why append-only JSON Lines, and not the session database
 //!
-//! `silk-ledger` is this workspace's durable store, and this node does use it —
-//! its files are written the way [`silk_ledger::cost`] writes its own
-//! (append-only JSONL, one record per line, the timestamps from
-//! [`silk_ledger::store::now_iso`]), so a person can read a memory with `cat` and
-//! a broken line costs one entry rather than the file. What it is *not* is a
-//! `LedgerRegistry` file: [`LedgerKind`](silk_ledger::LedgerKind) names exactly
-//! the three ledgers `silk-ledger` owns (`tasks`, `history`, `transcript`), a
-//! memory is none of them, and stamping `silk.ledger.kind: history` onto a memory
-//! file so a generic reader would open it is the kind of lie that surfaces as a
-//! corrupt history a year later. A fourth kind is `silk-ledger`'s decision to
-//! make, not a node's — and it would bring `macrame-db`, a database engine, to a
-//! node whose whole state is lines of text. No new dependency is involved either
-//! way: `rusqlite` stays out of this workspace exactly as it is.
+//! `silk-ledger` keeps a workspace's transcript, plan and history in its
+//! session database (`<root>/.silk/session.okf`, served by `okf serve`). A
+//! memory is a plain file beside it, written the way [`silk_ledger::cost`]
+//! writes its own (append-only JSONL, one record per line, timestamps from
+//! [`silk_ledger::now_iso`]): a person can read a memory with `cat`, and a
+//! broken line costs one entry rather than the file. It is not a
+//! `LedgerKind` and does not go through the `LedgerRegistry` — that registry
+//! opens the workspace's one session database, and a memory is not part of
+//! it. No database engine is linked into this node's state.
 //!
 //! ## What a memory *is*
 //!
@@ -159,7 +155,7 @@ pub struct Entry {
 impl Entry {
     /// A new entry, stamped now.
     pub fn new(key: impl Into<String>, text: impl Into<String>, tags: Vec<String>) -> Entry {
-        Entry { key: key.into(), text: text.into(), tags, at: silk_ledger::store::now_iso() }
+        Entry { key: key.into(), text: text.into(), tags, at: silk_ledger::now_iso() }
     }
 
     /// The line this entry is written as.

@@ -27,11 +27,10 @@
 //!
 //! ## Discovery is the Task node's, the projection is this node's
 //!
-//! The files are found by `kinds::task::scan` — the same two directories, the
-//! same `.macrame` suffix, the same `history.macrame` exclusion, and the same
-//! name order — so the two nodes cannot disagree about what a plan under a root
-//! is. What this node adds is the *projection*: lanes, actors, and the board's
-//! markdown.
+//! The plan is found by `kinds::task::scan` — the workspace's one session
+//! database (`<root>/.silk/session.okf`, D3) — so the two nodes cannot disagree
+//! about what a plan under a root is. What this node adds is the *projection*:
+//! lanes, actors, and the board's markdown.
 
 use std::collections::BTreeSet;
 
@@ -489,27 +488,33 @@ mod tests {
         assert_eq!(summary, "0 plan(s) · 0 open · 0 agent(s)");
     }
 
+    fn write_session(root: &std::path::Path) {
+        let silk = root.join(".silk");
+        std::fs::create_dir_all(&silk).unwrap();
+        std::fs::write(silk.join("session.okf"), b"").unwrap();
+    }
+
     #[test]
     fn a_plan_the_runtime_could_not_read_is_a_lane_with_its_error() {
-        // A temporary root with one plan file: with no runtime the read fails,
-        // and Python's rule is that the lane says so rather than vanishing.
+        // A temporary root with one session database: with no runtime the read
+        // fails, and Python's rule is that the lane says so rather than vanishing.
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("plan-alpha.macrame"), b"").unwrap();
+        write_session(root.path());
         let mut kernel = TaskHubKernel::default();
         let inputs = PortValues::new().with("roots", json!([root.path().display().to_string()]));
         let (plans, _pending, board, summary) = compute(&mut kernel, inputs);
         assert_eq!(plans["plan_count"], 1);
-        assert_eq!(plans["plans"][0]["label"], "plan-alpha");
+        assert_eq!(plans["plans"][0]["label"], "default");
         assert_eq!(plans["plans"][0]["error"], plan_store::NO_RUNTIME);
         assert!(board.contains("> :warning: "), "{board}");
-        assert!(board.contains("### plan-alpha — *no goal yet*"), "{board}");
+        assert!(board.contains("### default — *no goal yet*"), "{board}");
         assert_eq!(summary, "1 plan(s) · 0 open · 0 agent(s)");
     }
 
     #[test]
     fn the_roots_are_kept_when_nothing_is_wired_the_second_time() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("plan-alpha.macrame"), b"").unwrap();
+        write_session(root.path());
         let mut kernel = TaskHubKernel::default();
         let _ =
             compute(&mut kernel, PortValues::new().with("roots", json!([root.path().display().to_string()])));
@@ -518,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn a_history_ledger_is_not_a_plan() {
+    fn a_root_without_a_session_database_has_no_plans() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("history.macrame"), b"").unwrap();
         std::fs::write(root.path().join("notes.txt"), b"").unwrap();
@@ -531,15 +536,18 @@ mod tests {
     #[test]
     fn two_overlapping_roots_are_one_lane_each() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("plan-a.macrame"), b"").unwrap();
+        write_session(root.path());
         let nested = root.path().join("nested");
         std::fs::create_dir_all(&nested).unwrap();
+        write_session(&nested);
         let rows = scan_roots(&[
             root.path().display().to_string(),
             root.path().display().to_string(),
             nested.display().to_string(),
         ]);
-        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let same = scan_roots(&[root.path().display().to_string(), root.path().display().to_string()]);
+        assert_eq!(same.len(), 1, "two spellings of one root are one lane: {same:?}");
     }
 
     #[test]

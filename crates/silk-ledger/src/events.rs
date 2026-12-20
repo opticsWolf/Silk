@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value as J};
 
-use crate::store;
+use crate::time;
 
 pub const DEFAULT_KEEP_RUNS: usize = 50;
 pub const DEFAULT_MAX_LINES: usize = 20_000;
@@ -56,7 +56,7 @@ fn size_of(v: &J) -> usize {
     match v {
         J::Null => 0,
         J::String(s) => s.chars().count(),
-        other => store::py_json(other).chars().count(),
+        other => serde_json::to_string(other).map(|s| s.chars().count()).unwrap_or(0),
     }
 }
 
@@ -134,7 +134,7 @@ impl RunSink {
     }
 
     fn open(&mut self, run_id: &str) -> bool {
-        let stamp = store::timestamp_compact(&store::now_iso(), '-');
+        let stamp = time::timestamp_compact(&time::now_iso(), '-');
         let run: String = (if run_id.is_empty() { "run" } else { run_id }).chars().take(8).collect();
         let path = self.dir.join(format!("{stamp}-{run}.jsonl"));
         let opened = std::fs::create_dir_all(&self.dir).and_then(|()| {
@@ -195,7 +195,7 @@ impl RunSink {
             if !self.truncated {
                 self.truncated = true;
                 let J::Object(note) = json!({
-                    "type": "sink_truncated", "ts": store::epoch_now(),
+                    "type": "sink_truncated", "ts": time::epoch_now(),
                     "run_id": run_id, "lines": self.lines,
                     "note": "cap reached; later events are not recorded",
                 }) else {
@@ -216,7 +216,7 @@ impl RunSink {
         let Some(f) = self.file.as_mut() else {
             return false;
         };
-        let line = store::py_json(&J::Object(record.clone()));
+        let line = serde_json::to_string(&J::Object(record.clone())).unwrap_or_default();
         match writeln!(f, "{line}").and_then(|()| f.flush()) {
             Ok(()) => true,
             Err(_) => {

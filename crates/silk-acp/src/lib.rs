@@ -15,7 +15,7 @@
 //! | ACP | Silk |
 //! |---|---|
 //! | `initialize` | `loadSession: true`; text and resource-link prompts |
-//! | `session/new {cwd}` | a transcript conversation in `<cwd>/.silk`; the file tools over a sandbox of `cwd` (read/write, `.silk` blocked) |
+//! | `session/new {cwd}` | a transcript conversation in `<cwd>/.silk/session.okf`; the file tools over a sandbox of `cwd` (read/write, `.silk` blocked) |
 //! | `session/prompt` | one [`AgentLoop`] run; its events become `session/update`s ([`updates`]) |
 //! | `session/request_permission` | the run's [`Answerer`]: the client's option is `AllowOnce`, `AllowRun`, `AllowAlways` or a deny |
 //! | `session/cancel` | `RunControl::request_stop(force = true)`; the prompt ends `cancelled` |
@@ -235,14 +235,13 @@ impl Server {
             return Err(invalid(format!("cwd '{}' must be an absolute path to a directory", cwd.display())));
         }
         let state = cwd.join(STATE_DIR);
-        std::fs::create_dir_all(&state).map_err(internal)?;
         // §4.2: the process's one ledger registry, so two sessions — and a
         // later Weave node — share one handle per file rather than opening it
-        // twice.
+        // twice. The session database's folder is created only once the server
+        // is known to start (D4: with no `okf`, nothing is written).
+        let path = LedgerKind::Transcript.path_in(cwd);
         let transcript =
-            TranscriptLedger::open_at(&self.cfg.runtime.ledgers, LedgerKind::Transcript.path_in(&state))
-                .await
-                .map_err(internal)?;
+            TranscriptLedger::open_at(&self.cfg.runtime.ledgers, &path).await.map_err(internal)?;
         let (id, history) = match conv {
             None => (transcript.create("acp session", &self.cfg.name).await.map_err(internal)?, Vec::new()),
             Some(id) => {

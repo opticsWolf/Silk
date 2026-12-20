@@ -11,7 +11,7 @@
 //!
 //! The file is Python's, line for line, so either side reads the other's
 //! years of history. (SILK_RUST_PLAN §7.5 sketched `cost:` concepts in a
-//! Macrame file; the gate is reading what Python wrote, so the JSONL stays.)
+//! session database; the gate is reading what Python wrote, so the JSONL stays.)
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as J};
 
-use crate::store;
+use crate::time;
 
 pub const SCHEMA: u32 = 1;
 pub const DEFAULT_MAX_LINES: usize = 50_000;
@@ -98,7 +98,7 @@ impl CostLedger {
         let total = round8(priced.iter().sum());
         let line = json!({
             "schema": SCHEMA,
-            "ts": iso_offset(&store::now_iso()),
+            "ts": iso_offset(&time::now_iso()),
             "run_id": run.run_id,
             "session_id": run.session_id,
             "agent": run.agent,
@@ -117,7 +117,7 @@ impl CostLedger {
                 std::fs::create_dir_all(dir)?;
             }
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?;
-            writeln!(f, "{}", store::py_json(&line))
+            writeln!(f, "{}", serde_json::to_string(&line).unwrap_or_default())
         })();
         if written.is_err() {
             return false;
@@ -167,7 +167,7 @@ impl CostLedger {
     /// What the last `days` cost, in total and per model, most expensive
     /// first; `None` reads the whole file.
     pub fn summarize(&self, days: Option<f64>) -> J {
-        let cutoff = days.map(|d| store::epoch_now() - d * 86_400.0);
+        let cutoff = days.map(|d| time::epoch_now() - d * 86_400.0);
         let (mut runs, mut total, mut tin, mut tout) = (0u64, 0.0f64, 0u64, 0u64);
         let mut per: Vec<Map<String, J>> = Vec::new();
         let (mut first, mut last): (Option<String>, Option<String>) = (None, None);

@@ -10,17 +10,33 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use silk_ledger::history::KIND_TURN;
 use silk_ledger::{Commit, HistoryLedger, LedgerKind, LedgerRegistry, TaskLedger, TaskSpec};
+use silk_okf::DaemonOptions;
 use tokio::sync::Barrier;
 
 const THREADS: usize = 8;
 
+/// Alphabetic index words: the session server's keyword index tokenizes
+/// words, not digit suffixes, so the recall test keeps its terms distinct
+/// with letters.
+fn word(n: usize) -> &'static str {
+    ["nebula", "quartz", "saffron", "cobalt", "velvet", "willow", "zephyr", "canyon"][n]
+}
+
+fn registry() -> Arc<LedgerRegistry> {
+    Arc::new(LedgerRegistry::with_options(DaemonOptions {
+        idle_exit: Duration::from_secs(1),
+        ..Default::default()
+    }))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn only_one_of_eight_agents_wins_a_contested_claim() {
     let dir = tempfile::tempdir().unwrap();
-    let reg = Arc::new(LedgerRegistry::new());
+    let reg = registry();
     let path = LedgerKind::Tasks.path_in(dir.path());
     TaskLedger::open_at(&reg, &path)
         .await
@@ -67,7 +83,7 @@ async fn only_one_of_eight_agents_wins_a_contested_claim() {
 async fn eight_agents_adding_at_once_never_share_a_number() {
     const EACH: usize = 5;
     let dir = tempfile::tempdir().unwrap();
-    let reg = Arc::new(LedgerRegistry::new());
+    let reg = registry();
     let path = LedgerKind::Tasks.path_in(dir.path());
     TaskLedger::open_at(&reg, &path)
         .await
@@ -116,7 +132,7 @@ async fn eight_agents_adding_at_once_never_share_a_number() {
 async fn eight_runs_record_into_one_history_at_once() {
     const TURNS: i64 = 6;
     let dir = tempfile::tempdir().unwrap();
-    let reg = Arc::new(LedgerRegistry::new());
+    let reg = registry();
     let path = LedgerKind::History.path_in(dir.path());
     let gate = Arc::new(Barrier::new(THREADS));
     let mut workers = Vec::new();
@@ -128,7 +144,8 @@ async fn eight_runs_record_into_one_history_at_once() {
             let run = format!("run{i}");
             h.start_run(&run, &format!("agent-{i}"), "shared-session", "", None).await.unwrap();
             for t in 0..TURNS {
-                let text = format!("worker{i} turn{t} common");
+                let text = format!("worker {} turn {} common", word(i), word(t as usize));
+                let text = if i == 3 && t == 4 { format!("{text} xylophone") } else { text };
                 h.record_turn(&run, t, "assistant", &text, &["read".into()], &["src/shared.rs".into()], None)
                     .await
                     .unwrap();
@@ -145,7 +162,7 @@ async fn eight_runs_record_into_one_history_at_once() {
         assert_eq!(h.used(&run).await.unwrap(), ["read"]);
         assert_eq!(h.touched(&run).await.unwrap(), ["src/shared.rs"]);
     }
-    let hits = h.recall("worker3 turn4", 3, &[KIND_TURN]).await.unwrap();
+    let hits = h.recall("xylophone", 3, &[KIND_TURN]).await.unwrap();
     assert_eq!(hits.first().map(|h| h.id.as_str()), Some("turn:run3:4"));
     drop(h);
     reg.close_all().await.unwrap();

@@ -74,6 +74,9 @@ pub use lanes::{Counter, External, Identity, Lane, LaneConfig, Refusal};
 pub use lease::LeaseKeeper;
 pub use ops::Ops;
 
+/// The typed `okf-ops/1` params and output types the wrappers in [`ops`]
+/// take, re-exported so a consumer does not link `okfgraph` itself.
+pub use okfgraph::meta::contract;
 /// The op contract this build speaks (`okf-ops/1`).
 pub use okfgraph::meta::ops::CONTRACT;
 

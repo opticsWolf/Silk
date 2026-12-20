@@ -47,6 +47,8 @@ pub enum Error {
     SpaceRefused(Box<Refusal>),
     /// OKFgraph refused: an op, a settings file, a pin, the contract.
     Okf(Box<OkfError>),
+    /// A served response did not have the typed shape this crate expects.
+    Decode { op: String, detail: String },
     /// A file Silk itself had to read or write.
     Io { what: String, source: std::io::Error },
 }
@@ -67,6 +69,7 @@ impl Error {
             Error::ServeFailed { .. } | Error::StartTimeout { .. } | Error::BadRecord { .. } => {
                 Some(ErrorCategory::Unavailable)
             }
+            Error::Decode { .. } => Some(ErrorCategory::Unavailable),
             Error::Io { .. } => Some(ErrorCategory::Io),
         }
     }
@@ -128,6 +131,9 @@ impl Error {
                     db.display()
                 )
             }),
+            Error::Decode { .. } => {
+                "update Silk or okf so the client and server speak the same okf-ops/1 fields".to_string()
+            }
             Error::Io { .. } => "check that the path exists and is writable".to_string(),
         }
     }
@@ -184,6 +190,7 @@ impl std::fmt::Display for Error {
                 Some(op) => write!(f, "{op}: {}", err.titles()),
                 None => f.write_str(&err.titles()),
             },
+            Error::Decode { op, detail } => write!(f, "{op} answered with an unexpected shape: {detail}"),
             Error::Io { what, source } => write!(f, "{what}: {source}"),
         }
     }

@@ -57,7 +57,7 @@
 //! ## What is remembered (§7.4, §15.4, T11)
 //!
 //! With a sandbox root wired, the run's turns are also written to
-//! `<sandbox_root>/.silk/transcript.macrame`: the file the ACP server
+//! `<sandbox_root>/.silk/session.okf`: the file the ACP server
 //! (`silk-acp`) keeps its sessions in, so one conversation format serves both.
 //! Three rules decide it:
 //!
@@ -151,7 +151,7 @@ pub const AGENT_NAME: &str = "agent";
 pub const TRANSCRIPT_LEDGER_CONTROL: &str = "transcript_ledger";
 
 /// The folder under a sandbox root that holds Silk's own state — the one
-/// `silk-acp` writes its sessions into (`<root>/.silk/transcript.macrame`).
+/// `silk-acp` writes its sessions into (`<root>/.silk/session.okf`).
 pub const STATE_DIR: &str = ".silk";
 
 /// What `<root>/.silk/` gets so a project's own git does not commit a
@@ -289,7 +289,7 @@ impl Prepared {
 pub struct TranscriptState {
     /// The conversation `transcript.create` opened, once one has been opened.
     pub conv_id: Option<String>,
-    /// The sandbox root whose `.silk/transcript.macrame` holds it.
+    /// The sandbox root whose `.silk/session.okf` holds it.
     pub root: Option<PathBuf>,
     /// How many of `history`'s turns it already holds, oldest first.
     pub persisted_turns: usize,
@@ -1634,7 +1634,10 @@ async fn persist_transcript(
         return Ok(());
     }
     let state_dir = wire.root.join(STATE_DIR);
-    let path = LedgerKind::Transcript.path_in(&state_dir);
+    let path = LedgerKind::Transcript.path_in(wire.root);
+    // D4: open the session database before creating anything here; with no
+    // `okf` binary the refusal leaves the project as it was.
+    let transcript = TranscriptLedger::open_at(ledgers, &path).await.map_err(|error| at(&path, error))?;
     std::fs::create_dir_all(&state_dir).map_err(|error| at(&state_dir, error))?;
     // §7.4: a conversation is not a source file. The folder is Silk's, so it
     // says so to the project's own git the first time it appears.
@@ -1642,8 +1645,8 @@ async fn persist_transcript(
     if !ignore.exists() {
         std::fs::write(&ignore, STATE_IGNORE_TEXT).map_err(|error| at(&ignore, error))?;
     }
-    // D62: the process's one handle per file, never a second one beside it.
-    let transcript = TranscriptLedger::open_at(ledgers, &path).await.map_err(|error| at(&path, error))?;
+    // D62: the process's one handle per session database, never a second one
+    // beside it.
     let conv = match cursor.conv_id.clone() {
         // A conversation that is still there is appended to; one that was
         // deleted under us is opened again rather than failing every run.
@@ -1689,7 +1692,7 @@ async fn restore_transcript(
     root: &Path,
     conv: &str,
 ) -> Result<Vec<Value>, String> {
-    let path = LedgerKind::Transcript.path_in(root.join(STATE_DIR));
+    let path = LedgerKind::Transcript.path_in(root);
     if !path.is_file() {
         return Ok(Vec::new());
     }
@@ -2331,7 +2334,7 @@ mod tests {
             .expect("the control's own row");
         assert_eq!(raw["role"], "INTERNAL", "drawn on the node, never a port");
         assert_eq!(raw["default"], json!(true), "on by default when a root is wired");
-        assert_eq!(raw["text"], "Persist transcript ledger (.silk/transcript.macrame)");
+        assert_eq!(raw["text"], "Persist transcript in the session database (.silk/session.okf)");
         assert!(
             crate::declaration::inputs(&declaration)
                 .iter()
