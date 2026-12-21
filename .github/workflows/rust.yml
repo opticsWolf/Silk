@@ -21,8 +21,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # The Weave branch the Rust port tracks.
-  WEAVE_REF: main
+  # The Weave branch the Rust port tracks: this branch pairs with Weave's
+  # lace-0.5 (gpui-kit 1.0 / Lace 0.5). Restore `main` on merge.
+  WEAVE_REF: lace-0.5
   # The OKFgraph release Silk pins (OKFGRAPH_INTEGRATION_PLAN.md, OKF-11).
   OKFGRAPH_REF: v0.20.0
 

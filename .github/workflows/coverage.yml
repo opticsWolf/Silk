@@ -25,7 +25,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # The Weave branch the Rust port tracks, as `rust.yml` has it.
-  WEAVE_REF: main
+  WEAVE_REF: lace-0.5
 
 jobs:
   coverage:
