@@ -105,6 +105,12 @@ const OKFGRAPH_SHARED: [(&str, &str); 6] = [
     ("image", "the vision lane must decode the same pixels"),
 ];
 
+/// Optional dependency versions Cargo.lock records even though no Silk feature
+/// selects them. Lace 0.5's patched gpui-base declares an optional Mordant
+/// 0.13 backend for Markdown; Silk never enables it, while OKFgraph still pins
+/// the 0.12 converter line bobine drives.
+const LOCK_ONLY_OPTIONAL: [(&str, &str); 1] = [("mordant", "0.13.0")];
+
 /// One `[[package]]` block of a Cargo.lock.
 struct Package {
     name: String,
@@ -301,14 +307,28 @@ fn compare_okfgraph(
         };
         match silk.get(name) {
             None => notes.push(format!("{name}: Silk does not link it yet (OKFgraph pins {pinned})")),
-            Some(versions) if versions.len() == 1 && versions.contains(pinned) => {
-                notes.push(format!("{name} {pinned} matches OKFgraph"));
+            Some(versions) => {
+                let active: BTreeSet<&str> = versions
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|v| {
+                        !LOCK_ONLY_OPTIONAL
+                            .iter()
+                            .any(|(crate_name, ignored)| *crate_name == name && *ignored == *v)
+                    })
+                    .collect();
+                if active.len() == 1 && active.contains(pinned.as_str()) {
+                    notes.push(format!("{name} {pinned} matches OKFgraph"));
+                } else if active.is_empty() {
+                    notes.push(format!("{name}: Silk does not link it yet (OKFgraph pins {pinned})"));
+                } else {
+                    problems.push(format!(
+                        "{name}: Silk resolves {}, OKFgraph pins {pinned} — {why}; align one to the other \
+                         and announce it under \"Pins\" in OKFgraph's CHANGELOG",
+                        active.iter().copied().collect::<Vec<_>>().join(", ")
+                    ));
+                }
             }
-            Some(versions) => problems.push(format!(
-                "{name}: Silk resolves {}, OKFgraph pins {pinned} — {why}; align one to the other \
-                 and announce it under \"Pins\" in OKFgraph's CHANGELOG",
-                versions.iter().cloned().collect::<Vec<_>>().join(", ")
-            )),
         }
     }
     (problems, notes)
@@ -807,6 +827,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         ]);
         let (problems, _) = compare_okfgraph(&pins, &silk);
         assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    /// Cargo.lock records Lace's optional Mordant 0.13 backend even though no
+    /// Silk feature enables it; OKFgraph's pinned 0.12 still matches.
+    #[test]
+    fn the_optional_lace_mordant_version_is_ignored() {
+        let pins = BTreeMap::from([("mordant".to_string(), "0.12.0".to_string())]);
+        let silk = BTreeMap::from([(
+            "mordant".to_string(),
+            BTreeSet::from(["0.12.0".to_string(), "0.13.0".to_string()]),
+        )]);
+        let (problems, notes) = compare_okfgraph(&pins, &silk);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(notes.iter().any(|note| note.contains("mordant 0.12.0 matches OKFgraph")), "{notes:?}");
     }
 
     /// A crate Silk does not link yet is a note: rmcp arrives with `silk-mcp`
