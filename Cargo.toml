@@ -99,8 +99,10 @@ silk-runtime = { path = "crates/silk-runtime" }
 # contract `okf-ops/1`, discovery and the async `OkfClient` -- and no
 # LadybugDB, SQLite, embroider runtime or ORT, because `client` is the whole
 # feature set. `cargo tree -p silk-okf -e normal` and `cargo xtask pins` both
-# hold that line. 0.20.0 adds schema v12 and the session ops (D3).
-okfgraph = { version = "0.20.0", default-features = false, features = ["client"] }
+# hold that line. 0.20.0 added schema v12 and the session ops (D3); 0.21.1
+# adds Canette (`canette` binary) and `okf serve --mode session` (M1b), and
+# moves the shared mordant pin to the 0.13 line.
+okfgraph = { version = "0.21.1", default-features = false, features = ["client"] }
 # Model clients (SILK_RUST_PLAN §10.1) and silk-mcp's Streamable HTTP.
 # rustls, never native-tls: the workspace has no OpenSSL to link. `query` and
 # `form` are opt-in in 0.13 and nothing here builds a query string or a form
