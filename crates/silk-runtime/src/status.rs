@@ -5,7 +5,7 @@
 //! `silk.runtime.status`).
 //!
 //! One serde-serialisable snapshot of every manager, taken without stopping
-//! any of them: the pools, the `silk-onnx-serve` sidecars, the `okf serve`
+//! any of them: the pools, the plugin hosts (`embroider`, `bobine-plugin`), the `okf serve`
 //! owners, the MCP sessions, the open ledgers, the live runs, the open
 //! decisions, the standing grants, the pins, and whether a shutdown is in
 //! progress. It is a *report*, not a second source of truth — every field is
@@ -87,10 +87,13 @@ pub struct McpRow {
     pub notice: String,
 }
 
-/// One `silk-onnx-serve` (§11.2). `device` is the **resolved** device — `cpu`,
-/// `cuda` or `dml` — and never the `auto` the host may have been asked for.
+/// One plugin host (`embroider` or `bobine-plugin`) (§11.2, §10.6, §10.7).
+/// `device` is the **resolved** device — `cpu`, `cuda` or `dml` — and never
+/// the `auto` the host may have been asked for.
 #[derive(Clone, Debug, Serialize)]
 pub struct OnnxRow {
+    /// Which plugin serves the host: `embroider` or `bobine`.
+    pub plugin: String,
     pub device: String,
     pub url: String,
     pub pid: Option<u32>,
@@ -183,7 +186,8 @@ pub struct RuntimeStatus {
     pub threads: ThreadsRow,
     pub bounds: BoundsRow,
     pub models: Vec<PoolRow>,
-    /// The `silk-onnx-serve` processes, one per resolved device (§11.2).
+    /// The plugin host processes (`embroider` and `bobine-plugin`), one per
+    /// resolved device each (§11.2, §10.6, §10.7).
     pub onnx: Vec<OnnxRow>,
     pub okf: Vec<OkfRow>,
     /// What everything above is estimated to need, and what a person decided
@@ -228,7 +232,8 @@ impl RuntimeStatus {
         out.push(format!("onnx: {} sidecar(s)", self.onnx.len()));
         for sidecar in &self.onnx {
             out.push(format!(
-                "  {} at {} ({}, {} lease(s), {} view(s) · {})",
+                "  {} {} at {} ({}, {} lease(s), {} view(s) · {})",
+                sidecar.plugin,
                 sidecar.device,
                 sidecar.url,
                 sidecar.state,

@@ -10,29 +10,30 @@
 //!    the same versions in `Cargo.lock` and Weave's `rust/Cargo.lock`, or
 //!    Cargo builds two copies of each.
 //! 2. No crate that must stay out of Silk's libraries reaches one: ONNX
-//!    Runtime and LadybugDB live in sidecars, PyO3 and Qt are gone with the
-//!    Python app, and SQLite is banned outright: the session database lives
-//!    in OKFgraph's `okf serve` (D3). `silk-onnx-serve` (Phase 4, M-S7) is
-//!    the one binary allowed
-//!    `ort`: the rule is "no workspace member except the allow-list depends
-//!    on it, directly or transitively", which is the `cargo tree -e normal`
-//!    answer for every library crate, read out of the lock instead of built.
+//!    Runtime and LadybugDB live in the Weave plugin binaries / okf serve,
+//!    PyO3 and Qt are gone with the Python app, and SQLite is banned outright:
+//!    the session database lives in OKFgraph's `okf serve` (D3). ONNX Runtime
+//!    runs in the `embroider` and `bobine-plugin` Weave plugins now, so `ort`
+//!    is allowed in no workspace member at all: the rule is "no workspace
+//!    member depends on it, directly or transitively", which is the
+//!    `cargo tree -e normal` answer for every library crate, read out of the
+//!    lock instead of built.
 //! 3. The exact pins Silk and OKFgraph share agree (OKF-11 of Weave's
 //!    `OKFGRAPH_INTEGRATION_PLAN.md`): what OKFgraph declares with `=` in its
-//!    manifest is what Silk resolves, so `silk-onnx-serve` and OKFgraph's
-//!    embed lane load the same models and write the same vectors — embroider,
-//!    and the ONNX Runtime it pins, above all. A version Silk is ahead or
-//!    behind on is reported with both versions; OKFgraph announces such a
-//!    bump under a "Pins" heading in its `CHANGELOG.md`.
+//!    manifest is what Silk resolves, so Silk and OKFgraph's embed lane load
+//!    the same models and write the same vectors — embroider, and the ONNX
+//!    Runtime it pins, above all. A version Silk is ahead or behind on is
+//!    reported with both versions; OKFgraph announces such a bump under a
+//!    "Pins" heading in its `CHANGELOG.md`.
 //!
 //! A lock file cannot see *features*, and one edge in Silk needs that: `silk-okf`
 //! links `okfgraph` with `features = ["client"]`, and that build takes
 //! embroider's `registry` feature — no ONNX Runtime, no tokenizers, no `ort`
-//! (OKF-1, OKF-2, R4). The lock still records `embroider → ort`, because
-//! `silk-onnx-serve` elsewhere enables embroider's `runtime`, so the walk cuts
-//! that one edge and says so. Everything else stays name-exact: a future
-//! `okfgraph` with `embed` would put `ort` directly under `okfgraph` in the
-//! lock, which is not cut and is caught. The feature-aware confirmation is
+//! (OKF-1, OKF-2, R4). The lock still records `embroider → ort` because the
+//! optional dependency is part of the registry crate, so the walk cuts that
+//! one edge and says so. Everything else stays name-exact: a future `okfgraph`
+//! with `embed` would put `ort` directly under `okfgraph` in the lock, which is
+//! not cut and is caught. The feature-aware confirmation is
 //! `cargo tree -p silk-okf -e normal` (no `ort`, no `lbug`, no SQLite).
 //!
 //! Without `--weave`, the Weave lock file is looked for where Weave's
@@ -51,7 +52,7 @@ const SHARED: [&str; 8] =
 /// Crates that must stay out of every workspace member but the named ones:
 /// `(crate, allowed members, reason)`.
 const BANNED: [(&str, &[&str], &str); 4] = [
-    ("ort", &["silk-onnx-serve"], "ONNX Runtime runs in silk-onnx-serve, never in a library crate"),
+    ("ort", &[], "ONNX Runtime runs in the embroider and bobine-plugin Weave plugins, never in Silk"),
     ("lbug", &[], "LadybugDB runs in okf serve (okfgraph's client feature has none)"),
     ("pyo3", &[], "Rust Silk has no Python"),
     ("qt_core", &[], "no Qt in Rust Silk"),
@@ -97,7 +98,7 @@ fn banned_for_runtime(name: &str) -> bool {
 /// Crates Silk and OKFgraph must resolve to the same version (OKF-11), and
 /// what drifts when they do not: `(crate, reason)`.
 const OKFGRAPH_SHARED: [(&str, &str); 6] = [
-    ("embroider", "lane B parity: silk-onnx-serve and okfgraph's embed lane must load the same models and write the same vectors"),
+    ("embroider", "lane B parity: the embroider plugin and okfgraph's embed lane must load the same models and write the same vectors"),
     ("ort", "the ONNX Runtime ABI embroider links (embroider 0.17.1 pins ort =2.0.0-rc.13)"),
     ("bobine", "PDF and Office import must produce the same documents on both sides"),
     ("mordant", "the converter engine bobine drives"),
@@ -466,8 +467,8 @@ fn pins(weave: Option<String>, okfgraph: Option<String>) -> Result<Vec<String>, 
         } else {
             problems.push(format!(
                 "{crate_name} reaches {} — §3.3 invariant 2 keeps ONNX Runtime, LadybugDB, PyO3, \
-                 Qt and llama.cpp bindings out of the runtime and its nodes; silk-onnx-serve is \
-                 the process boundary",
+                 Qt and llama.cpp bindings out of the runtime and its nodes; the embroider and \
+                 bobine-plugin Weave plugins are the process boundary",
                 offenders.join(", ")
             ));
         }
@@ -571,15 +572,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "silk-onnx-serve"
-version = "0.2.0-dev"
-dependencies = [
- "embroider",
-]
-
-[[package]]
 name = "embroider"
-version = "0.16.1"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 dependencies = [
  "ort",
@@ -596,12 +590,13 @@ version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 "#;
 
-    /// `ort` reaches exactly the one binary that is allowed it.
+    /// `ort` in the lock is not reached by any workspace member (the embroid
+    /// registry edge is cut; no member links the runtime).
     #[test]
-    fn the_sidecar_is_the_only_member_reaching_ort() {
+    fn no_member_reaches_ort() {
         let packages = lock(SHIPPED);
         let reaching = members_reaching(&packages, "ort");
-        assert_eq!(reaching, BTreeSet::from(["silk-onnx-serve".to_string()]));
+        assert!(reaching.is_empty(), "a member must not reach ort: {reaching:?}");
     }
 
     /// A library crate that links embroider — and so ONNX Runtime — trips it.
@@ -611,10 +606,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             "name = \"silk-core\"\nversion = \"0.2.0-dev\"\ndependencies = [\n \"serde\",\n]",
             "name = \"silk-core\"\nversion = \"0.2.0-dev\"\ndependencies = [\n \"serde\",\n \"embroider\",\n]",
         );
-        assert!(
-            leaky.contains("\"embroider\",\n]\n\n[[package]]\nname = \"silk-onnx-serve\""),
-            "the replacement missed"
-        );
+        assert_ne!(leaky, SHIPPED, "the replacement missed");
         let packages = lock(&leaky);
         let reaching = members_reaching(&packages, "ort");
         assert!(reaching.contains("silk-core"), "{reaching:?}");
@@ -642,8 +634,8 @@ version = "0.18.0"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 ort = { version = "=2.0.0-rc.13", optional = true, default-features = false }
-embroider = { version = "=0.16.0", optional = true, default-features = false, features = ["registry"] }
-# 0.11 enables every engine by default; keep the 0.16 engine set explicitly.
+embroider = { version = "=0.17.1", optional = true, default-features = false, features = ["registry"] }
+# 0.11 enables every engine by default; keep the 0.17 engine set explicitly.
 mordant = { version = "=0.11.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
@@ -660,7 +652,7 @@ esaxx-rs = { path = "vendor/esaxx-rs" }
         assert_eq!(
             pins,
             BTreeMap::from([
-                ("embroider".to_string(), "0.16.0".to_string()),
+                ("embroider".to_string(), "0.17.1".to_string()),
                 ("mordant".to_string(), "0.11.0".to_string()),
                 ("ort".to_string(), "2.0.0-rc.13".to_string()),
             ])
@@ -675,7 +667,7 @@ esaxx-rs = { path = "vendor/esaxx-rs" }
     fn a_published_manifest_yields_the_same_pins() {
         const PUBLISHED: &str = r#"
 [dependencies.embroider]
-version = "=0.16.1"
+version = "=0.17.1"
 optional = true
 default-features = false
 features = ["registry"]
@@ -691,17 +683,17 @@ version = "1"
         assert_eq!(
             parse_manifest_pins(PUBLISHED),
             BTreeMap::from([
-                ("embroider".to_string(), "0.16.1".to_string()),
+                ("embroider".to_string(), "0.17.1".to_string()),
                 ("ort".to_string(), "2.0.0-rc.13".to_string()),
             ])
         );
     }
 
-    /// A bare string value is a pin too (`embroider = "=0.16.1"`).
+    /// A bare string value is a pin too (`embroider = "=0.17.1"`).
     #[test]
     fn a_bare_requirement_is_a_pin_as_well() {
-        let pins = parse_manifest_pins("[dependencies]\nembroider = \"=0.16.1\"\nbobine = \"0.10\"\n");
-        assert_eq!(pins, BTreeMap::from([("embroider".to_string(), "0.16.1".to_string())]));
+        let pins = parse_manifest_pins("[dependencies]\nembroider = \"=0.17.1\"\nbobine = \"0.10\"\n");
+        assert_eq!(pins, BTreeMap::from([("embroider".to_string(), "0.17.1".to_string())]));
     }
 
     /// §3.3 invariant 2's forward walk: what the runtime reaches, with the
@@ -735,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "embroider"
-version = "0.16.1"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 dependencies = [
  "ort",
@@ -784,14 +776,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     fn a_version_okfgraph_pins_elsewhere_is_reported() {
         let pins = parse_manifest_pins(OKF_MANIFEST);
         let silk = BTreeMap::from([
-            ("embroider".to_string(), BTreeSet::from(["0.16.1".to_string()])),
+            ("embroider".to_string(), BTreeSet::from(["0.17.0".to_string()])),
             ("ort".to_string(), BTreeSet::from(["2.0.0-rc.13".to_string()])),
             ("mordant".to_string(), BTreeSet::from(["0.11.0".to_string()])),
         ]);
         let (problems, notes) = compare_okfgraph(&pins, &silk);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("embroider"), "{problems:?}");
-        assert!(problems[0].contains("0.16.1") && problems[0].contains("0.16.0"), "{problems:?}");
+        assert!(problems[0].contains("0.17.0") && problems[0].contains("0.17.1"), "{problems:?}");
         assert!(notes.iter().any(|note| note.contains("ort 2.0.0-rc.13 matches")), "{notes:?}");
     }
 
@@ -800,7 +792,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     fn the_same_pins_match() {
         let pins = parse_manifest_pins(OKF_MANIFEST);
         let silk = BTreeMap::from([
-            ("embroider".to_string(), BTreeSet::from(["0.16.0".to_string()])),
+            ("embroider".to_string(), BTreeSet::from(["0.17.1".to_string()])),
             ("ort".to_string(), BTreeSet::from(["2.0.0-rc.13".to_string()])),
             ("mordant".to_string(), BTreeSet::from(["0.11.0".to_string()])),
             ("bobine".to_string(), BTreeSet::from(["0.10.1".to_string()])),

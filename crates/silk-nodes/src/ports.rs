@@ -750,7 +750,7 @@ mod tests {
         // What each producer emits: the ONNX Loader's Embedding role, then the
         // Embedder Loader's GGUF file.
         let onnx = json!({"backend": "onnx", "role": "embedding",
-                          "pool": {"runtime": "silk-onnx-serve", "model_id": "google/embeddinggemma-2"},
+                          "pool": {"runtime": "embroider", "model_id": "google/embeddinggemma-2"},
                           "model": "google/embeddinggemma-2", "model_id": "google/embeddinggemma-2",
                           "dim": 768});
         assert_eq!(validate("embedder_model", &onnx), Ok(()));

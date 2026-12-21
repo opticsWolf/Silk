@@ -1613,11 +1613,20 @@ top-level agents**, whose streams share no port and never will (rule 3).
 
 ## 17. Persistence -- the session database
 
+**M1b update (2026-12-21).** The session database's server now prefers
+OKFgraph's lean `canette` binary (session mode only, no ONNX Runtime or image
+codecs) and falls back to `okf serve --mode session` when no `canette` is
+found. Lookup is explicit config / `SILK_CANETTE`, then
+`~/.weave/silk/bin/canette[.exe]`, then `PATH`; `okf` uses its unchanged order.
+Silk logs which server a start uses. A `FEATURE_DISABLED` reply from a
+session-mode server (`fields.mode = "session"`) is a typed Silk bug
+(`Error::SessionModeRefused`), not a retry.
+
 **M2 update (2026-12-20).** Silk's session store is no longer Macrame
 (libSQL/SQLite). It is OKFgraph's `okf serve` protocol against one
 **session database per workspace**, `<workspace>/.silk/session.okf`, served by
-`okf serve` through `silk-okf`'s typed session ops (`transcript_*`,
-`blob_*`, `plan_*`, `task_*`, `history_*`) and `silk-ledger`'s
+`okf serve` (or `canette`, M1b) through `silk-okf`'s typed session ops
+(`transcript_*`, `blob_*`, `plan_*`, `task_*`, `history_*`) and `silk-ledger`'s
 `SessionStore`.
 
 The workspace's one session database holds:
@@ -1631,10 +1640,11 @@ The workspace's one session database holds:
 
 `LedgerRegistry` owns one `SessionStore` (and therefore one
 `OkfDaemonManager` lease) per canonical session database per process (D62).
-Opening starts or attaches to `okf serve`; a workspace with no `okf` binary
-fails with a typed error carrying the reason and fix (D4), without writing
-`<workspace>/.silk` or the database. Shutdown releases the lease
-(`LEDGERS_SHUTDOWN`); the server flushes and exits on its own idle timer.
+Opening starts or attaches to `canette` / `okf serve --mode session`; a
+workspace with no server binary fails with a typed error carrying the reason
+and fix (D4), without writing `<workspace>/.silk` or the database. Shutdown
+releases the lease (`LEDGERS_SHUTDOWN`); the server flushes and exits on its
+own idle timer.
 
 ### Why the session database fits
 
@@ -1691,7 +1701,7 @@ agents / orchestrator / hub / human UI
         |                         (wire types, expected_revision, batching)
    LedgerRegistry (1 SessionStore per session path)
         |
-   silk-okf Ops  ->  okf serve  ->  <workspace>/.silk/session.okf
+   silk-okf Ops  ->  canette / okf serve --mode session  ->  <workspace>/.silk/session.okf
 ```
 
 *Placement:* one session database per sandbox root (working dir),

@@ -74,12 +74,35 @@ impl OnnxConverterLease {
         })
     }
 
-    /// The models this host can serve: `GET {base_url}/v1/models`.
+    /// The converter host's `/health`: `engine`, versions, device, ORT state
+    /// and `warm_converters[]` (its own shape — bobine has no model section).
+    pub async fn health(&self) -> Result<Value, OnnxError> {
+        let call = format!("GET {}/health", self.base_url);
+        let answer = self
+            .client
+            .get(format!("{}/health", self.base_url))
+            .timeout(HEALTH_TIMEOUT)
+            .send()
+            .await
+            .map_err(|err| OnnxError::Admin { call: call.clone(), status: None, detail: err.to_string() })?;
+        let status = answer.status();
+        let body: Value = answer.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            return Err(OnnxError::Admin {
+                call,
+                status: Some(status.as_u16()),
+                detail: error_detail(&body),
+            });
+        }
+        Ok(body)
+    }
+
+    /// The models an **embroider** host can serve: `GET {base_url}/v1/models`.
     ///
-    /// What a *Check* button reports: `silk-onnx-serve` lists what it was
-    /// started with and what a request has opened since, so an empty list means
-    /// no model is cached or loaded — the answer a converter's Check needs,
-    /// without asking the host to open one.
+    /// The `embroider` plugin lists what it was started with and what a
+    /// request has opened since, without opening one. The bobine converter
+    /// host does not serve this route; use [`health`](Self::health) for its
+    /// `warm_converters` rows.
     pub async fn list_models(&self) -> Result<Vec<Value>, OnnxError> {
         let call = format!("GET {}/v1/models", self.base_url);
         let answer = self
@@ -153,15 +176,17 @@ impl SidecarClient {
         timeout: Duration,
     ) -> Result<Value, OnnxError> {
         let call = format!("POST {}{route}", sidecar.base_url);
-        let answer = self
-            .http
-            .post(format!("{}{route}", sidecar.base_url))
-            .bearer_auth(&sidecar.token)
-            .json(&body)
-            .timeout(timeout)
-            .send()
-            .await
-            .map_err(|err| OnnxError::Admin { call: call.clone(), status: None, detail: err.to_string() })?;
+        let mut request = self.http.post(format!("{}{route}", sidecar.base_url)).json(&body).timeout(timeout);
+        // A joined external host was not started by Silk and carries no token
+        // of ours: only send Authorization when this manager minted one.
+        if !sidecar.token.is_empty() {
+            request = request.bearer_auth(&sidecar.token);
+        }
+        let answer = request.send().await.map_err(|err| OnnxError::Admin {
+            call: call.clone(),
+            status: None,
+            detail: err.to_string(),
+        })?;
         let status = answer.status();
         let value: Value = answer.json().await.unwrap_or(Value::Null);
         if !status.is_success() {

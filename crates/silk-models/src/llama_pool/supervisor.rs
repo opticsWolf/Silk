@@ -587,8 +587,9 @@ async fn start_pool(
         Some(path) => path,
         None => {
             return Err((
-                "no llama-server found. Set SILK_LLAMA_SERVER, put llama-server[.exe] in \
-~/.weave/silk/bin, or add it to PATH (the GGUF Loader has a Get llama-server action)."
+                "no llama-server found. Install it with `weave-dev sidecar install llama-server` \
+(into ~/.weave/silk/bin/llama-server), set SILK_LLAMA_SERVER, or add it to PATH \
+(the GGUF Loader has a Get llama-server action)."
                     .into(),
                 None,
             ))

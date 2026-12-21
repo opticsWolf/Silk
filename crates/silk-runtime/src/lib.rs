@@ -5,8 +5,9 @@
 //!
 //! SILK_RUST_PLAN §4.1–§4.4, milestone M-S9's first step. Every manager Silk
 //! already has — the model registry and its `llama-server` pools, the
-//! `silk-onnx-serve` sidecars, the `okf` daemon manager, the MCP supervisor,
-//! the ledger registry, the tool loader — is constructed **once**, here, and
+//! `embroider` and `bobine-plugin` hosts, the `okf` daemon manager, the MCP
+//! supervisor, the ledger registry, the tool loader — is constructed **once**,
+//! here, and
 //! shared. A node, an ACP session or a terminal run names what it needs and
 //! looks it up (that is what §5's port values are for); none of them builds a
 //! socket, a pool or a database.
@@ -29,9 +30,9 @@
 //!   in: an unanswered question is a deny (D36/D38).
 //! * [`ToolCatalog`] — the native factories and the pin-checked WASM
 //!   components, and the `ToolBox` a run gets from them (§9).
-//! * [`OnnxSidecarManager`] — one `silk-onnx-serve` per resolved device,
-//!   refcounted by lease, with the `embroider 0.16.1` pin checked twice
-//!   (§11.2).
+//! * [`OnnxSidecarManager`] — one `embroider` (models) or `bobine-plugin`
+//!   (conversion) host per resolved device, refcounted by lease, with the
+//!   `embroider 0.17.1` pin checked twice (§11.2, §10.6, §10.7).
 //! * [`RuntimeStatus`] — what `silk.runtime.status` will return.
 //!
 //! ## The two rules this crate exists to keep
@@ -80,7 +81,8 @@ pub use runtime::{
 pub use silk_models::onnx;
 pub use silk_models::onnx::{
     ConvertRequest, ConvertResponse, OnnxConfig, OnnxConverterLease, OnnxDevice, OnnxDevicePolicy, OnnxError,
-    OnnxModelLease, OnnxModelRequest, OnnxSidecarManager, OnnxSidecarStatus, EXPECTED_EMBROIDER_VERSION,
+    OnnxModelLease, OnnxModelRequest, OnnxSidecarManager, OnnxSidecarStatus, PluginKind,
+    EXPECTED_BOBINE_VERSION, EXPECTED_EMBROIDER_VERSION,
 };
 pub use status::{
     BoundsRow, GrantsRow, McpRow, OkfRow, OnnxRow, PoolRow, RuntimeStatus, ThreadsRow, ToolsRow, WeaveRow,

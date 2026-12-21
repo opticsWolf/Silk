@@ -85,7 +85,7 @@ fn embedder_model() {
     passes(
         "embedder_model",
         json!({"backend": "onnx", "role": "embedding",
-               "pool": {"runtime": "silk-onnx-serve", "model_id": "google/embeddinggemma-2"},
+               "pool": {"runtime": "embroider", "model_id": "google/embeddinggemma-2"},
                "model": "google/embeddinggemma-2", "model_id": "google/embeddinggemma-2", "dim": 768}),
     );
     // The Embedder Loader's GGUF file: the pool's id under `pool`.

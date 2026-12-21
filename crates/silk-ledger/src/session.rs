@@ -1,14 +1,15 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The workspace's one session database, served by `okf serve` (D3, D4).
+//! The workspace's one session database, served by `canette` (or `okf serve
+//! --mode session` when `canette` is not found) (D3, D4, M1b).
 //!
 //! `<workspace>/.silk/session.okf` holds the transcript, the plan and the run
 //! history together. Silk never opens the LadybugDB file itself: it finds or
-//! starts the graph's `okf serve` through [`OkfDaemonManager`], takes a lease
-//! so the daemon knows Silk needs it, and asks it for its typed ops. A server
-//! that cannot start is a typed refusal carrying the fix text (D4), never a
-//! silent drop and never a fallback file.
+//! starts the database's session server through [`OkfDaemonManager`], takes a
+//! lease so the daemon knows Silk needs it, and asks it for its typed ops. A
+//! server that cannot start is a typed refusal carrying the fix text (D4),
+//! never a silent drop and never a fallback file.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -69,19 +70,22 @@ impl SessionStore {
 
     /// Open the session database at *path* through *manager*.
     pub async fn open_path_with_manager(path: &Path, manager: &OkfDaemonManager) -> Result<Self> {
-        // D4: a server that cannot start refuses and writes nothing. `okf
-        // serve` runs from the database's folder, so the folder must exist
-        // before the spawn — but only once a usable `okf` binary is known to
-        // be there, or a failed open would leave an empty `.silk/` behind.
+        // D4: a server that cannot start refuses and writes nothing. The
+        // server runs from the database's folder, so the folder must exist
+        // before the spawn — but only once a usable session server binary is
+        // known to be there, or a failed open would leave an empty `.silk/`
+        // behind.
         if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
             if !parent.exists() {
-                let exe = match manager.options().exe.clone() {
-                    Some(exe) => exe,
-                    None => silk_okf::find_okf().map_err(|source| LedgerError::Session {
-                        path: path.to_path_buf(),
-                        source: Box::new(source),
-                    })?,
-                };
+                let server = silk_okf::binary::find_session_server(
+                    manager.options().canette.as_deref(),
+                    manager.options().exe.as_deref(),
+                )
+                .map_err(|source| LedgerError::Session {
+                    path: path.to_path_buf(),
+                    source: Box::new(source),
+                })?;
+                let exe = server.path().to_path_buf();
                 silk_okf::binary::probe(&exe).await.map_err(|source| LedgerError::Session {
                     path: path.to_path_buf(),
                     source: Box::new(source),
@@ -90,7 +94,7 @@ impl SessionStore {
             }
         }
         let daemon = manager
-            .ensure(path)
+            .ensure_session(path)
             .await
             .map_err(|source| LedgerError::Session { path: path.to_path_buf(), source: Box::new(source) })?;
         let owner = format!("silk:{}:{}", std::process::id(), NEXT_OWNER.fetch_add(1, Ordering::Relaxed));

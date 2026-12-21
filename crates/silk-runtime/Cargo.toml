@@ -20,8 +20,8 @@ silk-okf.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true
-# The admin routes of a `silk-onnx-serve` (`/admin/load`, `/health`) on
-# loopback: the same client the model crates use.
+# The admin routes of a plugin host (`/admin/load`, `/health`, `/admin/shutdown`)
+# on loopback: the same client the model crates use.
 reqwest.workspace = true
 tokio = { workspace = true, features = [
     "sync",

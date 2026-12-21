@@ -1,15 +1,32 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Which `okf` to run, and whether it is the release Silk links (§12.2, OKF-10).
+//! Which `okf` or `canette` to run, and whether it is the release Silk links
+//! (§12.2, OKF-10, M1b).
 //!
-//! Silk starts `okf serve` as a sidecar; the binary is not a library Silk
-//! builds. Three places are looked in, in this order:
+//! For a knowledge graph Silk starts `okf serve` as a sidecar; the binary is
+//! not a library Silk builds. Three places are looked in, in this order:
 //!
 //! 1. `SILK_OKF`, a path a person chose (a node's own binary, a test, a
 //!    checkout built by hand);
-//! 2. `~/.weave/silk/bin/okf[.exe]`, where Weave's installer puts sidecars;
+//! 2. `~/.weave/silk/bin/okf/okf[.exe]`, where Weave's installer
+//!    (`weave-dev sidecar install okf`) puts it with its libraries, then a
+//!    binary dropped straight into `~/.weave/silk/bin/okf[.exe]`;
 //! 3. `PATH`.
+//!
+//! For the workspace session database (`<workspace>/.silk/session.okf`) Silk
+//! prefers the lean session-only server **`canette`** (M1b), looked up next to
+//! `okf`:
+//!
+//! 1. an explicit configured path (`DaemonOptions::canette`), then
+//!    `SILK_CANETTE`;
+//! 2. `~/.weave/silk/bin/canette/canette[.exe]` (`weave-dev sidecar install
+//!    canette`), then `~/.weave/silk/bin/canette[.exe]`;
+//! 3. `PATH`.
+//!
+//! When no `canette` is found it falls back to `okf serve --mode session`
+//! using the same `okf` lookup above. Neither is retried: a server that cannot
+//! start is the D4 refusal.
 //!
 //! Then the release is checked: **major.minor must equal the okfgraph this
 //! build links**, because the ops Silk sends are the types in
@@ -26,6 +43,10 @@ use crate::error::{Error, Result};
 
 /// The environment variable that names the `okf` Silk must use.
 pub const ENV: &str = "SILK_OKF";
+
+/// The environment variable that names the `canette` session server Silk
+/// prefers for the session database.
+pub const CANETTE_ENV: &str = "SILK_CANETTE";
 
 /// The okfgraph release this crate links, and therefore the release `okf` must
 /// be (`okfgraph::VERSION`).
@@ -103,11 +124,56 @@ impl OkfBinary {
         self.features.iter().any(|have| have == feature)
     }
 
+    /// Whether this is the lean `canette` session server.
+    pub fn is_canette(&self) -> bool {
+        path_is_canette(&self.path)
+    }
+
+    /// `canette` or `okf`: the program name for logs and status rows.
+    pub fn program(&self) -> &'static str {
+        if self.is_canette() {
+            "canette"
+        } else {
+            "okf"
+        }
+    }
+
     /// The version and contract as one line for a status field.
     pub fn describe(&self) -> String {
         match &self.contract {
-            Some(contract) => format!("okf {} ({contract})", self.version),
-            None => format!("okf {}", self.version),
+            Some(contract) => format!("{} {} ({contract})", self.program(), self.version),
+            None => format!("{} {}", self.program(), self.version),
+        }
+    }
+}
+
+/// Which binary starts the workspace session database (M1b).
+///
+/// `Canette` is the preferred lean session-only server; `Okf` is the fallback
+/// `okf serve --mode session` when no `canette` was found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionServer {
+    Canette(PathBuf),
+    Okf(PathBuf),
+}
+
+impl SessionServer {
+    /// The path to run.
+    pub fn path(&self) -> &Path {
+        match self {
+            SessionServer::Canette(path) | SessionServer::Okf(path) => path,
+        }
+    }
+
+    pub fn is_canette(&self) -> bool {
+        matches!(self, SessionServer::Canette(_))
+    }
+
+    /// One phrase naming the server and where it was found, for logs.
+    pub fn describe(&self) -> String {
+        match self {
+            SessionServer::Canette(path) => format!("canette at {}", path.display()),
+            SessionServer::Okf(path) => format!("okf serve --mode session at {}", path.display()),
         }
     }
 }
@@ -126,6 +192,44 @@ pub fn find_okf() -> Result<PathBuf> {
     }
 }
 
+/// The `canette` to run, if one is found: `SILK_CANETTE`, the sidecar folder
+/// (`~/.weave/silk/bin/canette/`, then `~/.weave/silk/bin/`), then `PATH`.
+pub fn find_canette() -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH");
+    resolve_named(
+        CANETTE_NAMES,
+        None,
+        std::env::var_os(CANETTE_ENV).as_deref().map(Path::new),
+        home_dir().as_deref(),
+        path_var.as_deref(),
+    )
+}
+
+/// The server for a session database: `canette` if found, else `okf serve
+/// --mode session`.
+///
+/// `explicit_canette` is `DaemonOptions::canette` (a configured path) and
+/// `explicit_okf` is `DaemonOptions::exe`; each is tried before the matching
+/// environment variable and sidecar places.
+pub fn find_session_server(
+    explicit_canette: Option<&Path>,
+    explicit_okf: Option<&Path>,
+) -> Result<SessionServer> {
+    let env_canette = std::env::var_os(CANETTE_ENV).map(PathBuf::from);
+    let env_okf = std::env::var_os(ENV).map(PathBuf::from);
+    let home = home_dir();
+    let path_var = std::env::var_os("PATH");
+    resolve_session(
+        explicit_canette,
+        env_canette.as_deref(),
+        explicit_okf,
+        env_okf.as_deref(),
+        home.as_deref(),
+        path_var.as_deref(),
+    )
+    .ok_or_else(|| Error::NoBinary { looked: session_candidates(explicit_canette, explicit_okf) })
+}
+
 /// Every place `okf` could be, in resolution order: the error shows them so a
 /// person sees what to install rather than a bare "not found".
 pub fn candidates() -> Vec<PathBuf> {
@@ -134,7 +238,7 @@ pub fn candidates() -> Vec<PathBuf> {
         looked.push(PathBuf::from(explicit));
     }
     if let Some(home) = home_dir() {
-        looked.push(home_binary(&home));
+        looked.extend(home_binary(&home));
     }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
@@ -146,25 +250,74 @@ pub fn candidates() -> Vec<PathBuf> {
     looked
 }
 
+/// Every place a session server could be: `canette` first, then `okf`.
+pub fn session_candidates(explicit_canette: Option<&Path>, explicit_okf: Option<&Path>) -> Vec<PathBuf> {
+    let mut looked = Vec::new();
+    if let Some(explicit) = explicit_canette {
+        looked.push(explicit.to_path_buf());
+    }
+    if let Some(env) = std::env::var_os(CANETTE_ENV) {
+        looked.push(PathBuf::from(env));
+    }
+    if let Some(home) = home_dir() {
+        looked.extend(home_binary_named(&home, CANETTE_NAMES[0]));
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            for name in CANETTE_NAMES {
+                looked.push(dir.join(name));
+            }
+        }
+    }
+    if let Some(explicit) = explicit_okf {
+        looked.push(explicit.to_path_buf());
+    }
+    looked.extend(candidates());
+    looked
+}
+
 /// The two names a Windows install may use; Unix only has the first.
 const BINARY_NAMES: &[&str] = if cfg!(windows) { &["okf.exe", "okf"] } else { &["okf"] };
+
+/// The lean session server's binary names.
+const CANETTE_NAMES: &[&str] = if cfg!(windows) { &["canette.exe", "canette"] } else { &["canette"] };
+
+fn path_is_canette(path: &Path) -> bool {
+    path.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| stem.eq_ignore_ascii_case("canette"))
+}
 
 /// The three places, in order. Split out from [`find_okf`] so the order can be
 /// tested without touching the process environment.
 fn resolve(explicit: Option<&Path>, home: Option<&Path>, path_var: Option<&OsStr>) -> Option<PathBuf> {
-    if let Some(path) = explicit {
+    resolve_named(BINARY_NAMES, None, explicit, home, path_var)
+}
+
+/// The shared lookup order for one program name: explicit config path, then
+/// explicit environment path, then the sidecar folder, then `PATH`.
+fn resolve_named(
+    names: &[&str],
+    config: Option<&Path>,
+    env: Option<&Path>,
+    home: Option<&Path>,
+    path_var: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(path) = config {
+        if path.is_file() {
+            return Some(path.to_path_buf());
+        }
+    }
+    if let Some(path) = env {
         if path.is_file() {
             return Some(path.to_path_buf());
         }
     }
     if let Some(home) = home {
-        let candidate = home_binary(home);
-        if candidate.is_file() {
+        if let Some(candidate) = home_binary_named(home, names[0]).into_iter().find(|path| path.is_file()) {
             return Some(candidate);
         }
     }
     for dir in std::env::split_paths(path_var?) {
-        for name in BINARY_NAMES {
+        for name in names {
             let candidate = dir.join(name);
             if candidate.is_file() {
                 return Some(candidate);
@@ -174,8 +327,36 @@ fn resolve(explicit: Option<&Path>, home: Option<&Path>, path_var: Option<&OsStr
     None
 }
 
-fn home_binary(home: &Path) -> PathBuf {
-    home.join(".weave").join("silk").join("bin").join(BINARY_NAMES[0])
+/// Choose the session server from explicit inputs, `canette` first, then the
+/// `okf` fallback. Split out from [`find_session_server`] so the order and the
+/// fallback can be tested without touching the process environment.
+fn resolve_session(
+    canette_config: Option<&Path>,
+    canette_env: Option<&Path>,
+    okf_config: Option<&Path>,
+    okf_env: Option<&Path>,
+    home: Option<&Path>,
+    path_var: Option<&OsStr>,
+) -> Option<SessionServer> {
+    if let Some(path) = resolve_named(CANETTE_NAMES, canette_config, canette_env, home, path_var) {
+        return Some(SessionServer::Canette(path));
+    }
+    resolve_named(BINARY_NAMES, okf_config, okf_env, home, path_var).map(SessionServer::Okf)
+}
+
+/// Where `okf` can be in the sidecar folder, in lookup order.
+fn home_binary(home: &Path) -> Vec<PathBuf> {
+    home_binary_named(home, BINARY_NAMES[0])
+}
+
+/// Where *name* can be in the sidecar folder, in lookup order: Weave's
+/// installer layout first (`weave-dev sidecar install` puts each sidecar and
+/// the libraries it needs in its own folder, `bin/<stem>/<name>`), then a
+/// binary dropped straight into `bin/`.
+fn home_binary_named(home: &Path, name: &str) -> Vec<PathBuf> {
+    let bin = home.join(".weave").join("silk").join("bin");
+    let stem = Path::new(name).file_stem().map(|stem| stem.to_os_string()).unwrap_or_default();
+    vec![bin.join(stem).join(name), bin.join(name)]
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -382,10 +563,145 @@ mod tests {
     }
 
     #[test]
+    fn the_sidecar_folder_layout_of_weaves_installer_is_found_first() {
+        // `weave-dev sidecar install` puts each sidecar in its own folder with
+        // the libraries it needs: `bin/okf/okf[.exe]`, `bin/canette/canette[.exe]`.
+        // A second home for the flat layout: on Unix the folder `bin/okf/` and
+        // a flat binary `bin/okf` are the same path and cannot coexist.
+        let dir = tempfile::TempDir::new().unwrap();
+        let home = dir.path().join("home");
+        let bin = home.join(".weave").join("silk").join("bin");
+        let installed_okf = bin.join("okf").join(BINARY_NAMES[0]);
+        let installed_canette = bin.join("canette").join(CANETTE_NAMES[0]);
+        let flat_home = dir.path().join("flat");
+        let flat_okf = flat_home.join(".weave").join("silk").join("bin").join(BINARY_NAMES[0]);
+        for file in [&installed_okf, &installed_canette, &flat_okf] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"").unwrap();
+        }
+        assert_eq!(resolve(None, Some(&home), None), Some(installed_okf.clone()));
+        assert_eq!(
+            resolve_session(None, None, None, None, Some(&home), None),
+            Some(SessionServer::Canette(installed_canette.clone()))
+        );
+        // A binary dropped straight into `bin/` still answers.
+        assert_eq!(resolve(None, Some(&flat_home), None), Some(flat_okf));
+        // Without any canette, the installed okf is the session fallback.
+        std::fs::remove_dir_all(bin.join("canette")).unwrap();
+        assert_eq!(
+            resolve_session(None, None, None, None, Some(&home), None),
+            Some(SessionServer::Okf(installed_okf))
+        );
+    }
+
+    #[test]
     fn the_candidate_list_names_all_three_places() {
         let looked = candidates();
         assert!(!looked.is_empty(), "PATH alone gives candidates");
         assert!(looked.iter().all(|path| path.file_name().is_some()));
+    }
+
+    #[test]
+    fn session_lookup_prefers_canette_and_falls_back_to_okf() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let home = dir.path().join("home");
+        let sidecar = home.join(".weave").join("silk").join("bin");
+        std::fs::create_dir_all(&sidecar).unwrap();
+        let home_canette = sidecar.join(CANETTE_NAMES[0]);
+        let home_okf = sidecar.join(BINARY_NAMES[0]);
+        let path_dir = dir.path().join("pathdir");
+        std::fs::create_dir_all(&path_dir).unwrap();
+        let path_canette = path_dir.join(CANETTE_NAMES[0]);
+        let path_okf = path_dir.join(BINARY_NAMES[0]);
+        let path_var = std::env::join_paths([&path_dir]).unwrap();
+        let config_canette = dir.path().join("chosen-canette");
+        let env_canette = dir.path().join("env-canette");
+        let config_okf = dir.path().join("chosen-okf");
+        let env_okf = dir.path().join("env-okf");
+        for file in [&config_canette, &env_canette, &config_okf, &env_okf] {
+            std::fs::write(file, b"").unwrap();
+        }
+
+        // Config canette > env canette > sidecar canette > PATH canette.
+        std::fs::write(&home_canette, b"").unwrap();
+        std::fs::write(&path_canette, b"").unwrap();
+        assert_eq!(
+            resolve_session(
+                Some(&config_canette),
+                Some(&env_canette),
+                Some(&config_okf),
+                Some(&env_okf),
+                Some(&home),
+                Some(&path_var),
+            ),
+            Some(SessionServer::Canette(config_canette.clone()))
+        );
+        assert_eq!(
+            resolve_session(
+                None,
+                Some(&env_canette),
+                Some(&config_okf),
+                Some(&env_okf),
+                Some(&home),
+                Some(&path_var),
+            ),
+            Some(SessionServer::Canette(env_canette.clone()))
+        );
+        assert_eq!(
+            resolve_session(None, None, Some(&config_okf), Some(&env_okf), Some(&home), Some(&path_var)),
+            Some(SessionServer::Canette(home_canette.clone()))
+        );
+        std::fs::remove_file(&home_canette).unwrap();
+        assert_eq!(
+            resolve_session(None, None, Some(&config_okf), Some(&env_okf), Some(&home), Some(&path_var)),
+            Some(SessionServer::Canette(path_canette.clone()))
+        );
+
+        // No canette anywhere: fall back to okf, in the same order.
+        std::fs::remove_file(&path_canette).unwrap();
+        assert_eq!(
+            resolve_session(
+                Some(&dir.path().join("missing-canette")),
+                None,
+                Some(&config_okf),
+                Some(&env_okf),
+                Some(&home),
+                Some(&path_var),
+            )
+            .map(|server| (server.is_canette(), server.path().to_path_buf())),
+            Some((false, config_okf.clone())),
+            "a missing explicit canette falls through to okf"
+        );
+        std::fs::write(&home_okf, b"").unwrap();
+        std::fs::write(&path_okf, b"").unwrap();
+        assert_eq!(
+            resolve_session(None, None, Some(&config_okf), Some(&env_okf), Some(&home), Some(&path_var)),
+            Some(SessionServer::Okf(config_okf.clone()))
+        );
+        assert_eq!(
+            resolve_session(None, None, None, Some(&env_okf), Some(&home), Some(&path_var)),
+            Some(SessionServer::Okf(env_okf.clone()))
+        );
+        std::fs::remove_file(&env_okf).unwrap();
+        assert_eq!(
+            resolve_session(None, None, None, None, Some(&home), Some(&path_var)),
+            Some(SessionServer::Okf(home_okf.clone()))
+        );
+        std::fs::remove_file(&home_okf).unwrap();
+        assert_eq!(
+            resolve_session(None, None, None, None, Some(&home), Some(&path_var)),
+            Some(SessionServer::Okf(path_okf.clone()))
+        );
+        std::fs::remove_file(&path_okf).unwrap();
+        assert_eq!(resolve_session(None, None, None, None, Some(&home), Some(&path_var)), None);
+        assert_eq!(resolve_session(None, None, None, None, None, None), None);
+    }
+
+    #[test]
+    fn a_session_binary_is_described_by_its_program_name() {
+        assert!(path_is_canette(Path::new("/opt/bin/canette")));
+        assert!(path_is_canette(Path::new("C:/bin/canette.exe")));
+        assert!(!path_is_canette(Path::new("/usr/bin/okf")));
     }
 
     #[test]

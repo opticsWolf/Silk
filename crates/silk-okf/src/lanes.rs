@@ -10,7 +10,7 @@
 //! | Lane | When | Settings | Space pin |
 //! |---|---|---|---|
 //! | **A — unwired** | no embedder wired | none (embroider in-process) | okfgraph's own table |
-//! | **B — shared ONNX** | an `onnx_embedder` is wired | `backend=external`, `endpoint_url=<silk-onnx-serve>/v1`, `embed_identity=auto` | read from the host's `GET /v1/models` |
+//! | **B — shared ONNX** | an `onnx_embedder` is wired | `backend=external`, `endpoint_url=<embroider>/v1`, `embed_identity=auto` | read from the host's `GET /v1/models` |
 //! | **C — GGUF** | an Embedder Loader (GGUF) is wired | `backend=external`, `endpoint_url=<llama-server>/v1`, `embed_counter=server-tokenize` | `gguf/<stem>+p<6hex>:<dim>`, from `GET /v1/models` |
 //!
 //! Rerankers follow the same lanes (`rerank_*`), and so do images
@@ -44,7 +44,7 @@ pub enum Lane {
     /// **A — unwired.** No embedder on the node: OKFgraph's own embroider
     /// model, in the daemon, with optional vision.
     Unwired,
-    /// **B — shared ONNX.** `silk-onnx-serve` already serves the model, so the
+    /// **B — shared ONNX.** the `embroider` plugin already serves the model, so the
     /// graph asks it instead of loading a second copy. Identity is read from
     /// the host (`embed_identity = auto`): the host names its family, width,
     /// precision and space, so a lane B graph pins exactly what lane A pins and
@@ -252,7 +252,7 @@ impl LaneConfig {
         }
     }
 
-    /// Lane B: an `onnx_embedder` is wired, and `silk-onnx-serve` serves it.
+    /// Lane B: an `onnx_embedder` is wired, and the `embroider` plugin serves it.
     pub fn shared_onnx(endpoint_url: impl Into<String>) -> LaneConfig {
         let host = External::at(endpoint_url).identity(Identity::Auto);
         LaneConfig { lane: Lane::SharedOnnx(host), ..LaneConfig::unwired() }

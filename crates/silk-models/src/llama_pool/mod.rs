@@ -476,26 +476,41 @@ fn first_number(text: &str) -> Option<u32> {
 }
 
 /// Which `llama-server` to run, in the plan's D3 order: `SILK_LLAMA_SERVER`,
-/// then `~/.weave/silk/bin/llama-server[.exe]`, then `PATH`.
+/// then the sidecar folder, then `PATH`.
+///
+/// In the sidecar folder, Weave's installer layout comes first:
+/// `weave-dev sidecar install llama-server` puts the binary with the libraries
+/// it loads in `~/.weave/silk/bin/llama-server/llama-server[.exe]`. A binary
+/// dropped straight into `~/.weave/silk/bin/` is found after it.
 pub fn find_llama_server() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("SILK_LLAMA_SERVER") {
-        let path = PathBuf::from(explicit);
+    let explicit = std::env::var_os("SILK_LLAMA_SERVER").map(PathBuf::from);
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    resolve_llama_server(explicit.as_deref(), home.as_deref(), std::env::var_os("PATH").as_deref())
+}
+
+/// [`find_llama_server`]'s order, without touching the process environment.
+fn resolve_llama_server(
+    explicit: Option<&Path>,
+    home: Option<&Path>,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    if let Some(path) = explicit {
         if path.is_file() {
-            return Some(path);
+            return Some(path.to_path_buf());
         }
     }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
     if let Some(home) = home {
         let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
-        let candidate = home.join(".weave").join("silk").join("bin").join(name);
-        if candidate.is_file() {
-            return Some(candidate);
+        let bin = home.join(".weave").join("silk").join("bin");
+        for candidate in [bin.join("llama-server").join(name), bin.join(name)] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     let names: &[&str] =
         if cfg!(windows) { &["llama-server.exe", "llama-server"] } else { &["llama-server"] };
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+    for dir in std::env::split_paths(path_var?) {
         for name in names {
             let candidate = dir.join(name);
             if candidate.is_file() {
@@ -1167,6 +1182,42 @@ impl LlamaPoolManager {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn llama_server_lookup_finds_weaves_installer_layout_first() {
+        // Two homes: on Unix the installer's folder `bin/llama-server/` and a
+        // flat binary `bin/llama-server` are the same path and cannot coexist.
+        let dir = tempfile::TempDir::new().unwrap();
+        let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+        let installed_home = dir.path().join("installed");
+        let installed =
+            installed_home.join(".weave").join("silk").join("bin").join("llama-server").join(name);
+        let flat_home = dir.path().join("flat");
+        let flat = flat_home.join(".weave").join("silk").join("bin").join(name);
+        let on_path_dir = dir.path().join("pathdir");
+        let on_path = on_path_dir.join(name);
+        for file in [&installed, &flat, &on_path] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"").unwrap();
+        }
+        let path_var = std::env::join_paths([&on_path_dir]).unwrap();
+        let explicit = dir.path().join("chosen-llama-server");
+        std::fs::write(&explicit, b"").unwrap();
+
+        assert_eq!(
+            resolve_llama_server(Some(&explicit), Some(&installed_home), Some(&path_var)),
+            Some(explicit.clone())
+        );
+        let missing = dir.path().join("no-such-llama-server");
+        assert_eq!(
+            resolve_llama_server(Some(&missing), Some(&installed_home), Some(&path_var)),
+            Some(installed.clone())
+        );
+        assert_eq!(resolve_llama_server(None, Some(&flat_home), Some(&path_var)), Some(flat.clone()));
+        let empty_home = dir.path().join("empty");
+        assert_eq!(resolve_llama_server(None, Some(&empty_home), Some(&path_var)), Some(on_path));
+        assert_eq!(resolve_llama_server(None, Some(&empty_home), None), None);
+    }
 
     /// A GGUF file whose header says what it holds, plus *weights* bytes of
     /// tensor data: what `estimate_vram_mb` reads.

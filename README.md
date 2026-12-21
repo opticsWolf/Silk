@@ -15,8 +15,9 @@ agents into a Weave canvas:
   accounting
 - **Node kinds** — one declaration, one kernel and one port validator per kind,
   handed to Weave as JSON
-- **Runtime** — model pools, ONNX sidecars, the OKFgraph daemon, MCP sessions,
-  ledgers and the tool loader, built once per process and looked up by id
+- **Runtime** — model pools, the `embroider` and `bobine-plugin` Weave plugin
+  hosts, the OKFgraph daemon, MCP sessions, ledgers and the tool loader, built
+  once per process and looked up by id
 
 There is no Python package, plugin manifest or Python CI any more. The last
 commit that carried one is tag **`v0.1-python-archive`**; its architecture,
@@ -26,7 +27,7 @@ node, tool and open-topics documents are kept, with a banner, under
 ## Repository layout
 
 ```
-Cargo.toml          the workspace: 12 crates, 2 binaries, xtask
+Cargo.toml          the workspace: 12 crates, 1 binary, xtask
 crates/
   silk-wire         the values on a Silk wire: serde types only, no socket or pool in them
   silk-core         the agent loop, tool box, roles, hooks, compaction, usage limits
@@ -35,14 +36,13 @@ crates/
   silk-tools        the Tier 1 tools: files, search, plan, context, toolchain, wasm
   silk-acp          Silk as an ACP agent, and an ACP client for external agents
   silk-models       model pools, llama-server, endpoints, classifier, ensemble
-  silk-okf          the OKFgraph lane: one `okf serve` per graph database
+  silk-okf          the OKFgraph lane: one `okf serve` per graph, `canette` / `okf serve --mode session` for the session database
   silk-mcp          MCP servers as Tier 3 tools, one live session per server
   silk-runtime      one `Arc<SilkRuntime>` per process; every manager built once
   silk-nodes        the node kinds: declaration, kernel and port validator
   silk-gpui         the views a Weave window draws (outside `default-members`)
 bins/
   silk-cli          `silk-cli run`, `silk-cli acp`
-  silk-onnx-serve   embroider/bobine models behind one HTTP host
 contracts/          byte copies of Weave's `weave:fn@1.0` and `weave-declaration-1`
 fixtures/v7/        four native v7 `.weave` graphs the declarations are tested against
 xtask/              `cargo xtask pins`: the pin and dependency invariants
@@ -68,6 +68,57 @@ to the SHA-256 in `crates/silk-wire/src/contracts.rs`; its second test compares
 them with Weave's own copies. Point `WEAVE_CONTRACTS` at a Weave checkout's
 `crates/weave-contracts/contracts` (a sibling `../Weave` is found on its own),
 and where no Weave checkout can exist, `SILK_OFFLINE=1` skips that comparison.
+
+## Plugin hosts (`embroider`, `bobine-plugin`)
+
+ONNX Runtime lives in two Weave plugins, not in Silk: `opticswolf/embroider`
+(binary `embroider`, package `embroider-plugin`) serves models and
+`opticswolf/bobine` (binary `bobine-plugin`) converts documents. Silk speaks
+HTTP to them.
+
+- **Lookup order:** an explicit `OnnxConfig::exe`, then `SILK_EMBROIDER` /
+  `SILK_BOBINE`, then the installed Weave plugin directory
+  `~/.weave/plugins/opticswolf/<embroider|bobine>/bin/<binary>`, then `PATH`.
+- **Joining:** before spawning, Silk checks `<state_dir>/weave-plugins/<name>.json`
+  (plugin-common's `WEAVE_PLUGINS_STATE_DIR`, or bobine's `WEAVE_STATE_DIR` /
+  `~/.weave`) and trusts a record only when its pid is alive and `GET /health`
+  agrees on the pinned `embroider` version (`0.17.1`). A joined host is not
+  Silk's to stop; a spawned one gets `--listen 127.0.0.1:0 --idle 0
+  --device <word> --token-stdin` and is read from its one-line `{url, pid}`
+  stdout announcement. Silk never passes `--reuse` with `--token-stdin`.
+- **Versions:** `--version` is accepted with the `embroider-plugin` and
+  `bobine-plugin` prefixes and must carry `(embroider 0.17.1)`; bobine's own
+  `/health` (`bobine_version` `0.13.0`, `embroider_version` `0.17.1`,
+  `warm_converters[]`) is checked too.
+- **Tokens:** Silk hands tokens to spawned hosts on stdin (`--token-stdin`).
+  For a manually started bobine host the documented variable is
+  `BOBINE_PLUGIN_TOKEN` (bobine also reads `SILK_ONNX_TOKEN` as a fallback);
+  embroider reads `SILK_ONNX_TOKEN`.
+
+## Session database server
+
+Each workspace's session database (`<workspace>/.silk/session.okf`) is served
+by OKFgraph's session server. Silk prefers the lean session-only binary
+**`canette`** (OKFgraph 0.21's M1b server: the session ops only, no ONNX
+Runtime or image codecs) and falls back to **`okf serve --mode session`** when
+no `canette` is found. Knowledge graphs still use `okf serve` in full mode,
+unchanged.
+
+Lookup order (M1b):
+
+1. `canette` from an explicit `DaemonOptions::canette`, then `SILK_CANETTE`;
+2. `~/.weave/silk/bin/canette[.exe]` (the sidecar folder where Weave installs
+   `okf`);
+3. `canette[.exe]` on `PATH`;
+4. when no `canette` is found, `okf` from `DaemonOptions::exe`, `SILK_OKF`,
+   `~/.weave/silk/bin/okf[.exe]`, or `PATH`, started with
+   `okf serve --mode session`.
+
+Silk logs which server a session database start uses. A server that cannot
+start still refuses the chat with the typed D4 error (never a silent file
+fallback); a non-session op sent to a session-mode server comes back as
+`FEATURE_DISABLED` and is surfaced as the typed
+`Error::SessionModeRefused` — a Silk bug, never retried.
 
 ## How Weave gets Silk
 
