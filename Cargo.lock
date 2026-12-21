@@ -5567,9 +5567,9 @@ dependencies = [
 
 [[package]]
 name = "mordant"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9c32f10d0f7fefbbc27db0d54441eb7937aad599e6a9de860b0344707485e65"
+checksum = "f1548404d2dd469fad0c1f54c85b8afb08f73a8899aac8bfb6ed853063a60e28"
 dependencies = [
  "bitflags 2.13.2",
  "emojis",
@@ -6331,9 +6331,9 @@ dependencies = [
 
 [[package]]
 name = "okfgraph"
-version = "0.20.0"
+version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59e1403b5bd12465b84c54c6eb8518024b996d098496f4a30755570cc043f5cc"
+checksum = "30d5c88eb4fb11a4f5c03422480c26e1399352b211a121cb0df15e1795684b04"
 dependencies = [
  "base64 0.22.1",
  "blake3",

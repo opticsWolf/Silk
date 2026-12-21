@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use okfgraph::client::OkfClient;
 
-use crate::binary::{self, OkfBinary};
+use crate::binary::{self, OkfBinary, SessionServer};
 use crate::daemon::DaemonOptions;
 use crate::discovery::{DiscoveryRecord, LockedRefusal, LOCKED_EXIT};
 use crate::error::{Error, Result};
@@ -27,8 +27,18 @@ use crate::lanes::LaneConfig;
 use crate::log_tail::{open_stderr, rotate_if_due, rotation_lock_path, stderr_path, RotationLock, Tail};
 use crate::paths;
 
-/// How often the start loop looks for the record.
+/// How long the start loop looks for the record.
 const POLL: Duration = Duration::from_millis(50);
+
+/// What kind of server a start is choosing (M1b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// A knowledge graph: `okf serve`, full mode, unchanged.
+    Graph,
+    /// The workspace session database: `canette`, or `okf serve --mode
+    /// session` when no `canette` is found.
+    Session,
+}
 
 /// An owner that answers for a database, ready to be leased.
 pub(crate) struct Found {
@@ -63,19 +73,40 @@ pub(crate) struct StartHandshake {
 }
 
 impl StartHandshake {
-    /// Resolve and probe `okf`, and write the lane's settings: everything a
-    /// start needs before anything is spawned.
+    /// Resolve and probe the binary, and write the lane's settings: everything
+    /// a start needs before anything is spawned.
     pub(crate) async fn prepare(
         db: &Path,
         lane: Option<&LaneConfig>,
         options: &DaemonOptions,
+        role: Role,
     ) -> Result<StartHandshake> {
-        let exe = match &options.exe {
-            Some(path) => path.clone(),
-            None => binary::find_okf()?,
+        let (exe, session_server) = match role {
+            Role::Graph => {
+                let exe = match &options.exe {
+                    Some(path) => path.clone(),
+                    None => binary::find_okf()?,
+                };
+                (exe, None)
+            }
+            Role::Session => {
+                let server = binary::find_session_server(options.canette.as_deref(), options.exe.as_deref())?;
+                let exe = server.path().to_path_buf();
+                (exe, Some(server))
+            }
         };
         let probed = binary::probe(&exe).await?;
-        let args = serve_args(db, lane, options)?;
+        // The chosen server is a fact about this start; write it down so a
+        // person (or a CI log) can see whether canette or the okf fallback
+        // served the session database.
+        if let Some(server) = &session_server {
+            eprintln!("Silk: session database {} uses {}", db.display(), server.describe());
+        }
+        let args = match &session_server {
+            Some(SessionServer::Canette(_)) => session_args(db, options, true),
+            Some(SessionServer::Okf(_)) => session_args(db, options, false),
+            None => serve_args(db, lane, options)?,
+        };
         Ok(StartHandshake {
             db: db.to_path_buf(),
             exe,
@@ -307,6 +338,21 @@ fn serve_args(db: &Path, lane: Option<&LaneConfig>, options: &DaemonOptions) -> 
         Some(path)
     };
     Ok(lane.serve_args(db, settings.as_deref(), options.idle_exit, options.log.as_deref()))
+}
+
+/// The session database's server arguments (M1b).
+///
+/// `canette` defaults to session mode and takes no `--log-file` flag; the
+/// fallback `okf` serves the same session ops only when told `--mode session`.
+fn session_args(db: &Path, options: &DaemonOptions, canette: bool) -> Vec<String> {
+    let lane = LaneConfig::unwired();
+    let log = if canette { None } else { options.log.as_deref() };
+    let mut args = lane.serve_args(db, None, options.idle_exit, log);
+    if !canette {
+        args.push("--mode".into());
+        args.push("session".into());
+    }
+    args
 }
 
 /// Spawn `exe args` as the owner of `db`, its stderr into `log`.
@@ -559,6 +605,28 @@ mod tests {
             RotationLock::try_acquire(&path).is_some(),
             "a start that settled releases the lock with its own wait"
         );
+    }
+
+    /// The session database's start arguments: `okf` gets `--mode session`,
+    /// `canette` defaults to session mode and takes no `--log-file`.
+    #[test]
+    fn session_args_carry_mode_session_only_for_the_okf_fallback() {
+        let db = Path::new("session.okf");
+        let options = DaemonOptions {
+            idle_exit: Duration::from_secs(30),
+            log: Some(PathBuf::from("serve.log")),
+            ..DaemonOptions::default()
+        };
+        let okf = session_args(db, &options, false);
+        let flag = |args: &[String], name: &str, value: &str| {
+            args.windows(2).any(|pair| pair[0] == name && pair[1] == value)
+        };
+        assert!(flag(&okf, "--mode", "session"), "{okf:?}");
+        assert!(flag(&okf, "--log-file", "serve.log"), "{okf:?}");
+        assert!(okf.iter().any(|arg| arg == "serve"), "{okf:?}");
+        let canette = session_args(db, &options, true);
+        assert!(!canette.iter().any(|arg| arg == "--mode" || arg == "--log-file"), "{canette:?}");
+        assert!(flag(&canette, "--idle-exit", "30"), "{canette:?}");
     }
 
     /// A timed-out start whose child had already exited is the same case: there

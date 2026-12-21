@@ -7,7 +7,8 @@
 //!
 //! * [`LedgerRegistry`]: one handle per session database per process,
 //!   refcounted over a [`SessionStore`] and its daemon lease (D3, D62);
-//! * [`SessionStore`]: `<workspace>/.silk/session.okf` through `okf serve`,
+//! * [`SessionStore`]: `<workspace>/.silk/session.okf` through `canette` (or
+//!   `okf serve --mode session` when `canette` is not found),
 //!   opened or started by `silk-okf`'s `OkfDaemonManager`; a server that
 //!   cannot start is a typed error with the fix text (D4);
 //! * [`TaskLedger`]: the plan, its tasks and its revision log, over the
@@ -20,7 +21,7 @@
 //!   redacted event log, and large tool results on disk.
 //!
 //! Everything that touches the session database is async (it is an HTTP op
-//! against `okf serve`); the plain-file stores are synchronous and never fail
+//! against its session server); the plain-file stores are synchronous and never fail
 //! a run.
 
 pub mod cost;

@@ -8,7 +8,9 @@
 //! (SILK_RUST_PLAN §12, M-S8). What this crate adds is the part okfgraph
 //! deliberately does not do from inside a GUI:
 //!
-//! * [`OkfDaemonManager`] — **one `okf serve` per graph database** (§12.2). It
+//! * [`OkfDaemonManager`] — **one server per database** (§12.2). A knowledge
+//!   graph gets `okf serve`; the workspace session database prefers the lean
+//!   `canette` server and falls back to `okf serve --mode session` (M1b). It
 //!   discovers a live owner (the CLI's, an IDE's, another window's) or starts
 //!   one, waits for the record that means "ready", connects to the holder when
 //!   the database is locked, and holds a lease so the daemon knows a Silk window
@@ -48,7 +50,7 @@
 //! The Knowledge Graph node, its form and its *Re-embed* button live in
 //! `silk-nodes`/`silk-gpui` (M-S9). The `embroider` plugin is the lane B host,
 //! built to OKF-8's external API document. This crate is the seam between them:
-//! it says how to serve a graph, it does not draw one.
+//! it says how to serve a graph or the session database, it does not draw one.
 
 pub mod binary;
 pub mod daemon;
@@ -65,7 +67,7 @@ pub mod paths;
 #[cfg(test)]
 mod fake;
 
-pub use binary::{find_okf, OkfBinary, OkfVersion};
+pub use binary::{find_canette, find_okf, find_session_server, OkfBinary, OkfVersion, SessionServer};
 pub use daemon::{Daemon, DaemonOptions, DaemonStatus, OkfDaemonManager, Stop};
 pub use discovery::{DiscoveryRecord, LockedRefusal};
 pub use error::{Error, Result};
