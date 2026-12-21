@@ -566,12 +566,15 @@ mod tests {
     fn the_sidecar_folder_layout_of_weaves_installer_is_found_first() {
         // `weave-dev sidecar install` puts each sidecar in its own folder with
         // the libraries it needs: `bin/okf/okf[.exe]`, `bin/canette/canette[.exe]`.
+        // A second home for the flat layout: on Unix the folder `bin/okf/` and
+        // a flat binary `bin/okf` are the same path and cannot coexist.
         let dir = tempfile::TempDir::new().unwrap();
         let home = dir.path().join("home");
         let bin = home.join(".weave").join("silk").join("bin");
         let installed_okf = bin.join("okf").join(BINARY_NAMES[0]);
         let installed_canette = bin.join("canette").join(CANETTE_NAMES[0]);
-        let flat_okf = bin.join(BINARY_NAMES[0]);
+        let flat_home = dir.path().join("flat");
+        let flat_okf = flat_home.join(".weave").join("silk").join("bin").join(BINARY_NAMES[0]);
         for file in [&installed_okf, &installed_canette, &flat_okf] {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, b"").unwrap();
@@ -581,13 +584,10 @@ mod tests {
             resolve_session(None, None, None, None, Some(&home), None),
             Some(SessionServer::Canette(installed_canette.clone()))
         );
-        // Without the installer's folder, a binary dropped into `bin/` still answers.
-        std::fs::remove_dir_all(bin.join("okf")).unwrap();
-        assert_eq!(resolve(None, Some(&home), None), Some(flat_okf));
+        // A binary dropped straight into `bin/` still answers.
+        assert_eq!(resolve(None, Some(&flat_home), None), Some(flat_okf));
         // Without any canette, the installed okf is the session fallback.
         std::fs::remove_dir_all(bin.join("canette")).unwrap();
-        std::fs::create_dir_all(installed_okf.parent().unwrap()).unwrap();
-        std::fs::write(&installed_okf, b"").unwrap();
         assert_eq!(
             resolve_session(None, None, None, None, Some(&home), None),
             Some(SessionServer::Okf(installed_okf))

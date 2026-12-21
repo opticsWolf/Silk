@@ -1185,12 +1185,15 @@ mod tests {
 
     #[test]
     fn llama_server_lookup_finds_weaves_installer_layout_first() {
+        // Two homes: on Unix the installer's folder `bin/llama-server/` and a
+        // flat binary `bin/llama-server` are the same path and cannot coexist.
         let dir = tempfile::TempDir::new().unwrap();
-        let home = dir.path().join("home");
-        let bin = home.join(".weave").join("silk").join("bin");
         let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
-        let installed = bin.join("llama-server").join(name);
-        let flat = bin.join(name);
+        let installed_home = dir.path().join("installed");
+        let installed =
+            installed_home.join(".weave").join("silk").join("bin").join("llama-server").join(name);
+        let flat_home = dir.path().join("flat");
+        let flat = flat_home.join(".weave").join("silk").join("bin").join(name);
         let on_path_dir = dir.path().join("pathdir");
         let on_path = on_path_dir.join(name);
         for file in [&installed, &flat, &on_path] {
@@ -1202,19 +1205,18 @@ mod tests {
         std::fs::write(&explicit, b"").unwrap();
 
         assert_eq!(
-            resolve_llama_server(Some(&explicit), Some(&home), Some(&path_var)),
+            resolve_llama_server(Some(&explicit), Some(&installed_home), Some(&path_var)),
             Some(explicit.clone())
         );
         let missing = dir.path().join("no-such-llama-server");
         assert_eq!(
-            resolve_llama_server(Some(&missing), Some(&home), Some(&path_var)),
+            resolve_llama_server(Some(&missing), Some(&installed_home), Some(&path_var)),
             Some(installed.clone())
         );
-        std::fs::remove_dir_all(bin.join("llama-server")).unwrap();
-        assert_eq!(resolve_llama_server(None, Some(&home), Some(&path_var)), Some(flat.clone()));
-        std::fs::remove_file(&flat).unwrap();
-        assert_eq!(resolve_llama_server(None, Some(&home), Some(&path_var)), Some(on_path));
-        assert_eq!(resolve_llama_server(None, Some(&home), None), None);
+        assert_eq!(resolve_llama_server(None, Some(&flat_home), Some(&path_var)), Some(flat.clone()));
+        let empty_home = dir.path().join("empty");
+        assert_eq!(resolve_llama_server(None, Some(&empty_home), Some(&path_var)), Some(on_path));
+        assert_eq!(resolve_llama_server(None, Some(&empty_home), None), None);
     }
 
     /// A GGUF file whose header says what it holds, plus *weights* bytes of
