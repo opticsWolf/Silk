@@ -20,7 +20,6 @@ members = [
     # `SilkUiBackend` and nothing below it.
     "crates/silk-gpui",
     "bins/silk-cli",
-    "bins/silk-onnx-serve",
     "xtask",
 ]
 # Headless default build, as Weave's `rust/Cargo.toml` has it: `silk-gpui` is
@@ -40,7 +39,6 @@ default-members = [
     "crates/silk-runtime",
     "crates/silk-nodes",
     "bins/silk-cli",
-    "bins/silk-onnx-serve",
     "xtask",
 ]
 
@@ -156,16 +154,10 @@ cap-std = "4"
 # version as the `cap-std` above, so the lock gains no crate.
 cap-primitives = "4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-# `silk-onnx-serve` (SILK_RUST_PLAN §11.2, M-S7). The only place ONNX Runtime
-# enters the workspace: embroider and bobine link `ort`, and this binary is the
-# process boundary that keeps it out of every library crate. embroider 0.17.1
-# pins `ort = "=2.0.0-rc.13"` itself (2.0-rc.15 does not compile against it),
-# so nothing in this workspace names `ort` directly. 0.17.1 also drops the
-# `/MT` `esaxx-rs` archive that broke Windows links (LNK2038). bobine 0.13
-# keeps the same `ort` pin; its config and hook structs are `#[non_exhaustive]`
-# since 0.11, so they are built through their builders.
-embroider = "=0.17.1"
-bobine = "0.13"
+# ONNX Runtime lives in the Weave plugin binaries (`embroider` and
+# `bobine-plugin`), never in Silk: Silk only speaks HTTP to them. The crates
+# themselves (embroider, bobine, ort) are built in the weave-plugins repo, and
+# `okfgraph`'s `client` feature links only embroider's registry (no runtime, no
+# `ort`).
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
 base64 = "0.22"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

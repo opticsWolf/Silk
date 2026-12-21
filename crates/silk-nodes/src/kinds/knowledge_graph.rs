@@ -27,7 +27,7 @@
 //!
 //! * lane A — the plan's model, width, device, precision and bundle root
 //!   ([`lane_config`]);
-//! * lane B — a lease on the wired `silk-onnx-serve` host, and the scoped
+//! * lane B — a lease on the wired `embroider` plugin host, and the scoped
 //!   endpoint it answered ([`lane_b`], `Runtime::onnx`);
 //! * lane C — a lease on the wired `llama-server` (`LlamaPoolManager::ensure`),
 //!   plus the family, pooling and prefixes only the file knows ([`lane_c`]);
@@ -47,7 +47,7 @@
 //! | Lane | When | What the vectors come from |
 //! |---|---|---|
 //! | **A — unwired** | nothing on `embedder` | `okf serve` loads the model itself, on the graph's own row (or Silk's default) |
-//! | **B — shared ONNX** | the ONNX Loader's embedding handle | the wired `silk-onnx-serve` host, identity `auto` |
+//! | **B — shared ONNX** | the ONNX Loader's embedding handle | the wired `embroider` plugin host, identity `auto` |
 //! | **C — GGUF** | the Embedder Loader's handle and `embed_source = gguf` | the wired `llama-server`, with the file's family, pooling and width |
 //!
 //! A reranker follows the same three (`rerank_*`), and so do images
@@ -97,7 +97,7 @@ pub const SERVE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What [`SilkCx::wait`] names for a wired ONNX host's lease, in both of its
 /// errors: lane B and the rerank/image halves all take one.
-pub const LEASING: &str = "leasing the wired silk-onnx-serve host";
+pub const LEASING: &str = "leasing the wired embroider host";
 
 /// How long a lease gets. A cold host starts (its own 60 s), probes its binary
 /// and then `POST /admin/load`s a model that may be downloaded: the lease's own
@@ -170,7 +170,7 @@ pub enum Lane {
         /// `auto` follows the device.
         precision: String,
     },
-    /// Lane B: the wired `silk-onnx-serve` host, identity `auto`.
+    /// Lane B: the wired `embroider` plugin host, identity `auto`.
     SharedOnnx {
         /// The model the host serves — okf is told it must be exactly this.
         model_id: String,
@@ -1228,7 +1228,7 @@ mod tests {
     fn onnx_embedder(model_id: &str, dim: i64, precision: &str) -> Value {
         json!({
             "backend": "onnx", "role": "embedding",
-            "pool": {"runtime": "silk-onnx-serve", "model_id": model_id},
+            "pool": {"runtime": "embroider", "model_id": model_id},
             "model": model_id, "model_id": model_id,
             "device": "cpu", "precision": precision, "dim": dim,
         })
@@ -1428,7 +1428,7 @@ mod tests {
     fn a_wired_reranker_and_image_model_attach_to_the_lane() {
         let plan = plan(&form().with("embedding_dim", "768")).expect("lane A");
         let reranker = json!({
-            "role": "rerank", "runtime": "onnx", "pool": {"runtime": "silk-onnx-serve"},
+            "role": "rerank", "runtime": "onnx", "pool": {"runtime": "embroider"},
             "model_id": "onnx/cross-encoder/x", "family": "cross-encoder", "max_tokens": 512
         });
         let rerank = rerank_half(&reranker, "http://127.0.0.1:8931/views/view-2/v1");
@@ -1438,7 +1438,7 @@ mod tests {
         assert_eq!(rerank.counter, silk_okf::Counter::ServerTokenize);
         let image = json!({
             "role": "vision", "model_id": "google/embeddinggemma-2-vision",
-            "text_partner": "google/embeddinggemma-2", "pool": {"runtime": "silk-onnx-serve"}
+            "text_partner": "google/embeddinggemma-2", "pool": {"runtime": "embroider"}
         });
         let image = image_half(&image, "http://127.0.0.1:8931/views/view-3/v1");
         assert_eq!(image.model_id.as_deref(), Some("google/embeddinggemma-2-vision"));
@@ -1655,7 +1655,7 @@ mod tests {
             "image_model",
             json!({"role": "vision", "model_id": "google/embeddinggemma-2-vision",
                    "text_partner": "jinaai/jina-embeddings-v5-text-small-retrieval",
-                   "pool": {"runtime": "silk-onnx-serve"}, "dim": 768, "device": "cpu",
+                   "pool": {"runtime": "embroider"}, "dim": 768, "device": "cpu",
                    "precision": "auto"}),
         );
         assert_eq!(
@@ -1669,7 +1669,7 @@ mod tests {
         let inputs = form().with("embedding_dim", "768").with(
             "image_model",
             json!({"role": "vision", "model_id": "google/embeddinggemma-2-vision",
-                   "text_partner": "google/embeddinggemma-2", "pool": {"runtime": "silk-onnx-serve"},
+                   "text_partner": "google/embeddinggemma-2", "pool": {"runtime": "embroider"},
                    "dim": 768, "device": "cpu", "precision": "auto"}),
         );
         let plan = plan(&inputs).expect("the paired image model");
@@ -1689,7 +1689,7 @@ mod tests {
                 "image_model",
                 json!({"role": "vision", "model_id": "jina-v5-omni-nano-retrieval-vision",
                        "text_partner": "jinaai/jina-embeddings-v5-text-small-retrieval",
-                       "pool": {"runtime": "silk-onnx-serve"}, "dim": 0, "device": "cpu",
+                       "pool": {"runtime": "embroider"}, "dim": 0, "device": "cpu",
                        "precision": "auto"}),
             );
         assert_eq!(

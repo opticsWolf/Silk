@@ -35,9 +35,21 @@ use crate::vram::{
     VramRegistry, VramSummary, VramTarget,
 };
 
-/// The target name a `silk-onnx-serve` host is filed under: `onnx:cuda`.
+/// The target name an `embroider` model host is filed under: `onnx:cuda`.
 pub(crate) fn onnx_target(device: &str) -> String {
     format!("onnx:{device}")
+}
+
+/// The target name a plugin host is filed under: `onnx:<device>` for the
+/// `embroider` model host (the historical name a wired ONNX handle asks for),
+/// and `<plugin>:<device>` for the converter host so two hosts on one device
+/// cannot collide.
+pub(crate) fn host_target_name(plugin: &str, device: &str) -> String {
+    if plugin.is_empty() || plugin == "embroider" {
+        onnx_target(device)
+    } else {
+        format!("{plugin}:{device}")
+    }
 }
 
 /// The target name a `okf serve` owner is filed under: `okf:<db>`.
@@ -102,10 +114,10 @@ fn pool_target(pool: &PoolRow) -> VramTarget {
     }
 }
 
-/// One `silk-onnx-serve` host: idle when no lease is out.
+/// One plugin host: idle when no lease is out.
 fn host_target(sidecar: &OnnxRow) -> VramTarget {
     VramTarget {
-        target: onnx_target(&sidecar.device),
+        target: host_target_name(&sidecar.plugin, &sidecar.device),
         kind: "onnx".to_string(),
         device: sidecar.device.clone(),
         estimated_vram_mb: sidecar.estimated_vram_mb,
@@ -246,7 +258,7 @@ fn sidecar_device(status: &RuntimeStatus, target: &str) -> Option<String> {
     status
         .onnx
         .iter()
-        .find(|sidecar| onnx_target(&sidecar.device) == target)
+        .find(|sidecar| host_target_name(&sidecar.plugin, &sidecar.device) == target)
         .map(|sidecar| sidecar.device.clone())
         .or_else(|| {
             status.okf.iter().find(|daemon| okf_target(&daemon.db) == target).map(|_| "cpu".to_string())

@@ -32,7 +32,7 @@
     {
       "name": "embedder",
       "datatype": "embedder_model",
-      "description": "An ONNX embedder's handle: the silk-onnx-serve device it names."
+      "description": "An ONNX embedder's handle: the embroider host device it names."
     },
     {
       "name": "reranker",

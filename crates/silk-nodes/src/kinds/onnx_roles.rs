@@ -32,7 +32,7 @@
 //! **Described, never loaded** (§11.2, and the plan's own words for
 //! `onnx_embedder`): an ONNX Runtime in Weave's process is the thing `§3.3`
 //! forbids, so the wire names the model, the device, the precision and the
-//! cache, and `silk-onnx-serve` loads it in its own process when a run asks.
+//! cache, and the `embroider` plugin loads it in its own process when a run asks.
 //! Python's handle carried a live pool object; here the `pool` key carries the
 //! *lease request* — the same four fields `OnnxModelRequest` is built from — and
 //! no address, because an address only exists once a sidecar is up
@@ -358,7 +358,7 @@ impl Settings {
     /// stored, it changes per process).
     pub fn lease(&self, model_id: &str) -> Value {
         let mut lease = Map::new();
-        lease.insert("runtime".to_string(), json!("silk-onnx-serve"));
+        lease.insert("runtime".to_string(), json!("embroider"));
         lease.insert("model_id".to_string(), json!(model_id));
         lease.insert("kind".to_string(), json!(self.kind));
         lease.insert("device".to_string(), json!(self.device));
@@ -636,7 +636,7 @@ mod tests {
         assert_eq!(embedding["backend"], "onnx");
         assert_eq!(embedding["dim"], 768, "the opened width, not the row's word");
         assert_eq!(embedding["pool"]["kind"], "embed");
-        assert_eq!(embedding["pool"]["runtime"], "silk-onnx-serve");
+        assert_eq!(embedding["pool"]["runtime"], "embroider");
 
         let reranker = handle("reranker", "cross-encoder/ms-marco-MiniLM-L-6-v2", &settings);
         assert_eq!(reranker["role"], "rerank");

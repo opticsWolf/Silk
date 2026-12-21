@@ -1,25 +1,28 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Where `silk-onnx-serve` is (§11.2's search order) and whether it is the
-//! embroider build this Silk pins (`--version`).
+//! Where a plugin binary is (`embroider` or `bobine-plugin`) and whether it is
+//! the build this Silk pins (`--version`), plus the discovery records that let
+//! Silk join a plugin another process already started.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use serde::Deserialize;
 use silk_sandbox::process::{self, SpawnPolicy};
 use tokio::sync::Mutex;
 
-use super::{OnnxConfig, OnnxError, BINARY_NAME, EXPECTED_EMBROIDER_VERSION};
+use super::{OnnxConfig, OnnxError, PluginKind, EXPECTED_EMBROIDER_VERSION};
 
-/// The search for `silk-onnx-serve` and its `--version` pin, with the one
+/// The search for a plugin binary and its `--version` pin, with the one
 /// executable both settle on cached for the life of the manager.
 pub(crate) struct BinaryDiscovery {
+    plugin: PluginKind,
     /// An exact binary from the config (a test's), beating every other step.
     configured: Option<PathBuf>,
-    /// Silk's state root: `<root>/bin` is step 3 of the search.
-    root: PathBuf,
+    /// Overrides `~/.weave/plugins` (a test's installed plugin root).
+    plugin_root: Option<PathBuf>,
     /// The `--version` probe's bound.
     probe_timeout: Duration,
     /// The probed executable: discovery and `--version` happen once.
@@ -29,8 +32,9 @@ pub(crate) struct BinaryDiscovery {
 impl BinaryDiscovery {
     pub(super) fn new(config: &OnnxConfig) -> BinaryDiscovery {
         BinaryDiscovery {
+            plugin: config.plugin,
             configured: config.exe.clone(),
-            root: config.root.clone(),
+            plugin_root: config.plugin_root.clone(),
             probe_timeout: config.probe_timeout,
             cached: Mutex::new(None),
         }
@@ -48,49 +52,46 @@ impl BinaryDiscovery {
         Ok(exe)
     }
 
-    /// Where `silk-onnx-serve[.exe]` is, in §11.2's order.
+    /// Where the plugin's binary is, in the order the task agreed on:
     ///
-    /// 1. the configured binary (a test's), else `SILK_ONNX_SERVE` — a
-    ///    variable that points at nothing is an error, never a silent
-    ///    fall-through;
-    /// 2. beside this executable: `<exe_dir>/`, `<exe_dir>/sidecars/`, and
-    ///    for `cargo test` (`<exe_dir>` is `deps`) `<exe_dir>/../`;
-    /// 3. `<root>/bin/` (`~/.weave/silk/bin/`);
-    /// 4. `PATH`.
+    /// 1. the configured binary (a test's), else the plugin's environment
+    ///    variable (`SILK_EMBROIDER` or `SILK_BOBINE`); a variable that points
+    ///    at nothing is an error, never a silent fall-through;
+    /// 2. the installed Weave plugin directory
+    ///    (`~/.weave/plugins/opticswolf/<id>/bin/<binary>`);
+    /// 3. `PATH`.
     ///
     /// Each step is its own answer: the ones that name a binary say so and stop
     /// the search, and every path this walked past goes into the refusal.
     pub(super) fn discover(&self) -> Result<PathBuf, OnnxError> {
-        let name = binary_name();
-        let name = name.as_str();
+        let plugin = self.plugin;
+        let name = binary_name(plugin);
         if let Some(exe) = &self.configured {
-            return configured(exe);
+            return configured(plugin, exe);
         }
-        if let Some(found) = from_env() {
+        if let Some(found) = from_env(plugin) {
             return found;
         }
         let mut tried: Vec<PathBuf> = Vec::new();
-        if let Some(found) = beside_current(name, &mut tried) {
+        if let Some(found) = installed(plugin, self.plugin_root.as_deref(), &name, &mut tried) {
             return Ok(found);
         }
-        let installed = self.root.join("bin").join(name);
-        if installed.is_file() {
-            return Ok(installed);
-        }
-        tried.push(installed);
-        if let Some(found) = on_path(name) {
+        if let Some(found) = on_path(&name) {
             return Ok(found);
         }
         tried.push(PathBuf::from("<every directory on PATH>"));
         Err(OnnxError::NotFound {
-            detail: missing(name),
-            tried: tried.iter().map(|path| path.display().to_string()).collect(),
+            detail: missing(plugin),
+            tried: tried.iter().map(|p| p.display().to_string()).collect(),
         })
     }
 
     /// `<bin> --version` must name the embroider this Silk pins: a host built
-    /// against another one serves other vectors.
+    /// against another one serves other vectors (and bobine writes other
+    /// documents).
     pub(super) async fn probe(&self, exe: &Path) -> Result<(), OnnxError> {
+        let plugin = self.plugin;
+        let label = plugin.binary();
         let build = || {
             let mut command = tokio::process::Command::new(exe);
             command.arg("--version");
@@ -99,12 +100,11 @@ impl BinaryDiscovery {
             process::no_console(&mut command);
             command
         };
-        let child = process::spawn(SpawnPolicy::LogAndContinue, build, "silk-onnx-serve").map_err(|err| {
-            OnnxError::Start {
+        let child =
+            process::spawn(SpawnPolicy::LogAndContinue, build, label).map_err(|err| OnnxError::Start {
                 exe: exe.display().to_string(),
                 detail: format!("cannot run it (--version): {err}"),
-            }
-        })?;
+            })?;
         let probed =
             tokio::time::timeout(self.probe_timeout, child.wait_with_output(process::OUTPUT_CAP)).await;
         let output = match probed {
@@ -138,6 +138,7 @@ impl BinaryDiscovery {
         match embroider_version(&text) {
             Some(found) if found == EXPECTED_EMBROIDER_VERSION => Ok(()),
             found => Err(OnnxError::VersionMismatch {
+                plugin: plugin.id().to_string(),
                 exe: exe.display().to_string(),
                 expected: EXPECTED_EMBROIDER_VERSION.to_string(),
                 found: found.map_or_else(|| first_line(&text), str::to_string),
@@ -146,17 +147,24 @@ impl BinaryDiscovery {
     }
 }
 
-/// The `embroider <version>` token of a `--version` answer.
+/// The `(embroider <version>)` token of a `--version` answer.
 ///
-/// The token is compared whole: `contains("embroider 0.16.1")` would accept
-/// `0.16.10` as well, and that is a different engine.
+/// The token is compared whole: `contains("embroider 0.17.1")` would accept
+/// `0.17.10` as well, and that is a different engine. Both plugin prefixes are
+/// accepted: `embroider-plugin <crate> (embroider 0.17.1)` and
+/// `bobine-plugin <crate> (bobine 0.13.0, embroider 0.17.1)`.
 pub(super) fn embroider_version(text: &str) -> Option<&str> {
-    let marker = "embroider ";
-    let start = text.find(marker)? + marker.len();
-    let rest = &text[start..];
-    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
-    let version = &rest[..end];
-    (!version.is_empty()).then_some(version)
+    for marker in ["(embroider ", "embroider "] {
+        if let Some(start) = text.find(marker) {
+            let rest = &text[start + marker.len()..];
+            let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+            let version = &rest[..end];
+            if !version.is_empty() {
+                return Some(version);
+            }
+        }
+    }
+    None
 }
 
 /// The first non-empty line, for an error message about a binary that said
@@ -166,31 +174,32 @@ pub(super) fn first_line(text: &str) -> String {
 }
 
 /// The executable's own name, with this platform's suffix.
-fn binary_name() -> String {
+pub(crate) fn binary_name(plugin: PluginKind) -> String {
     if cfg!(windows) {
-        format!("{BINARY_NAME}.exe")
+        format!("{}.exe", plugin.binary())
     } else {
-        BINARY_NAME.to_string()
+        plugin.binary().to_string()
     }
 }
 
 /// Step 1a: the binary the config names. A configured path that is not there is
 /// an error of its own, not a step skipped: a test's binary is a request.
-fn configured(exe: &Path) -> Result<PathBuf, OnnxError> {
+fn configured(plugin: PluginKind, exe: &Path) -> Result<PathBuf, OnnxError> {
     if exe.is_file() {
         return Ok(exe.to_path_buf());
     }
     Err(OnnxError::NotFound {
-        detail: format!("the configured silk-onnx-serve '{}' does not exist", exe.display()),
+        detail: format!("the configured {} '{}' does not exist", plugin.plugin_id(), exe.display()),
         tried: vec![exe.display().to_string()],
     })
 }
 
-/// Step 1b: `SILK_ONNX_SERVE`. Some answer — including a refusal, because a
-/// variable that points at nothing is an error and never a silent
-/// fall-through — or `None` when it is unset or empty.
-fn from_env() -> Option<Result<PathBuf, OnnxError>> {
-    let raw = PathBuf::from(std::env::var_os("SILK_ONNX_SERVE")?);
+/// Step 1b: `SILK_EMBROIDER` or `SILK_BOBINE`. Some answer — including a
+/// refusal, because a variable that points at nothing is an error and never a
+/// silent fall-through — or `None` when it is unset or empty.
+fn from_env(plugin: PluginKind) -> Option<Result<PathBuf, OnnxError>> {
+    let key = plugin.env_var();
+    let raw = PathBuf::from(std::env::var_os(key)?);
     if raw.as_os_str().is_empty() {
         return None;
     }
@@ -198,27 +207,32 @@ fn from_env() -> Option<Result<PathBuf, OnnxError>> {
         Ok(raw)
     } else {
         Err(OnnxError::NotFound {
-            detail: format!("SILK_ONNX_SERVE points at '{}', which is not a file", raw.display()),
+            detail: format!(
+                "{key} points at '{}' for the {} plugin, which is not a file",
+                raw.display(),
+                plugin.plugin_id()
+            ),
             tried: vec![raw.display().to_string()],
         })
     })
 }
 
-/// Step 2: beside this executable — `<exe_dir>/`, `<exe_dir>/sidecars/`, and,
-/// for `cargo test` (`<exe_dir>` is `deps`), `<exe_dir>/../`.
-///
-/// Every candidate that was looked at and was not there goes into *tried*, so
-/// the refusal can name the places it walked past.
-fn beside_current(name: &str, tried: &mut Vec<PathBuf>) -> Option<PathBuf> {
-    let current = std::env::current_exe().ok()?;
-    let dir = current.parent()?;
-    let mut siblings = vec![dir.join(name), dir.join("sidecars").join(name)];
-    if dir.file_name().is_some_and(|last| last == "deps") {
-        if let Some(build) = dir.parent() {
-            siblings.push(build.join(name));
-        }
-    }
-    for candidate in siblings {
+/// Step 2: the installed Weave plugin directory
+/// `<plugin root>/opticswolf/<id>/bin/<binary>` (the archive layout Weave's
+/// provisioning unpacks). A direct `<dir>/<binary>` is also accepted for a
+/// hand-copied install.
+fn installed(
+    plugin: PluginKind,
+    root_override: Option<&Path>,
+    name: &str,
+    tried: &mut Vec<PathBuf>,
+) -> Option<PathBuf> {
+    let root = match root_override {
+        Some(root) => root.to_path_buf(),
+        None => home_dir()?.join(".weave").join("plugins"),
+    };
+    let dir = root.join("opticswolf").join(plugin.id());
+    for candidate in [dir.join("bin").join(name), dir.join(name)] {
         if candidate.is_file() {
             return Some(candidate);
         }
@@ -227,17 +241,174 @@ fn beside_current(name: &str, tried: &mut Vec<PathBuf>) -> Option<PathBuf> {
     None
 }
 
-/// Step 4: `PATH`.
+/// Step 3: `PATH`.
 fn on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
 }
 
-/// The one sentence a host that is nowhere gets: what to build, and where to
+/// The one sentence a host that is nowhere gets: what to install, and where to
 /// point Silk at it.
-fn missing(name: &str) -> String {
+fn missing(plugin: PluginKind) -> String {
     format!(
-        "Silk cannot find {name}. Build it (cargo build -p silk-onnx-serve), copy it \
-         beside silk, or set SILK_ONNX_SERVE"
+        "Silk cannot find the {} plugin binary '{}' (package {}). Install the Weave plugin under \
+         ~/.weave/plugins/opticswolf/{}/bin/ (or wherever the plugin archive was unpacked), put it \
+         on PATH, or set {}",
+        plugin.plugin_id(),
+        binary_name(plugin),
+        plugin.package(),
+        plugin.id(),
+        plugin.env_var()
     )
+}
+
+/// One discovery record written by a plugin after it bound its listener.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct ServiceRecord {
+    /// Base URL of the loopback HTTP endpoint (no trailing slash once read).
+    pub url: String,
+    /// Process id that owns the endpoint.
+    pub pid: u32,
+    /// The plugin binary's version, when the record names one.
+    #[serde(default)]
+    pub version: String,
+    /// The linked embroider version, when the record names one.
+    #[serde(default)]
+    pub engine_version: Option<String>,
+    /// The ONNX Runtime version, when the engine exposes one.
+    #[serde(default)]
+    pub ort_version: Option<String>,
+    /// Unix seconds when the endpoint came up.
+    #[serde(default)]
+    pub started_at: Option<u64>,
+}
+
+/// The discovery records for `plugin` whose recorded pid is still alive, in
+/// lookup order. A dead pid's record is removed as stale; the caller still
+/// checks `/health` before trusting a live one.
+pub(crate) fn live_records(config: &OnnxConfig, plugin: PluginKind) -> Vec<ServiceRecord> {
+    let mut records = Vec::new();
+    for path in record_paths(config, plugin) {
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let Ok(mut record) = serde_json::from_slice::<ServiceRecord>(&bytes) else { continue };
+        if record.pid == 0 || record.url.trim().is_empty() {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        if !silk_okf::pid_alive(record.pid) {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        record.url = record.url.trim_end_matches('/').to_string();
+        records.push(record);
+    }
+    records
+}
+
+/// Every place a plugin's record may live, in order. The two plugins currently
+/// disagree on the state root (plugin-common uses `dirs::state_dir()` with
+/// `WEAVE_PLUGINS_STATE_DIR`; bobine uses `WEAVE_STATE_DIR` or `~/.weave`), so
+/// both families are checked. A configured `discovery_dir` isolates a test's
+/// plugins from the user's running ones.
+fn record_paths(config: &OnnxConfig, plugin: PluginKind) -> Vec<PathBuf> {
+    let file = format!("{}.json", plugin.id());
+    let mut out = Vec::new();
+    let mut push = |path: PathBuf| {
+        if !out.iter().any(|existing| existing == &path) {
+            out.push(path);
+        }
+    };
+    if let Some(dir) = &config.discovery_dir {
+        push(dir.join(&file));
+        push(dir.join("weave-plugins").join(&file));
+        return out;
+    }
+    let env_dir = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if let Some(dir) = env_dir("WEAVE_PLUGINS_STATE_DIR") {
+        push(dir.join(&file));
+        push(dir.join("weave-plugins").join(&file));
+    }
+    if let Some(dir) = env_dir("WEAVE_STATE_DIR") {
+        push(dir.join("weave-plugins").join(&file));
+    }
+    if let Some(home) = home_dir() {
+        push(home.join(".weave").join("weave-plugins").join(&file));
+    }
+    if cfg!(windows) {
+        if let Some(local) = env_dir("LOCALAPPDATA") {
+            push(local.join("weave-plugins").join(&file));
+        } else if let Some(home) = home_dir() {
+            push(home.join("AppData").join("Local").join("weave-plugins").join(&file));
+        }
+    } else if cfg!(target_os = "macos") {
+        if let Some(home) = home_dir() {
+            push(home.join("Library").join("Application Support").join("weave-plugins").join(&file));
+        }
+    } else if let Some(state) = env_dir("XDG_STATE_HOME").filter(|dir| dir.is_absolute()) {
+        push(state.join("weave-plugins").join(&file));
+    } else if let Some(home) = home_dir() {
+        push(home.join(".local").join("state").join("weave-plugins").join(&file));
+    }
+    out
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
+        .map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binary_name_on_this_platform(plugin: PluginKind) -> String {
+        if cfg!(windows) {
+            format!("{}.exe", plugin.binary())
+        } else {
+            plugin.binary().to_string()
+        }
+    }
+
+    #[test]
+    fn the_installed_weave_layout_names_the_plugin_binary() {
+        let root = tempfile::tempdir().unwrap();
+        let plugin = PluginKind::Embroider;
+        let path = root
+            .path()
+            .join("opticswolf")
+            .join(plugin.id())
+            .join("bin")
+            .join(binary_name_on_this_platform(plugin));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"not a program").unwrap();
+        let mut tried = Vec::new();
+        assert_eq!(
+            installed(plugin, Some(root.path()), &binary_name_on_this_platform(plugin), &mut tried),
+            Some(path)
+        );
+    }
+
+    #[test]
+    fn bobine_and_embroider_have_their_own_binary_discovery_names() {
+        assert_eq!(PluginKind::Embroider.id(), "embroider");
+        assert_eq!(PluginKind::Embroider.binary(), "embroider");
+        assert_eq!(PluginKind::Embroider.package(), "embroider-plugin");
+        assert_eq!(PluginKind::Embroider.env_var(), "SILK_EMBROIDER");
+        assert_eq!(PluginKind::Bobine.id(), "bobine");
+        assert_eq!(PluginKind::Bobine.binary(), "bobine-plugin");
+        assert_eq!(PluginKind::Bobine.package(), "bobine-plugin");
+        assert_eq!(PluginKind::Bobine.env_var(), "SILK_BOBINE");
+    }
+
+    #[test]
+    fn the_plugin_version_line_carries_the_engine_under_either_prefix() {
+        assert_eq!(embroider_version("embroider-plugin 0.1.0 (embroider 0.17.1)"), Some("0.17.1"));
+        assert_eq!(
+            embroider_version("bobine-plugin 0.1.0 (bobine 0.13.0, embroider 0.17.1)"),
+            Some("0.17.1")
+        );
+        assert_eq!(embroider_version("embroider-plugin 0.1.0"), None);
+    }
 }

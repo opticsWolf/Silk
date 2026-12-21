@@ -55,14 +55,13 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
-  # ONNX Runtime runs in silk-onnx-serve only (SILK_RUST_PLAN §11.2). cargo-deny
-  # names the *direct* parents here: embroider and bobine link `ort`. Nothing
-  # else names it — embroider 0.16.1 requires `ort = "=2.0.0-rc.13"` itself, so
-  # silk-onnx-serve no longer carries a version pin. The half this cannot say —
-  # "no library crate may reach those wrappers" — is enforced exactly by
-  # `cargo xtask pins`, which fails when any workspace member other than
-  # silk-onnx-serve reaches `ort`.
-  { crate = "ort", wrappers = ["embroider", "bobine"], reason = "ONNX Runtime stays in the silk-onnx-serve sidecar" },
+  # ONNX Runtime runs in the Weave plugin binaries (`embroider` and
+  # `bobine-plugin`), never in Silk (SILK_RUST_PLAN §11.2, plan D11, §10.6,
+  # §10.7). Silk's only link to that stack is okfgraph's `client` build, which
+  # takes embroider's registry feature with no `ort`; the plugins are separate
+  # processes spoken to over HTTP. `cargo xtask pins` checks the same ban from
+  # the lock.
+  { crate = "ort", reason = "ONNX Runtime lives in the embroider and bobine-plugin plugins, never in Silk" },
   { crate = "lbug", reason = "LadybugDB stays in okf serve" },
   { crate = "pyo3", reason = "Rust Silk has no Python" },
   # No SQLite in Silk: the session database is OKFgraph's `okf serve` (D3).

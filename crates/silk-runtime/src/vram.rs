@@ -5,7 +5,7 @@
 //! `RUST_MASTER_PLAN` Phase 6 M8).
 //!
 //! Silk starts sidecars that each hold a model: `llama-server` pools, the
-//! `silk-onnx-serve` hosts, the `okf serve` owners. Until M8 a person could see
+//! plugin hosts (`embroider`, `bobine-plugin`), the `okf serve` owners. Until M8 a person could see
 //! *that* they were running and not what they cost, and there was nothing
 //! between "let every loader offload what it likes" and "turn the GPU off".
 //! This module is the middle: one place that says what each sidecar is, where
@@ -54,7 +54,7 @@ use serde::{Deserialize, Serialize};
 /// What a person has decided about one target's placement (§20).
 ///
 /// A *target* is the name a manager already uses: a pool id (`gguf:<stem>` from
-/// `silk-models`), `onnx:<device>` for a `silk-onnx-serve` host, or `okf:<db>`
+/// `silk-models`), `onnx:<device>` for an `embroider` host, or `okf:<db>`
 /// for a `okf serve` owner. The names are the ones [`RuntimeStatus`] reports,
 /// so what a person pins is what a dock lists.
 ///
@@ -336,7 +336,7 @@ pub struct VramSummary {
     pub cpu_mb: u64,
     /// How many `llama-server` pools the estimate covers.
     pub pools: usize,
-    /// How many sidecars it covers (`silk-onnx-serve` hosts plus `okf` owners).
+    /// How many sidecars it covers (plugin hosts plus `okf` owners).
     pub sidecars: usize,
     /// Every device in use, sorted: `cuda`, `cpu`, ….
     pub devices: Vec<String>,

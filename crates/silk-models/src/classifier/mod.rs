@@ -24,7 +24,7 @@
 //!
 //! Three kinds of backend, tried in order: [`Rules`] (regex, instant and
 //! free), [`SystemOne`] (a `/v1/systemone` model — hosted Jev, a local
-//! Laya, or `silk-onnx-serve`), and [`Llm`] (a chat model answering typed
+//! Laya, or the `embroider` plugin), and [`Llm`] (a chat model answering typed
 //! JSON). Each answers with a confidence; below the threshold the chain
 //! falls through to the next link. A backend that fails is skipped, and
 //! after repeated failures it is *rested* by a circuit breaker.
@@ -358,7 +358,7 @@ impl Backend for Rules {
 }
 
 /// A `/v1/systemone` backend: hosted Jev, a local decision model on
-/// llama-server, or `silk-onnx-serve`.
+/// llama-server, or the `embroider` plugin.
 pub struct SystemOne {
     client: OpenAiCompat,
     model: String,
