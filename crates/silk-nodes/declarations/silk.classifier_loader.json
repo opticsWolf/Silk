@@ -146,6 +146,6 @@
   "examples": [],
   "native_kernel": "silk.classifier_loader",
   "state": {
-    "api": 2
+    "api": 4
   }
 }

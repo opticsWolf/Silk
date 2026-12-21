@@ -560,7 +560,7 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "SilkPromptNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["state"]["api"], 2, "V6's node_state_api");
+        assert_eq!(declaration["state"]["api"], 3, "V6's node_state_api");
         assert_eq!(declaration["ports"]["outputs"].as_array().expect("ports").len(), 2);
         assert!(declaration["ports"]["inputs"].as_array().expect("ports").is_empty());
         for control in declaration["controls"].as_array().expect("controls") {

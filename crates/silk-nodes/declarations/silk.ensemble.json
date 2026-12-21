@@ -183,6 +183,6 @@
   "examples": [],
   "native_kernel": "silk.ensemble",
   "state": {
-    "api": 2
+    "api": 3
   }
 }

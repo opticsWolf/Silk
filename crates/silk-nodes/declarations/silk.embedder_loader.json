@@ -161,6 +161,6 @@
   "examples": [],
   "native_kernel": "silk.embedder_loader",
   "state": {
-    "api": 2
+    "api": 3
   }
 }

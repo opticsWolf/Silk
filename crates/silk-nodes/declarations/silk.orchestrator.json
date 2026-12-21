@@ -186,6 +186,6 @@
   "examples": [],
   "native_kernel": "silk.orchestrator",
   "state": {
-    "api": 2
+    "api": 4
   }
 }

@@ -70,6 +70,6 @@
   "examples": [],
   "native_kernel": "silk.jev_loader",
   "state": {
-    "api": 2
+    "api": 3
   }
 }

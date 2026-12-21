@@ -432,6 +432,6 @@
   "examples": [],
   "native_kernel": "silk.gguf_loader",
   "state": {
-    "api": 2
+    "api": 6
   }
 }

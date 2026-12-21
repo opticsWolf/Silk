@@ -2291,7 +2291,7 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "SilkAgentNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["state"]["api"], 2, "V6's node_state_api");
+        assert_eq!(declaration["state"]["api"], 4, "V6's node_state_api");
         let inputs: Vec<&str> = declaration["ports"]["inputs"]
             .as_array()
             .expect("ports")

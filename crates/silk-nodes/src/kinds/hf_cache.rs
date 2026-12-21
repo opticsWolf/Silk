@@ -361,7 +361,7 @@ mod tests {
         );
         assert_eq!(declaration["ports"]["outputs"][0]["type"], "filepath");
         assert_eq!(declaration["ports"]["outputs"][1]["type"], "dirpath");
-        assert_eq!(declaration["state"]["api"], 2);
+        assert_eq!(declaration["state"]["api"], 3);
     }
 
     #[test]

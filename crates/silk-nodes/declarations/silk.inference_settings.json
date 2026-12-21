@@ -230,6 +230,6 @@
   "examples": [],
   "native_kernel": "silk.inference_settings",
   "state": {
-    "api": 2
+    "api": 3
   }
 }

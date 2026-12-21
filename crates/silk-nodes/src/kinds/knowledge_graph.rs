@@ -1798,7 +1798,7 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "SilkKnowledgeGraphNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["state"]["api"], 2);
+        assert_eq!(declaration["state"]["api"], 8);
     }
 
     fn plan_error(inputs: &PortValues) -> String {

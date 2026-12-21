@@ -280,6 +280,6 @@
   "examples": [],
   "native_kernel": "silk.opencode_go",
   "state": {
-    "api": 2
+    "api": 3
   }
 }

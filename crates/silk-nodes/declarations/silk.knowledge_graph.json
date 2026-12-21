@@ -176,6 +176,6 @@
   "examples": [],
   "native_kernel": "silk.knowledge_graph",
   "state": {
-    "api": 2
+    "api": 8
   }
 }

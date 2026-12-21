@@ -288,6 +288,6 @@
   "examples": [],
   "native_kernel": "silk.hf_download",
   "state": {
-    "api": 2
+    "api": 4
   }
 }

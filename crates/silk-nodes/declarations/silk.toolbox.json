@@ -275,6 +275,6 @@
   "examples": [],
   "native_kernel": "silk.toolbox",
   "state": {
-    "api": 2
+    "api": 8
   }
 }

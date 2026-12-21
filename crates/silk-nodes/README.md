@@ -58,7 +58,7 @@ The worked example is `silk.task` (§15.1 row 10): read `src/kinds/task.rs` and
    "weave-declaration-2"`, `"kind": "silk.<name>"`, `"module": "silk-nodes"`,
    `"language": "rust"`, `"provider": "native"`, `"native_kernel": "silk.<name>"`,
    nested `"ports": {"inputs": [...], "outputs": [...]}` with each port's `"type"`,
-   and `"state": {"api": 2}`. **Not** `signature`: that is the hash
+   and `"state": {"api": <old node_state_api + 1>}`. **Not** `signature`: that is the hash
    of Weave's own canonical state shape (`Declaration::signature()`, weave-lint's
    WL170) and is Weave's to record with `update_state_manifest`; a copy here would
    drift from it silently. **Not** `meta.supersedes`: see above. A control V6

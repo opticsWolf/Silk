@@ -220,6 +220,6 @@
   "examples": [],
   "native_kernel": "silk.model_endpoint",
   "state": {
-    "api": 2
+    "api": 3
   }
 }

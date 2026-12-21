@@ -240,6 +240,6 @@
   "examples": [],
   "native_kernel": "silk.hf_cache",
   "state": {
-    "api": 2
+    "api": 3
   }
 }

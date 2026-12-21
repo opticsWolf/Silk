@@ -262,6 +262,6 @@
   "examples": [],
   "native_kernel": "silk.converter_settings",
   "state": {
-    "api": 2
+    "api": 3
   }
 }
