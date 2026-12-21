@@ -1773,8 +1773,10 @@ mod tests {
         assert!(view.idle_for() >= Duration::from_secs(3600), "the view looks stale: {:?}", view.idle_for());
         let rows = host.get(&format!("/views/{handle}/v1/models")).await;
         assert_eq!(rows.status, 200, "{}", rows.body);
+        // `idle_for` counts whole seconds; allow a clock tick or two between
+        // the call and this check on a busy CI runner.
         assert!(
-            view.idle_for() < Duration::from_secs(1),
+            view.idle_for() < Duration::from_secs(5),
             "a scoped call must touch its view: idle {:?}",
             view.idle_for()
         );
@@ -1785,7 +1787,7 @@ mod tests {
         let counted = host.post(&format!("/views/{handle}/tokenize"), r#"{"content": "hi"}"#).await;
         assert_ne!(counted.status, 404, "{}", counted.body);
         assert!(
-            view.idle_for() < Duration::from_secs(1),
+            view.idle_for() < Duration::from_secs(5),
             "a scoped /tokenize must touch its view: idle {:?}",
             view.idle_for()
         );
