@@ -35,7 +35,7 @@ crates/
   silk-tools        the Tier 1 tools: files, search, plan, context, toolchain, wasm
   silk-acp          Silk as an ACP agent, and an ACP client for external agents
   silk-models       model pools, llama-server, endpoints, classifier, ensemble
-  silk-okf          the OKFgraph lane: one `okf serve` per graph database
+  silk-okf          the OKFgraph lane: one `okf serve` per graph, `canette` / `okf serve --mode session` for the session database
   silk-mcp          MCP servers as Tier 3 tools, one live session per server
   silk-runtime      one `Arc<SilkRuntime>` per process; every manager built once
   silk-nodes        the node kinds: declaration, kernel and port validator
@@ -68,6 +68,31 @@ to the SHA-256 in `crates/silk-wire/src/contracts.rs`; its second test compares
 them with Weave's own copies. Point `WEAVE_CONTRACTS` at a Weave checkout's
 `crates/weave-contracts/contracts` (a sibling `../Weave` is found on its own),
 and where no Weave checkout can exist, `SILK_OFFLINE=1` skips that comparison.
+
+## Session database server
+
+Each workspace's session database (`<workspace>/.silk/session.okf`) is served
+by OKFgraph's session server. Silk prefers the lean session-only binary
+**`canette`** (OKFgraph 0.21's M1b server: the session ops only, no ONNX
+Runtime or image codecs) and falls back to **`okf serve --mode session`** when
+no `canette` is found. Knowledge graphs still use `okf serve` in full mode,
+unchanged.
+
+Lookup order (M1b):
+
+1. `canette` from an explicit `DaemonOptions::canette`, then `SILK_CANETTE`;
+2. `~/.weave/silk/bin/canette[.exe]` (the sidecar folder where Weave installs
+   `okf`);
+3. `canette[.exe]` on `PATH`;
+4. when no `canette` is found, `okf` from `DaemonOptions::exe`, `SILK_OKF`,
+   `~/.weave/silk/bin/okf[.exe]`, or `PATH`, started with
+   `okf serve --mode session`.
+
+Silk logs which server a session database start uses. A server that cannot
+start still refuses the chat with the typed D4 error (never a silent file
+fallback); a non-session op sent to a session-mode server comes back as
+`FEATURE_DISABLED` and is surfaced as the typed
+`Error::SessionModeRefused` — a Silk bug, never retried.
 
 ## How Weave gets Silk
 

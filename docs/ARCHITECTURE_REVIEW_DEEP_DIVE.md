@@ -240,8 +240,8 @@ The agent's write-verb safety chain, verified against the D76–D81 rules:
 - `Plan/Task/Goal/Deviation` dataclasses with canonical JSON snapshots
   (`plan_to_json`/`plan_from_json`) so viewers render plans received on ports.
 - **Backends:** this review describes the old Python app. In Rust Silk the one
-  backend is OKFgraph's session database (`<root>/.silk/session.okf` via `okf serve`,
-  M2); Macrame/SQLite task stores are gone, and discovery finds the legacy plan files
+  backend is OKFgraph's session database (`<root>/.silk/session.okf` via
+  `canette` or `okf serve --mode session`, M2/M1b); Macrame/SQLite task stores are gone, and discovery finds the legacy plan files
   only as ignored data (D3/T4).
 - **The ledger is append-only** (`_put` supersedes, never rewrites — Doctrine III) and
   `load(as_of)` answers "what did the plan look like at 14:00" as one read. Revision
