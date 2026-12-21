@@ -45,6 +45,11 @@ pub enum Error {
     Locked { db: PathBuf, refusal: Box<LockedRefusal> },
     /// The lane Silk asked for disagrees with the space the graph holds.
     SpaceRefused(Box<Refusal>),
+    /// A session-mode server refused an op it does not serve (`FEATURE_DISABLED`
+    /// with `fields.mode = "session"`). This is always a Silk bug — a
+    /// non-session op was sent to the session database's server — never
+    /// something to retry.
+    SessionModeRefused { op: Option<String>, source: Box<OkfError> },
     /// OKFgraph refused: an op, a settings file, a pin, the contract.
     Okf(Box<OkfError>),
     /// A served response did not have the typed shape this crate expects.
@@ -61,6 +66,7 @@ impl Error {
     pub fn category(&self) -> Option<ErrorCategory> {
         match self {
             Error::Okf(err) => Some(err.category()),
+            Error::SessionModeRefused { .. } => Some(ErrorCategory::FeatureDisabled),
             Error::SpaceRefused(_) => Some(ErrorCategory::SpaceMismatch),
             Error::Locked { .. } => Some(ErrorCategory::Locked),
             Error::NoBinary { .. } | Error::VersionUnreadable { .. } | Error::VersionMismatch { .. } => {
@@ -93,9 +99,15 @@ impl Error {
             Error::Okf(err) => err.remedy.clone().unwrap_or_else(|| {
                 "nothing to change: okfgraph answered, and its message says what it did".to_string()
             }),
+            Error::SessionModeRefused { op, .. } => format!(
+                "this is a Silk bug, not a retry: the session database's server only serves session ops, \
+                 and Silk sent {} to it; report it with that op name",
+                op.as_deref().map(|name| format!("`{name}`")).unwrap_or_else(|| "a non-session op".into())
+            ),
             Error::SpaceRefused(refusal) => refusal.fix.clone(),
             Error::NoBinary { looked } => format!(
-                "install okf (okfgraph's release binaries), or set SILK_OKF to its path; looked in {}",
+                "install okf or canette (okfgraph's release binaries), or set SILK_OKF / SILK_CANETTE to its \
+                 path; looked in {}",
                 looked.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
             ),
             Error::VersionUnreadable { path, .. } => format!(
@@ -142,6 +154,7 @@ impl Error {
     pub fn code(&self) -> Option<&str> {
         match self {
             Error::Okf(err) => Some(err.code.as_str()),
+            Error::SessionModeRefused { .. } => Some("FEATURE_DISABLED"),
             Error::SpaceRefused(refusal) => Some(refusal.code.as_str()),
             _ => None,
         }
@@ -161,7 +174,7 @@ impl Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::NoBinary { .. } => write!(f, "no okf binary found"),
+            Error::NoBinary { .. } => write!(f, "no okf binary (or canette) found"),
             Error::VersionUnreadable { path, detail } => {
                 write!(f, "{} would not say which release it is: {detail}", path.display())
             }
@@ -186,6 +199,14 @@ impl std::fmt::Display for Error {
             }
             Error::Locked { db, .. } => write!(f, "{} is owned by another process", db.display()),
             Error::SpaceRefused(refusal) => write!(f, "{}: {}", refusal.code, refusal.fix),
+            Error::SessionModeRefused { op, source } => {
+                write!(f, "the session server refused non-session ")?;
+                match op {
+                    Some(op) => write!(f, "op `{op}`")?,
+                    None => write!(f, "op")?,
+                }
+                write!(f, " (FEATURE_DISABLED, mode session; a Silk bug, not a retry): {}", source.titles())
+            }
             Error::Okf(err) => match &err.op {
                 Some(op) => write!(f, "{op}: {}", err.titles()),
                 None => f.write_str(&err.titles()),
@@ -199,7 +220,7 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Okf(err) => Some(err.as_ref()),
+            Error::Okf(err) | Error::SessionModeRefused { source: err, .. } => Some(err.as_ref()),
             Error::Io { source, .. } => Some(source),
             _ => None,
         }
@@ -208,6 +229,14 @@ impl std::error::Error for Error {
 
 impl From<OkfError> for Error {
     fn from(err: OkfError) -> Self {
+        // A session-mode server refusing a non-session op is a Silk wiring bug,
+        // not a transient refusal: keep it typed so callers cannot mistake it
+        // for something to retry.
+        if err.code == "FEATURE_DISABLED"
+            && err.fields.get("mode").and_then(|mode| mode.as_str()) == Some("session")
+        {
+            return Error::SessionModeRefused { op: err.op.clone(), source: Box::new(err) };
+        }
         // A pin refusal keeps its own type: the node needs the two pins and the
         // fix, and `Error::refusal` would otherwise re-derive them at every
         // call site.
@@ -275,6 +304,35 @@ mod tests {
         assert_eq!(err.category(), Some(ErrorCategory::Locked));
         // No remedy from okf: say something a person can do.
         assert!(err.fix().starts_with("nothing to change"));
+    }
+
+    #[test]
+    fn a_feature_disabled_from_a_session_server_is_a_typed_bug_not_a_retry() {
+        let refused = OkfError::new(
+            "FEATURE_DISABLED",
+            "op 'search' is not available in session mode: this server serves the session ops only",
+        )
+        .op("search")
+        .field("mode", json!("session"))
+        .field("ops", json!(["transcript_create"]))
+        .remedy("use okf serve --mode full (the default) or connect to a full owner for graph ops");
+        let err: Error = refused.into();
+        assert!(matches!(err, Error::SessionModeRefused { .. }), "{err:?}");
+        assert_eq!(err.category(), Some(ErrorCategory::FeatureDisabled));
+        assert_eq!(err.code(), Some("FEATURE_DISABLED"));
+        assert!(err.to_string().contains("`search`"), "{err}");
+        assert!(err.to_string().contains("Silk bug"), "{err}");
+        assert!(err.fix().contains("not a retry"), "{}", err.fix());
+        assert!(err.refusal().is_none());
+        assert!(!err.is_locked());
+
+        // A build-feature FEATURE_DISABLED is still okfgraph's own refusal.
+        let disabled = OkfError::new("FEATURE_DISABLED", "'produce' needs the 'producer-sqlite' feature")
+            .op("produce")
+            .field("feature", json!("producer-sqlite"));
+        let plain: Error = disabled.into();
+        assert!(matches!(plain, Error::Okf(_)), "{plain:?}");
+        assert_eq!(plain.category(), Some(ErrorCategory::FeatureDisabled));
     }
 
     #[test]

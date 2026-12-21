@@ -1,13 +1,13 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! D4: with no `okf` binary, opening the session database refuses with the
-//! reason and the fix text, and writes nothing.
+//! D4: with no `okf` or `canette` binary, opening the session database
+//! refuses with the reason and the fix text, and writes nothing.
 
 use std::time::Duration;
 
 use silk_ledger::{LedgerError, LedgerKind, LedgerRegistry, SessionStore, TranscriptLedger};
-use silk_okf::binary::ENV;
+use silk_okf::binary::{CANETTE_ENV, ENV};
 use silk_okf::DaemonOptions;
 
 fn entries(dir: &std::path::Path) -> Vec<String> {
@@ -29,6 +29,7 @@ async fn no_okf_binary_refuses_and_writes_nothing() {
     // No binary anywhere §12.2 looks. This test is its own process, so the
     // process-wide environment is safe to set for the one open below.
     std::env::set_var(ENV, tmp.path().join("missing-okf.exe"));
+    std::env::set_var(CANETTE_ENV, tmp.path().join("missing-canette.exe"));
     std::env::set_var("USERPROFILE", &empty_home);
     std::env::set_var("HOME", &empty_home);
     std::env::set_var("PATH", "");
@@ -49,6 +50,7 @@ async fn no_okf_binary_refuses_and_writes_nothing() {
         "the D4 refusal says why and what to change: {err}"
     );
     assert!(err.fix().contains("SILK_OKF"), "{}", err.fix());
+    assert!(err.fix().contains("SILK_CANETTE"), "{}", err.fix());
     assert_eq!(entries(&workspace), Vec::<String>::new(), "nothing was written");
 
     // The same through the registry and ledger path a chat opens with.

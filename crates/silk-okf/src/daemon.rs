@@ -44,7 +44,7 @@ use okfgraph::meta::contract::{Health, PinReport};
 use crate::binary::OkfBinary;
 use crate::discovery::DiscoveryRecord;
 use crate::error::{Error, Result};
-use crate::handshake::{Found, StartHandshake};
+use crate::handshake::{Found, Role, StartHandshake};
 use crate::lanes::LaneConfig;
 use crate::lease::{Attachments, LeaseKeeper};
 use crate::log_tail::Tail;
@@ -82,6 +82,10 @@ pub struct DaemonOptions {
     pub client: String,
     /// `okf` to run. `None` resolves per §12.2 on every start.
     pub exe: Option<PathBuf>,
+    /// `canette` to run for the workspace session database. `None` resolves
+    /// `SILK_CANETTE`, the sidecar folder, then `PATH`, and falls back to
+    /// `okf serve --mode session` when no `canette` is found.
+    pub canette: Option<PathBuf>,
     /// Where the owner's log goes, when it should be kept.
     pub log: Option<PathBuf>,
 }
@@ -94,6 +98,7 @@ impl Default for DaemonOptions {
             start_timeout: START_TIMEOUT,
             client: CLIENT_NAME.to_string(),
             exe: None,
+            canette: None,
             log: None,
         }
     }
@@ -141,8 +146,19 @@ impl OkfDaemonManager {
     }
 
     /// The live owner of `db`, started on okfgraph's defaults if there is none.
+    ///
+    /// This is the knowledge-graph path: `okf` is looked up and started in its
+    /// full mode. The session database uses [`ensure_session`](Self::ensure_session).
     pub async fn ensure(&self, db: &Path) -> Result<Daemon> {
-        self.ensure_with(db, None).await
+        self.ensure_role(db, None, Role::Graph).await
+    }
+
+    /// The live owner of a **session** database (`<workspace>/.silk/session.okf`,
+    /// M1b): `canette` is preferred, with `okf serve --mode session` as the
+    /// fallback when no `canette` is found. A live owner is attached to
+    /// whoever started it.
+    pub async fn ensure_session(&self, db: &Path) -> Result<Daemon> {
+        self.ensure_role(db, None, Role::Session).await
     }
 
     /// The live owner of `db`, checked against a lane (§12.3).
@@ -153,6 +169,10 @@ impl OkfDaemonManager {
     /// typed refusal the node turns into *Re-embed*. A daemon this call starts
     /// is started with `lane`'s settings file.
     pub async fn ensure_with(&self, db: &Path, lane: Option<&LaneConfig>) -> Result<Daemon> {
+        self.ensure_role(db, lane, Role::Graph).await
+    }
+
+    async fn ensure_role(&self, db: &Path, lane: Option<&LaneConfig>, role: Role) -> Result<Daemon> {
         if let Some(lane) = lane {
             // Refuse an impossible lane before a process is started: okfgraph's
             // own validation, in okf's words.
@@ -172,7 +192,7 @@ impl OkfDaemonManager {
             // forget it and start again.
             *gate = None;
         }
-        let daemon = self.attach(&key, lane).await?;
+        let daemon = self.attach(&key, lane, role).await?;
         *gate = Some(daemon.clone());
         Ok(daemon)
     }
@@ -222,15 +242,18 @@ impl OkfDaemonManager {
     }
 
     /// Discover a live owner, or start one.
-    async fn attach(&self, db: &Path, lane: Option<&LaneConfig>) -> Result<Daemon> {
+    async fn attach(&self, db: &Path, lane: Option<&LaneConfig>, role: Role) -> Result<Daemon> {
         match self.discover(db).await? {
             Some(daemon) => {
+                if role == Role::Session {
+                    eprintln!("Silk: session database {} uses live owner at {}", db.display(), daemon.url());
+                }
                 if let Some(lane) = lane {
                     daemon.check_pins(lane).await?;
                 }
                 Ok(daemon)
             }
-            None => self.start(db, lane).await,
+            None => self.start(db, lane, role).await,
         }
     }
 
@@ -251,8 +274,8 @@ impl OkfDaemonManager {
 
     /// Start `okf serve` for `db` and attach to it (§12.2 steps 2-3): the
     /// handshake ([`StartHandshake`]) settles on an owner, the manager leases it.
-    async fn start(&self, db: &Path, lane: Option<&LaneConfig>) -> Result<Daemon> {
-        let handshake = StartHandshake::prepare(db, lane, &self.inner.options).await?;
+    async fn start(&self, db: &Path, lane: Option<&LaneConfig>, role: Role) -> Result<Daemon> {
+        let handshake = StartHandshake::prepare(db, lane, &self.inner.options, role).await?;
         let (found, tail) = handshake.run().await?;
         self.attach_record(db, found, &tail).await
     }
