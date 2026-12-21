@@ -49,8 +49,8 @@ version = "0.6.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 authors = ["opticsWolf"]
-# okfgraph needs 1.88.
-rust-version = "1.88"
+# okfgraph needs 1.88; Lace 0.5 (gpui-kit 1.0) needs 1.100.
+rust-version = "1.100"
 # Silk is an application, not a set of crates on crates.io: nothing here is
 # published. cargo-deny's `allow-wildcard-paths` only covers crates that say
 # so, and every member depends on its siblings by path.
@@ -89,9 +89,11 @@ silk-okf = { path = "crates/silk-okf" }
 # `weave-gpui` links, so `weave-gpui.exe` holds one copy of each (cargo xtask
 # pins): GPUI Kit for GPUI itself, Lace's OKLCH theme engine over it, and the
 # LaceStyle controls and item views.
-gpui-kit = { version = "=0.8.0" }
-lace-gpui = { git = "https://github.com/opticsWolf/Lace-gpui", tag = "v0.0.12", features = ["gpui-kit"] }
-lace-widgets = { git = "https://github.com/opticsWolf/Lace-gpui", tag = "v0.0.12" }
+# Lace 0.5 / gpui-kit 1.0: only the chosen backend is built, and `gpui-kit`
+# alone names none, so select `gpui-fast` explicitly.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-fast"] }
+lace-gpui = { git = "https://github.com/opticsWolf/Lace-gpui", tag = "v0.5.0", features = ["gpui-fast"] }
+lace-widgets = { git = "https://github.com/opticsWolf/Lace-gpui", tag = "v0.5.0" }
 # §4.1: the one `Arc<SilkRuntime>`. `silk-acp` and `silk-cli` depend on it;
 # it depends on no front end (there is no `acp` feature: that would be a cycle).
 silk-runtime = { path = "crates/silk-runtime" }
@@ -167,3 +169,11 @@ bobine = "0.13"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+# Lace 0.5's patches under `patches/` in its own repository, reached by git tag.
+# gpui-fast-windows 0.1.23 carries longbridge/gpui-fast#268 (a window stops
+# redrawing after its first frame without it); gpui-base 1.0.0 carries Lace's
+# inset scrollbar track. Cargo finds both packages under `patches/`.
+[patch.crates-io]
+gpui-fast-windows = { git = "https://github.com/opticsWolf/Lace-gpui", tag = "v0.5.0" }
+gpui-base = { git = "https://github.com/opticsWolf/Lace-gpui", tag = "v0.5.0" }
