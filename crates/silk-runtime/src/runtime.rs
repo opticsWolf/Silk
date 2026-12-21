@@ -53,7 +53,7 @@ use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use crate::config::{Limits, RuntimeConfig};
 use crate::decisions::DecisionRegistry;
-use crate::onnx::{OnnxConfig, OnnxSidecarManager, OnnxSidecarStatus};
+use crate::onnx::{OnnxConfig, OnnxSidecarManager, OnnxSidecarStatus, PluginKind};
 use crate::runs::{RunError, RunRegistry};
 use crate::status::{
     BoundsRow, GrantsRow, McpRow, OkfRow, OnnxRow, PoolRow, RuntimeStatus, ThreadsRow, ToolsRow, WeaveRow,
@@ -271,9 +271,12 @@ pub struct SilkRuntime {
     /// The `ClientPool` (one `reqwest::Client` per endpoint) and the
     /// `LlamaPoolManager` (§4.2).
     pub models: ModelRegistry,
-    /// §11.2: one `silk-onnx-serve` per **resolved** device, refcounted by
-    /// lease, with the idle timer owned here (`--idle 0` on the host).
+    /// §11.2/§10.6: one `embroider` model host per **resolved** device,
+    /// refcounted by lease, with the idle timer owned here (`--idle 0` on the
+    /// host).
     pub onnx: OnnxSidecarManager,
+    /// §10.7: one `bobine-plugin` converter host per **resolved** device.
+    pub converters: OnnxSidecarManager,
     /// §12.2: one `okf serve` owner per canonical database path.
     pub okf: OkfDaemonManager,
     /// §13: one session per `(node_uid, server_id)`, kept across runs.
@@ -399,7 +402,11 @@ impl SilkRuntime {
     /// stopping any of them.
     pub async fn status(&self) -> RuntimeStatus {
         let models = pool_rows(self.models.pools(), &self.vram).await;
-        let onnx = onnx_rows(&self.onnx, &self.vram).await;
+        let mut onnx = onnx_rows(&self.onnx, &self.vram).await;
+        onnx.extend(onnx_rows(&self.converters, &self.vram).await);
+        onnx.sort_by(|left, right| {
+            left.device.cmp(&right.device).then_with(|| left.plugin.cmp(&right.plugin))
+        });
         let okf = okf_rows(&self.okf, &self.vram).await;
         let vram = vram_ops::summary(&self.vram, &models, &onnx, &okf);
         let mcp = mcp_rows(&self.mcp).await;
@@ -676,15 +683,15 @@ impl SilkRuntime {
 
     /// §4.1 step 4.
     ///
-    /// The three families stop at the same time: a wedged `llama-server` must
-    /// not eat the `silk-onnx-serve` hosts' share of the bound. Each sidecar
-    /// is announced (`/admin/shutdown`) and then enforced on its own timer, so
-    /// "5 s" is a ceiling and not a per-process cost.
+    /// The families stop at the same time: a wedged `llama-server` must not eat
+    /// the plugin hosts' share of the bound. Each sidecar is announced
+    /// (`/admin/shutdown`) and then enforced on its own timer, so "5 s" is a
+    /// ceiling and not a per-process cost.
     async fn shutdown_sidecars(&self) -> StepReport {
         let started = Instant::now();
         let bound = self.config.limits.sidecars;
         let stopped = tokio::time::timeout(bound, async {
-            let (pools, onnx, okf) = tokio::join!(
+            let (pools, onnx, converters, okf) = tokio::join!(
                 async {
                     match self.models.pools() {
                         Some(pools) => {
@@ -696,12 +703,14 @@ impl SilkRuntime {
                     }
                 },
                 self.onnx.shutdown(bound),
+                self.converters.shutdown(bound),
                 self.okf.shutdown(),
             );
             let released = okf.iter().filter(|(_, stop)| matches!(stop, Stop::Released)).count();
             let left = okf.len() - released;
+            let sidecars = onnx + converters;
             format!(
-                "{pools} llama pool(s) stopped; {onnx} onnx sidecar(s) stopped; \
+                "{pools} llama pool(s) stopped; {sidecars} onnx sidecar(s) stopped; \
                  {released} okf lease(s) released, {left} owner(s) left running"
             )
         })
@@ -773,16 +782,17 @@ fn pool_row(pool: PoolStatus, vram: &VramRegistry) -> PoolRow {
     }
 }
 
-/// The `silk-onnx-serve` hosts, each with the estimate its own loader reported
-/// and the policy beside it (§11.2, §20).
+/// The plugin hosts (`embroider` and `bobine-plugin`), each with the estimate
+/// its own loader reported and the policy beside it (§11.2, §20, §10.6, §10.7).
 async fn onnx_rows(onnx: &OnnxSidecarManager, vram: &VramRegistry) -> Vec<OnnxRow> {
     onnx.status().await.into_iter().map(|sidecar| onnx_row(sidecar, vram)).collect()
 }
 
 /// One host's row: `None` when nothing reported an estimate, never a zero.
 fn onnx_row(sidecar: OnnxSidecarStatus, vram: &VramRegistry) -> OnnxRow {
-    let target = vram_ops::onnx_target(&sidecar.device);
+    let target = vram_ops::host_target_name(&sidecar.plugin, &sidecar.device);
     OnnxRow {
+        plugin: sidecar.plugin,
         estimated_vram_mb: vram.estimate(&target).map(|row| row.estimated_mb),
         vram_policy: vram.policy(&target).as_str().to_string(),
         device: sidecar.device,
@@ -912,6 +922,7 @@ pub struct RuntimeBuilder {
     weave: Option<WeaveControlClient>,
     mcp: Option<SupervisorConfig>,
     onnx: Option<OnnxConfig>,
+    bobine: Option<OnnxConfig>,
 }
 
 impl std::fmt::Debug for RuntimeBuilder {
@@ -970,10 +981,17 @@ impl RuntimeBuilder {
         self
     }
 
-    /// §11.2: how the `silk-onnx-serve` sidecars are found, started and
+    /// §11.2/§10.6: how the `embroider` model host is found, started and
     /// stopped. A test names the binary it just built and a 100 ms idle.
     pub fn onnx_config(mut self, config: OnnxConfig) -> Self {
         self.onnx = Some(config);
+        self
+    }
+
+    /// §10.7: how the `bobine-plugin` converter host is found, started and
+    /// stopped. A test names the binary it just built and a 100 ms idle.
+    pub fn bobine_config(mut self, config: OnnxConfig) -> Self {
+        self.bobine = Some(config);
         self
     }
 
@@ -1015,11 +1033,16 @@ impl RuntimeBuilder {
         let models = ModelRegistry::new(secrets.clone()).with_pools(pools);
         let mcp_config = self.mcp.unwrap_or_else(|| SupervisorConfig::new(secrets.clone()));
         let mcp = McpSupervisor::start(mcp_config);
-        // §11.2: the sidecar manager releases on the runtime's own threads, so
-        // a lease dropped outside async code still counts away.
+        // §11.2/§10.6-10.7: the plugin host managers release on the runtime's
+        // own threads, so a lease dropped outside async code still counts away.
         let onnx = OnnxSidecarManager::with_config(
             config.limits.onnx_idle,
-            self.onnx.unwrap_or_default().with_root(config.root.clone()),
+            self.onnx.unwrap_or_default().with_root(config.root.clone()).for_plugin(PluginKind::Embroider),
+        )
+        .with_handle(rt.clone());
+        let converters = OnnxSidecarManager::with_config(
+            config.limits.onnx_idle,
+            self.bobine.unwrap_or_default().with_root(config.root.clone()).for_plugin(PluginKind::Bobine),
         )
         .with_handle(rt.clone());
         let native = self.native;
@@ -1036,6 +1059,7 @@ impl RuntimeBuilder {
             secrets,
             models,
             onnx,
+            converters,
             okf: OkfDaemonManager::new(),
             mcp,
             ledgers: LedgerRegistry::with_options(ledger_daemon),

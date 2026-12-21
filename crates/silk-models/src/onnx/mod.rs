@@ -1,15 +1,32 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! `silk-onnx-serve` sidecars: one process per **resolved** device, refcounted
-//! (SILK_RUST_PLAN §4.1 `OnnxSidecarManager`, §4.2, §11.2).
+//! The Weave plugin hosts (`embroider` for models, `bobine-plugin` for
+//! document conversion): one process per **resolved** device, refcounted
+//! (SILK_RUST_PLAN §4.1 `OnnxSidecarManager`, §4.2, §11.2, OKFGRAPH plan
+//! §10.6, §10.7).
 //!
-//! `silk-onnx-serve` is the only process in the stack that links ONNX Runtime,
-//! so this manager owns its lifetime the way `LlamaPoolManager` owns a
-//! `llama-server`'s: nothing else spawns one, and a sidecar never outlives the
-//! Silk that started it: the child is created suspended, put in a Job Object on
-//! Windows or its own process group elsewhere and only then resumed
+//! Neither plugin runs inside Silk's process; each is a Weave plugin binary
+//! (`opticswolf/embroider`, `opticswolf/bobine`). This manager finds or joins
+//! one, owns the lifetime of what it started the way `LlamaPoolManager` owns a
+//! `llama-server`'s: nothing else spawns one, and a spawned host never outlives
+//! the Silk that started it: the child is created suspended, put in a Job
+//! Object on Windows or its own process group elsewhere and only then resumed
 //! (`silk_sandbox::process`, A5.4), so nothing it forks can escape the tree.
+//!
+//! **Joining a running plugin.** Before spawning, the manager reads the
+//! plugin's discovery file (`<state_dir>/weave-plugins/<name>.json`, written by
+//! both plugins after they bind) and trusts it only when its pid is alive and
+//! `GET /health` agrees the host is the build Silk pins. A joined host is not
+//! owned by this manager: releasing its last lease does not stop it, and the
+//! idle timer only forgets it. A spawned host is started with `--listen
+//! 127.0.0.1:0 --idle 0 --device <word> --token-stdin`; the token goes over
+//! stdin (never `--reuse`, which is incompatible with `--token-stdin` and is
+//! not needed because the discovery file is checked here first). For a
+//! manually started bobine host the documented token variable is
+//! `BOBINE_PLUGIN_TOKEN` (bobine also accepts `SILK_ONNX_TOKEN` as a fallback;
+//! embroider reads `SILK_ONNX_TOKEN`), while Silk itself always hands tokens to
+//! the processes it spawns over `--token-stdin`.
 //!
 //! ```text
 //! ensure_model(req)  ─┬─► the sidecar for req.device (started when none is up)
@@ -49,11 +66,12 @@
 //!    is taken over rather than waited on for ever.
 //! 2. **The executable is pinned by what it says, not by where it is.** A
 //!    discovered binary runs `--version` first and must report
-//!    `embroider 0.16.1` ([`EXPECTED_EMBROIDER_VERSION`]); after the start its
+//!    `(embroider 0.17.1)` ([`EXPECTED_EMBROIDER_VERSION`]), under either the
+//!    `embroider-plugin` or `bobine-plugin` prefix; after the start its
 //!    `/health` must agree. A host built against another embroider serves
 //!    other vectors, and every `space` a graph pinned would be a lie.
 //! 3. **The manager owns the idle timer, and the host owns nothing.** Hosts
-//!    are started with `--idle 0`, so `silk-onnx-serve` never unloads a view or
+//!    are started with `--idle 0`, so a plugin host never unloads a view or
 //!    exits behind the manager's back. The count that matters is the lease
 //!    count here: the last release arms `onnx_idle`, and the next `ensure_*`
 //!    cancels it.
@@ -89,16 +107,23 @@ use self::client::{number, text};
 use self::supervisor::{aligned_to_partner, Sidecar, SidecarSupervisor};
 pub use self::types::{
     ConvertRequest, ConvertResponse, OnnxConfig, OnnxDevice, OnnxDevicePolicy, OnnxError, OnnxModelRequest,
-    OnnxSidecarStatus,
+    OnnxSidecarStatus, PluginKind,
 };
 
 /// The embroider build a host must be, or its vectors (and so every `space` a
-/// graph pinned) belong to another engine. Kept beside the `=0.16.1` pin in
-/// the workspace `Cargo.toml` and `silk-onnx-serve`'s own `ENGINE_VERSION`.
-pub const EXPECTED_EMBROIDER_VERSION: &str = "0.16.1";
+/// graph pinned) belong to another engine. Kept beside the `=0.17.1` pin in
+/// the workspace `Cargo.toml` and embroider's own `ENGINE_VERSION`.
+pub const EXPECTED_EMBROIDER_VERSION: &str = "0.17.1";
 
-/// The executable, without the platform's suffix.
-pub const BINARY_NAME: &str = "silk-onnx-serve";
+/// The bobine crate version `bobine-plugin` must link, so a conversion writes
+/// the same documents as the rest of the stack.
+pub const EXPECTED_BOBINE_VERSION: &str = "0.13.0";
+
+/// The model host's executable, without the platform's suffix.
+pub const BINARY_NAME: &str = "embroider";
+
+/// The converter host's executable, without the platform's suffix.
+pub const BOBINE_BINARY_NAME: &str = "bobine-plugin";
 
 /// How long a spawned host gets to announce its URL and answer `/health`.
 /// `--version` links ONNX Runtime and a start initialises it: neither is
@@ -295,6 +320,7 @@ pub struct OnnxSidecarManager {
 impl std::fmt::Debug for OnnxSidecarManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OnnxSidecarManager")
+            .field("plugin", &self.supervisor.config.plugin)
             .field("idle", &self.supervisor.idle)
             .field("resolved_auto", &self.supervisor.resolved_auto())
             .field("exe", &self.supervisor.config.exe)
@@ -348,15 +374,14 @@ impl OnnxSidecarManager {
         self.supervisor.is_closing()
     }
 
-    /// Where `silk-onnx-serve[.exe]` is, in §11.2's order.
+    /// Where this manager's plugin binary is.
     ///
-    /// 1. the configured binary (a test's), else `SILK_ONNX_SERVE` — a
-    ///    variable that points at nothing is an error, never a silent
-    ///    fall-through;
-    /// 2. beside this executable: `<exe_dir>/`, `<exe_dir>/sidecars/`, and
-    ///    for `cargo test` (`<exe_dir>` is `deps`) `<exe_dir>/../`;
-    /// 3. `<root>/bin/` (`~/.weave/silk/bin/`);
-    /// 4. `PATH`.
+    /// 1. the configured binary (a test's), else the plugin's environment
+    ///    variable (`SILK_EMBROIDER` or `SILK_BOBINE`) — a variable that
+    ///    points at nothing is an error, never a silent fall-through;
+    /// 2. the installed Weave plugin directory
+    ///    (`~/.weave/plugins/opticswolf/<id>/bin/<binary>`);
+    /// 3. `PATH`.
     pub fn discover(&self) -> Result<PathBuf, OnnxError> {
         self.supervisor.discovery.discover()
     }
@@ -441,10 +466,14 @@ mod tests {
 
     #[test]
     fn a_version_is_compared_whole_not_as_a_prefix() {
-        assert_eq!(embroider_version("silk-onnx-serve 0.2.0-dev (embroider 0.16.1)\n"), Some("0.16.1"));
-        assert_eq!(embroider_version("silk-onnx-serve 0.2.0-dev (embroider 0.16.10)"), Some("0.16.10"));
+        assert_eq!(embroider_version("embroider-plugin 0.1.0 (embroider 0.17.1)\n"), Some("0.17.1"));
+        assert_eq!(
+            embroider_version("bobine-plugin 0.1.0 (bobine 0.13.0, embroider 0.17.1)"),
+            Some("0.17.1")
+        );
+        assert_eq!(embroider_version("embroider-plugin 0.1.0 (embroider 0.17.10)"), Some("0.17.10"));
         assert_eq!(embroider_version("nothing here"), None);
-        assert_ne!(embroider_version("embroider 0.16.10"), Some(EXPECTED_EMBROIDER_VERSION));
+        assert_ne!(embroider_version("embroider 0.17.10"), Some(EXPECTED_EMBROIDER_VERSION));
     }
 
     #[test]
@@ -473,8 +502,10 @@ mod tests {
     /// are about, and `Process` is only ever touched by a stop.
     fn host(device: OnnxDevice, base_url: &str) -> Arc<Sidecar> {
         Arc::new(Sidecar {
+            plugin: PluginKind::Embroider,
             base_url: base_url.to_string(),
             pid: None,
+            owned: true,
             token: "0123456789abcdef".to_string(),
             device,
             requested: "auto",
@@ -574,7 +605,7 @@ mod tests {
 
     /// A loopback host that answers every request with one body and records
     /// what it was asked: enough to prove `convert` and `list_models` speak the
-    /// routes `silk-onnx-serve` serves, with no weights and no ONNX Runtime.
+    /// routes the plugin hosts serve, with no weights and no ONNX Runtime.
     struct FakeHost {
         base: String,
         asked: Arc<std::sync::Mutex<Vec<String>>>,
@@ -661,7 +692,7 @@ mod tests {
     }
 
     /// What `POST /v1/convert` answers for one page: a progress line, then the
-    /// result line `silk-onnx-serve` writes (`convert::result_line`).
+    /// result line the bobine converter host writes (`convert::result_line`).
     const CONVERTED: &str = "{\"page\":1,\"total\":2}\n{\"page\":2,\"total\":2}\n\
          {\"md_path\":\"/out/paper.md\",\"image_dir\":\"/out/_assets\",\"page_count\":2,\
          \"image_count\":3,\"data_files\":[\"/out/paper.json\"],\"document\":true,\
@@ -738,7 +769,7 @@ mod tests {
     /// Jina's image slot: a partner it does not fuse onto, so no alignment.
     const JINA: &str = "jina-v5-omni-nano-retrieval-vision";
 
-    /// What `silk-onnx-serve`'s `/admin/load` answers for a text pin.
+    /// What the embroider host's `/admin/load` answers for a text pin.
     const LOADED_TEXT: &str = "{\"ok\":true,\"handle_id\":\"view-1\",\
          \"model_id\":\"google/embeddinggemma-2\",\"kind\":\"embed\",\"dim\":768,\
          \"max_length\":4096,\"precision\":\"fp32\",\"revision\":\"abc\",\"device\":\"cpu\",\

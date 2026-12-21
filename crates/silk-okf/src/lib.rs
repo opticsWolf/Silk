@@ -15,7 +15,7 @@
 //!   needs it. It never kills a daemon: `--idle-exit` ends Silk's own, and
 //!   someone else's keeps running.
 //! * [`LaneConfig`] — §12.3's three lanes as one typed settings file. Lane A is
-//!   the daemon's own model, lane B is a shared `silk-onnx-serve`, lane C is a
+//!   the daemon's own model, lane B is a shared `embroider` plugin host, lane C is a
 //!   GGUF behind `llama-server`. Validation is okfgraph's own, and a lane change
 //!   on a pinned graph is a typed [`Refusal`] carrying okf's fix text.
 //! * [`Ops`] — §12.4's ops, typed, one `POST /ops/<op>` each, plus [`jobs`] for
@@ -46,7 +46,7 @@
 //! ## Not this crate's job
 //!
 //! The Knowledge Graph node, its form and its *Re-embed* button live in
-//! `silk-nodes`/`silk-gpui` (M-S9). `silk-onnx-serve` (M-S7) is the lane B host,
+//! `silk-nodes`/`silk-gpui` (M-S9). The `embroider` plugin is the lane B host,
 //! built to OKF-8's external API document. This crate is the seam between them:
 //! it says how to serve a graph, it does not draw one.
 

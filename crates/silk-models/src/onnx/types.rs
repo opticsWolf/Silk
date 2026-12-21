@@ -10,7 +10,86 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{LOAD_TIMEOUT, PROBE_TIMEOUT, SIDECARS_SHUTDOWN, START_TIMEOUT};
+use super::{
+    EXPECTED_BOBINE_VERSION, EXPECTED_EMBROIDER_VERSION, LOAD_TIMEOUT, PROBE_TIMEOUT, SIDECARS_SHUTDOWN,
+    START_TIMEOUT,
+};
+
+/// Which Weave plugin a manager is for: the model host (`embroider`) or the
+/// document converter host (`bobine-plugin`). The two are separate processes
+/// and discovery records now (plan §10.6, §10.7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginKind {
+    /// The shared inference host: models, embeddings, rerank, decisions.
+    #[default]
+    Embroider,
+    /// The document converter host, whose binary is `bobine-plugin`.
+    Bobine,
+}
+
+impl PluginKind {
+    /// The plugin's short id, which is also its discovery record stem.
+    pub const fn id(self) -> &'static str {
+        match self {
+            PluginKind::Embroider => "embroider",
+            PluginKind::Bobine => "bobine",
+        }
+    }
+
+    /// The plugin's full Weave id (`publisher/id`).
+    pub const fn plugin_id(self) -> &'static str {
+        match self {
+            PluginKind::Embroider => "opticswolf/embroider",
+            PluginKind::Bobine => "opticswolf/bobine",
+        }
+    }
+
+    /// The binary this plugin installs.
+    pub const fn binary(self) -> &'static str {
+        match self {
+            PluginKind::Embroider => "embroider",
+            PluginKind::Bobine => "bobine-plugin",
+        }
+    }
+
+    /// The Cargo package a source build names.
+    pub const fn package(self) -> &'static str {
+        match self {
+            PluginKind::Embroider => "embroider-plugin",
+            PluginKind::Bobine => "bobine-plugin",
+        }
+    }
+
+    /// The environment variable that points Silk at an explicit binary.
+    pub const fn env_var(self) -> &'static str {
+        match self {
+            PluginKind::Embroider => "SILK_EMBROIDER",
+            PluginKind::Bobine => "SILK_BOBINE",
+        }
+    }
+
+    /// The `embroider` engine version this host must carry: both plugins link
+    /// embroider and pin the same vector contract.
+    pub const fn expected_embroider_version(self) -> &'static str {
+        EXPECTED_EMBROIDER_VERSION
+    }
+
+    /// The crate version this host must carry: for `embroider` that is the
+    /// embroider engine itself; for `bobine-plugin` its linked bobine crate.
+    pub const fn expected_linked_version(self) -> &'static str {
+        match self {
+            PluginKind::Embroider => EXPECTED_EMBROIDER_VERSION,
+            PluginKind::Bobine => EXPECTED_BOBINE_VERSION,
+        }
+    }
+}
+
+impl std::fmt::Display for PluginKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.id())
+    }
+}
 
 /// Which device a sidecar serves (§11.2). `Auto` is *not* one of them: it is a
 /// policy, resolved from the first host's `/health` and never used as a key.
@@ -112,12 +191,21 @@ impl From<OnnxDevice> for OnnxDevicePolicy {
 /// How a manager finds, starts and stops its hosts.
 #[derive(Clone, Debug)]
 pub struct OnnxConfig {
-    /// An exact binary. Beats `SILK_ONNX_SERVE` and every discovery step: a
-    /// test names one, and nothing else may.
+    /// Which plugin this manager runs (`embroider` by default).
+    pub plugin: PluginKind,
+    /// An exact binary. Beats the plugin's environment variable and every
+    /// discovery step: a test names one, and nothing else may.
     pub exe: Option<PathBuf>,
-    /// Silk's state root: `<root>/bin/silk-onnx-serve[.exe]` is step 3 of the
-    /// search, and a test points it at its own temporary directory.
+    /// Silk's state root (the runtime's own). Kept for callers that configure
+    /// the runtime; plugin binaries no longer live under it.
     pub root: PathBuf,
+    /// Overrides `~/.weave/plugins`: where the installed Weave plugin layout
+    /// (`opticswolf/<id>/bin/<binary>`) is looked for.
+    pub plugin_root: Option<PathBuf>,
+    /// Overrides where plugin discovery records are read, and isolates a
+    /// spawned plugin's own record (`WEAVE_PLUGINS_STATE_DIR` /
+    /// `WEAVE_STATE_DIR`) under this root. A test sets a temporary directory.
+    pub discovery_dir: Option<PathBuf>,
     /// `--cache-dir`: the Hugging Face hub cache the host reads.
     pub cache_dir: Option<PathBuf>,
     /// Overrides the runtime's `onnx_idle`. A test says 100 ms.
@@ -135,8 +223,11 @@ pub struct OnnxConfig {
 impl Default for OnnxConfig {
     fn default() -> Self {
         OnnxConfig {
+            plugin: PluginKind::Embroider,
             exe: None,
             root: silk_sandbox::pins::default_dir().unwrap_or_else(std::env::temp_dir),
+            plugin_root: None,
+            discovery_dir: None,
             cache_dir: None,
             idle: None,
             start_timeout: START_TIMEOUT,
@@ -148,7 +239,18 @@ impl Default for OnnxConfig {
 }
 
 impl OnnxConfig {
-    /// The state root (the runtime's own): where `<root>/bin` is looked in.
+    /// The plugin this manager serves.
+    pub fn plugin(mut self, plugin: PluginKind) -> Self {
+        self.plugin = plugin;
+        self
+    }
+
+    /// The same, named for a builder that fixes both managers' plugins.
+    pub fn for_plugin(self, plugin: PluginKind) -> Self {
+        self.plugin(plugin)
+    }
+
+    /// The state root (the runtime's own).
     pub fn with_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.root = root.into();
         self
@@ -157,6 +259,19 @@ impl OnnxConfig {
     /// An exact binary to run (a test's).
     pub fn exe(mut self, exe: impl Into<PathBuf>) -> Self {
         self.exe = Some(exe.into());
+        self
+    }
+
+    /// Where installed Weave plugins live (usually `~/.weave/plugins`).
+    pub fn plugin_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.plugin_root = Some(root.into());
+        self
+    }
+
+    /// The directory plugin discovery records are read from and a spawned
+    /// plugin writes to.
+    pub fn discovery_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.discovery_dir = Some(dir.into());
         self
     }
 
@@ -242,6 +357,8 @@ impl OnnxModelRequest {
 /// One host, as `silk.runtime.status` reports it (SILK_RUST_PLAN §17.3).
 #[derive(Clone, Debug, Serialize)]
 pub struct OnnxSidecarStatus {
+    /// Which plugin serves the host: `embroider` or `bobine`.
+    pub plugin: String,
     /// The **resolved** device: `cpu`, `cuda` or `dml`, never `auto`.
     pub device: String,
     /// The word this host was started with (`auto` for the first one).
@@ -261,10 +378,10 @@ pub struct OnnxSidecarStatus {
 /// What can go wrong finding, starting or calling a host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OnnxError {
-    /// No `silk-onnx-serve` to run: every place Silk looked is named.
+    /// No plugin binary to run: every place Silk looked is named.
     NotFound { detail: String, tried: Vec<String> },
     /// The binary is not the pinned build.
-    VersionMismatch { exe: String, expected: String, found: String },
+    VersionMismatch { plugin: String, exe: String, expected: String, found: String },
     /// It started but never announced or died on the way up (the stderr tail).
     Start { exe: String, detail: String },
     /// An admin, health or converter call answered with a failure.
@@ -279,12 +396,19 @@ impl std::fmt::Display for OnnxError {
             OnnxError::NotFound { detail, tried } => {
                 write!(f, "{detail} (looked in: {})", tried.join(", "))
             }
-            OnnxError::VersionMismatch { exe, expected, found } => write!(
-                f,
-                "'{exe}' is not the silk-onnx-serve this Silk pins: it reports '{found}', and every \
-                 graph's space needs embroider {expected}. Install a build of embroider {expected} \
-                 (cargo build -p silk-onnx-serve), or point SILK_ONNX_SERVE at one."
-            ),
+            OnnxError::VersionMismatch { plugin, exe, expected, found } => {
+                let kind = if plugin == "bobine" { PluginKind::Bobine } else { PluginKind::Embroider };
+                write!(
+                    f,
+                    "'{exe}' is not the {} plugin this Silk pins: it reports '{found}', and every \
+                     graph's space needs embroider {expected}. Install the Weave plugin {} \
+                     (cargo build -p {} in weave-plugins), or point {} at one.",
+                    kind.plugin_id(),
+                    kind.plugin_id(),
+                    kind.package(),
+                    kind.env_var()
+                )
+            }
             OnnxError::Start { exe, detail } => write!(f, "'{exe}' did not come up: {detail}"),
             OnnxError::Admin { call, status, detail } => match status {
                 Some(status) => write!(f, "{call} answered {status}: {detail}"),

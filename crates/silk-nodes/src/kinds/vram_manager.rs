@@ -6,7 +6,8 @@
 //! One node that answers the two questions M8 is about:
 //!
 //! * **what does each sidecar hold, and where is it?** Every `llama-server`
-//!   pool, every `silk-onnx-serve` host and every `okf serve` owner, with its
+//!   pool, every plugin host (`embroider`, `bobine-plugin`) and every `okf serve`
+//!   owner, with its
 //!   pid, its device and the MiB it is estimated to need — the same numbers
 //!   [`RuntimeStatus`] reports, because they *are* that snapshot;
 //! * **what should happen to it?** Nothing, unless a person says so: observe,
@@ -289,7 +290,7 @@ pub fn report_value(
         .iter()
         .map(|sidecar| {
             json!({
-                "target": format!("onnx:{}", sidecar.device),
+                "target": sidecar_target(sidecar),
                 "device": sidecar.device,
                 "url": sidecar.url,
                 "pid": sidecar.pid,
@@ -421,8 +422,8 @@ pub fn sidecar_lines(status: &RuntimeStatus) -> String {
     }
     for sidecar in &status.onnx {
         lines.push(format!(
-            "onnx:{} · {} · {} · pid {} · {} · {}",
-            sidecar.device,
+            "{} · {} · {} · pid {} · {} · {}",
+            sidecar_target(sidecar),
             sidecar.device,
             measured(sidecar.estimated_vram_mb),
             sidecar.pid.map(|pid| pid.to_string()).unwrap_or_else(|| NOTHING.to_string()),
@@ -443,6 +444,17 @@ pub fn sidecar_lines(status: &RuntimeStatus) -> String {
     match lines.is_empty() {
         true => NOTHING.to_string(),
         false => lines.join("\n"),
+    }
+}
+
+/// The target a plugin host row is filed under: `onnx:<device>` for the
+/// `embroider` model host (the name a wired ONNX handle asks for) and
+/// `<plugin>:<device>` for another host such as `bobine`.
+fn sidecar_target(sidecar: &silk_runtime::OnnxRow) -> String {
+    if sidecar.plugin.is_empty() || sidecar.plugin == "embroider" {
+        format!("onnx:{}", sidecar.device)
+    } else {
+        format!("{}:{}", sidecar.plugin, sidecar.device)
     }
 }
 
@@ -653,12 +665,13 @@ mod tests {
                 error: None,
             }],
             onnx: vec![OnnxRow {
+                plugin: "embroider".into(),
                 device: "cuda".into(),
                 url: "http://127.0.0.1:9000".into(),
                 pid: Some(77),
                 state: "ready".into(),
                 leases: 1,
-                engine_version: "0.16.1".into(),
+                engine_version: "0.17.1".into(),
                 views: 2,
                 estimated_vram_mb: Some(900),
                 vram_policy: "default".into(),

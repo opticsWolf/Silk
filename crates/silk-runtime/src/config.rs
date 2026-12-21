@@ -34,17 +34,18 @@ pub const RUNS_SHUTDOWN: Duration = Duration::from_secs(2);
 pub const DECISIONS_SHUTDOWN: Duration = Duration::from_secs(1);
 /// §4.1: 2 s for MCP.
 pub const MCP_SHUTDOWN: Duration = Duration::from_secs(2);
-/// §4.1: 5 s for sidecars (`llama-server` pools and `okf serve` owners). The
-/// ONNX manager's own teardown reads the same number from beside itself
-/// (`silk_models::onnx::SIDECARS_SHUTDOWN`), so the bound is one value.
+/// §4.1: 5 s for sidecars (`llama-server` pools, plugin hosts and `okf serve`
+/// owners). The plugin host managers' teardown reads the same number from
+/// beside itself (`silk_models::onnx::SIDECARS_SHUTDOWN`), so the bound is one
+/// value.
 pub use silk_models::onnx::SIDECARS_SHUTDOWN;
 /// Releasing every open session database's daemon lease is one local HTTP
 /// call per workspace; 5 s covers a slow teardown.
 pub const LEDGERS_SHUTDOWN: Duration = Duration::from_secs(5);
-/// §4.1: how long a warm `silk-onnx-serve` with no lease stays up. Ten
-/// minutes: long enough that two nodes in one graph share a process, short
-/// enough that a desk that stops using ONNX gives the VRAM back. Defined
-/// beside the manager that arms it.
+/// §4.1: how long a warm plugin host (`embroider` or `bobine-plugin`) with no
+/// lease stays up. Ten minutes: long enough that two nodes in one graph share a
+/// process, short enough that a desk that stops using ONNX gives the VRAM back.
+/// Defined beside the manager that arms it.
 pub use silk_models::onnx::ONNX_IDLE;
 
 /// Where Silk keeps its state when the home directory cannot be found: the
@@ -70,8 +71,8 @@ pub struct Limits {
     pub mcp: Duration,
     /// §4.1: sidecars, 5 s.
     pub sidecars: Duration,
-    /// How long an `silk-onnx-serve` with no lease stays warm (`onnx_idle`);
-    /// a test says 50 ms to watch the idle timer fire.
+    /// How long a plugin host with no lease stays warm (`onnx_idle`); a test
+    /// says 50 ms to watch the idle timer fire.
     pub onnx_idle: Duration,
     /// How long `shutdown()` waits for the session leases to be released.
     pub ledgers: Duration,

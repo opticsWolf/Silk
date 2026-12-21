@@ -13,15 +13,16 @@
 //!
 //! ## Where a conversion actually runs
 //!
-//! In `silk-onnx-serve`, not here and not in Weave's process: `import bobine`
-//! loads an ONNX Runtime, and a second one beside the host's takes the process
-//! down (§11.2 — the same reason the ONNX Loader describes a model instead of
-//! loading it). So a kernel asks the runtime for a converter host
-//! (`OnnxSidecarManager::ensure_converter`) and then makes one `POST
-//! /v1/convert` through [`crate::kernel::SilkCx::wait`] — the seam's one bridge,
-//! and the reason [`convert_file`] takes a context rather than a URL. Nothing
-//! shells out to a worker: the host owns bobine, its model cache and the
-//! conversions; a node owns the plan.
+//! In the `bobine-plugin` converter host, not here and not in Weave's process:
+//! `import bobine` loads an ONNX Runtime, and a second one beside the host's
+//! takes the process down (§11.2, §10.7 — the same reason the ONNX Loader
+//! describes a model instead of loading it). So a kernel asks the runtime for
+//! a converter host (`OnnxSidecarManager::ensure_converter` on
+//! `runtime.converters`) and then makes one `POST /v1/convert` through
+//! [`crate::kernel::SilkCx::wait`] — the seam's one bridge, and the reason
+//! [`convert_file`] takes a context rather than a URL. Nothing shells out to a
+//! worker: the plugin host owns bobine, its model cache and the conversions; a
+//! node owns the plan.
 //!
 //! The *settings* themselves are plain data, so `silk.converter_settings` ports
 //! completely: a graph can be built, saved and diffed with the right settings
@@ -214,7 +215,7 @@ pub fn convert_file(
     out: &Path,
     settings: &Value,
 ) -> Result<silk_runtime::ConvertResponse, crate::kernel::NodeError> {
-    let Some(manager) = cx.runtime().map(|runtime| runtime.onnx.clone()) else {
+    let Some(manager) = cx.runtime().map(|runtime| runtime.converters.clone()) else {
         return Err(crate::kernel::detached_error(CONVERTING));
     };
     let request = silk_runtime::ConvertRequest::new(source, out).settings(convert_settings(settings));

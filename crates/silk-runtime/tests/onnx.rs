@@ -1,50 +1,119 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! M-S9's second gate: `OnnxSidecarManager` against the **real**
-//! `silk-onnx-serve` (§11.2).
+//! M-S9's second gate: `OnnxSidecarManager` against the **real** Weave plugin
+//! binaries (`embroider` for models, `bobine-plugin` for conversion) and fake
+//! hosts for the shapes no real host gives.
 //!
-//! These are live tests: they spawn the built binary, so `target/debug` must
-//! hold it (the workspace gate builds it first). What they pin is what the
-//! design decisions say, in the order they would break:
+//! Tests that need a real plugin binary skip with a clear message when it is
+//! not installed (`~/.weave/plugins/opticswolf/<plugin>/bin/`, `PATH`, or
+//! `SILK_EMBROIDER` / `SILK_BOBINE`): Silk does not build the plugins, they
+//! live in the weave-plugins repo. What the suite pins is:
 //!
 //! * `auto` and the explicit device it resolved to share **one** process;
 //! * a lease that goes away arms the manager's idle timer, the host is asked
 //!   to stop (`/admin/shutdown`) and the port is closed afterwards;
 //! * a binary whose `--version` reports another embroider is refused before a
 //!   process is bound;
-//! * `SilkRuntime::shutdown()` stops an active host inside the 5 s sidecar
-//!   bound and says so in `ShutdownReport`.
+//! * a running plugin's discovery record is joined only when its pid is alive
+//!   and `/health` agrees, and a joined host is never stopped by Silk;
+//! * `SilkRuntime::shutdown()` stops active hosts inside the 5 s sidecar bound
+//!   and says so in `ShutdownReport`.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use silk_runtime::{OnnxConfig, OnnxDevicePolicy, OnnxError, OnnxSidecarManager};
+use silk_runtime::{OnnxConfig, OnnxDevicePolicy, OnnxError, OnnxSidecarManager, PluginKind};
 use silk_runtime::{RuntimeConfig, ShutdownStep, SilkRuntime, StepOutcome};
 
-/// The sidecar this test build must have: `target/debug/silk-onnx-serve[.exe]`.
-///
-/// Named explicitly (`OnnxConfig::exe`) rather than discovered, because cargo
-/// decides where a test executable lives (`deps/` on most hosts, a
-/// `build/<pkg>/<hash>/out` directory on this one) and the point of these
-/// tests is the sidecar, not the search. The search's own step is pinned by
-/// `discovery_falls_back_to_the_state_directory_bin`.
-fn binary() -> PathBuf {
-    let name = if cfg!(windows) { "silk-onnx-serve.exe" } else { "silk-onnx-serve" };
-    let exe = std::env::current_exe().expect("the test executable has a path");
-    for dir in exe.ancestors().skip(1) {
-        for candidate in [dir.join(name), dir.join("debug").join(name)] {
+/// The binary a real-plugin test needs, if it is installed on this machine.
+fn plugin_binary(plugin: PluginKind) -> Option<PathBuf> {
+    let name = if cfg!(windows) { format!("{}.exe", plugin.binary()) } else { plugin.binary().to_string() };
+    if let Some(raw) = std::env::var_os(plugin.env_var()) {
+        let path = PathBuf::from(raw);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+    {
+        let root = PathBuf::from(home).join(".weave").join("plugins").join("opticswolf").join(plugin.id());
+        for candidate in [root.join("bin").join(&name), root.join(&name)] {
             if candidate.is_file() {
-                return candidate;
+                return Some(candidate);
             }
         }
     }
-    panic!("build the sidecar first: cargo build -p silk-onnx-serve (no {name} above {})", exe.display());
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let candidate = dir.join(&name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// A real plugin binary, or a clear skip message (a test that returns early is
+/// the workspace gate's "skipped").
+fn require_plugin(plugin: PluginKind, test: &str) -> Option<PathBuf> {
+    match plugin_binary(plugin) {
+        Some(exe) => Some(exe),
+        None => {
+            eprintln!(
+                "skipping {test}: the {} plugin binary was not found; build it in weave-plugins \
+                 (cargo build -p {}), install the plugin under ~/.weave/plugins/opticswolf/{}/bin/, \
+                 or set {}",
+                plugin.plugin_id(),
+                plugin.package(),
+                plugin.id(),
+                plugin.env_var()
+            );
+            None
+        }
+    }
+}
+
+/// Whether `bobine-plugin` can find an ONNX Runtime library here (it resolves
+/// one before serving; embroider warns and still starts).
+fn ort_available() -> bool {
+    if std::env::var_os("ORT_DYLIB_PATH").is_some_and(|value| !value.is_empty()) {
+        return true;
+    }
+    let Some(home) = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+    else {
+        return false;
+    };
+    let root = PathBuf::from(home).join(".weave").join("plugins").join("opticswolf").join("embroider");
+    let names: &[&str] = if cfg!(windows) {
+        &["onnxruntime.dll"]
+    } else if cfg!(target_os = "macos") {
+        &["libonnxruntime.dylib"]
+    } else {
+        &["libonnxruntime.so"]
+    };
+    [root.clone(), root.join("bin"), root.join("lib")]
+        .iter()
+        .any(|dir| names.iter().any(|name| dir.join(name).is_file()))
 }
 
 /// A manager over a fresh temporary root, running `exe` with `idle`.
 fn sidecars(root: &Path, exe: PathBuf, idle: Duration) -> OnnxSidecarManager {
-    let config = OnnxConfig::default().with_root(root).exe(exe).idle(idle);
+    sidecars_for(root, PluginKind::Embroider, exe, idle)
+}
+
+fn sidecars_for(root: &Path, plugin: PluginKind, exe: PathBuf, idle: Duration) -> OnnxSidecarManager {
+    let config = OnnxConfig::default()
+        .with_root(root)
+        .plugin(plugin)
+        .exe(exe)
+        .idle(idle)
+        .discovery_dir(root.join("discovery"));
     OnnxSidecarManager::with_config(idle, config)
 }
 
@@ -63,8 +132,13 @@ async fn health(base_url: &str) -> Result<serde_json::Value, String> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn auto_and_the_device_it_resolved_to_share_one_sidecar() {
+    let Some(exe) =
+        require_plugin(PluginKind::Embroider, "auto_and_the_device_it_resolved_to_share_one_sidecar")
+    else {
+        return;
+    };
     let tmp = tempfile::tempdir().unwrap();
-    let manager = sidecars(tmp.path(), binary(), Duration::from_secs(600));
+    let manager = sidecars(tmp.path(), exe, Duration::from_secs(600));
 
     let leased = manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect("a host starts");
     let device = manager.resolved_auto().expect("auto is resolved from /health, not kept as auto");
@@ -79,6 +153,7 @@ async fn auto_and_the_device_it_resolved_to_share_one_sidecar() {
     // a second one would hold a second session on the same card.
     let first = manager.status().await;
     assert_eq!(first.len(), 1, "one host, one row: {first:?}");
+    assert_eq!(first[0].plugin, "embroider");
     let pid = first[0].pid;
     assert!(pid.is_some(), "the announcement line carries the pid");
     let explicit = manager.ensure_converter(device.into()).await.expect("the same host serves it");
@@ -101,9 +176,13 @@ async fn auto_and_the_device_it_resolved_to_share_one_sidecar() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_manager_idle_timer_stops_a_host_nobody_holds() {
+    let Some(exe) = require_plugin(PluginKind::Embroider, "the_manager_idle_timer_stops_a_host_nobody_holds")
+    else {
+        return;
+    };
     let tmp = tempfile::tempdir().unwrap();
     // `onnx_idle` down to 100 ms: the timer this test exists to see.
-    let manager = sidecars(tmp.path(), binary(), Duration::from_millis(100));
+    let manager = sidecars(tmp.path(), exe, Duration::from_millis(100));
 
     let lease = manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect("a host starts");
     let base_url = lease.base_url.clone();
@@ -148,8 +227,12 @@ async fn the_manager_idle_timer_stops_a_host_nobody_holds() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_auto_requests_never_leave_two_hosts_behind() {
+    let Some(exe) = require_plugin(PluginKind::Embroider, "two_auto_requests_never_leave_two_hosts_behind")
+    else {
+        return;
+    };
     let tmp = tempfile::tempdir().unwrap();
-    let manager = sidecars(tmp.path(), binary(), Duration::from_secs(600));
+    let manager = sidecars(tmp.path(), exe, Duration::from_secs(600));
 
     // The race rule 1 exists for: both requests are the first `auto`, so both
     // start a host; one of them loses its slot and is stopped rather than
@@ -171,9 +254,14 @@ async fn two_auto_requests_never_leave_two_hosts_behind() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lease_dropped_without_release_still_counts_away() {
+    let Some(exe) =
+        require_plugin(PluginKind::Embroider, "a_lease_dropped_without_release_still_counts_away")
+    else {
+        return;
+    };
     let tmp = tempfile::tempdir().unwrap();
     // A long idle, so the host stays warm: this test is about the count.
-    let manager = sidecars(tmp.path(), binary(), Duration::from_secs(600));
+    let manager = sidecars(tmp.path(), exe, Duration::from_secs(600));
     let lease = manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect("a host starts");
     let base_url = lease.base_url.clone();
     assert_eq!(manager.status().await[0].leases, 1);
@@ -198,67 +286,96 @@ async fn a_lease_dropped_without_release_still_counts_away() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_binary_that_reports_another_embroider_is_refused_before_it_binds() {
     let tmp = tempfile::tempdir().unwrap();
-    let dummy = version_script(tmp.path(), "silk-onnx-serve 0.2.0-dev (embroider 0.15.9)");
-    let manager = sidecars(&tmp.path().join("state"), dummy, Duration::from_secs(600));
+    let dummy = version_script(tmp.path(), "embroider-plugin 0.1.0 (embroider 0.15.9)");
+    let manager = manager_for(config(tmp.path(), dummy));
 
     let err = manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect_err("the pin refuses it");
     let text = err.to_string();
     match &err {
-        OnnxError::VersionMismatch { expected, found, exe } => {
-            assert_eq!(expected, "0.16.1");
+        OnnxError::VersionMismatch { plugin, expected, found, exe } => {
+            assert_eq!(plugin, "embroider");
+            assert_eq!(expected, "0.17.1");
             assert_eq!(found, "0.15.9", "the answer names what the binary reports");
             assert!(exe.contains("dummy"), "{exe}");
         }
         other => panic!("a version mismatch, not {other:?}"),
     }
-    assert!(text.contains("embroider 0.16.1"), "the refusal is actionable: {text}");
-    assert!(text.contains("SILK_ONNX_SERVE"), "and says how to point Silk at a right one: {text}");
+    assert!(text.contains("embroider 0.17.1"), "the refusal is actionable: {text}");
+    assert!(text.contains("SILK_EMBROIDER"), "and says how to point Silk at a right one: {text}");
+    assert!(text.contains("opticswolf/embroider"), "and names the plugin: {text}");
     assert!(manager.status().await.is_empty(), "nothing was started, so nothing is up");
 
-    // A version that only *starts* with the pin is refused too: 0.16.10 is a
+    // A version that only *starts* with the pin is refused too: 0.17.10 is a
     // different engine, and every graph's space would be wrong.
-    let near = version_script(tmp.path(), "silk-onnx-serve 0.2.0-dev (embroider 0.16.10)");
-    let manager = sidecars(&tmp.path().join("state"), near, Duration::from_secs(600));
+    let near = version_script(tmp.path(), "embroider-plugin 0.1.0 (embroider 0.17.10)");
+    let manager = manager_for(config(tmp.path(), near));
     let err = manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect_err("still refused");
     assert!(matches!(err, OnnxError::VersionMismatch { .. }), "{err:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn discovery_falls_back_to_the_state_directory_bin_and_refuses_a_missing_exe() {
-    // §11.2 step 3: `<root>/bin/silk-onnx-serve[.exe]`, which is where `silk
-    // install` puts it. A root that holds one wins over `PATH`.
+async fn discovery_uses_the_installed_weave_plugin_dir_and_refuses_a_missing_exe() {
+    // The installed layout Weave's provisioning unpacks:
+    // `~/.weave/plugins/opticswolf/embroider/bin/embroider[.exe]`.
     let tmp = tempfile::tempdir().unwrap();
-    let name = if cfg!(windows) { "silk-onnx-serve.exe" } else { "silk-onnx-serve" };
-    let installed = tmp.path().join("bin").join(name);
+    let name = if cfg!(windows) { "embroider.exe" } else { "embroider" };
+    let plugins = tmp.path().join("plugins");
+    let installed = plugins.join("opticswolf").join("embroider").join("bin").join(name);
     std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
     // Discovery only looks for the file; `--version` is a separate step.
     std::fs::write(&installed, b"not a program").unwrap();
     let manager = OnnxSidecarManager::with_config(
         Duration::from_secs(600),
-        OnnxConfig::default().with_root(tmp.path()),
+        OnnxConfig::default()
+            .with_root(tmp.path())
+            .discovery_dir(tmp.path().join("state"))
+            .plugin_root(&plugins),
     );
-    assert_eq!(manager.discover().expect("the installed sidecar"), installed);
+    // If the local environment explicitly points at another binary, the
+    // environment step wins; otherwise the installed plugin dir is step 2.
+    let env_set = std::env::var_os("SILK_EMBROIDER").is_some_and(|value| !value.is_empty());
+    if !env_set {
+        assert_eq!(manager.discover().expect("the installed plugin"), installed);
+    }
 
     // A configured binary that is not there is an error, never a silent
     // fall-through to whatever `PATH` has.
     let missing = tmp.path().join("nowhere").join(name);
     let manager = OnnxSidecarManager::with_config(
         Duration::from_secs(600),
-        OnnxConfig::default().with_root(tmp.path()).exe(&missing),
+        OnnxConfig::default()
+            .with_root(tmp.path())
+            .discovery_dir(tmp.path().join("state"))
+            .plugin_root(&plugins)
+            .exe(&missing),
     );
     let err = manager.discover().expect_err("a configured binary must exist");
     assert!(matches!(err, OnnxError::NotFound { .. }), "{err:?}");
     assert!(err.to_string().contains(&missing.display().to_string()), "{err}");
+    assert!(err.to_string().contains("opticswolf/embroider"), "names the plugin: {err}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_stops_an_active_sidecar_inside_the_bound_and_reports_it() {
+    let Some(exe) = require_plugin(
+        PluginKind::Embroider,
+        "shutdown_stops_an_active_sidecar_inside_the_bound_and_reports_it",
+    ) else {
+        return;
+    };
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("silk");
     let runtime = SilkRuntime::builder()
         .config(RuntimeConfig::at(&root).environment_only())
         .handle(tokio::runtime::Handle::current())
-        .onnx_config(OnnxConfig::default().with_root(&root).exe(binary()).idle(Duration::from_secs(600)))
+        .onnx_config(
+            OnnxConfig::default()
+                .with_root(&root)
+                .plugin(PluginKind::Embroider)
+                .discovery_dir(tmp.path().join("discovery"))
+                .exe(exe)
+                .idle(Duration::from_secs(600)),
+        )
         .build()
         .expect("the runtime builds");
 
@@ -267,6 +384,7 @@ async fn shutdown_stops_an_active_sidecar_inside_the_bound_and_reports_it() {
     let status = runtime.status().await;
     assert_eq!(status.onnx.len(), 1, "§17.3 reports the sidecar");
     assert_eq!(status.onnx[0].url, base_url);
+    assert_eq!(status.onnx[0].plugin, "embroider");
     assert_eq!(status.onnx[0].engine_version, silk_runtime::EXPECTED_EMBROIDER_VERSION);
     assert!(status.describe().contains("onnx: 1 sidecar(s)"), "{}", status.describe());
     lease.release().await;
@@ -292,7 +410,9 @@ async fn shutdown_stops_an_active_sidecar_inside_the_bound_and_reports_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_manager_that_shut_down_starts_no_sidecar() {
     let tmp = tempfile::tempdir().unwrap();
-    let manager = manager_for(config(tmp.path(), binary()));
+    let served = Health::serve(healthy("cpu")).await;
+    let exe = honest_fake(tmp.path(), "closable-onnx-serve", &announce_and_wait(&served.url));
+    let manager = manager_for(config(tmp.path(), exe));
     let lease = manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect("a host starts");
     lease.release().await;
     assert_eq!(manager.shutdown(Duration::from_secs(5)).await, 1, "the host is stopped");
@@ -375,8 +495,12 @@ async fn a_wedged_sidecar_is_killed_inside_the_stop_budget() {
 /// endpoint for the next 10 minutes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crashed_sidecar_is_replaced_instead_of_served() {
+    let Some(exe) = require_plugin(PluginKind::Embroider, "a_crashed_sidecar_is_replaced_instead_of_served")
+    else {
+        return;
+    };
     let tmp = tempfile::tempdir().unwrap();
-    let manager = manager_for(config(tmp.path(), binary()));
+    let manager = manager_for(config(tmp.path(), exe));
     let first = manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect("a host starts");
     let device = manager.resolved_auto().expect("auto is resolved from /health");
     let pid = manager.status().await[0].pid.expect("the row carries a pid");
@@ -410,8 +534,15 @@ async fn a_crashed_sidecar_is_replaced_instead_of_served() {
 async fn a_sidecar_exits_when_its_parent_closes_its_stdin() {
     use std::io::{BufRead, Write};
 
-    let child = std::process::Command::new(binary())
+    let Some(exe) = require_plugin(PluginKind::Embroider, "a_sidecar_exits_when_its_parent_closes_its_stdin")
+    else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let child = std::process::Command::new(exe)
         .args(["--listen", "127.0.0.1:0", "--device", "cpu", "--idle", "0", "--token-stdin"])
+        .env("WEAVE_PLUGINS_STATE_DIR", tmp.path())
+        .env("WEAVE_STATE_DIR", tmp.path())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -560,6 +691,129 @@ async fn a_health_answer_with_an_unknown_device_is_refused() {
     assert!(manager.status().await.is_empty(), "nothing was filed under a guessed device");
 }
 
+// ------------------------------------------------------- discovery and bobine
+
+/// A running plugin found through its discovery file is joined, not duplicated
+/// — after the recorded pid is alive and `/health` answers — and a joined host
+/// is never stopped by Silk. A stale dead-pid record is removed instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_discovered_running_host_is_joined_and_never_stopped_by_silk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("discovery");
+    std::fs::create_dir_all(&dir).unwrap();
+    let served = Health::serve(healthy("cpu")).await;
+    let record = serde_json::json!({
+        "url": served.url,
+        "pid": std::process::id(),
+        "version": "0.1.0",
+        "engine_version": silk_runtime::EXPECTED_EMBROIDER_VERSION,
+        "ort_version": null,
+        "started_at": 1,
+    });
+    std::fs::write(dir.join("embroider.json"), record.to_string()).unwrap();
+    let manager = OnnxSidecarManager::with_config(
+        Duration::from_secs(600),
+        OnnxConfig::default()
+            .with_root(tmp.path())
+            .plugin(PluginKind::Embroider)
+            .discovery_dir(&dir)
+            .idle(Duration::from_secs(600)),
+    );
+
+    let lease = manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect("joins the running host");
+    assert_eq!(lease.base_url, served.url);
+    let rows = manager.status().await;
+    assert_eq!(rows.len(), 1, "one row for the joined host: {rows:?}");
+    assert_eq!(rows[0].pid, Some(std::process::id()));
+    assert_eq!(rows[0].plugin, "embroider");
+    lease.release().await;
+    assert_eq!(manager.shutdown(Duration::from_secs(5)).await, 0, "a joined host is not Silk's to stop");
+    assert!(health(&served.url).await.is_ok(), "the external host is still serving");
+    assert!(manager.status().await.is_empty());
+
+    // A record whose pid is gone is stale (removed), and with no binary to
+    // spawn the manager fails naming the plugin instead of trusting the file.
+    let stale = serde_json::json!({"url": served.url, "pid": u32::MAX, "version": "0.1.0"});
+    std::fs::write(dir.join("embroider.json"), stale.to_string()).unwrap();
+    let manager = OnnxSidecarManager::with_config(
+        Duration::from_secs(600),
+        OnnxConfig::default()
+            .with_root(tmp.path())
+            .plugin(PluginKind::Embroider)
+            .discovery_dir(&dir)
+            .exe(tmp.path().join("nowhere").join("embroider")),
+    );
+    let err =
+        manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect_err("the stale record is ignored");
+    assert!(matches!(err, OnnxError::NotFound { .. }), "{err:?}");
+    assert!(!dir.join("embroider.json").exists(), "the dead pid's record is removed");
+}
+
+/// bobine has its own `/health` shape (`engine`, `bobine_version`,
+/// `embroider_version`, `warm_converters[]`): the manager accepts it and
+/// refuses a mismatched embroider version.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bobine_host_is_checked_by_its_own_health_shape() {
+    let tmp = tempfile::tempdir().unwrap();
+    let served = Health::serve(bobine_healthy("cpu")).await;
+    let exe = fake(tmp.path(), "bobine-honest", BOBINE_FAKE_VERSION, 0, &announce_and_wait(&served.url));
+    let manager = manager_for(config_for(tmp.path(), PluginKind::Bobine, exe));
+    let lease = manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect("the bobine shape is accepted");
+    assert_eq!(lease.base_url, served.url);
+    let rows = manager.status().await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].plugin, "bobine");
+    assert_eq!(rows[0].engine_version, silk_runtime::EXPECTED_EMBROIDER_VERSION);
+    let body = lease.health().await.expect("the lease reads /health");
+    assert_eq!(body["engine"], "bobine");
+    assert_eq!(body["warm_converters"].as_array().map(Vec::len), Some(0));
+    lease.release().await;
+    assert_eq!(manager.shutdown(Duration::from_secs(5)).await, 1);
+
+    let wrong = serde_json::json!({
+        "ok": true, "engine": "bobine", "engine_version": "0.13.0",
+        "bobine_version": "0.13.0", "embroider_version": "0.15.9",
+        "device": "cpu", "requested_device": "auto", "warm_converters": []
+    });
+    let served = Health::serve(wrong).await;
+    let exe = fake(tmp.path(), "bobine-wrong", BOBINE_FAKE_VERSION, 0, &announce_and_wait(&served.url));
+    let manager = manager_for(config_for(tmp.path(), PluginKind::Bobine, exe));
+    let err =
+        manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect_err("another embroider is refused");
+    let text = err.to_string();
+    assert!(text.contains("embroider_version"), "the refusal names bobine's field: {text}");
+    assert!(text.contains("0.17.1"), "and the version it needs: {text}");
+}
+
+/// Live check against the real `bobine-plugin`: its `--version` line parses,
+/// its own `/health` shape passes the pin, and shutdown stops it. Skips with a
+/// message when the plugin or its ONNX Runtime library is not installed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_real_bobine_plugin_starts_and_reports_its_own_health() {
+    let Some(exe) =
+        require_plugin(PluginKind::Bobine, "the_real_bobine_plugin_starts_and_reports_its_own_health")
+    else {
+        return;
+    };
+    if !ort_available() {
+        eprintln!(
+            "skipping the_real_bobine_plugin_starts_and_reports_its_own_health: no ONNX Runtime \
+             library found (set ORT_DYLIB_PATH or install opticswolf/embroider with its library)"
+        );
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = manager_for(config_for(tmp.path(), PluginKind::Bobine, exe));
+    let lease = manager.ensure_converter(OnnxDevicePolicy::Auto).await.expect("bobine starts");
+    let body = lease.health().await.expect("bobine /health");
+    assert_eq!(body["engine"], "bobine");
+    assert_eq!(body["bobine_version"], silk_runtime::EXPECTED_BOBINE_VERSION);
+    assert_eq!(body["embroider_version"], silk_runtime::EXPECTED_EMBROIDER_VERSION);
+    assert!(body["warm_converters"].is_array(), "{body}");
+    lease.release().await;
+    assert_eq!(manager.shutdown(Duration::from_secs(5)).await, 1);
+}
+
 // ------------------------------------------------------------------ fakes
 
 /// A manager over a fresh `config`.
@@ -569,20 +823,47 @@ fn manager_for(config: OnnxConfig) -> OnnxSidecarManager {
 }
 
 /// The knobs every test here starts from: the binary under test, a long idle,
-/// and Silk's own stop budget.
+/// and an isolated discovery directory under *root*.
 fn config(root: &Path, exe: PathBuf) -> OnnxConfig {
-    OnnxConfig::default().with_root(root).exe(exe).idle(Duration::from_secs(600))
+    config_for(root, PluginKind::Embroider, exe)
 }
 
-/// A `/health` answer a fake host gives: the two fields `start()` reads.
+fn config_for(root: &Path, plugin: PluginKind, exe: PathBuf) -> OnnxConfig {
+    OnnxConfig::default()
+        .with_root(root)
+        .plugin(plugin)
+        .exe(exe)
+        .idle(Duration::from_secs(600))
+        .discovery_dir(root.join("discovery"))
+}
+
+/// A `/health` answer a fake `embroider` host gives: the fields `start()` reads.
 fn healthy(device: &str) -> serde_json::Value {
     serde_json::json!({
         "ok": true,
+        "engine": "embroider",
         "device": device,
         "engine_version": silk_runtime::EXPECTED_EMBROIDER_VERSION,
         "providers": [],
         "views": [],
         "pins": [],
+    })
+}
+
+/// A `/health` answer a fake `bobine-plugin` host gives: its own shape.
+fn bobine_healthy(device: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "status": "ok",
+        "engine": "bobine",
+        "engine_version": silk_runtime::EXPECTED_BOBINE_VERSION,
+        "crate_version": "0.1.0",
+        "bobine_version": silk_runtime::EXPECTED_BOBINE_VERSION,
+        "embroider_version": silk_runtime::EXPECTED_EMBROIDER_VERSION,
+        "providers": [],
+        "device": device,
+        "requested_device": "auto",
+        "warm_converters": [],
     })
 }
 
@@ -619,7 +900,7 @@ impl Health {
                         return;
                     }
                     let head = String::from_utf8_lossy(&request[..read]).to_string();
-                    if !head.starts_with("GET /health") {
+                    if !head.starts_with("GET /health") && !head.starts_with("GET /v1/models") {
                         // A stop that never comes: the manager's own bound is
                         // what has to end it, not a courtesy answer.
                         tokio::time::sleep(Duration::from_secs(3600)).await;
@@ -647,10 +928,11 @@ impl Drop for Health {
 }
 
 /// The pin a fake reports at `--version`.
-const FAKE_VERSION: &str = "silk-onnx-serve 0.2.0-dev (embroider 0.16.1)";
+const FAKE_VERSION: &str = "embroider-plugin 0.1.0 (embroider 0.17.1)";
+const BOBINE_FAKE_VERSION: &str = "bobine-plugin 0.1.0 (bobine 0.13.0, embroider 0.17.1)";
 
-/// A fake `silk-onnx-serve` as a script: a real process that answers
-/// `--version` (the pin's own probe) and then runs `body`.
+/// A fake plugin as a script: a real process that answers `--version` (the
+/// pin's own probe) and then runs `body`.
 ///
 /// A script and not a second Rust build: what these tests need is a process
 /// the manager really spawns, kills and reaps, and the answers can come from
@@ -782,21 +1064,28 @@ fn wait_for(mut ready: impl FnMut() -> bool, bound: Duration) -> bool {
     ready()
 }
 
-/// A stand-in for `silk-onnx-serve` whose `--version` says whatever the test
-/// wants. A script, because the point is a *binary that lies*, not a second
-/// Rust build.
-#[cfg(windows)]
+/// A stand-in for a plugin whose `--version` says whatever the test wants. A
+/// script, because the point is a *binary that lies*, not a second Rust build.
 fn version_script(dir: &Path, reported: &str) -> PathBuf {
-    let path = dir.join("dummy-onnx-serve.cmd");
-    std::fs::write(&path, format!("@echo off\r\necho {reported}\r\n")).expect("the dummy script");
-    path
+    fake_version_script(dir, reported, 0, "")
 }
 
-#[cfg(unix)]
-fn version_script(dir: &Path, reported: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("dummy-onnx-serve");
-    std::fs::write(&path, format!("#!/bin/sh\necho '{reported}'\n")).expect("the dummy script");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("executable");
+fn fake_version_script(dir: &Path, reported: &str, exit: u32, body: &str) -> PathBuf {
+    #[cfg(windows)]
+    let path = dir.join(format!("dummy-{}.cmd", reported.len()));
+    #[cfg(unix)]
+    let path = dir.join(format!("dummy-{}", reported.len()));
+    if cfg!(windows) {
+        std::fs::write(&path, format!("@echo off\r\necho {reported}\r\nexit /b {exit}\r\n{body}"))
+            .expect("the dummy script");
+    } else {
+        std::fs::write(&path, format!("#!/bin/sh\necho '{reported}'\nexit {exit}\n{body}"))
+            .expect("the dummy script");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("executable");
+        }
+    }
     path
 }

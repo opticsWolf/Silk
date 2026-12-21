@@ -14,8 +14,8 @@
 //!
 //! **Described, never loaded.** An ONNX Runtime in Weave's process is what §3.3
 //! forbids, so the handle names the model, the device, the precision, the width
-//! and the cache folder, and `silk-onnx-serve` loads it in its own process when a
-//! run asks (§11.2). Python's handle carried a live `EmbroiderPool`; the `pool`
+//! and the cache folder, and the `embroider` plugin loads it in its own process
+//! when a run asks (§11.2, §10.6). Python's handle carried a live `EmbroiderPool`; the `pool`
 //! key here carries the lease request `OnnxModelRequest` is built from, because
 //! an address only exists once a sidecar is up and `ensure_model` is async.
 //!
@@ -51,13 +51,13 @@ pub const UNLOAD: &str = "btn_unload";
 /// What Unload says here: the model is not this node's to stop.
 ///
 /// Python's button stopped an in-process `EmbroiderPool` — the ONNX Runtime §3.3
-/// keeps out of this process. The model now lives in `silk-onnx-serve`, loaded
-/// for the run that leases it and given back when that run ends, so there is no
-/// pool in this node to close and no handle to re-emit. Naming that is the
-/// honest answer; silence would be a button that does nothing.
+/// keeps out of this process. The model now lives in the `embroider` plugin,
+/// loaded for the run that leases it and given back when that run ends, so
+/// there is no pool in this node to close and no handle to re-emit. Naming that
+/// is the honest answer; silence would be a button that does nothing.
 pub const UNLOAD_NOTE: &str =
-    "Nothing to unload here: silk.onnx_loader describes its model, and silk-onnx-serve loads it \
-     for the run that leases it and gives it back when that run ends.";
+    "Nothing to unload here: silk.onnx_loader describes its model, and the embroider plugin loads \
+     it for the run that leases it and gives it back when that run ends.";
 
 /// The output port each role fills.
 ///
@@ -251,7 +251,7 @@ mod tests {
         }
         assert_eq!(sink.last_display("status"), Some(&json!(UNLOAD_NOTE)));
         assert!(
-            UNLOAD_NOTE.contains("silk-onnx-serve"),
+            UNLOAD_NOTE.contains("embroider"),
             "the sentence names the process the model lives in: {UNLOAD_NOTE}"
         );
         let mut cx = SilkCx::detached("uid-onnx", &mut sink);

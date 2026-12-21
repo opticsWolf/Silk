@@ -353,10 +353,15 @@ impl SlotTable {
     }
 }
 
-/// The host's own view count, from `/health`, when it answers.
+/// The host's own view count, from `/health`, when it answers: `views[]` on
+/// embroider, `warm_converters[]` on the bobine converter host.
 async fn refresh_views(client: &SidecarClient, sidecar: &Sidecar) {
     if let Ok(health) = client.health(&sidecar.base_url).await {
-        if let Some(views) = health.get("views").and_then(Value::as_array) {
+        let field = match sidecar.plugin {
+            super::PluginKind::Embroider => "views",
+            super::PluginKind::Bobine => "warm_converters",
+        };
+        if let Some(views) = health.get(field).and_then(Value::as_array) {
             sidecar.views.store(views.len(), Ordering::SeqCst);
         }
     }

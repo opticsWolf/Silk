@@ -19,10 +19,11 @@
 //! Python probed its own site-packages: which of bobine's models were cached and
 //! whether an ONNX Runtime was importable. Neither is a fact about this process
 //! any more — an ONNX Runtime here is what §3.3 forbids, so the *host* owns both
-//! — so **Check** leases a converter host and asks it `GET /v1/models`, which is
-//! the list of models that host can serve without opening one. A host that
-//! cannot start is the button's message, in the manager's own words (which name
-//! the binary to build and every place Silk looked).
+//! — so **Check** leases the `bobine-plugin` converter host and asks its
+//! `GET /health`, whose `warm_converters[]` rows are the converters it has
+//! open (and their settings). A host that cannot start is the button's message,
+//! in the manager's own words (which name the plugin to install and every place
+//! Silk looked).
 //!
 //! `describe`'s "no onnxruntime installed, PDFs fall back to the text layer"
 //! warning is gone for the same reason: it described a process that no longer
@@ -58,22 +59,25 @@ pub const CHECKING: &str = "checking a converter host's models";
 /// the manager's bound with room for the list itself.
 pub const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// The models a converter host can serve, asked through the bridge.
+/// The warm converters a converter host reports, asked through the bridge.
 ///
-/// Lease, `GET /v1/models`, release — one [`SilkCx::wait`] for the three, exactly
-/// as [`super::converters::convert_file`] does for a conversion. The list is the
-/// host's own: what it was started with, plus what a request has opened since,
-/// so an empty list means nothing is cached *or* loaded.
+/// Lease, `GET /health`, release — one [`SilkCx::wait`] for the three, exactly
+/// as [`super::converters::convert_file`] does for a conversion. bobine's own
+/// `/health` shape carries `warm_converters[]` (one per open converter, with
+/// its settings and per-pass describe), so an empty list means nothing is
+/// cached *or* loaded yet.
 fn check_models(cx: &SilkCx<'_>) -> Result<Vec<Value>, NodeError> {
-    let Some(manager) = cx.runtime().map(|runtime| runtime.onnx.clone()) else {
+    let Some(manager) = cx.runtime().map(|runtime| runtime.converters.clone()) else {
         return Err(crate::kernel::detached_error(CHECKING));
     };
     let policy = silk_runtime::OnnxDevicePolicy::Auto;
     match cx.wait(CHECKING, CHECK_TIMEOUT, async move {
         let lease = manager.ensure_converter(policy).await?;
-        let models = lease.list_models().await;
+        let warm = lease.health().await.map(|health| {
+            health.get("warm_converters").and_then(Value::as_array).cloned().unwrap_or_default()
+        });
         lease.release().await;
-        models
+        warm
     }) {
         Ok(Ok(models)) => Ok(models),
         Err(error) => Err(error),
@@ -81,7 +85,8 @@ fn check_models(cx: &SilkCx<'_>) -> Result<Vec<Value>, NodeError> {
     }
 }
 
-/// The check's line (Python's `model_text`): what the host can serve, by id.
+/// The check's line: the host's warm converters, by their settings, or the
+/// honest "nothing yet" sentence an empty bobine host deserves.
 fn models_text(models: &[Value]) -> String {
     if models.is_empty() {
         return "Model check: this host serves no model yet (its cache is empty and nothing is \
@@ -90,15 +95,20 @@ fn models_text(models: &[Value]) -> String {
     }
     let names: Vec<String> = models
         .iter()
-        .map(|row| {
-            let id = row.get("id").and_then(Value::as_str).unwrap_or("");
-            match row.get("kind").and_then(Value::as_str) {
-                Some(kind) if !kind.is_empty() => format!("{id} ({kind})"),
-                _ => id.to_string(),
-            }
+        .enumerate()
+        .map(|(index, row)| {
+            let settings = row.get("settings").cloned().unwrap_or(Value::Null);
+            let device = settings.get("device").and_then(Value::as_str).unwrap_or("auto");
+            let precision = settings.get("precision").and_then(Value::as_str).unwrap_or("auto");
+            let busy = row.get("busy").and_then(Value::as_bool).unwrap_or(false);
+            format!(
+                "converter {} (device {device}, precision {precision}{})",
+                index + 1,
+                if busy { ", busy" } else { "" }
+            )
         })
         .collect();
-    format!("Model check: {} model(s) on this host -- {}.", names.len(), names.join(", "))
+    format!("Model check: {} warm converter(s) on this host -- {}.", names.len(), names.join(", "))
 }
 
 descriptor_node! {
@@ -171,22 +181,21 @@ mod tests {
         );
     }
 
-    /// The check's line is Python's `model_text`: each model by id, with the
-    /// kind the host files it under when it says one, and an empty cache said in
-    /// words rather than as a count of zero.
+    /// The check's line reads the host's `warm_converters[]` rows, and an
+    /// empty cache is said in words rather than as a count of zero.
     #[test]
     fn a_model_list_reads_as_the_hosts_rows() {
         let empty = models_text(&[]);
         assert!(empty.starts_with("Model check: this host serves no model yet"), "{empty}");
         let rows = vec![
-            json!({"id": "google/embeddinggemma-2", "kind": "embed"}),
-            json!({"id": "cross-encoder/ms-marco-MiniLM-L-6-v2"}),
+            json!({"settings": {"device": "cuda", "precision": "fp16"}, "busy": false}),
+            json!({"settings": {"device": "auto", "precision": "auto"}, "busy": true}),
         ];
         let line = models_text(&rows);
         assert_eq!(
             line,
-            "Model check: 2 model(s) on this host -- google/embeddinggemma-2 (embed), \
-             cross-encoder/ms-marco-MiniLM-L-6-v2."
+            "Model check: 2 warm converter(s) on this host -- converter 1 (device cuda, \
+             precision fp16), converter 2 (device auto, precision auto, busy)."
         );
     }
 

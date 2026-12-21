@@ -17,8 +17,9 @@ testing = []
 [dependencies]
 silk-wire.workspace = true
 silk-core.workspace = true
-# Both sidecar managers live here (llama-server and `silk-onnx-serve`), so the
-# one tree guard every child process gets is this crate's too (A5.4).
+# Both sidecar managers live here (llama-server and the embroider/bobine plugin
+# hosts), so the one tree guard every child process gets is this crate's too
+# (A5.4).
 silk-sandbox.workspace = true
 # `silk_okf::models` is okfgraph's one registry table (OKF-2), re-exported so a
 # crate reads it instead of copying it: the sidecar manager aligns a vision

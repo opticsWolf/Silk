@@ -6,7 +6,8 @@
 //!
 //! The slots themselves — and every transition between `Empty`, `Starting`,
 //! `Ready` and `Draining` — are [`SlotTable`]'s. What is left here is the
-//! process: what it takes to make a `silk-onnx-serve` announce itself and
+//! process: what it takes to make a plugin host (`embroider` or
+//! `bobine-plugin`) announce itself and
 //! answer `/health`, and what it takes to stop one.
 
 use std::hash::{BuildHasher, Hasher};
@@ -24,23 +25,28 @@ use tokio::runtime::Handle;
 use tokio::sync::{Mutex, MutexGuard};
 
 use super::client::{read_announcement, SidecarClient, Tail};
-use super::discovery::BinaryDiscovery;
+use super::discovery::{self, BinaryDiscovery};
 /// `SlotState` is a lease's own vocabulary — every pass over a slot matches on
 /// it — so it is named here as well as in `slots.rs`, where it is defined.
 pub(super) use super::slots::SlotState;
 use super::slots::{Slot, SlotTable};
 use super::{
-    OnnxConfig, OnnxDevice, OnnxDevicePolicy, OnnxError, OnnxModelRequest, OnnxSidecarStatus, ADMIN_SHUTDOWN,
-    EXPECTED_EMBROIDER_VERSION, KILL_RESERVE, POLL,
+    OnnxConfig, OnnxDevice, OnnxDevicePolicy, OnnxError, OnnxModelRequest, OnnxSidecarStatus, PluginKind,
+    ADMIN_SHUTDOWN, EXPECTED_BOBINE_VERSION, EXPECTED_EMBROIDER_VERSION, KILL_RESERVE, POLL,
 };
 
-/// One live `silk-onnx-serve`.
+/// One live plugin host (`embroider` or `bobine-plugin`).
 pub(super) struct Sidecar {
+    /// Which plugin serves this host.
+    pub(super) plugin: PluginKind,
     /// `http://127.0.0.1:<port>`, no trailing slash.
     pub(super) base_url: String,
     pub(super) pid: Option<u32>,
+    /// Whether Silk started this process. A joined external host is not ours
+    /// to shut down or count as stopped.
+    pub(super) owned: bool,
     /// The bearer token the admin routes require. Never logged, never in a
-    /// status row.
+    /// status row. Empty for a joined host, which carries no token of ours.
     pub(super) token: String,
     /// The device this sidecar is filed under (resolved, never `auto`).
     pub(super) device: OnnxDevice,
@@ -61,6 +67,7 @@ pub(super) struct Sidecar {
 impl Sidecar {
     pub(super) fn status(&self, draining: bool) -> OnnxSidecarStatus {
         OnnxSidecarStatus {
+            plugin: self.plugin.id().to_string(),
             device: self.device.as_str().to_string(),
             requested: self.requested.to_string(),
             url: self.base_url.clone(),
@@ -538,9 +545,9 @@ impl SidecarSupervisor {
         let Some((slot, sidecar)) = self.table.begin_drain(device, only_if).await else {
             return false;
         };
-        self.stop(&sidecar).await;
+        let stopped = self.stop(&sidecar).await;
         self.table.finish_drain(&slot, &sidecar).await;
-        true
+        stopped
     }
 
     /// The teardown sequence: announce, wait, then enforce — inside one budget
@@ -551,10 +558,13 @@ impl SidecarSupervisor {
     /// back so the kill and the reap always happen inside the bound. A host
     /// that ignores `/admin/shutdown` is therefore killed, not abandoned
     /// half-stopped with its process still in a `Draining` slot.
-    pub(super) async fn stop(&self, sidecar: &Arc<Sidecar>) {
-        // The process is taken first, so two stops cannot both wait on one
-        // child and a second one finds nothing to do.
-        let Some(mut process) = sidecar.process.lock().await.take() else { return };
+    pub(super) async fn stop(&self, sidecar: &Arc<Sidecar>) -> bool {
+        // A joined host is not Silk's to stop; a process-owned host is taken
+        // first so two stops cannot both wait on one child.
+        if !sidecar.owned {
+            return false;
+        }
+        let Some(mut process) = sidecar.process.lock().await.take() else { return false };
         let budget = self.config.shutdown_timeout;
         let deadline = Instant::now() + budget.saturating_sub(KILL_RESERVE);
         let courtesy = ADMIN_SHUTDOWN.min(budget / 2);
@@ -571,18 +581,54 @@ impl SidecarSupervisor {
             // takes it, and the child is reaped so no zombie is left.
             process.child.kill_and_wait().await;
         }
+        true
     }
 
     // -- starting a host ---------------------------------------------------
 
-    /// Start a host with `policy`'s `--device` word, and wait for it to
-    /// announce itself and answer `/health`.
+    /// Join a healthy plugin another process already started, when its
+    /// discovery record names a live pid and its `/health` agrees it is the
+    /// build Silk pins and the device `policy` accepts. A joined host is never
+    /// stopped by this manager.
+    async fn join_running(&self, policy: OnnxDevicePolicy) -> Option<Sidecar> {
+        let plugin = self.config.plugin;
+        for record in discovery::live_records(&self.config, plugin) {
+            let Ok(health) = self.client.health(&record.url).await else { continue };
+            let Ok((engine_version, resolved)) = verify_health(plugin, policy, &health) else { continue };
+            return Some(Sidecar {
+                plugin,
+                base_url: record.url.trim_end_matches('/').to_string(),
+                pid: Some(record.pid),
+                owned: false,
+                token: String::new(),
+                device: resolved,
+                requested: policy.as_str(),
+                engine_version,
+                leases: AtomicUsize::new(0),
+                pins: Pins::default(),
+                views: AtomicUsize::new(health_views(plugin, &health)),
+                process: Mutex::new(None),
+            });
+        }
+        None
+    }
+
+    /// Start or join a host for `policy`'s `--device` word, and wait for a
+    /// spawned one to announce itself and answer `/health`.
     pub(super) async fn start(&self, policy: OnnxDevicePolicy) -> Result<Arc<Sidecar>, OnnxError> {
+        if let Some(joined) = self.join_running(policy).await {
+            return Ok(Arc::new(joined));
+        }
         let exe = self.discovery.executable().await?;
         let token = self.token();
         let exe_name = exe.display().to_string();
         let (mut process, tail, pid) = spawn_host(&self.config, &exe, policy, &token).await?;
-        let ctx = StartCtx { client: &self.client, table: &self.table, config: &self.config };
+        let ctx = StartCtx {
+            client: &self.client,
+            table: &self.table,
+            config: &self.config,
+            plugin: self.config.plugin,
+        };
         let ready = match bring_up(&ctx, policy, &mut process, &tail).await {
             Ok(ready) => ready,
             Err(StartFailure::Detail(detail)) => {
@@ -591,8 +637,10 @@ impl SidecarSupervisor {
             Err(StartFailure::As(err)) => return Err(killed(err, process).await),
         };
         Ok(Arc::new(Sidecar {
+            plugin: self.config.plugin,
             base_url: ready.base_url,
             pid: ready.pid.or(pid),
+            owned: true,
             token,
             device: policy.fixed().unwrap_or(ready.resolved),
             requested: policy.as_str(),
@@ -629,14 +677,14 @@ impl SidecarSupervisor {
     }
 }
 
-/// Whether the process behind a `Ready` host is gone. `try_wait` reaps it, so a
-/// crash leaves no zombie behind, and a host a stop already took the process
-/// out of counts as gone too.
+/// Whether the process behind a `Ready` host is gone. `try_wait` reaps an
+/// owned child, so a crash leaves no zombie behind; a joined host has no child
+/// handle here, so its recorded pid is the liveness check.
 async fn has_exited(sidecar: &Sidecar) -> bool {
     let mut process = sidecar.process.lock().await;
     match process.as_mut() {
         Some(process) => matches!(process.child.try_wait(), Ok(Some(_))),
-        None => true,
+        None => sidecar.pid.is_some_and(|pid| !silk_okf::pid_alive(pid)),
     }
 }
 
@@ -649,6 +697,7 @@ async fn spawn_host(
     token: &str,
 ) -> Result<(Process, Tail, Option<u32>), OnnxError> {
     let cache = config.cache_dir.clone();
+    let discovery_dir = config.discovery_dir.clone();
     let launch = exe.to_path_buf();
     let build = move || {
         let mut command = tokio::process::Command::new(&launch);
@@ -661,8 +710,18 @@ async fn spawn_host(
             command.arg("--cache-dir").arg(cache);
         }
         // The token arrives on stdin, never on a command line every process
-        // can read.
+        // can read. `--reuse` is deliberately never passed with
+        // `--token-stdin` (embroider refuses the pair, and this manager checks
+        // the discovery record itself before spawning).
         command.arg("--token-stdin");
+        if let Some(dir) = &discovery_dir {
+            // Both plugin discovery conventions point at the test's isolated
+            // state root: plugin-common (`WEAVE_PLUGINS_STATE_DIR`) writes
+            // `<dir>/<name>.json`, bobine (`WEAVE_STATE_DIR`) writes
+            // `<dir>/weave-plugins/bobine.json`.
+            command.env("WEAVE_PLUGINS_STATE_DIR", dir);
+            command.env("WEAVE_STATE_DIR", dir);
+        }
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(parent) = launch.parent() {
             command.current_dir(parent);
@@ -674,9 +733,10 @@ async fn spawn_host(
     // A managed local sidecar: if this platform cannot guard it, say so once and
     // keep serving vectors (`SpawnPolicy::LogAndContinue`) rather than refuse to
     // start the model (A5.4).
-    let mut child = process::spawn(SpawnPolicy::LogAndContinue, build, "silk-onnx-serve").map_err(|err| {
-        OnnxError::Start { exe: exe.display().to_string(), detail: format!("cannot run it: {err}") }
-    })?;
+    let mut child =
+        process::spawn(SpawnPolicy::LogAndContinue, build, config.plugin.binary()).map_err(|err| {
+            OnnxError::Start { exe: exe.display().to_string(), detail: format!("cannot run it: {err}") }
+        })?;
     let pid = child.id();
     let tail = Tail::drain(child.take_stderr());
     // The token first, and the pipe *stays open*: the host reads one line and
@@ -697,6 +757,7 @@ struct StartCtx<'a> {
     client: &'a SidecarClient,
     table: &'a SlotTable,
     config: &'a OnnxConfig,
+    plugin: PluginKind,
 }
 
 impl StartCtx<'_> {
@@ -738,14 +799,25 @@ async fn bring_up(
     };
     let mut host = HealthWait { child: &mut process.child, base_url: &base_url, tail };
     let health = wait_health_ready(ctx, &mut host).await?;
-    let (engine_version, resolved) = verify_health(policy, &health)?;
+    let (engine_version, resolved) =
+        verify_health(ctx.plugin, policy, &health).map_err(StartFailure::Detail)?;
     Ok(HostReady {
         base_url,
         pid: announcement.get("pid").and_then(Value::as_u64).map(|pid| pid as u32),
         engine_version,
         resolved,
-        views: health.get("views").and_then(Value::as_array).map_or(0, Vec::len),
+        views: health_views(ctx.plugin, &health),
     })
+}
+
+/// How many views or warm converters `/health` reports for this plugin:
+/// `embroider` has `views[]`, `bobine-plugin` has `warm_converters[]`.
+fn health_views(plugin: PluginKind, health: &Value) -> usize {
+    let field = match plugin {
+        PluginKind::Embroider => "views",
+        PluginKind::Bobine => "warm_converters",
+    };
+    health.get(field).and_then(Value::as_array).map_or(0, Vec::len)
 }
 
 /// The `{url, pid}` line a host prints when it is up, bounded by the start's
@@ -864,38 +936,73 @@ struct HostReady {
     views: usize,
 }
 
-/// The post-spawn half of the pin: the process must be the embroider the
-/// binary claimed at `--version`, on a device this manager knows — and, for an
-/// explicit request, on the device it asked for.
-fn verify_health(policy: OnnxDevicePolicy, health: &Value) -> Result<(String, OnnxDevice), StartFailure> {
-    let engine_version = health.get("engine_version").and_then(Value::as_str).unwrap_or_default();
-    if engine_version != EXPECTED_EMBROIDER_VERSION {
-        return Err(StartFailure::Detail(format!(
-            "its /health reports engine_version '{}', and every graph's space needs \
-             embroider {EXPECTED_EMBROIDER_VERSION}",
-            if engine_version.is_empty() { "<missing>" } else { engine_version }
-        )));
+/// The post-spawn (or post-discovery) half of the pin: the process must be the
+/// embroider the binary claimed at `--version`, on a device this manager knows
+/// — and, for an explicit request, on the device it asked for.
+///
+/// `embroider` reports `engine_version` and `views[]`; `bobine-plugin` has its
+/// own `/health` shape: `engine: "bobine"`, `bobine_version` (the linked
+/// conversion crate), `embroider_version` (the engine it builds against) and
+/// `warm_converters[]`.
+fn verify_health(
+    plugin: PluginKind,
+    policy: OnnxDevicePolicy,
+    health: &Value,
+) -> Result<(String, OnnxDevice), String> {
+    match plugin {
+        PluginKind::Embroider => {
+            let engine_version = health.get("engine_version").and_then(Value::as_str).unwrap_or_default();
+            if engine_version != EXPECTED_EMBROIDER_VERSION {
+                return Err(format!(
+                    "its /health reports engine_version '{}', and every graph's space needs \
+                     embroider {EXPECTED_EMBROIDER_VERSION}",
+                    if engine_version.is_empty() { "<missing>" } else { engine_version }
+                ));
+            }
+        }
+        PluginKind::Bobine => {
+            let engine = health.get("engine").and_then(Value::as_str).unwrap_or_default();
+            if !engine.is_empty() && engine != "bobine" {
+                return Err(format!("its /health reports engine '{engine}', not 'bobine'"));
+            }
+            let embroider = health.get("embroider_version").and_then(Value::as_str).unwrap_or_default();
+            if embroider != EXPECTED_EMBROIDER_VERSION {
+                return Err(format!(
+                    "its /health reports embroider_version '{}', and every graph's space needs \
+                     embroider {EXPECTED_EMBROIDER_VERSION}",
+                    if embroider.is_empty() { "<missing>" } else { embroider }
+                ));
+            }
+            let bobine = health.get("bobine_version").and_then(Value::as_str).unwrap_or_default();
+            if bobine != EXPECTED_BOBINE_VERSION {
+                return Err(format!(
+                    "its /health reports bobine_version '{}', and Silk pins bobine {EXPECTED_BOBINE_VERSION}",
+                    if bobine.is_empty() { "<missing>" } else { bobine }
+                ));
+            }
+        }
     }
+    let engine_version = EXPECTED_EMBROIDER_VERSION.to_string();
     let health_device = health.get("device").and_then(Value::as_str).unwrap_or_default();
     // A `/health` whose `device` is not a word this manager knows is not a
     // CPU host: guessing `cpu` would file a host whose device nothing
     // checked under a key every graph then trusts.
     let Some(resolved) = OnnxDevice::parse(health_device) else {
-        return Err(StartFailure::Detail(format!(
+        return Err(format!(
             "its /health resolves the unknown device '{}' (one of cpu, cuda, dml)",
             if health_device.is_empty() { "<missing>" } else { health_device }
-        )));
+        ));
     };
     if policy.fixed().is_some_and(|asked| asked != resolved) {
         // An explicit request asked for a device the host did not land on
         // (no CUDA on this machine, no DirectML provider): a host that
         // answers `cpu` for `cuda` would file its vectors under the wrong
         // key, so it is refused with the reason.
-        return Err(StartFailure::Detail(format!(
+        return Err(format!(
             "it was asked for --device {} and /health resolved '{}'",
             policy.as_str(),
             if health_device.is_empty() { "<missing>" } else { health_device }
-        )));
+        ));
     }
-    Ok((engine_version.to_string(), resolved))
+    Ok((engine_version, resolved))
 }
