@@ -24,7 +24,7 @@ env:
   # The Weave branch the Rust port tracks.
   WEAVE_REF: main
   # The OKFgraph release Silk pins (OKFGRAPH_INTEGRATION_PLAN.md, OKF-11).
-  OKFGRAPH_REF: v0.20.0
+  OKFGRAPH_REF: v0.21.1
 
 jobs:
   rust:
@@ -98,10 +98,11 @@ jobs:
       - name: Fetch the fn-guest fixture's dependencies
         run: cargo fetch --manifest-path crates/silk-tools/tests/fixtures/fn-guest/Cargo.toml
 
-      # Since M2 the session-store tests talk to a real `okf serve`. The
-      # release asset is what the okf-live job verifies, so the main job uses
-      # the same checked binary rather than a build from source.
-      - name: Download the OKFgraph release binary
+      # Since M2 the session-store tests talk to a real session server. The
+      # release archive carries both `okf` and the lean `canette`; export both
+      # so the session database prefers canette (M1b). The okf-live job keeps
+      # the fallback path exercised against `okf serve --mode session`.
+      - name: Download the OKFgraph release binaries
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -114,8 +115,11 @@ jobs:
           sha256sum -c --ignore-missing SHA256SUMS
           tar -xzf "$asset"
           binary="$PWD/okfgraph-$version-x86_64-unknown-linux-gnu/okf"
+          canette="$PWD/okfgraph-$version-x86_64-unknown-linux-gnu/canette"
           test -x "$binary" || { echo "::error::$asset holds no executable okf at $binary"; exit 1; }
+          test -x "$canette" || { echo "::error::$asset holds no executable canette at $canette"; exit 1; }
           echo "SILK_OKF=$binary" >> "$GITHUB_ENV"
+          echo "SILK_CANETTE=$canette" >> "$GITHUB_ENV"
 
       - name: tests
         env:
@@ -150,7 +154,7 @@ jobs:
 
       # The pins Silk and OKFgraph share (OKF-11): embroider, ort, bobine,
       # mordant, rmcp and image, compared with what Silk resolves. OKFgraph
-      # v0.20.0 pins `embroider =0.17.1`, `mordant =0.12.0`, `image =0.25.10`,
+      # v0.21.1 pins `embroider =0.17.1`, `mordant =0.13.0`, `image =0.25.10`,
       # `rmcp =3.11.0` and `ort =2.0.0-rc.13` exactly as Silk does, so a
       # mismatch here is a real disagreement and this step gates.
       - name: pins (okfgraph)
@@ -205,17 +209,20 @@ jobs:
         working-directory: ${{ runner.temp }}/release
         run: sha256sum -c --ignore-missing SHA256SUMS
 
-      # The archive holds one folder named after the asset, `okf` and `okf-mcp`
-      # (0755), the PDF plugin next to them and the licences. SILK_OKF is the
-      # name silk-okf reads (binary::ENV), so the rest of the job, and the
-      # tests, find this binary and no other.
+      # The archive holds one folder named after the asset, `okf`, `okf-mcp`
+      # and `canette` (0755), the PDF plugin next to them and the licences.
+      # SILK_OKF and SILK_CANETTE are the names silk-okf reads, so the rest of
+      # the job, and the tests, find these binaries and no others.
       - name: Unpack
         working-directory: ${{ runner.temp }}/release
         run: |
           tar -xzf "$OKF_ASSET"
           binary="$PWD/okfgraph-$OKF_VERSION-x86_64-unknown-linux-gnu/okf"
+          canette="$PWD/okfgraph-$OKF_VERSION-x86_64-unknown-linux-gnu/canette"
           test -x "$binary" || { echo "::error::$OKF_ASSET holds no executable okf at $binary"; exit 1; }
+          test -x "$canette" || { echo "::error::$OKF_ASSET holds no executable canette at $canette"; exit 1; }
           echo "SILK_OKF=$binary" >> "$GITHUB_ENV"
+          echo "SILK_CANETTE=$canette" >> "$GITHUB_ENV"
 
       # OKF-10: what Silk checks before it runs a binary it found. The version
       # is the tag's, the contract is the op contract this crate speaks, and a
@@ -228,6 +235,18 @@ jobs:
             and .contract == "okf-ops/1"
             and (.features | index("embed") != null)
           ' "$RUNNER_TEMP/version.json"
+
+      # M1b: the lean session server speaks the same contract with no optional
+      # engines (so no ONNX Runtime or image codecs in its dependency tree).
+      - name: canette --version --json
+        run: |
+          "$SILK_CANETTE" --version --json | tee "$RUNNER_TEMP/canette-version.json"
+          jq -e --arg version "$OKF_VERSION" '
+            .version == $version
+            and .contract == "okf-ops/1"
+            and .features == []
+            and .ort == null
+          ' "$RUNNER_TEMP/canette-version.json"
 
       # `binary::LINKED` is `okfgraph::VERSION`, and the gate's first test
       # refuses a binary of another release: the downloaded version and the
@@ -246,5 +265,20 @@ jobs:
       # and port. None of them runs an embed op (a version probe, `serve`,
       # leases, a job, lanes), and okfgraph opens ONNX Runtime in
       # `NativeEmbedder::open` only, so this needs no ORT_DYLIB_PATH.
-      - name: The live gate against the release binary
+      # session_gate.rs starts the session server: with SILK_CANETTE set it
+      # must be the canette binary.
+      - name: The live gate against the release binaries (canette)
+        env:
+          SILK_EXPECT_SESSION_SERVER: canette
         run: cargo test -p silk-okf -- --ignored --test-threads=1
+
+      # The fallback path: no canette anywhere, so the session database must be
+      # served by `okf serve --mode session`. Run the session store's own tests
+      # too, not just the okf_gate pair, since that is the path a machine
+      # without canette installs.
+      - name: The live gate against okf serve --mode session (fallback)
+        env:
+          SILK_EXPECT_SESSION_SERVER: okf
+        run: |
+          env -u SILK_CANETTE cargo test -p silk-okf --test session_gate -- --ignored --nocapture --test-threads=1
+          env -u SILK_CANETTE cargo test -p silk-ledger --tests -- --test-threads=1
