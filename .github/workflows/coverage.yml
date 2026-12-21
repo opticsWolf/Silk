@@ -27,7 +27,7 @@ env:
   # The Weave branch the Rust port tracks, as `rust.yml` has it.
   WEAVE_REF: lace-0.5
   # The OKFgraph release Silk pins (OKFGRAPH_INTEGRATION_PLAN.md, OKF-11).
-  OKFGRAPH_REF: v0.20.0
+  OKFGRAPH_REF: v0.21.1
 
 jobs:
   coverage:

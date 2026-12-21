@@ -25,7 +25,7 @@ env:
   # lace-0.5 (gpui-kit 1.0 / Lace 0.5). Restore `main` on merge.
   WEAVE_REF: lace-0.5
   # The OKFgraph release Silk pins (OKFGRAPH_INTEGRATION_PLAN.md, OKF-11).
-  OKFGRAPH_REF: v0.20.0
+  OKFGRAPH_REF: v0.21.1
 
 jobs:
   rust:
@@ -151,7 +151,7 @@ jobs:
 
       # The pins Silk and OKFgraph share (OKF-11): embroider, ort, bobine,
       # mordant, rmcp and image, compared with what Silk resolves. OKFgraph
-      # v0.20.0 pins `embroider =0.17.1`, `mordant =0.12.0`, `image =0.25.10`,
+      # v0.21.1 pins `embroider =0.17.1`, `mordant =0.13.0`, `image =0.25.10`,
       # `rmcp =3.11.0` and `ort =2.0.0-rc.13` exactly as Silk does, so a
       # mismatch here is a real disagreement and this step gates.
       - name: pins (okfgraph)
