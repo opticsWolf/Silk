@@ -243,7 +243,7 @@
         ],
         "params": {
           "role": "embedding",
-          "model_id": "google/embeddinggemma-2",
+          "model_id": "google_embeddinggemma_2",
           "device": "cpu",
           "precision": "auto",
           "dim": "512",

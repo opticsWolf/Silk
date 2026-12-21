@@ -1,11 +1,11 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! `weave-declaration-1`, kept as bytes and checked (SILK_RUST_PLAN R3).
+//! `weave-declaration-2`, kept as bytes and checked (SILK_RUST_PLAN R3).
 //!
 //! Silk must not depend on Weave, but a Silk kind has to publish a declaration
 //! Weave can read. The contract is therefore a **byte copy** of Weave's schema,
-//! `contracts/weave-declaration-1.schema.json`, held to the SHA-256 below by a
+//! `contracts/weave-declaration-2.schema.json`, held to the SHA-256 below by a
 //! test — the same scheme `silk-wire::contracts` uses for the two files it
 //! vendors, and the same source file: `silk-wire`'s digest names this revision,
 //! and a test here holds the two copies to each other. A changed schema in
@@ -31,43 +31,57 @@ use std::sync::OnceLock;
 use serde_json::{Map, Value};
 
 /// The schema, byte for byte.
-pub const DECLARATION_SCHEMA: &str = include_str!("../contracts/weave-declaration-1.schema.json");
+pub const DECLARATION_SCHEMA: &str = include_str!("../contracts/weave-declaration-2.schema.json");
 
 /// SHA-256 of the file above; the same digest as
-/// `silk_wire::contracts::WEAVE_DECLARATION_1_0::sha256`.
+/// `silk_wire::contracts::WEAVE_DECLARATION_2_0::sha256`.
 pub const DECLARATION_SCHEMA_SHA256: &str =
-    "29f8152d10637399b8a0224a77e884e9b4a942cdf0dd603e15da1529ad669e18";
+    "6fff965bb69fdd794d58ef712b1a253cba461b00822f7e312dc56823d0e92c27";
 
 /// Where the copy lives, relative to this crate's manifest.
-pub const DECLARATION_SCHEMA_PATH: &str = "contracts/weave-declaration-1.schema.json";
+pub const DECLARATION_SCHEMA_PATH: &str = "contracts/weave-declaration-2.schema.json";
 
 /// The format string every declaration carries.
-pub const FORMAT: &str = "weave-declaration-1";
+pub const FORMAT: &str = "weave-declaration-2";
 
 const DECLARATION_KEYS: &[&str] = &[
     "capabilities",
     "controls",
+    "effects",
     "examples",
     "execution",
     "format",
-    "inputs",
     "kind",
     "language",
     "meta",
     "module",
     "native_kernel",
-    "outputs",
+    "ports",
     "provider",
     "resident",
-    "source",
     "state",
     "structure",
 ];
 
-const META_KEYS: &[&str] =
-    &["class", "description", "icon", "name", "subclass", "supersedes", "tags", "title", "version"];
+const META_KEYS: &[&str] = &[
+    "aliases",
+    "class",
+    "description",
+    "icon",
+    "name",
+    "subclass",
+    "summary",
+    "supersedes",
+    "tags",
+    "title",
+    "version",
+];
 
-const PORT_KEYS: &[&str] = &["datatype", "description", "name"];
+const EFFECTS_KEYS: &[&str] = &["cost", "destructive", "deterministic", "gpu", "net", "reads", "writes"];
+
+const PORTS_KEYS: &[&str] = &["inputs", "outputs"];
+
+const PORT_KEYS: &[&str] = &["description", "fallback", "name", "required", "shape_hint", "streams", "type"];
 
 const CONTROL_KEYS: &[&str] = &[
     "checkable",
@@ -78,6 +92,7 @@ const CONTROL_KEYS: &[&str] = &[
     "default",
     "description",
     "editable",
+    "effect",
     "enabled",
     "filters",
     "format",
@@ -92,7 +107,6 @@ const CONTROL_KEYS: &[&str] = &[
     "muted",
     "name",
     "on_click",
-    "option_pairs",
     "options",
     "persisted",
     "placeholder",
@@ -126,16 +140,18 @@ const CONTROL_KINDS: &[&str] = &[
     "widget",
 ];
 
-const OPTION_KEYS: &[&str] = &["children", "label", "value"];
+const OPTION_KEYS: &[&str] = &["children", "doc", "label", "value"];
 
-const STRUCTURE_KEYS: &[&str] = &["dynamic", "keys"];
+const STRUCTURE_KEYS: &[&str] = &["dynamic", "facts", "keys", "shape_doc"];
+
+const FACT_KEYS: &[&str] = &["default", "doc", "from", "maximum", "minimum", "name", "type"];
 
 const STATE_KEYS: &[&str] = &["api", "signature"];
 
 const EXECUTIONS: &[&str] =
     &["", "active", "manual", "native", "process", "process_manual", "threaded", "threaded_manual"];
 
-const SOURCES: &[&str] = &["", "definition", "native", "probe"];
+const COSTS: &[&str] = &["cheap", "moderate", "expensive"];
 
 const ROLES: &[&str] = &["ACTION", "BIDIRECTIONAL", "DISPLAY", "INTERNAL"];
 
@@ -264,12 +280,12 @@ const DECLARATION_RULES: &[Rule] = &[
     Rule::Check(format_is_the_contract),
     Rule::Check(kind_is_a_non_empty_string),
     Rule::Strings(&["module", "language", "provider"]),
-    Rule::OneOf { key: "source", allowed: SOURCES },
     Rule::OneOf { key: "execution", allowed: EXECUTIONS },
     Rule::Bools(&["resident"]),
+    Rule::Object { key: "effects", rules: EFFECTS_RULES },
     Rule::NullableStrings(&["native_kernel"]),
     Rule::Object { key: "meta", rules: META_RULES },
-    Rule::Check(ports_are_arrays_of_ports),
+    Rule::Object { key: "ports", rules: PORTS_RULES },
     Rule::Check(controls_are_arrays_of_controls),
     Rule::Object { key: "structure", rules: STRUCTURE_RULES },
     Rule::Object { key: "state", rules: STATE_RULES },
@@ -280,16 +296,44 @@ const DECLARATION_RULES: &[Rule] = &[
 /// `meta`'s rules.
 const META_RULES: &[Rule] = &[
     Rule::Keys(META_KEYS),
-    Rule::NullableStrings(&["name", "class", "subclass", "description", "icon", "title"]),
-    Rule::StringLists(&["tags", "supersedes"]),
+    Rule::NullableStrings(&["name", "class", "subclass", "summary", "description", "icon", "title"]),
+    Rule::StringLists(&["tags", "aliases", "supersedes"]),
 ];
 
+/// `effects`'s rules.
+const EFFECTS_RULES: &[Rule] = &[
+    Rule::Keys(EFFECTS_KEYS),
+    Rule::StringLists(&["reads", "writes"]),
+    Rule::Bools(&["destructive", "net", "gpu", "deterministic"]),
+    Rule::OneOf { key: "cost", allowed: COSTS },
+];
+
+/// `ports`'s rules.
+const PORTS_RULES: &[Rule] = &[Rule::Keys(PORTS_KEYS), Rule::Check(ports_are_arrays_of_ports)];
+
 /// One port's rules.
-const PORT_RULES: &[Rule] = &[Rule::Keys(PORT_KEYS), Rule::Strings(&["name", "datatype", "description"])];
+const PORT_RULES: &[Rule] = &[
+    Rule::Keys(PORT_KEYS),
+    Rule::Strings(&["name", "type", "description"]),
+    Rule::NullableStrings(&["fallback", "shape_hint"]),
+    Rule::Bools(&["required", "streams"]),
+];
 
 /// `structure`'s rules.
-const STRUCTURE_RULES: &[Rule] =
-    &[Rule::Keys(STRUCTURE_KEYS), Rule::StringLists(&["keys"]), Rule::Bools(&["dynamic"])];
+const STRUCTURE_RULES: &[Rule] = &[
+    Rule::Keys(STRUCTURE_KEYS),
+    Rule::StringLists(&["keys"]),
+    Rule::Bools(&["dynamic"]),
+    Rule::NullableStrings(&["shape_doc"]),
+    Rule::Check(facts_are_arrays_of_facts),
+];
+
+/// One structure fact's rules.
+const FACT_RULES: &[Rule] = &[
+    Rule::Keys(FACT_KEYS),
+    Rule::Strings(&["name", "type", "from", "doc"]),
+    Rule::Numbers(&["minimum", "maximum"]),
+];
 
 /// `state`'s rules.
 const STATE_RULES: &[Rule] =
@@ -318,7 +362,6 @@ const CONTROL_RULES: &[Rule] = &[
     Rule::OneOf { key: "mode", allowed: MODES },
     Rule::Object { key: "show_when", rules: SHOW_WHEN_RULES },
     Rule::Check(options_are_arrays_of_choices),
-    Rule::Check(option_pairs_is_an_array_of_booleans),
     Rule::StringLists(&["filters", "columns"]),
 ];
 
@@ -329,7 +372,7 @@ const SHOW_WHEN_RULES: &[Rule] =
 
 /// One choice's rules.
 const OPTION_RULES: &[Rule] =
-    &[Rule::Keys(OPTION_KEYS), Rule::Strings(&["label"]), Rule::Check(children_is_an_array)];
+    &[Rule::Keys(OPTION_KEYS), Rule::Strings(&["label", "doc"]), Rule::Check(children_is_an_array)];
 
 /// `format` is present and is [`FORMAT`].
 fn format_is_the_contract(object: &Map<String, Value>, _at: &str, problems: &mut Vec<String>) -> bool {
@@ -353,21 +396,38 @@ fn kind_is_a_non_empty_string(object: &Map<String, Value>, _at: &str, problems: 
     true
 }
 
-/// `inputs` and `outputs` are arrays of ports.
+/// `inputs` and `outputs` inside `ports` are arrays of ports.
 fn ports_are_arrays_of_ports(object: &Map<String, Value>, _at: &str, problems: &mut Vec<String>) -> bool {
     for key in ["inputs", "outputs"] {
         let Some(ports) = object.get(key) else { continue };
         let Some(ports) = ports.as_array() else {
-            problems.push(format!("{key}: not an array"));
+            problems.push(format!("ports.{key}: not an array"));
             continue;
         };
         for (index, port) in ports.iter().enumerate() {
-            let at = format!("{key}[{index}]");
+            let at = format!("ports.{key}[{index}]");
             let Some(port) = port.as_object() else {
                 problems.push(format!("{at}: not an object"));
                 continue;
             };
             apply(PORT_RULES, port, &at, problems);
+        }
+    }
+    true
+}
+
+/// `structure.facts` is an array of facts.
+fn facts_are_arrays_of_facts(object: &Map<String, Value>, _at: &str, problems: &mut Vec<String>) -> bool {
+    let Some(facts) = object.get("facts") else { return true };
+    let Some(facts) = facts.as_array() else {
+        problems.push("structure.facts: not an array".into());
+        return true;
+    };
+    for (index, fact) in facts.iter().enumerate() {
+        let at = format!("structure.facts[{index}]");
+        match fact.as_object() {
+            Some(fact) => apply(FACT_RULES, fact, &at, problems),
+            None => problems.push(format!("{at}: not an object")),
         }
     }
     true
@@ -454,21 +514,6 @@ fn options_are_arrays_of_choices(object: &Map<String, Value>, at: &str, problems
         match option.as_object() {
             Some(option) => apply(OPTION_RULES, option, &path, problems),
             None => problems.push(format!("{path}: not an object")),
-        }
-    }
-    true
-}
-
-/// `option_pairs` is an array of booleans when present.
-fn option_pairs_is_an_array_of_booleans(
-    object: &Map<String, Value>,
-    at: &str,
-    problems: &mut Vec<String>,
-) -> bool {
-    if let Some(pairs) = object.get("option_pairs") {
-        match pairs.as_array() {
-            Some(items) if items.iter().all(Value::is_boolean) => {}
-            _ => problems.push(format!("{at}.option_pairs: not an array of booleans")),
         }
     }
     true
@@ -611,7 +656,7 @@ mod tests {
     #[test]
     fn the_schema_copy_is_the_declaration_contract() {
         let schema = schema();
-        assert_eq!(schema["$id"], "weave-declaration 1.0-draft");
+        assert_eq!(schema["$id"], "weave-declaration 2.0-draft");
         assert_eq!(schema["properties"]["format"]["const"], FORMAT);
     }
 
@@ -655,7 +700,7 @@ mod tests {
             "kind": "k",
             "meta": {"tags": "silk"},
             "state": {"api": "one"},
-            "outputs": [{"name": "plan", "datatype": "silk_plan"}],
+            "ports": {"outputs": [{"name": "plan", "type": "silk_plan"}]},
         }));
         assert_eq!(
             problems,
@@ -664,5 +709,11 @@ mod tests {
                 "state.api: \"one\", not an integer".to_string()
             ]
         );
+        let problems = violations(&json!({
+            "format": FORMAT,
+            "kind": "k",
+            "ports": {"inputs": [{"name": "x", "datatype": "string"}]},
+        }));
+        assert_eq!(problems, vec!["ports.inputs[0].datatype: not a field of this contract".to_string()]);
     }
 }

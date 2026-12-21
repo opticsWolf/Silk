@@ -818,8 +818,8 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "SilkOrchestratorNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["state"]["api"], 3);
-        let inputs: Vec<&str> = declaration["inputs"]
+        assert_eq!(declaration["state"]["api"], 2);
+        let inputs: Vec<&str> = declaration["ports"]["inputs"]
             .as_array()
             .expect("ports")
             .iter()
@@ -843,7 +843,7 @@ mod tests {
             ],
             "V6's order, which a saved wire is read in"
         );
-        assert_eq!(declaration["outputs"][2]["datatype"], "events", "the v7 upgrade from V6's `dict`");
+        assert_eq!(declaration["ports"]["outputs"][2]["type"], "events", "the v7 upgrade from V6's `dict`");
         let depth = declaration["controls"]
             .as_array()
             .expect("controls")

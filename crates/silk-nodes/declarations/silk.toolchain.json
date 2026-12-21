@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.toolchain",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Toolchain",
     "class": "Silk AI",
@@ -24,20 +23,22 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "toolchains",
-      "datatype": "toolchains",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "toolchains",
-      "datatype": "toolchains",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "toolchains",
+        "type": "toolchains",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "toolchains",
+        "type": "toolchains",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "choice",
@@ -116,6 +117,6 @@
   "examples": [],
   "native_kernel": "silk.toolchain",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

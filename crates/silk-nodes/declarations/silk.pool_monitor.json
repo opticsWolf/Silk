@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.pool_monitor",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Pool Monitor",
     "class": "Silk AI",
@@ -22,25 +21,27 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "model_obj",
-      "datatype": "model_handle",
-      "description": ""
-    },
-    {
-      "name": "refresh",
-      "datatype": "exec",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "pool_status",
-      "datatype": "dict",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "model_obj",
+        "type": "model_handle",
+        "description": ""
+      },
+      {
+        "name": "refresh",
+        "type": "exec",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "pool_status",
+        "type": "dict",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "display",
@@ -49,7 +50,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     },
     {
       "kind": "display",
@@ -58,7 +59,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     },
     {
       "kind": "display",
@@ -67,7 +68,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     },
     {
       "kind": "display",
@@ -76,7 +77,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     },
     {
       "kind": "display",
@@ -85,7 +86,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     },
     {
       "kind": "action",
@@ -103,6 +104,6 @@
   "examples": [],
   "native_kernel": "silk.pool_monitor",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

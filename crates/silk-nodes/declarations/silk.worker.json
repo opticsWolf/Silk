@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.worker",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Silk Worker",
     "class": "Silk AI",
@@ -22,45 +21,47 @@
     "version": 2
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "model_obj",
-      "datatype": "model_handle",
-      "description": "The model this worker generates with."
-    },
-    {
-      "name": "toolset",
-      "datatype": "silk_toolset",
-      "description": "The tools it may use; unwired is pure chat."
-    },
-    {
-      "name": "role",
-      "datatype": "silk_role",
-      "description": "Its role; unwired is the unrestricted default role."
-    },
-    {
-      "name": "description",
-      "datatype": "string",
-      "description": "Its speciality, as the orchestrator's model reads it."
-    },
-    {
-      "name": "budget",
-      "datatype": "string",
-      "description": "Its own caps, e.g. requests=5, output=8k."
-    },
-    {
-      "name": "workers_in",
-      "datatype": "silk_workers",
-      "description": "The chain so far."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "workers",
-      "datatype": "silk_workers",
-      "description": "The chain plus this worker; wire the last one into the Orchestrator."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "model_obj",
+        "type": "model_handle",
+        "description": "The model this worker generates with."
+      },
+      {
+        "name": "toolset",
+        "type": "silk_toolset",
+        "description": "The tools it may use; unwired is pure chat."
+      },
+      {
+        "name": "role",
+        "type": "silk_role",
+        "description": "Its role; unwired is the unrestricted default role."
+      },
+      {
+        "name": "description",
+        "type": "string",
+        "description": "Its speciality, as the orchestrator's model reads it."
+      },
+      {
+        "name": "budget",
+        "type": "string",
+        "description": "Its own caps, e.g. requests=5, output=8k."
+      },
+      {
+        "name": "workers_in",
+        "type": "silk_workers",
+        "description": "The chain so far."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "workers",
+        "type": "silk_workers",
+        "description": "The chain plus this worker; wire the last one into the Orchestrator."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "text",
@@ -106,6 +107,6 @@
   "examples": [],
   "native_kernel": "silk.worker",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

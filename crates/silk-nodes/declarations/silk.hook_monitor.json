@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.hook_monitor",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Hook Monitor",
     "class": "Silk AI",
@@ -23,20 +22,22 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "event",
-      "datatype": "events",
-      "description": "An agent's events: every type is logged except a chat turn."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "counts",
-      "datatype": "dict",
-      "description": "Per-type and per-tool counts."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "event",
+        "type": "events",
+        "description": "An agent's events: every type is logged except a chat turn."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "counts",
+        "type": "dict",
+        "description": "Per-type and per-tool counts."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "display",
@@ -71,6 +72,6 @@
   "examples": [],
   "native_kernel": "silk.hook_monitor",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

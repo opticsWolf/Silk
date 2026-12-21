@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.tool_loader",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "WASM Tool Loader",
     "class": "Silk AI",
@@ -22,35 +21,37 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "permissions",
-      "datatype": "file_permissions",
-      "description": "The directories the component's calls may see. Empty means its calls see no directories at all, which is the narrowest thing that still lets it load: a component does not need the folder it was loaded from to run."
-    },
-    {
-      "name": "exec_in",
-      "datatype": "exec",
-      "description": "Wire a trigger here to inspect the component again, after a person approved or replaced it."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "toolset",
-      "datatype": "silk_toolset",
-      "description": "The descriptor a toolbox or an agent accepts, naming the component, its digest and its functions. Empty when the component was refused, because a refusal offers no tools."
-    },
-    {
-      "name": "tools",
-      "datatype": "list",
-      "description": "The functions the component exports, in the order the component lists them: name, summary and argument schema."
-    },
-    {
-      "name": "status",
-      "datatype": "str",
-      "description": "What happened in one line: loaded, or the sentence that says why it was not."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "permissions",
+        "type": "file_permissions",
+        "description": "The directories the component's calls may see. Empty means its calls see no directories at all, which is the narrowest thing that still lets it load: a component does not need the folder it was loaded from to run."
+      },
+      {
+        "name": "exec_in",
+        "type": "exec",
+        "description": "Wire a trigger here to inspect the component again, after a person approved or replaced it."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "toolset",
+        "type": "silk_toolset",
+        "description": "The descriptor a toolbox or an agent accepts, naming the component, its digest and its functions. Empty when the component was refused, because a refusal offers no tools."
+      },
+      {
+        "name": "tools",
+        "type": "list",
+        "description": "The functions the component exports, in the order the component lists them: name, summary and argument schema."
+      },
+      {
+        "name": "status",
+        "type": "str",
+        "description": "What happened in one line: loaded, or the sentence that says why it was not."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",
@@ -116,7 +117,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     }
   ],
   "structure": {
@@ -127,6 +128,6 @@
   "examples": [],
   "native_kernel": "silk.tool_loader",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

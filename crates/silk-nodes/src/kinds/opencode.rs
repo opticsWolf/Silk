@@ -180,9 +180,15 @@ impl OpenCodeKernel {
     /// One evaluation.
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
         let catalog = self.catalog(cx);
-        let model = super::controls::text_trimmed(inputs, "model", "")?;
+        let token = super::controls::text_trimmed(inputs, "model", "")?;
+        let model = if token.is_empty() {
+            token
+        } else {
+            super::controls::choice_label(self.plan.declaration, "model", &token)
+        };
         let ceiling = catalog.models.get(&model).and_then(|entry| entry.context_length).unwrap_or(0);
-        let rows = Rows::read_plan(inputs, self.plan.key, self.plan.base_url(), as_int(ceiling))?;
+        let resolved = inputs.clone().with("model", model.clone());
+        let rows = Rows::read_plan(&resolved, self.plan.key, self.plan.base_url(), as_int(ceiling))?;
 
         // The two labels Python kept beside the model, from the same catalogue.
         let window = rows.window();
@@ -307,7 +313,7 @@ mod tests {
         let (value, sink) = compute(
             &mut kernel,
             PortValues::new()
-                .with("model", "beam-free")
+                .with("model", "beam_free")
                 .with("context_length", 65_536)
                 .with("credential", "OPENCODE_API_KEY")
                 .with("supports_tools", true),
@@ -388,7 +394,7 @@ mod tests {
     fn a_model_documented_on_another_route_is_flagged() {
         let dir = catalog_dir(&[("claude-haiku-5-5", 200_000, "messages")]);
         let mut kernel = OpenCodeKernel::at(&Plan::ZEN, dir.path());
-        let (_value, sink) = compute(&mut kernel, PortValues::new().with("model", "claude-haiku-5-5"));
+        let (_value, sink) = compute(&mut kernel, PortValues::new().with("model", "claude_haiku_5_5"));
         let status = sink.last_display("status").and_then(Value::as_str).unwrap_or("");
         assert!(status.contains("OpenCode documents this model on /messages"), "{status}");
         assert!(status.contains("which may be refused"), "{status}");
@@ -401,7 +407,7 @@ mod tests {
         let (value, _sink) = compute(
             &mut kernel,
             PortValues::new()
-                .with("model", "muse-spark-1.3-contributor")
+                .with("model", "muse_spark_1_3_contributor")
                 .with("context_length", 1_048_576)
                 .with("credential", "OPENCODE_API_KEY")
                 .with("supports_tools", true),

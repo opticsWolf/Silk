@@ -43,7 +43,7 @@ crates/
   silk-gpui         the views a Weave window draws (outside `default-members`)
 bins/
   silk-cli          `silk-cli run`, `silk-cli acp`
-contracts/          byte copies of Weave's `weave:fn@1.0` and `weave-declaration-1`
+contracts/          byte copies of Weave's `weave:fn@1.0` and `weave-declaration-2`
 fixtures/v7/        four native v7 `.weave` graphs the declarations are tested against
 xtask/              `cargo xtask pins`: the pin and dependency invariants
 docs/               design notes; `docs/archive/` is the retired Python-era set

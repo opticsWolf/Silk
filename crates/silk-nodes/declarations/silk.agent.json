@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.agent",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Silk Agent",
     "class": "Silk AI",
@@ -23,80 +22,82 @@
     "version": 6
   },
   "execution": "threaded_manual",
-  "inputs": [
-    {
-      "name": "model_obj",
-      "datatype": "model_handle",
-      "description": "The model this agent generates with."
-    },
-    {
-      "name": "toolset",
-      "datatype": "silk_toolset",
-      "description": "The tools it may call; unwired is pure chat."
-    },
-    {
-      "name": "role",
-      "datatype": "silk_role",
-      "description": "Its persona and tool rule; unwired is the unrestricted default role."
-    },
-    {
-      "name": "system_prompt",
-      "datatype": "string",
-      "description": "Instructions composed after the role's own."
-    },
-    {
-      "name": "user_prompt",
-      "datatype": "string",
-      "description": "Prompt: the message the next run answers."
-    },
-    {
-      "name": "inbox",
-      "datatype": "agent_message",
-      "description": "A message from another agent: its content is the prompt too."
-    },
-    {
-      "name": "run",
-      "datatype": "exec",
-      "description": "A pulse here starts a run; a Silk Prompt's `chat` carries the message."
-    },
-    {
-      "name": "permissions",
-      "datatype": "file_permissions",
-      "description": "The file grant its tools live inside; it narrows, never widens."
-    },
-    {
-      "name": "budget",
-      "datatype": "string",
-      "description": "Its caps, e.g. requests=20, tools=50, output=8k."
-    },
-    {
-      "name": "classifier",
-      "datatype": "silk_classifier",
-      "description": "The decision classifier this run triages with."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "response",
-      "datatype": "string",
-      "description": "The answer, streamed as it arrives and complete at the end."
-    },
-    {
-      "name": "outbox",
-      "datatype": "agent_message",
-      "description": "A self-describing reply, in the inbox message's correlation thread."
-    },
-    {
-      "name": "events",
-      "datatype": "events",
-      "description": "The run's own events: tool calls, decisions, and how it ended."
-    },
-    {
-      "name": "done",
-      "datatype": "exec",
-      "description": "Pulses once, when the run ends."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "model_obj",
+        "type": "model_handle",
+        "description": "The model this agent generates with."
+      },
+      {
+        "name": "toolset",
+        "type": "silk_toolset",
+        "description": "The tools it may call; unwired is pure chat."
+      },
+      {
+        "name": "role",
+        "type": "silk_role",
+        "description": "Its persona and tool rule; unwired is the unrestricted default role."
+      },
+      {
+        "name": "system_prompt",
+        "type": "string",
+        "description": "Instructions composed after the role's own."
+      },
+      {
+        "name": "user_prompt",
+        "type": "string",
+        "description": "Prompt: the message the next run answers."
+      },
+      {
+        "name": "inbox",
+        "type": "agent_message",
+        "description": "A message from another agent: its content is the prompt too."
+      },
+      {
+        "name": "run",
+        "type": "exec",
+        "description": "A pulse here starts a run; a Silk Prompt's `chat` carries the message."
+      },
+      {
+        "name": "permissions",
+        "type": "file_permissions",
+        "description": "The file grant its tools live inside; it narrows, never widens."
+      },
+      {
+        "name": "budget",
+        "type": "string",
+        "description": "Its caps, e.g. requests=20, tools=50, output=8k."
+      },
+      {
+        "name": "classifier",
+        "type": "silk_classifier",
+        "description": "The decision classifier this run triages with."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "response",
+        "type": "string",
+        "description": "The answer, streamed as it arrives and complete at the end."
+      },
+      {
+        "name": "outbox",
+        "type": "agent_message",
+        "description": "A self-describing reply, in the inbox message's correlation thread."
+      },
+      {
+        "name": "events",
+        "type": "events",
+        "description": "The run's own events: tool calls, decisions, and how it ended."
+      },
+      {
+        "name": "done",
+        "type": "exec",
+        "description": "Pulses once, when the run ends."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "action",
@@ -162,6 +163,6 @@
   "examples": [],
   "native_kernel": "silk.agent",
   "state": {
-    "api": 3
+    "api": 2
   }
 }

@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.acp_agent",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Silk ACP Agent",
     "class": "Silk AI",
@@ -22,55 +21,57 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "prompt",
-      "datatype": "string",
-      "description": "What to ask the external agent. One turn per prompt: the same text again answers with the turn it already ran rather than asking twice."
-    },
-    {
-      "name": "cwd",
-      "datatype": "dirpath",
-      "description": "The session's directory, and the root the external agent's file tools are granted. Empty means this process's own directory."
-    },
-    {
-      "name": "command",
-      "datatype": "string",
-      "description": "The agent to launch: a program name on PATH, or a path. Empty means silk-cli."
-    },
-    {
-      "name": "args",
-      "datatype": "string",
-      "description": "Its arguments, whitespace separated. Empty means 'acp', which is how Silk starts silk-cli as an ACP agent."
-    },
-    {
-      "name": "env_passthrough",
-      "datatype": "string",
-      "description": "Environment variable names copied from this process to the child, e.g. ANTHROPIC_API_KEY. Names only, never values."
-    },
-    {
-      "name": "timeout_s",
-      "datatype": "int",
-      "description": "The ceiling on one turn. On expiry the turn is cancelled and the node reports it."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "response",
-      "datatype": "str",
-      "description": "The agent's answer, exactly as it streamed."
-    },
-    {
-      "name": "session_id",
-      "datatype": "str",
-      "description": "The ACP session this node keeps with that agent."
-    },
-    {
-      "name": "events",
-      "datatype": "events",
-      "description": "Every session/update the turn sent, in order: the agent's words, its tool calls and their results, and the turn's own summary last."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "prompt",
+        "type": "string",
+        "description": "What to ask the external agent. One turn per prompt: the same text again answers with the turn it already ran rather than asking twice."
+      },
+      {
+        "name": "cwd",
+        "type": "dirpath",
+        "description": "The session's directory, and the root the external agent's file tools are granted. Empty means this process's own directory."
+      },
+      {
+        "name": "command",
+        "type": "string",
+        "description": "The agent to launch: a program name on PATH, or a path. Empty means silk-cli."
+      },
+      {
+        "name": "args",
+        "type": "string",
+        "description": "Its arguments, whitespace separated. Empty means 'acp', which is how Silk starts silk-cli as an ACP agent."
+      },
+      {
+        "name": "env_passthrough",
+        "type": "string",
+        "description": "Environment variable names copied from this process to the child, e.g. ANTHROPIC_API_KEY. Names only, never values."
+      },
+      {
+        "name": "timeout_s",
+        "type": "int",
+        "description": "The ceiling on one turn. On expiry the turn is cancelled and the node reports it."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "response",
+        "type": "str",
+        "description": "The agent's answer, exactly as it streamed."
+      },
+      {
+        "name": "session_id",
+        "type": "str",
+        "description": "The ACP session this node keeps with that agent."
+      },
+      {
+        "name": "events",
+        "type": "events",
+        "description": "Every session/update the turn sent, in order: the agent's words, its tool calls and their results, and the turn's own summary last."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "text",
@@ -150,6 +151,6 @@
   "examples": [],
   "native_kernel": "silk.acp_agent",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "silk-nodes"
-description = "Silk's node kinds: the kernel seam, the port validators, the `weave-declaration-1` declarations and the V6 migration tables (SILK_RUST_PLAN §5.3, §15, §18)."
+description = "Silk's node kinds: the kernel seam, the port validators, the `weave-declaration-2` declarations and the V6 migration tables (SILK_RUST_PLAN §5.3, §15, §18)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

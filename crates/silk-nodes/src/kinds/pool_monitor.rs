@@ -362,7 +362,7 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "PoolMonitorNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["outputs"][0]["datatype"], "dict");
+        assert_eq!(declaration["ports"]["outputs"][0]["type"], "dict");
     }
 
     #[test]

@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.embedder_loader",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Embedder Loader",
     "class": "Silk AI",
@@ -22,25 +21,27 @@
     "version": 2
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "model_path",
-      "datatype": "filepath",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "model_obj",
-      "datatype": "embedder_model",
-      "description": ""
-    },
-    {
-      "name": "pool_info",
-      "datatype": "dict",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "model_path",
+        "type": "filepath",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "model_obj",
+        "type": "embedder_model",
+        "description": ""
+      },
+      {
+        "name": "pool_info",
+        "type": "dict",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",

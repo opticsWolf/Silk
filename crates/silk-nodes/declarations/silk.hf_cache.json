@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.hf_cache",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "HF Cache",
     "class": "Silk AI",
@@ -21,40 +20,42 @@
     "version": 2
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "cache_path",
-      "datatype": "dirpath",
-      "description": ""
-    },
-    {
-      "name": "model",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "file",
-      "datatype": "string",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "model_path",
-      "datatype": "filepath",
-      "description": ""
-    },
-    {
-      "name": "cache_dir",
-      "datatype": "dirpath",
-      "description": ""
-    },
-    {
-      "name": "file_info",
-      "datatype": "dict",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "cache_path",
+        "type": "dirpath",
+        "description": ""
+      },
+      {
+        "name": "model",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "file",
+        "type": "string",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "model_path",
+        "type": "filepath",
+        "description": ""
+      },
+      {
+        "name": "cache_dir",
+        "type": "dirpath",
+        "description": ""
+      },
+      {
+        "name": "file_info",
+        "type": "dict",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",
@@ -81,7 +82,7 @@
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "filter models…"
+      "placeholder": "filter models\u2026"
     },
     {
       "kind": "choice",
@@ -90,119 +91,119 @@
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
-      "default": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
+      "default": "cross_encoder_mmarco_mminilmv2_l12_h384_v1",
       "options": [
         {
           "label": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
-          "value": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+          "value": "cross_encoder_mmarco_mminilmv2_l12_h384_v1"
         },
         {
           "label": "cross-encoder/ms-marco-MiniLM-L-6-v2",
-          "value": "cross-encoder/ms-marco-MiniLM-L-6-v2"
+          "value": "cross_encoder_ms_marco_minilm_l_6_v2"
         },
         {
           "label": "google/embeddinggemma-2",
-          "value": "google/embeddinggemma-2"
+          "value": "google_embeddinggemma_2"
         },
         {
           "label": "jinaai/jina-embeddings-v5-omni-nano-retrieval",
-          "value": "jinaai/jina-embeddings-v5-omni-nano-retrieval"
+          "value": "jinaai_jina_embeddings_v5_omni_nano_retrieval"
         },
         {
           "label": "jinaai/jina-embeddings-v5-omni-small-retrieval",
-          "value": "jinaai/jina-embeddings-v5-omni-small-retrieval"
+          "value": "jinaai_jina_embeddings_v5_omni_small_retrieval"
         },
         {
           "label": "jinaai/jina-embeddings-v5-text-nano-retrieval",
-          "value": "jinaai/jina-embeddings-v5-text-nano-retrieval"
+          "value": "jinaai_jina_embeddings_v5_text_nano_retrieval"
         },
         {
           "label": "kensho/POTATR-v1.1-Pub",
-          "value": "kensho/POTATR-v1.1-Pub"
+          "value": "kensho_potatr_v1_1_pub"
         },
         {
           "label": "knowledgator/gliclass-small-v1.0",
-          "value": "knowledgator/gliclass-small-v1.0"
+          "value": "knowledgator_gliclass_small_v1_0"
         },
         {
           "label": "knowledgator/gliclass-v4-edge",
-          "value": "knowledgator/gliclass-v4-edge"
+          "value": "knowledgator_gliclass_v4_edge"
         },
         {
           "label": "OleehyO/TexTeller",
-          "value": "OleehyO/TexTeller"
+          "value": "oleehyo_texteller"
         },
         {
           "label": "opticsWolf/mmarco-mMiniLMv2-L12-H384-v1-q8-onnx",
-          "value": "opticsWolf/mmarco-mMiniLMv2-L12-H384-v1-q8-onnx"
+          "value": "opticswolf_mmarco_mminilmv2_l12_h384_v1_q8_onnx"
         },
         {
           "label": "opticsWolf/ms-marco-MiniLM-L-6-v2-q8-onnx",
-          "value": "opticsWolf/ms-marco-MiniLM-L-6-v2-q8-onnx"
+          "value": "opticswolf_ms_marco_minilm_l_6_v2_q8_onnx"
         },
         {
           "label": "opticsWolf/potatr-onnx",
-          "value": "opticsWolf/potatr-onnx"
+          "value": "opticswolf_potatr_onnx"
         },
         {
           "label": "opticsWolf/pp-doclayout-plus-l-onnx",
-          "value": "opticsWolf/pp-doclayout-plus-l-onnx"
+          "value": "opticswolf_pp_doclayout_plus_l_onnx"
         },
         {
           "label": "opticsWolf/rapidocr-ppocrv5-onnx",
-          "value": "opticsWolf/rapidocr-ppocrv5-onnx"
+          "value": "opticswolf_rapidocr_ppocrv5_onnx"
         },
         {
           "label": "opticsWolf/slanet-plus-onnx",
-          "value": "opticsWolf/slanet-plus-onnx"
+          "value": "opticswolf_slanet_plus_onnx"
         },
         {
           "label": "opticsWolf/texteller3-onnx",
-          "value": "opticsWolf/texteller3-onnx"
+          "value": "opticswolf_texteller3_onnx"
         },
         {
           "label": "PaddlePaddle/PP-DocLayout_plus-L_onnx",
-          "value": "PaddlePaddle/PP-DocLayout_plus-L_onnx"
+          "value": "paddlepaddle_pp_doclayout_plus_l_onnx"
         },
         {
           "label": "PaddlePaddle/PP-DocLayoutV2_onnx",
-          "value": "PaddlePaddle/PP-DocLayoutV2_onnx"
+          "value": "paddlepaddle_pp_doclayoutv2_onnx"
         },
         {
           "label": "PaddlePaddle/PP-OCRv5_mobile_det_onnx",
-          "value": "PaddlePaddle/PP-OCRv5_mobile_det_onnx"
+          "value": "paddlepaddle_pp_ocrv5_mobile_det_onnx"
         },
         {
           "label": "PaddlePaddle/PP-OCRv5_mobile_rec_onnx",
-          "value": "PaddlePaddle/PP-OCRv5_mobile_rec_onnx"
+          "value": "paddlepaddle_pp_ocrv5_mobile_rec_onnx"
         },
         {
           "label": "PaddlePaddle/PP-OCRv5_server_det_onnx",
-          "value": "PaddlePaddle/PP-OCRv5_server_det_onnx"
+          "value": "paddlepaddle_pp_ocrv5_server_det_onnx"
         },
         {
           "label": "PaddlePaddle/PP-OCRv5_server_rec_onnx",
-          "value": "PaddlePaddle/PP-OCRv5_server_rec_onnx"
+          "value": "paddlepaddle_pp_ocrv5_server_rec_onnx"
         },
         {
           "label": "Qwen/Qwen3.5-2B-Base",
-          "value": "Qwen/Qwen3.5-2B-Base"
+          "value": "qwen_qwen3_5_2b_base"
         },
         {
           "label": "shawnw3i/Qwen3-Reranker-0.6B-seq-cls-ONNX",
-          "value": "shawnw3i/Qwen3-Reranker-0.6B-seq-cls-ONNX"
+          "value": "shawnw3i_qwen3_reranker_0_6b_seq_cls_onnx"
         },
         {
           "label": "StrandsAgents/strands-decider-2B-qwen3.5-v1-2610",
-          "value": "StrandsAgents/strands-decider-2B-qwen3.5-v1-2610"
+          "value": "strandsagents_strands_decider_2b_qwen3_5_v1_2610"
         },
         {
           "label": "twmht/PP-OCRv5_server_rec_onnx",
-          "value": "twmht/PP-OCRv5_server_rec_onnx"
+          "value": "twmht_pp_ocrv5_server_rec_onnx"
         },
         {
           "label": "wybxc/DocLayout-YOLO-DocStructBench-onnx",
-          "value": "wybxc/DocLayout-YOLO-DocStructBench-onnx"
+          "value": "wybxc_doclayout_yolo_docstructbench_onnx"
         }
       ]
     },
@@ -213,11 +214,11 @@
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
-      "default": "model.safetensors",
+      "default": "model_safetensors",
       "options": [
         {
           "label": "model.safetensors (448.8 MB)",
-          "value": "model.safetensors"
+          "value": "model_safetensors"
         }
       ]
     },

@@ -201,7 +201,11 @@ impl SilkKernel for RoleKernel {
             .into_iter()
             .collect();
         let max_risk = controls::text_trimmed(inputs, "max_risk", "")?;
-        let max_risk = if RISKS.contains(&max_risk.as_str()) { max_risk } else { String::new() };
+        let max_risk = if max_risk == "no_ceiling" || !RISKS.contains(&max_risk.as_str()) {
+            String::new()
+        } else {
+            max_risk
+        };
         let allow_all = controls::flag(inputs, "allow_all", false)?;
         let max_rounds = controls::int(inputs, "max_rounds", DEFAULT_MAX_ROUNDS)?.clamp(1, 64);
 
@@ -312,6 +316,14 @@ mod tests {
     }
 
     #[test]
+    fn the_no_ceiling_token_is_an_empty_risk() {
+        let (outputs, _sink) = compute(PortValues::new().with("max_risk", "no_ceiling"));
+        assert_eq!(outputs.get("role").expect("role")["selector"]["max_risk"], "");
+        let (outputs, _sink) = compute(PortValues::new().with("max_risk", "high"));
+        assert_eq!(outputs.get("role").expect("role")["selector"]["max_risk"], "high");
+    }
+
+    #[test]
     fn instructions_that_are_not_text_are_ignored_rather_than_rendered() {
         let (outputs, _sink) = compute(PortValues::new().with("instructions", json!({"a": 1})));
         assert_eq!(outputs.get("role").expect("role")["instructions"], "");
@@ -374,6 +386,6 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "SilkRoleNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["state"]["api"], 3);
+        assert_eq!(declaration["state"]["api"], 2);
     }
 }

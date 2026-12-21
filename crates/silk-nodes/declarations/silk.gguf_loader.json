@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.gguf_loader",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "GGUF Loader",
     "class": "Silk AI",
@@ -22,40 +21,42 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "model_path",
-      "datatype": "filepath",
-      "description": ""
-    },
-    {
-      "name": "prompt_cache",
-      "datatype": "filepath",
-      "description": ""
-    },
-    {
-      "name": "inference_settings",
-      "datatype": "dict",
-      "description": ""
-    },
-    {
-      "name": "mmproj_path",
-      "datatype": "filepath",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "model_obj",
-      "datatype": "model_handle",
-      "description": ""
-    },
-    {
-      "name": "pool_info",
-      "datatype": "dict",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "model_path",
+        "type": "filepath",
+        "description": ""
+      },
+      {
+        "name": "prompt_cache",
+        "type": "filepath",
+        "description": ""
+      },
+      {
+        "name": "inference_settings",
+        "type": "dict",
+        "description": ""
+      },
+      {
+        "name": "mmproj_path",
+        "type": "filepath",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "model_obj",
+        "type": "model_handle",
+        "description": ""
+      },
+      {
+        "name": "pool_info",
+        "type": "dict",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",
@@ -431,6 +432,6 @@
   "examples": [],
   "native_kernel": "silk.gguf_loader",
   "state": {
-    "api": 5
+    "api": 2
   }
 }

@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.jats_converter",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "JATS Converter",
     "class": "Silk AI",
@@ -22,45 +21,47 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "source",
-      "datatype": "filepath",
-      "description": ""
-    },
-    {
-      "name": "settings",
-      "datatype": "bobine_settings",
-      "description": ""
-    },
-    {
-      "name": "out_dir",
-      "datatype": "dirpath",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "markdown",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "md_path",
-      "datatype": "filepath",
-      "description": ""
-    },
-    {
-      "name": "title",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "info",
-      "datatype": "dict",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "source",
+        "type": "filepath",
+        "description": ""
+      },
+      {
+        "name": "settings",
+        "type": "bobine_settings",
+        "description": ""
+      },
+      {
+        "name": "out_dir",
+        "type": "dirpath",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "markdown",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "md_path",
+        "type": "filepath",
+        "description": ""
+      },
+      {
+        "name": "title",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "info",
+        "type": "dict",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",
@@ -103,6 +104,6 @@
   "examples": [],
   "native_kernel": "silk.jats_converter",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

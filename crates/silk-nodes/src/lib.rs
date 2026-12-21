@@ -10,7 +10,7 @@
 //! boundary is JSON.
 //!
 //! ```text
-//! catalog() ─► KindEntry ─┬─ declaration()  §15.1  weave-declaration-1
+//! catalog() ─► KindEntry ─┬─ declaration()  §15.1  weave-declaration-2
 //!                         └─ make()         §15.2  the kernel
 //! kind("silk.task") ─► Some(&KindEntry)
 //! legacy_v6_replacement("SilkTaskNode") ─► Some("silk.task")
@@ -39,7 +39,7 @@
 //!   `is_legacy_v6_class` / `legacy_v6_replacement`: a v6 `.weave` file's class
 //!   is refused by name, with the kind to make instead.
 //! * [`kinds`] — one module per kind (`kinds::task`).
-//! * [`contract`] — the `weave-declaration-1` schema copy, its digest, and the
+//! * [`contract`] — the `weave-declaration-2` schema copy, its digest, and the
 //!   hand-written check every declaration is held to.
 //! * [`declaration`] — readers for a declaration, and
 //!   [`control_violations`](declaration::control_violations): what a saved

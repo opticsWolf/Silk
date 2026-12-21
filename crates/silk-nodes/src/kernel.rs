@@ -68,7 +68,7 @@ use crate::ports::PortError;
 /// Every method but [`compute`](SilkKernel::compute) has a default, so a pure
 /// declaration with no state of its own implements one function.
 pub trait SilkKernel: Send {
-    /// The kind's `weave-declaration-1` declaration (§15.1, R3). An associated
+    /// The kind's `weave-declaration-2` declaration (§15.1, R3). An associated
     /// function rather than a method: a declaration describes the kind, not this
     /// instance, and Weave registers it once.
     fn declaration() -> Value
@@ -212,14 +212,15 @@ impl SilkShape {
     pub fn from_declaration(declaration: &Value) -> Self {
         let ports = |field: &str| -> Vec<PortShape> {
             declaration
-                .get(field)
+                .get("ports")
+                .and_then(|ports| ports.get(field))
                 .and_then(Value::as_array)
                 .map(|rows| {
                     rows.iter()
                         .filter_map(|row| {
                             Some(PortShape::new(
                                 row.get("name").and_then(Value::as_str)?,
-                                row.get("datatype").and_then(Value::as_str).unwrap_or("any"),
+                                row.get("type").and_then(Value::as_str).unwrap_or("any"),
                             ))
                         })
                         .collect()

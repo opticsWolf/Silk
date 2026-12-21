@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.debate",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Debate",
     "class": "Silk AI",
@@ -23,40 +22,42 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "topic",
-      "datatype": "str",
-      "description": "What the debate is about: the question the judge answers."
-    },
-    {
-      "name": "proposer",
-      "datatype": "model_handle",
-      "description": "The model that proposes. It is also the default for the critic and the judge."
-    },
-    {
-      "name": "critic",
-      "datatype": "model_handle",
-      "description": "The model that attacks each proposal. Unwired, the proposer argues with itself."
-    },
-    {
-      "name": "judge",
-      "datatype": "model_handle",
-      "description": "The model that writes the verdict. Unwired, the proposer judges."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "verdict",
-      "datatype": "str",
-      "description": "The judge's final answer to the topic, after the rounds."
-    },
-    {
-      "name": "transcript",
-      "datatype": "list",
-      "description": "Every turn in order, as `{round, role, text}`: `proposer`, `critic`, and the closing `judge`."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "topic",
+        "type": "str",
+        "description": "What the debate is about: the question the judge answers."
+      },
+      {
+        "name": "proposer",
+        "type": "model_handle",
+        "description": "The model that proposes. It is also the default for the critic and the judge."
+      },
+      {
+        "name": "critic",
+        "type": "model_handle",
+        "description": "The model that attacks each proposal. Unwired, the proposer argues with itself."
+      },
+      {
+        "name": "judge",
+        "type": "model_handle",
+        "description": "The model that writes the verdict. Unwired, the proposer judges."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "verdict",
+        "type": "str",
+        "description": "The judge's final answer to the topic, after the rounds."
+      },
+      {
+        "name": "transcript",
+        "type": "list",
+        "description": "Every turn in order, as `{round, role, text}`: `proposer`, `critic`, and the closing `judge`."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "int",
@@ -87,7 +88,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     }
   ],
   "structure": {
@@ -98,6 +99,6 @@
   "examples": [],
   "native_kernel": "silk.debate",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

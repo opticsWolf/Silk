@@ -170,18 +170,17 @@ fn every_new_declaration_keeps_the_contract() {
         assert!(problems.is_empty(), "{id}: {problems:#?}");
         assert_eq!(declaration["kind"], id);
         assert_eq!(declaration["native_kernel"], id);
-        assert_eq!(declaration["format"], "weave-declaration-1");
+        assert_eq!(declaration["format"], "weave-declaration-2");
         assert_eq!(declaration["module"], "silk-nodes");
         assert_eq!(declaration["language"], "rust");
         assert_eq!(declaration["provider"], "native");
-        assert_eq!(declaration["source"], "native");
-        assert_eq!(declaration["state"]["api"], 1);
+        assert_eq!(declaration["state"]["api"], 2);
         assert!(declaration["meta"].get("supersedes").is_none(), "{id}: aliases a V6 class");
         assert!(declaration["meta"]["description"].as_str().unwrap_or_default().len() > 80);
         // Every port is named once, and every control too.
         let mut names: Vec<&str> = Vec::new();
         for key in ["inputs", "outputs"] {
-            for port in declaration[key].as_array().into_iter().flatten() {
+            for port in declaration["ports"][key].as_array().into_iter().flatten() {
                 names.push(port["name"].as_str().unwrap());
             }
         }

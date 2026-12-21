@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.ensemble",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Classifier Ensemble",
     "class": "Silk AI",
@@ -23,60 +22,62 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "classifier_a",
-      "datatype": "classifier_model",
-      "description": ""
-    },
-    {
-      "name": "classifier_b",
-      "datatype": "classifier_model",
-      "description": ""
-    },
-    {
-      "name": "classifier_c",
-      "datatype": "classifier_model",
-      "description": ""
-    },
-    {
-      "name": "judge_model",
-      "datatype": "model_handle",
-      "description": ""
-    },
-    {
-      "name": "policy",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "agreement",
-      "datatype": "float",
-      "description": ""
-    },
-    {
-      "name": "mode",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "tool_calls_per_run",
-      "datatype": "int",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "classifier",
-      "datatype": "silk_classifier",
-      "description": ""
-    },
-    {
-      "name": "stats",
-      "datatype": "dict",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "classifier_a",
+        "type": "classifier_model",
+        "description": ""
+      },
+      {
+        "name": "classifier_b",
+        "type": "classifier_model",
+        "description": ""
+      },
+      {
+        "name": "classifier_c",
+        "type": "classifier_model",
+        "description": ""
+      },
+      {
+        "name": "judge_model",
+        "type": "model_handle",
+        "description": ""
+      },
+      {
+        "name": "policy",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "agreement",
+        "type": "float",
+        "description": ""
+      },
+      {
+        "name": "mode",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "tool_calls_per_run",
+        "type": "int",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "classifier",
+        "type": "silk_classifier",
+        "description": ""
+      },
+      {
+        "name": "stats",
+        "type": "dict",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "x-silk.preset",

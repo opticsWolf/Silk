@@ -29,7 +29,7 @@ use crate::kernel::SilkKernel;
 pub struct KindEntry {
     /// The kind id, `silk.<name>`.
     pub id: &'static str,
-    /// The `weave-declaration-1` JSON text (`declarations/<kind>.json`).
+    /// The `weave-declaration-2` JSON text (`declarations/<kind>.json`).
     pub declaration: &'static str,
     /// A new kernel for one node of this kind.
     pub make: fn() -> Box<dyn SilkKernel>,

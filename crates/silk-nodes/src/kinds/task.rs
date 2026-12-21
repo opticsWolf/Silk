@@ -167,7 +167,11 @@ fn read(inputs: &PortValues) -> Result<(String, String, String), NodeError> {
 /// appears in the same directory. The unnamed case stays unnamed — that is how
 /// several agents share one plan on purpose.
 pub fn plan_ref(root: &str, choice: &str, name: &str, rows: &[PlanRow]) -> PlanRef {
-    let choice = if choice.is_empty() { NEW_PLAN } else { choice };
+    let choice = match choice {
+        "" | "new_plan" => NEW_PLAN,
+        "newest_under_root" => NEWEST,
+        other => other,
+    };
     if choice == NEWEST {
         return PlanRef { root: root.to_string(), label: NEWEST.to_string(), ..PlanRef::default() };
     }
@@ -282,11 +286,22 @@ mod tests {
         let root = root_with_session();
         let inputs = PortValues::new()
             .with("root_paths", json!([root.path().display().to_string()]))
-            .with("plan_choice", NEWEST);
+            .with("plan_choice", "newest_under_root");
         let (plan, status) = compute(inputs);
         assert_eq!(plan["db_path"], "");
         assert_eq!(plan["label"], NEWEST);
         assert_eq!(status, "newest of 1 plan(s) under the root — shared discovery, not a named plan");
+    }
+
+    #[test]
+    fn the_new_plan_token_is_the_unnamed_case() {
+        let root = tempfile::tempdir().unwrap();
+        let inputs = PortValues::new()
+            .with("root_paths", json!([root.path().display().to_string()]))
+            .with("plan_choice", "new_plan");
+        let (plan, status) = compute(inputs);
+        assert_eq!(plan["label"], "plan-graph");
+        assert!(status.ends_with("plan-graph · new plan, not created yet"), "{status}");
     }
 
     #[test]

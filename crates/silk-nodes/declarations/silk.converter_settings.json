@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.converter_settings",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Converter Settings",
     "class": "Silk AI",
@@ -22,45 +21,47 @@
     "version": 2
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "routing",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "device",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "precision",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "table_backend",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "image_mode",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "cache_dir",
-      "datatype": "dirpath",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "settings",
-      "datatype": "bobine_settings",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "routing",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "device",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "precision",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "table_backend",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "image_mode",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "cache_dir",
+        "type": "dirpath",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "settings",
+        "type": "bobine_settings",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "choice",

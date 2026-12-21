@@ -492,9 +492,9 @@ mod tests {
         );
         let declaration = ExcelConverterKernel::declaration();
         assert_eq!(declaration["kind"], "silk.excel_converter");
-        assert_eq!(declaration["outputs"][1]["datatype"], "list");
+        assert_eq!(declaration["ports"]["outputs"][1]["type"], "list");
         let declaration = JatsConverterKernel::declaration();
         assert_eq!(declaration["kind"], "silk.jats_converter");
-        assert_eq!(declaration["state"]["api"], 1);
+        assert_eq!(declaration["state"]["api"], 2);
     }
 }

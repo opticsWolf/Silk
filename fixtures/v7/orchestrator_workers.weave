@@ -109,7 +109,7 @@
           ]
         ],
         "params": {
-          "model": "claude-sonnet-5-5",
+          "model": "claude_sonnet_5_5",
           "credential": "OPENCODE_API_KEY",
           "supports_tools": true,
           "context_length": 0

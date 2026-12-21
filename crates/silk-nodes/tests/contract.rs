@@ -57,8 +57,8 @@ fn the_schema_copy_is_the_bytes_the_digest_names() {
         path.display()
     );
     // The same file `silk-wire` vendors, so a Weave revision bumps both.
-    assert_eq!(DECLARATION_SCHEMA_SHA256, silk_wire::contracts::WEAVE_DECLARATION_1_0.sha256);
-    let vendored = repo_dir().join("contracts").join(silk_wire::contracts::WEAVE_DECLARATION_1_0.path);
+    assert_eq!(DECLARATION_SCHEMA_SHA256, silk_wire::contracts::WEAVE_DECLARATION_2_0.sha256);
+    let vendored = repo_dir().join("contracts").join(silk_wire::contracts::WEAVE_DECLARATION_2_0.path);
     let theirs = std::fs::read(&vendored).unwrap_or_else(|e| panic!("{}: {e}", vendored.display()));
     assert_eq!(bytes, theirs, "the two copies of the declaration schema disagree");
 }
@@ -81,11 +81,10 @@ fn every_registered_kind_declares_itself_against_the_file_it_ships() {
         assert_eq!(text, entry.declaration, "{}: the embedded text is not {}", entry.id, path.display());
         let parsed: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(declaration::kind(&parsed), Some(entry.id));
-        assert_eq!(parsed["format"], "weave-declaration-1");
+        assert_eq!(parsed["format"], "weave-declaration-2");
         assert_eq!(parsed["native_kernel"], entry.id);
         assert_eq!(parsed["language"], "rust");
         assert_eq!(parsed["provider"], "native");
-        assert_eq!(parsed["source"], "native");
     }
 }
 
@@ -99,7 +98,7 @@ fn the_declarations_directory_is_exactly_the_registry() {
     assert!(missing.is_empty(), "declarations/ is missing a registered kind: {missing:?}");
 }
 
-/// The one widget-layer field a `weave-declaration-1` control must not name any
+/// The one widget-layer field a `weave-declaration-2` control must not name any
 /// more: a v7 control is one of the schema's kinds or an `x-silk.<name>`
 /// extension the renderer knows, so a V6 Qt class has no home in a declaration.
 #[test]

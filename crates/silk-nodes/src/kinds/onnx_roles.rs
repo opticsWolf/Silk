@@ -46,7 +46,7 @@
 //! changed (`_on_role_changed`, `_sync_choices`): an embedder offers
 //! `auto/fp32/fp16/int8`, a reranker `auto/fp32/q8`, a decision model
 //! `auto/fp32/q8`, and the widths are the chosen model's own ladder. A
-//! `weave-declaration-1` control has one option list, so the declaration carries
+//! `weave-declaration-2` control has one option list, so the declaration carries
 //! the **union** of both and this module still holds each role to its own
 //! ([`shipped`]): the rows show a few values a particular role will refuse, and
 //! `compute` refuses them with the same sentence Python raised.

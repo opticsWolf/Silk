@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.graph_invoke",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Graph Invoke",
     "class": "Silk AI",
@@ -22,35 +21,37 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "graph",
-      "datatype": "filepath",
-      "description": "The `.weave` graph to invoke. Overrides the path control when wired."
-    },
-    {
-      "name": "inputs",
-      "datatype": "dict",
-      "description": "What to hand the target graph: a map of input port name to value."
-    },
-    {
-      "name": "trigger",
-      "datatype": "exec",
-      "description": "Wire any agent's 'done' or another gate here to invoke the graph when that finishes."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "outputs",
-      "datatype": "dict",
-      "description": "What the target graph answered, by output port name. Empty when it was never run."
-    },
-    {
-      "name": "status",
-      "datatype": "str",
-      "description": "What happened: `dispatched`, `standalone`, `unsupported` or `refused`."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "graph",
+        "type": "filepath",
+        "description": "The `.weave` graph to invoke. Overrides the path control when wired."
+      },
+      {
+        "name": "inputs",
+        "type": "dict",
+        "description": "What to hand the target graph: a map of input port name to value."
+      },
+      {
+        "name": "trigger",
+        "type": "exec",
+        "description": "Wire any agent's 'done' or another gate here to invoke the graph when that finishes."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "outputs",
+        "type": "dict",
+        "description": "What the target graph answered, by output port name. Empty when it was never run."
+      },
+      {
+        "name": "status",
+        "type": "str",
+        "description": "What happened: `dispatched`, `standalone`, `unsupported` or `refused`."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",
@@ -85,7 +86,7 @@
       "datatype": "str",
       "persisted": false,
       "multiline": true,
-      "default": "—"
+      "default": "\u2014"
     }
   ],
   "structure": {
@@ -96,6 +97,6 @@
   "examples": [],
   "native_kernel": "silk.graph_invoke",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

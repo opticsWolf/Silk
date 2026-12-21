@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.jev_loader",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Jev Loader",
     "class": "Silk AI",
@@ -23,25 +22,27 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "endpoint",
-      "datatype": "endpoint",
-      "description": ""
-    },
-    {
-      "name": "model",
-      "datatype": "string",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "model_obj",
-      "datatype": "classifier_model",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "endpoint",
+        "type": "endpoint",
+        "description": ""
+      },
+      {
+        "name": "model",
+        "type": "string",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "model_obj",
+        "type": "classifier_model",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "text",

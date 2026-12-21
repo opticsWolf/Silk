@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.classifier",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Silk Classifier",
     "class": "Silk AI",
@@ -22,30 +21,32 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "classifier_model",
-      "datatype": "classifier_model",
-      "description": ""
-    },
-    {
-      "name": "judge_model",
-      "datatype": "model_handle",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "classifier",
-      "datatype": "silk_classifier",
-      "description": ""
-    },
-    {
-      "name": "stats",
-      "datatype": "dict",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "classifier_model",
+        "type": "classifier_model",
+        "description": ""
+      },
+      {
+        "name": "judge_model",
+        "type": "model_handle",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "classifier",
+        "type": "silk_classifier",
+        "description": ""
+      },
+      {
+        "name": "stats",
+        "type": "dict",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "x-silk.preset",
@@ -120,6 +121,6 @@
   "examples": [],
   "native_kernel": "silk.classifier",
   "state": {
-    "api": 5
+    "api": 2
   }
 }

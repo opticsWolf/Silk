@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.excel_converter",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Excel Converter",
     "class": "Silk AI",
@@ -22,35 +21,37 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "source",
-      "datatype": "filepath",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "markdown",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "sheets",
-      "datatype": "list",
-      "description": ""
-    },
-    {
-      "name": "csv_by_sheet",
-      "datatype": "dict",
-      "description": ""
-    },
-    {
-      "name": "json",
-      "datatype": "string",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "source",
+        "type": "filepath",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "markdown",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "sheets",
+        "type": "list",
+        "description": ""
+      },
+      {
+        "name": "csv_by_sheet",
+        "type": "dict",
+        "description": ""
+      },
+      {
+        "name": "json",
+        "type": "string",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",
@@ -83,6 +84,6 @@
   "examples": [],
   "native_kernel": "silk.excel_converter",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

@@ -48,6 +48,18 @@ pub const DECLARATION: &str = include_str!("../../declarations/silk.endpoint.jso
 /// What a node with no URL says instead of a provider's own note.
 pub const NO_URL: &str = "No URL yet. Pick a provider, or type an endpoint's base URL.";
 
+/// A provider control's saved token or typed key as `provider_for`'s key:
+/// lower-cased, blank is `custom`, and the `opencode_go` choice token maps back
+/// to the preset key `opencode-go`.
+pub fn provider_key(raw: &str) -> String {
+    let key = raw.trim().to_ascii_lowercase();
+    match key.as_str() {
+        "" => "custom".to_string(),
+        "opencode_go" => "opencode-go".to_string(),
+        _ => key,
+    }
+}
+
 /// *note*, or the line that names the fix when a preset has no note.
 pub fn note_or_no_url(note: &str) -> String {
     if note.trim().is_empty() {
@@ -95,8 +107,7 @@ pub struct EndpointSpec {
 impl EndpointSpec {
     /// The three rows off the ports (Python's `provider_spec_from`).
     fn read(inputs: &PortValues) -> Result<Self, NodeError> {
-        let provider = controls::text_trimmed(inputs, "provider", "custom")?;
-        let provider = if provider.is_empty() { "custom".to_string() } else { provider.to_ascii_lowercase() };
+        let provider = provider_key(&controls::text_trimmed(inputs, "provider", "custom")?);
         Ok(EndpointSpec {
             provider,
             base_url: controls::text_trimmed(inputs, "base_url", "")?,
@@ -188,6 +199,17 @@ mod tests {
     }
 
     #[test]
+    fn the_opencode_go_choice_token_reaches_its_preset() {
+        let (value, status) = compute(
+            PortValues::new()
+                .with("provider", "opencode_go")
+                .with("base_url", "https://opencode.ai/zen/go/v1"),
+        );
+        assert_eq!(value["provider"], "opencode-go");
+        assert!(status.starts_with("OpenCode Go → "), "{status}");
+    }
+
+    #[test]
     fn a_custom_provider_with_no_url_says_what_to_do() {
         let (value, status) = compute(PortValues::new());
         assert!(value.is_null());
@@ -234,6 +256,6 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "SilkEndpointNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["outputs"][0]["datatype"], "endpoint");
+        assert_eq!(declaration["ports"]["outputs"][0]["type"], "endpoint");
     }
 }

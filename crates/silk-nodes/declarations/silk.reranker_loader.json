@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.reranker_loader",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Reranker Loader",
     "class": "Silk AI",
@@ -22,20 +21,22 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "model_path",
-      "datatype": "filepath",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "reranker",
-      "datatype": "reranker_model",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "model_path",
+        "type": "filepath",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "reranker",
+        "type": "reranker_model",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",
@@ -125,6 +126,6 @@
   "examples": [],
   "native_kernel": "silk.reranker_loader",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

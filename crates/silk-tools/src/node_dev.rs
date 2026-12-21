@@ -319,7 +319,7 @@ fn scratch_manifest(env: &NodeDevEnv) -> String {
     for kind in env.kinds() {
         if env.wasm(&kind).is_file() {
             s += &format!(
-                "\n[[component]]\nid = \"{}\"\nprovider = \"wasm\"\npath = \"bin/{}.wasm\"\ncontract = \"weave-node 1.3\"\nnodes = [\"{kind}\"]\n",
+                "\n[[component]]\nid = \"{}\"\nprovider = \"wasm\"\npath = \"bin/{}.wasm\"\ncontract = \"weave-node 2.0\"\nnodes = [\"{kind}\"]\n",
                 env.component(&kind),
                 snake(&kind)
             );
@@ -596,18 +596,22 @@ fn load(env: &NodeDevEnv, c: &WeaveControlClient, a: &Args) -> Res {
         return Ok(json!({"ok": false, "kind": kind, "refused": bad}));
     }
     let kinds = loaded_scratch(c, env)?.map(|s| s["kinds"].clone()).unwrap_or(json!([]));
-    // The name place_node takes: the kind as `graph.kinds` lists it, from
-    // this set's module.
-    let decls = c.call_blocking("graph.kinds", json!({})).map_err(|e| e.to_string())?;
-    let placed_as = decls["kinds"]
+    // The name place_node takes: the kind as the compact `graph.kinds` index
+    // lists it. A declaration has no `provider`/`source` field to filter on any
+    // more: the set's kind is found by its name (exact or namespaced).
+    let found = c
+        .call_blocking("graph.kinds", json!({"query": kind, "detail": "index"}))
+        .map_err(|e| e.to_string())?;
+    let placed_as = found["kinds"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|d| {
-            d["meta"]["title"].as_str() == Some(&kind)
-                || d["kind"].as_str().is_some_and(|k| k.ends_with(&kind))
+            d["name"].as_str() == Some(&kind)
+                || d["kind"]
+                    .as_str()
+                    .is_some_and(|k| k == kind || k.ends_with(&format!(":{kind}")) || k.ends_with(&kind))
         })
-        .filter(|d| d["provider"] == "wasm" || d["source"].as_str().is_some_and(|s| s.contains(SCRATCH_SET)))
         .find_map(|d| d["kind"].as_str().map(String::from));
     state["loaded"] = json!(sha);
     env.save_state(&kind, &state)?;
@@ -698,7 +702,7 @@ fn promote(env: &NodeDevEnv, c: Option<&WeaveControlClient>, a: &Args) -> Res {
     let comp = format!("{set_id}.{}", snake(&kind));
     if !text.contains(&format!("id = \"{comp}\"")) {
         text += &format!(
-            "\n[[component]]\nid = \"{comp}\"\nprovider = \"wasm\"\npath = \"bin/{file}\"\ncontract = \"weave-node 1.3\"\nnodes = [\"{kind}\"]\n"
+            "\n[[component]]\nid = \"{comp}\"\nprovider = \"wasm\"\npath = \"bin/{file}\"\ncontract = \"weave-node 2.0\"\nnodes = [\"{kind}\"]\n"
         );
     }
     write(&manifest, &text)?;

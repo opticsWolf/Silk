@@ -1,15 +1,14 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.human_gate",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Human Gate",
     "class": "Silk AI",
     "subclass": "Topology",
-    "description": "Stops the graph and asks a person: a real decision is raised in Silk's inbox with the title, the prompt and the payload, and the node waits for the answer. A yes passes the payload on, and every way of not getting one is a no — a timeout, a stopped run and an unanswered question all read as refused.",
+    "description": "Stops the graph and asks a person: a real decision is raised in Silk's inbox with the title, the prompt and the payload, and the node waits for the answer. A yes passes the payload on, and every way of not getting one is a no \u2014 a timeout, a stopped run and an unanswered question all read as refused.",
     "tags": [
       "silk",
       "human",
@@ -23,35 +22,37 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "payload",
-      "datatype": "any",
-      "description": "What the person is approving. It comes back out on `value` unchanged."
-    },
-    {
-      "name": "trigger",
-      "datatype": "exec",
-      "description": "Wire any agent's 'done' or another gate here to raise the question when that finishes."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "approved",
-      "datatype": "bool",
-      "description": "Whether a person said yes. A timeout, a stopped run and an unanswered question are all `false` (D36)."
-    },
-    {
-      "name": "value",
-      "datatype": "any",
-      "description": "The payload, passed through so the graph reads the same whether it was approved or not."
-    },
-    {
-      "name": "comment",
-      "datatype": "str",
-      "description": "What the person said when they said no. Empty on a yes."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "payload",
+        "type": "any",
+        "description": "What the person is approving. It comes back out on `value` unchanged."
+      },
+      {
+        "name": "trigger",
+        "type": "exec",
+        "description": "Wire any agent's 'done' or another gate here to raise the question when that finishes."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "approved",
+        "type": "bool",
+        "description": "Whether a person said yes. A timeout, a stopped run and an unanswered question are all `false` (D36)."
+      },
+      {
+        "name": "value",
+        "type": "any",
+        "description": "The payload, passed through so the graph reads the same whether it was approved or not."
+      },
+      {
+        "name": "comment",
+        "type": "str",
+        "description": "What the person said when they said no. Empty on a yes."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "text",
@@ -93,7 +94,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     }
   ],
   "structure": {
@@ -104,6 +105,6 @@
   "examples": [],
   "native_kernel": "silk.human_gate",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

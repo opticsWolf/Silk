@@ -1560,7 +1560,7 @@ mod tests {
     #[test]
     fn neither_the_form_nor_the_plan_carries_an_executable() {
         let declaration = KnowledgeGraphKernel::declaration();
-        let ports: Vec<&str> = declaration["inputs"]
+        let ports: Vec<&str> = declaration["ports"]["inputs"]
             .as_array()
             .expect("ports")
             .iter()
@@ -1798,7 +1798,7 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "SilkKnowledgeGraphNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["state"]["api"], 7);
+        assert_eq!(declaration["state"]["api"], 2);
     }
 
     fn plan_error(inputs: &PortValues) -> String {

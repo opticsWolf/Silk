@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.sub_agent",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Sub-Agent",
     "class": "Silk AI",
@@ -23,50 +22,52 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "prompt",
-      "datatype": "str",
-      "description": "What to ask this sub-agent."
-    },
-    {
-      "name": "model_obj",
-      "datatype": "model_handle",
-      "description": "The model it generates with: a pool, an endpoint or a chain."
-    },
-    {
-      "name": "role",
-      "datatype": "silk_role",
-      "description": "Instructions and limits for this sub-agent. A wired role's own `max_rounds` wins over the control."
-    },
-    {
-      "name": "toolset",
-      "datatype": "silk_toolset",
-      "description": "A `silk_toolset`: the tools this turn may use. The node mounts no tool box of its own, so what it honours is the set — it narrows the role, and the status line says how many it was given."
-    },
-    {
-      "name": "session",
-      "datatype": "str",
-      "description": "Continue this session: the turns it holds are restored before the prompt is sent."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "response",
-      "datatype": "str",
-      "description": "The sub-agent's answer."
-    },
-    {
-      "name": "session_id",
-      "datatype": "str",
-      "description": "The session that holds this conversation. Wire it into another sub-agent's `session` to continue the same conversation there."
-    },
-    {
-      "name": "transcript",
-      "datatype": "list",
-      "description": "Every turn the session holds, oldest first, as `{role, content}`."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "prompt",
+        "type": "str",
+        "description": "What to ask this sub-agent."
+      },
+      {
+        "name": "model_obj",
+        "type": "model_handle",
+        "description": "The model it generates with: a pool, an endpoint or a chain."
+      },
+      {
+        "name": "role",
+        "type": "silk_role",
+        "description": "Instructions and limits for this sub-agent. A wired role's own `max_rounds` wins over the control."
+      },
+      {
+        "name": "toolset",
+        "type": "silk_toolset",
+        "description": "A `silk_toolset`: the tools this turn may use. The node mounts no tool box of its own, so what it honours is the set \u2014 it narrows the role, and the status line says how many it was given."
+      },
+      {
+        "name": "session",
+        "type": "str",
+        "description": "Continue this session: the turns it holds are restored before the prompt is sent."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "response",
+        "type": "str",
+        "description": "The sub-agent's answer."
+      },
+      {
+        "name": "session_id",
+        "type": "str",
+        "description": "The session that holds this conversation. Wire it into another sub-agent's `session` to continue the same conversation there."
+      },
+      {
+        "name": "transcript",
+        "type": "list",
+        "description": "Every turn the session holds, oldest first, as `{role, content}`."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "text",
@@ -116,7 +117,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     },
     {
       "kind": "display",
@@ -125,7 +126,7 @@
       "datatype": "str",
       "persisted": false,
       "multiline": true,
-      "default": "—"
+      "default": "\u2014"
     }
   ],
   "structure": {
@@ -136,6 +137,6 @@
   "examples": [],
   "native_kernel": "silk.sub_agent",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

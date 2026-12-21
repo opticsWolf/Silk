@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.inference_settings",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Inference Settings",
     "class": "Silk AI",
@@ -22,14 +21,16 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [],
-  "outputs": [
-    {
-      "name": "gen_params",
-      "datatype": "dict",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "gen_params",
+        "type": "dict",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "x-silk.preset",
@@ -85,7 +86,7 @@
       "datatype": "str",
       "persisted": true,
       "default": "",
-      "placeholder": "Enter comma-separated stop strings…"
+      "placeholder": "Enter comma-separated stop strings\u2026"
     },
     {
       "kind": "int",

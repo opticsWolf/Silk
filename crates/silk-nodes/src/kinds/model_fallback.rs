@@ -439,8 +439,12 @@ mod tests {
             "SilkModelFallbackNode: a v7 declaration aliases no V6 class"
         );
         // The harness holds a kind to its V6 document's ports.
-        let ports: Vec<&str> =
-            declaration["inputs"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        let ports: Vec<&str> = declaration["ports"]["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
         assert_eq!(ports, vec![PRIMARY, FALLBACK]);
     }
 }

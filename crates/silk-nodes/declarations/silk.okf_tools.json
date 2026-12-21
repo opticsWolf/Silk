@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.okf_tools",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Knowledge Tools",
     "class": "Silk AI",
@@ -22,25 +21,27 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "knowledge_graph",
-      "datatype": "okf_graph",
-      "description": "The graph the tools act on. Without it the toolset names the database below instead, and the tools refuse rather than guess."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "toolset",
-      "datatype": "silk_toolset",
-      "description": "The descriptor a toolbox or an agent accepts: a recipe whose one entry is the graph, the tools this node exposes, and the approval floor they are held to."
-    },
-    {
-      "name": "tools",
-      "datatype": "list",
-      "description": "The tool names this node exposes, in the order they are offered."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "knowledge_graph",
+        "type": "okf_graph",
+        "description": "The graph the tools act on. Without it the toolset names the database below instead, and the tools refuse rather than guess."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "toolset",
+        "type": "silk_toolset",
+        "description": "The descriptor a toolbox or an agent accepts: a recipe whose one entry is the graph, the tools this node exposes, and the approval floor they are held to."
+      },
+      {
+        "name": "tools",
+        "type": "list",
+        "description": "The tool names this node exposes, in the order they are offered."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",
@@ -112,7 +113,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     }
   ],
   "structure": {
@@ -123,6 +124,6 @@
   "examples": [],
   "native_kernel": "silk.okf_tools",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

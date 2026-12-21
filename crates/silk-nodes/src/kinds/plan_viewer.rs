@@ -375,6 +375,6 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "SilkPlanViewerNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["outputs"].as_array().unwrap().len(), 3);
+        assert_eq!(declaration["ports"]["outputs"].as_array().unwrap().len(), 3);
     }
 }

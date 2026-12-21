@@ -38,11 +38,11 @@ fn every_vendored_file_is_the_bytes_its_digest_names() {
 
 #[test]
 fn the_declaration_schema_is_the_revision_it_claims() {
-    let v = silk_wire::contracts::WEAVE_DECLARATION_1_0;
+    let v = silk_wire::contracts::WEAVE_DECLARATION_2_0;
     let text = std::fs::read_to_string(contracts_dir().join(v.path)).unwrap();
     let schema: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(schema["$id"], v.revision);
-    assert_eq!(schema["properties"]["format"]["const"], "weave-declaration-1");
+    assert_eq!(schema["properties"]["format"]["const"], "weave-declaration-2");
 }
 
 #[test]

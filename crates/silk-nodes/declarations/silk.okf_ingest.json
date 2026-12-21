@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.okf_ingest",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Knowledge Ingest",
     "class": "Silk AI",
@@ -22,40 +21,42 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "knowledge_graph",
-      "datatype": "okf_graph",
-      "description": "The graph to write to: wire a Knowledge Graph node's handle here and its database, lane and space are the ones used. Empty means the db_path below is the graph."
-    },
-    {
-      "name": "sources",
-      "datatype": "list",
-      "description": "What to ingest: each item is a path to a file that exists (imported as it is), a path that does not (reported, never invented), or text to store as a concept. A map item is one concept, with title, text and tags."
-    },
-    {
-      "name": "exec_in",
-      "datatype": "exec",
-      "description": "Wire an agent's 'done' or a trigger here to ingest again."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "ingested_count",
-      "datatype": "int",
-      "description": "How many sources the graph took. A dry run writes nothing, so it counts 0."
-    },
-    {
-      "name": "job_report",
-      "datatype": "dict",
-      "description": "One row per source: what it was (file or text), where it went, and what the graph answered."
-    },
-    {
-      "name": "knowledge_graph",
-      "datatype": "okf_graph",
-      "description": "The same graph handle, so the graph can be queried downstream of the write."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "knowledge_graph",
+        "type": "okf_graph",
+        "description": "The graph to write to: wire a Knowledge Graph node's handle here and its database, lane and space are the ones used. Empty means the db_path below is the graph."
+      },
+      {
+        "name": "sources",
+        "type": "list",
+        "description": "What to ingest: each item is a path to a file that exists (imported as it is), a path that does not (reported, never invented), or text to store as a concept. A map item is one concept, with title, text and tags."
+      },
+      {
+        "name": "exec_in",
+        "type": "exec",
+        "description": "Wire an agent's 'done' or a trigger here to ingest again."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "ingested_count",
+        "type": "int",
+        "description": "How many sources the graph took. A dry run writes nothing, so it counts 0."
+      },
+      {
+        "name": "job_report",
+        "type": "dict",
+        "description": "One row per source: what it was (file or text), where it went, and what the graph answered."
+      },
+      {
+        "name": "knowledge_graph",
+        "type": "okf_graph",
+        "description": "The same graph handle, so the graph can be queried downstream of the write."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",
@@ -98,7 +99,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     }
   ],
   "structure": {
@@ -109,6 +110,6 @@
   "examples": [],
   "native_kernel": "silk.okf_ingest",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

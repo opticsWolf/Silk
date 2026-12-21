@@ -1,15 +1,14 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.model_router",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Model Router",
     "class": "Silk AI",
     "subclass": "Models",
-    "description": "Picks one model out of the pool a person wired — by window, by length, by keyword, by price or in turn — and says which one it picked, so one downstream agent can serve a cheap prompt with a fast model and a hard one with a reasoning model without a second graph.",
+    "description": "Picks one model out of the pool a person wired \u2014 by window, by length, by keyword, by price or in turn \u2014 and says which one it picked, so one downstream agent can serve a cheap prompt with a fast model and a hard one with a reasoning model without a second graph.",
     "tags": [
       "silk",
       "router",
@@ -22,45 +21,47 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "prompt",
-      "datatype": "str",
-      "description": "What is about to be asked of the model. The strategies read its length, its words and its size."
-    },
-    {
-      "name": "primary",
-      "datatype": "model_handle",
-      "description": "The model that answers everything the strategy does not route away."
-    },
-    {
-      "name": "fast",
-      "datatype": "model_handle",
-      "description": "The cheap, quick model: what the length strategy picks for a short prompt."
-    },
-    {
-      "name": "reasoning",
-      "datatype": "model_handle",
-      "description": "The careful model: what the keyword and length strategies pick when a prompt is hard."
-    },
-    {
-      "name": "models",
-      "datatype": "list",
-      "description": "More candidates, after the three named ones, as a list of model handles."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "model",
-      "datatype": "model_handle",
-      "description": "The model the strategy picked. Wire it into the agent downstream."
-    },
-    {
-      "name": "selected_route",
-      "datatype": "str",
-      "description": "What was chosen and why, in one line: `keyword → reasoning:qwen3-32b`."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "prompt",
+        "type": "str",
+        "description": "What is about to be asked of the model. The strategies read its length, its words and its size."
+      },
+      {
+        "name": "primary",
+        "type": "model_handle",
+        "description": "The model that answers everything the strategy does not route away."
+      },
+      {
+        "name": "fast",
+        "type": "model_handle",
+        "description": "The cheap, quick model: what the length strategy picks for a short prompt."
+      },
+      {
+        "name": "reasoning",
+        "type": "model_handle",
+        "description": "The careful model: what the keyword and length strategies pick when a prompt is hard."
+      },
+      {
+        "name": "models",
+        "type": "list",
+        "description": "More candidates, after the three named ones, as a list of model handles."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "model",
+        "type": "model_handle",
+        "description": "The model the strategy picked. Wire it into the agent downstream."
+      },
+      {
+        "name": "selected_route",
+        "type": "str",
+        "description": "What was chosen and why, in one line: `keyword \u2192 reasoning:qwen3-32b`."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "choice",
@@ -134,7 +135,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     }
   ],
   "structure": {
@@ -145,6 +146,6 @@
   "examples": [],
   "native_kernel": "silk.model_router",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

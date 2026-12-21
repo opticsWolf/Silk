@@ -2291,8 +2291,8 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "SilkAgentNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["state"]["api"], 3, "V6's node_state_api");
-        let inputs: Vec<&str> = declaration["inputs"]
+        assert_eq!(declaration["state"]["api"], 2, "V6's node_state_api");
+        let inputs: Vec<&str> = declaration["ports"]["inputs"]
             .as_array()
             .expect("ports")
             .iter()
@@ -2314,8 +2314,8 @@ mod tests {
             ],
             "V6's order, which a saved wire is read in"
         );
-        assert_eq!(declaration["outputs"][2]["name"], "events");
-        assert_eq!(declaration["outputs"][2]["datatype"], "events", "the v7 upgrade from V6's `dict`");
+        assert_eq!(declaration["ports"]["outputs"][2]["name"], "events");
+        assert_eq!(declaration["ports"]["outputs"][2]["type"], "events", "the v7 upgrade from V6's `dict`");
         for control in declaration["controls"].as_array().expect("controls") {
             assert!(control.get("widget_class").is_none(), "{control}");
         }

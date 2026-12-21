@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.model",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Model",
     "class": "Silk AI",
@@ -23,40 +22,42 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "endpoint",
-      "datatype": "endpoint",
-      "description": ""
-    },
-    {
-      "name": "model",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "context_max",
-      "datatype": "int",
-      "description": ""
-    },
-    {
-      "name": "context_length",
-      "datatype": "int",
-      "description": ""
-    },
-    {
-      "name": "supports_tools",
-      "datatype": "bool",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "model_obj",
-      "datatype": "model_handle",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "endpoint",
+        "type": "endpoint",
+        "description": ""
+      },
+      {
+        "name": "model",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "context_max",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "context_length",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "supports_tools",
+        "type": "bool",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "model_obj",
+        "type": "model_handle",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "x-silk.model_picker",
@@ -139,6 +140,6 @@
   "examples": [],
   "native_kernel": "silk.model",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

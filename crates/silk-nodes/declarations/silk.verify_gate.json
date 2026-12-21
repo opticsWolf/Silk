@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.verify_gate",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Verify Gate",
     "class": "Silk AI",
@@ -22,50 +21,52 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "candidate",
-      "datatype": "any",
-      "description": "What to check: text, or anything whose JSON spelling the rule reads."
-    },
-    {
-      "name": "criteria",
-      "datatype": "str",
-      "description": "What the candidate must satisfy, in the words the judge model reads."
-    },
-    {
-      "name": "model_obj",
-      "datatype": "model_handle",
-      "description": "The model that judges and revises. Only the `model` rule needs it."
-    },
-    {
-      "name": "exec_in",
-      "datatype": "exec",
-      "description": "Wire any agent's 'done' here to check what it wrote."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "passed",
-      "datatype": "bool",
-      "description": "Whether the candidate satisfied the criteria within the retries allowed."
-    },
-    {
-      "name": "result",
-      "datatype": "str",
-      "description": "The candidate as it ended up: the one that was wired in, or the last revision the judge asked for."
-    },
-    {
-      "name": "feedback",
-      "datatype": "str",
-      "description": "Why it did not pass. Empty when it did."
-    },
-    {
-      "name": "attempts",
-      "datatype": "int",
-      "description": "How many times the candidate was checked."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "candidate",
+        "type": "any",
+        "description": "What to check: text, or anything whose JSON spelling the rule reads."
+      },
+      {
+        "name": "criteria",
+        "type": "str",
+        "description": "What the candidate must satisfy, in the words the judge model reads."
+      },
+      {
+        "name": "model_obj",
+        "type": "model_handle",
+        "description": "The model that judges and revises. Only the `model` rule needs it."
+      },
+      {
+        "name": "exec_in",
+        "type": "exec",
+        "description": "Wire any agent's 'done' here to check what it wrote."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "passed",
+        "type": "bool",
+        "description": "Whether the candidate satisfied the criteria within the retries allowed."
+      },
+      {
+        "name": "result",
+        "type": "str",
+        "description": "The candidate as it ended up: the one that was wired in, or the last revision the judge asked for."
+      },
+      {
+        "name": "feedback",
+        "type": "str",
+        "description": "Why it did not pass. Empty when it did."
+      },
+      {
+        "name": "attempts",
+        "type": "int",
+        "description": "How many times the candidate was checked."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "choice",
@@ -133,7 +134,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     }
   ],
   "structure": {
@@ -144,6 +145,6 @@
   "examples": [],
   "native_kernel": "silk.verify_gate",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

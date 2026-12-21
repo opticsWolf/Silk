@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.model_fallback",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Model Fallback",
     "class": "Silk AI",
@@ -25,25 +24,27 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "primary",
-      "datatype": "model_handle",
-      "description": ""
-    },
-    {
-      "name": "fallback",
-      "datatype": "model_handle",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "model_obj",
-      "datatype": "model_handle",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "primary",
+        "type": "model_handle",
+        "description": ""
+      },
+      {
+        "name": "fallback",
+        "type": "model_handle",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "model_obj",
+        "type": "model_handle",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "display",
@@ -72,6 +73,6 @@
   "examples": [],
   "native_kernel": "silk.model_fallback",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

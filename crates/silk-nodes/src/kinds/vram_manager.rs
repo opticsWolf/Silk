@@ -729,10 +729,10 @@ mod tests {
         assert_eq!(declaration["kind"], "silk.vram_manager");
         assert_eq!(ENTRY.id, "silk.vram_manager");
         assert!(declaration["meta"].get("supersedes").is_none(), "a v7 declaration aliases no V6 class");
-        assert_eq!(declaration["state"]["api"], 1);
-        assert_eq!(declaration["outputs"][0]["name"], "vram_report");
-        assert_eq!(declaration["outputs"][0]["datatype"], "dict");
-        assert_eq!(declaration["outputs"][1]["datatype"], "int");
+        assert_eq!(declaration["state"]["api"], 2);
+        assert_eq!(declaration["ports"]["outputs"][0]["name"], "vram_report");
+        assert_eq!(declaration["ports"]["outputs"][0]["type"], "dict");
+        assert_eq!(declaration["ports"]["outputs"][1]["type"], "int");
         let modes: Vec<&str> = declaration["controls"]
             .as_array()
             .unwrap()

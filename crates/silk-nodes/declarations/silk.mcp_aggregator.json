@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.mcp_aggregator",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Silk MCP Aggregator",
     "class": "Silk AI",
@@ -22,20 +21,22 @@
     "version": 2
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "mcp_in",
-      "datatype": "mcp_servers",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "mcp",
-      "datatype": "mcp_servers",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "mcp_in",
+        "type": "mcp_servers",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "mcp",
+        "type": "mcp_servers",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "x-silk.tool_tree",
@@ -74,6 +75,6 @@
   "examples": [],
   "native_kernel": "silk.mcp_aggregator",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

@@ -182,12 +182,7 @@ impl Rows {
 /// A provider key lower-cased, with `custom` for blank — Python's
 /// `provider_for` case rule, applied once so no caller has to remember it.
 pub fn customise(key: &str) -> String {
-    let key = key.trim().to_ascii_lowercase();
-    if key.is_empty() {
-        "custom".to_string()
-    } else {
-        key
-    }
+    super::endpoint::provider_key(key)
 }
 
 #[cfg(test)]
@@ -283,5 +278,6 @@ mod tests {
         assert_eq!(customise("OpenRouter"), "openrouter");
         assert_eq!(customise("   "), "custom");
         assert_eq!(customise(""), "custom");
+        assert_eq!(customise("opencode_go"), "opencode-go");
     }
 }

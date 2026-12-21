@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.plan_viewer",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Plan Viewer",
     "class": "Silk AI",
@@ -23,45 +22,47 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "root",
-      "datatype": "string",
-      "description": "A working directory whose plan to show, when nothing names one."
-    },
-    {
-      "name": "plan_ref",
-      "datatype": "silk_plan",
-      "description": "The plan named outright, from a Silk Plan node."
-    },
-    {
-      "name": "plan",
-      "datatype": "dict",
-      "description": "A plan snapshot to show as it is."
-    },
-    {
-      "name": "event",
-      "datatype": "events",
-      "description": "An agent's events: a plan.summary re-renders the view."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "plan_json",
-      "datatype": "dict",
-      "description": "The plan as a snapshot."
-    },
-    {
-      "name": "plan_text",
-      "datatype": "string",
-      "description": "The plan as markdown."
-    },
-    {
-      "name": "plan_html",
-      "datatype": "string",
-      "description": "The plan as rendered HTML; absent until a renderer is linked."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "root",
+        "type": "string",
+        "description": "A working directory whose plan to show, when nothing names one."
+      },
+      {
+        "name": "plan_ref",
+        "type": "silk_plan",
+        "description": "The plan named outright, from a Silk Plan node."
+      },
+      {
+        "name": "plan",
+        "type": "dict",
+        "description": "A plan snapshot to show as it is."
+      },
+      {
+        "name": "event",
+        "type": "events",
+        "description": "An agent's events: a plan.summary re-renders the view."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "plan_json",
+        "type": "dict",
+        "description": "The plan as a snapshot."
+      },
+      {
+        "name": "plan_text",
+        "type": "string",
+        "description": "The plan as markdown."
+      },
+      {
+        "name": "plan_html",
+        "type": "string",
+        "description": "The plan as rendered HTML; absent until a renderer is linked."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "display",
@@ -88,6 +89,6 @@
   "examples": [],
   "native_kernel": "silk.plan_viewer",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

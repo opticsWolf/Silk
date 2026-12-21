@@ -374,10 +374,10 @@ mod tests {
         let declaration = parse_declaration(DECLARATION);
         assert_eq!(declaration["kind"], "silk.acp_agent");
         assert_eq!(declaration["native_kernel"], "silk.acp_agent");
-        assert_eq!(declaration["outputs"][0]["name"], "response");
-        assert_eq!(declaration["outputs"][1]["name"], "session_id");
-        assert_eq!(declaration["outputs"][2]["datatype"], "events", "the turn's stream events");
-        let inputs: Vec<&str> = declaration["inputs"]
+        assert_eq!(declaration["ports"]["outputs"][0]["name"], "response");
+        assert_eq!(declaration["ports"]["outputs"][1]["name"], "session_id");
+        assert_eq!(declaration["ports"]["outputs"][2]["type"], "events", "the turn's stream events");
+        let inputs: Vec<&str> = declaration["ports"]["inputs"]
             .as_array()
             .unwrap()
             .iter()

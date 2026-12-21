@@ -50,7 +50,7 @@ pub const DECLARATION: &str = include_str!("../../declarations/silk.toolset.json
 pub const NO_TOOLBOX: &str = "No toolbox connected.";
 
 /// The level that asks for no narrowing at all (`_LEVEL_AS_TOOLBOX`).
-pub const AS_TOOLBOX: &str = "as ToolBox";
+pub const AS_TOOLBOX: &str = "as_toolbox";
 
 /// `silk.toolset`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry { id: "silk.toolset", declaration: DECLARATION, make: new_kernel };
@@ -128,6 +128,7 @@ pub fn available(toolbox: &Value) -> Vec<String> {
 /// Python's `narrow_okf_level`: a toolset may only ever lower the box's level.
 /// Returns the level and whether the box's ceiling had to hold it down.
 pub fn effective_level(wanted: &str, box_level: &str) -> (String, bool) {
+    let wanted = if wanted == "as ToolBox" { AS_TOOLBOX } else { wanted };
     let rank = |level: &str| toolbox::OKF_LEVELS.iter().position(|known| *known == level);
     match (rank(wanted), rank(box_level)) {
         (Some(wanted), Some(ceiling)) if wanted > ceiling => (box_level.to_string(), true),
@@ -255,8 +256,11 @@ impl SilkKernel for ToolsetKernel {
         let missing = unavailable(&checked, &available);
         let wanted = controls::text_trimmed(inputs, "knowledge_level", AS_TOOLBOX)?;
         let (level, narrowed) = effective_level(&wanted, &toolbox::level_of(&toolbox));
-        let level_note =
-            if wanted.is_empty() || wanted == AS_TOOLBOX { None } else { Some((level.as_str(), narrowed)) };
+        let level_note = if wanted.is_empty() || wanted == AS_TOOLBOX || wanted == "as ToolBox" {
+            None
+        } else {
+            Some((level.as_str(), narrowed))
+        };
 
         // The ceiling: the box's own roots refuse a grant outside them (D16).
         let roots = toolbox::sandbox_roots(&toolbox);
@@ -362,6 +366,7 @@ mod tests {
         assert_eq!(effective_level("read", "write"), ("read".to_string(), false));
         assert_eq!(effective_level("curate", "write"), ("write".to_string(), true));
         assert_eq!(effective_level(AS_TOOLBOX, "curate"), ("curate".to_string(), false));
+        assert_eq!(effective_level("as ToolBox", "curate"), ("curate".to_string(), false));
         assert_eq!(effective_level("telepathy", "read"), ("read".to_string(), false));
     }
 
@@ -469,6 +474,6 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "SilkToolSetNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["state"]["api"], 4);
+        assert_eq!(declaration["state"]["api"], 2);
     }
 }

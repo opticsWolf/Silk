@@ -42,7 +42,7 @@
 //! under `silk_prompt` beside a widget-layer state map; [`migrate::migrate_logic_state`]
 //! unwraps that, so a graph saved by Python opens with its history.
 //!
-//! The three buttons are `action` controls, not widgets: a `weave-declaration-1`
+//! The three buttons are `action` controls, not widgets: a `weave-declaration-2`
 //! form draws a button from a declaration and calls `on_action`, which is why no
 //! control in this crate carries a `widget_class` any more.
 
@@ -561,8 +561,8 @@ mod tests {
             "SilkPromptNode: a v7 declaration aliases no V6 class"
         );
         assert_eq!(declaration["state"]["api"], 2, "V6's node_state_api");
-        assert_eq!(declaration["outputs"].as_array().expect("ports").len(), 2);
-        assert!(declaration["inputs"].as_array().expect("ports").is_empty());
+        assert_eq!(declaration["ports"]["outputs"].as_array().expect("ports").len(), 2);
+        assert!(declaration["ports"]["inputs"].as_array().expect("ports").is_empty());
         for control in declaration["controls"].as_array().expect("controls") {
             assert_eq!(control["kind"], "action");
             assert_eq!(control["role"], "ACTION");

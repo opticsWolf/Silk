@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.prompt",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Silk Prompt",
     "class": "Silk AI",
@@ -23,19 +22,21 @@
     "version": 2
   },
   "execution": "active",
-  "inputs": [],
-  "outputs": [
-    {
-      "name": "prompt",
-      "datatype": "string",
-      "description": "The last message sent, for anything that reads a text wire."
-    },
-    {
-      "name": "chat",
-      "datatype": "exec",
-      "description": "Wire to the agent's `run`: the message rides the pulse, and so do Stop and New chat."
-    }
-  ],
+  "ports": {
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "prompt",
+        "type": "string",
+        "description": "The last message sent, for anything that reads a text wire."
+      },
+      {
+        "name": "chat",
+        "type": "exec",
+        "description": "Wire to the agent's `run`: the message rides the pulse, and so do Stop and New chat."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "action",

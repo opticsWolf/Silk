@@ -219,6 +219,6 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "ClassifierLoaderNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["state"]["api"], 3);
+        assert_eq!(declaration["state"]["api"], 2);
     }
 }

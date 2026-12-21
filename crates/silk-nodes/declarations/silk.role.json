@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.role",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Silk Role",
     "class": "Silk AI",
@@ -22,35 +21,37 @@
     "version": 3
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "toolset",
-      "datatype": "silk_toolset",
-      "description": ""
-    },
-    {
-      "name": "instructions",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "permissions",
-      "datatype": "file_permissions",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "role",
-      "datatype": "silk_role",
-      "description": ""
-    },
-    {
-      "name": "permissions",
-      "datatype": "file_permissions",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "toolset",
+        "type": "silk_toolset",
+        "description": ""
+      },
+      {
+        "name": "instructions",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "permissions",
+        "type": "file_permissions",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "role",
+        "type": "silk_role",
+        "description": ""
+      },
+      {
+        "name": "permissions",
+        "type": "file_permissions",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "x-silk.preset",
@@ -110,11 +111,11 @@
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
-      "default": "All categories",
+      "default": "all_categories",
       "options": [
         {
           "label": "All categories",
-          "value": "All categories"
+          "value": "all_categories"
         }
       ]
     },
@@ -135,11 +136,11 @@
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
-      "default": "",
+      "default": "no_ceiling",
       "options": [
         {
           "label": "(no ceiling)",
-          "value": ""
+          "value": "no_ceiling"
         },
         {
           "label": "low",
@@ -174,6 +175,6 @@
   "examples": [],
   "native_kernel": "silk.role",
   "state": {
-    "api": 3
+    "api": 2
   }
 }

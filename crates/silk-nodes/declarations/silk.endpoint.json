@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.endpoint",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Endpoint",
     "class": "Silk AI",
@@ -27,30 +26,32 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "provider",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "base_url",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "credential",
-      "datatype": "string",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "endpoint",
-      "datatype": "endpoint",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "provider",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "base_url",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "credential",
+        "type": "string",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "endpoint",
+        "type": "endpoint",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "choice",
@@ -95,7 +96,7 @@
         },
         {
           "label": "OpenCode Go",
-          "value": "opencode-go"
+          "value": "opencode_go"
         }
       ]
     },
@@ -137,6 +138,6 @@
   "examples": [],
   "native_kernel": "silk.endpoint",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

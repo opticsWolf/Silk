@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.document_converter",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Document Converter",
     "class": "Silk AI",
@@ -22,50 +21,52 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "settings",
-      "datatype": "bobine_settings",
-      "description": ""
-    },
-    {
-      "name": "source",
-      "datatype": "filepath",
-      "description": ""
-    },
-    {
-      "name": "folder",
-      "datatype": "dirpath",
-      "description": ""
-    },
-    {
-      "name": "out_dir",
-      "datatype": "dirpath",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "markdown",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "md_path",
-      "datatype": "filepath",
-      "description": ""
-    },
-    {
-      "name": "output_dir",
-      "datatype": "dirpath",
-      "description": ""
-    },
-    {
-      "name": "report",
-      "datatype": "dict",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "settings",
+        "type": "bobine_settings",
+        "description": ""
+      },
+      {
+        "name": "source",
+        "type": "filepath",
+        "description": ""
+      },
+      {
+        "name": "folder",
+        "type": "dirpath",
+        "description": ""
+      },
+      {
+        "name": "out_dir",
+        "type": "dirpath",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "markdown",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "md_path",
+        "type": "filepath",
+        "description": ""
+      },
+      {
+        "name": "output_dir",
+        "type": "dirpath",
+        "description": ""
+      },
+      {
+        "name": "report",
+        "type": "dict",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",
@@ -149,6 +150,6 @@
   "examples": [],
   "native_kernel": "silk.document_converter",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

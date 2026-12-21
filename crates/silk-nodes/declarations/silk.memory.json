@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.memory",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Memory",
     "class": "Silk AI",
@@ -22,35 +21,37 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "write_entries",
-      "datatype": "json",
-      "description": "What to remember: one entry, or a list of them. A string is its own text; a map carries at least a text or a key, and may carry tags and metadata. Empty writes nothing."
-    },
-    {
-      "name": "query",
-      "datatype": "string",
-      "description": "What to recall. Empty recalls the newest entries, which is what makes a fresh evaluation read the memory without asking anything."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "memories",
-      "datatype": "list",
-      "description": "The entries that matched, newest first: key, text, tags and when each was written."
-    },
-    {
-      "name": "context_text",
-      "datatype": "string",
-      "description": "Those entries as one block an agent can read, oldest line last, with the keys kept out of the prose."
-    },
-    {
-      "name": "toolset",
-      "datatype": "silk_toolset",
-      "description": "A descriptor offering memory_read, memory_write and memory_search over this namespace, for a toolbox or an agent to narrow."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "write_entries",
+        "type": "json",
+        "description": "What to remember: one entry, or a list of them. A string is its own text; a map carries at least a text or a key, and may carry tags and metadata. Empty writes nothing."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "description": "What to recall. Empty recalls the newest entries, which is what makes a fresh evaluation read the memory without asking anything."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "memories",
+        "type": "list",
+        "description": "The entries that matched, newest first: key, text, tags and when each was written."
+      },
+      {
+        "name": "context_text",
+        "type": "string",
+        "description": "Those entries as one block an agent can read, oldest line last, with the keys kept out of the prose."
+      },
+      {
+        "name": "toolset",
+        "type": "silk_toolset",
+        "description": "A descriptor offering memory_read, memory_write and memory_search over this namespace, for a toolbox or an agent to narrow."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",
@@ -96,7 +97,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     }
   ],
   "structure": {
@@ -107,6 +108,6 @@
   "examples": [],
   "native_kernel": "silk.memory",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

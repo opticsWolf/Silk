@@ -245,6 +245,6 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "SilkMCPAggregatorNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["state"]["api"], 1);
+        assert_eq!(declaration["state"]["api"], 2);
     }
 }

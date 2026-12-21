@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.toolset",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Silk ToolSet",
     "class": "Silk AI",
@@ -22,30 +21,32 @@
     "version": 4
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "toolbox",
-      "datatype": "silk_toolbox",
-      "description": ""
-    },
-    {
-      "name": "permissions",
-      "datatype": "file_permissions",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "toolset",
-      "datatype": "silk_toolset",
-      "description": ""
-    },
-    {
-      "name": "permissions",
-      "datatype": "file_permissions",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "toolbox",
+        "type": "silk_toolbox",
+        "description": ""
+      },
+      {
+        "name": "permissions",
+        "type": "file_permissions",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "toolset",
+        "type": "silk_toolset",
+        "description": ""
+      },
+      {
+        "name": "permissions",
+        "type": "file_permissions",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "x-silk.preset",
@@ -63,11 +64,11 @@
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
-      "default": "as ToolBox",
+      "default": "as_toolbox",
       "options": [
         {
           "label": "as ToolBox",
-          "value": "as ToolBox"
+          "value": "as_toolbox"
         },
         {
           "label": "read",
@@ -90,11 +91,11 @@
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
-      "default": "All categories",
+      "default": "all_categories",
       "options": [
         {
           "label": "All categories",
-          "value": "All categories"
+          "value": "all_categories"
         }
       ]
     },
@@ -145,6 +146,6 @@
   "examples": [],
   "native_kernel": "silk.toolset",
   "state": {
-    "api": 4
+    "api": 2
   }
 }

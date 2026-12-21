@@ -86,7 +86,7 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
 pub fn model_id(role: &str, inputs: &PortValues) -> Result<String, NodeError> {
     let read = inputs.text("model_id")?;
     if !read.is_empty() {
-        return Ok(read);
+        return Ok(super::controls::choice_label(DECLARATION, "model_id", &read));
     }
     Ok(onnx_roles::models(role).first().copied().unwrap_or_default().to_string())
 }
@@ -203,6 +203,13 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_token_names_the_model_it_stands_for() {
+        let (outputs, status) = compute(form().with("model_id", "google_embeddinggemma_2"));
+        assert_eq!(outputs.get("model_obj").unwrap()["model_id"], "google/embeddinggemma-2");
+        assert_eq!(status, "Embedder google/embeddinggemma-2 on cpu: loads when a node uses it.");
+    }
+
+    #[test]
     fn an_unknown_role_loads_as_an_embedder() {
         let (outputs, status) = compute(form().with("role", "nonsense"));
         assert!(outputs.get("model_obj").is_some());
@@ -263,7 +270,7 @@ mod tests {
         let declaration = OnnxLoaderKernel::declaration();
         assert_eq!(declaration["kind"], "silk.onnx_loader");
         assert!(declaration["meta"].get("supersedes").is_none(), "a v7 declaration aliases no V6 class");
-        assert_eq!(declaration["state"]["api"], 1);
+        assert_eq!(declaration["state"]["api"], 2);
         assert_eq!(ENTRY.id, "silk.onnx_loader");
     }
 }

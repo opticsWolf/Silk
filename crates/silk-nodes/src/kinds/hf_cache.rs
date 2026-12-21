@@ -105,7 +105,12 @@ impl SilkKernel for HFCacheKernel {
 
         let repos = silk_models::hf::scan_cache(&dir);
         info.insert("repos".into(), json!(repos.len()));
-        let wanted_repo = controls::text_trimmed(inputs, "model", "")?;
+        let model_token = controls::text_trimmed(inputs, "model", "")?;
+        let wanted_repo = if model_token.is_empty() {
+            String::new()
+        } else {
+            controls::choice_label(DECLARATION, "model", &model_token)
+        };
         let Some(repo) = repos.iter().find(|repo| repo.repo_id == wanted_repo) else {
             let note = if wanted_repo.is_empty() {
                 "Pick a model.".to_string()
@@ -120,6 +125,10 @@ impl SilkKernel for HFCacheKernel {
         };
 
         let wanted_file = controls::text_trimmed(inputs, "file", "")?;
+        let wanted_file = match wanted_file.as_str() {
+            "model_safetensors" => "model.safetensors".to_string(),
+            _ => wanted_file,
+        };
         let picked = pick_file(repo, &wanted_file);
         let Some(picked) = picked else {
             cx.display("status", json!(format!("{}: no weight files in this snapshot.", repo.repo_id)));
@@ -274,6 +283,21 @@ mod tests {
     }
 
     #[test]
+    fn choice_tokens_resolve_to_the_cache_names_they_stand_for() {
+        let cache = hub(&[("google/embeddinggemma-2", "model.safetensors", 448)]);
+        let (path, _dir, info, status) = compute(
+            PortValues::new()
+                .with("cache_path", cache.path().to_string_lossy())
+                .with("model", "google_embeddinggemma_2")
+                .with("file", "model_safetensors"),
+        );
+        assert!(path.as_str().unwrap().ends_with("model.safetensors"), "{path}");
+        assert_eq!(info["repo"], "google/embeddinggemma-2");
+        assert_eq!(info["file"], "model.safetensors");
+        assert_eq!(status, "1 repos (explicit). Picked google/embeddinggemma-2 > model.safetensors.");
+    }
+
+    #[test]
     fn a_file_the_graph_names_wins_and_an_unknown_one_falls_back_to_the_weights() {
         let cache = hub(&[
             ("org/name", "config.json", 4),
@@ -335,8 +359,8 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "SilkHFCacheNode: a v7 declaration aliases no V6 class"
         );
-        assert_eq!(declaration["outputs"][0]["datatype"], "filepath");
-        assert_eq!(declaration["outputs"][1]["datatype"], "dirpath");
+        assert_eq!(declaration["ports"]["outputs"][0]["type"], "filepath");
+        assert_eq!(declaration["ports"]["outputs"][1]["type"], "dirpath");
         assert_eq!(declaration["state"]["api"], 2);
     }
 

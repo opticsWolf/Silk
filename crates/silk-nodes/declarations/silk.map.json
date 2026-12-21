@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.map",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Map",
     "class": "Silk AI",
@@ -22,30 +21,32 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "items",
-      "datatype": "list",
-      "description": "What to fan out over. Each entry stands in for `{item}` and its position for `{index}`."
-    },
-    {
-      "name": "model_obj",
-      "datatype": "model_handle",
-      "description": "The model every item is answered with."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "results",
-      "datatype": "list",
-      "description": "One answer per item, in the order the items arrived. An item that failed is `null` here and its reason is on `errors`."
-    },
-    {
-      "name": "errors",
-      "datatype": "list",
-      "description": "What went wrong, as `{index, message}`. Empty when every item answered."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "items",
+        "type": "list",
+        "description": "What to fan out over. Each entry stands in for `{item}` and its position for `{index}`."
+      },
+      {
+        "name": "model_obj",
+        "type": "model_handle",
+        "description": "The model every item is answered with."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "results",
+        "type": "list",
+        "description": "One answer per item, in the order the items arrived. An item that failed is `null` here and its reason is on `errors`."
+      },
+      {
+        "name": "errors",
+        "type": "list",
+        "description": "What went wrong, as `{index, message}`. Empty when every item answered."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "text",
@@ -87,7 +88,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     }
   ],
   "structure": {
@@ -98,6 +99,6 @@
   "examples": [],
   "native_kernel": "silk.map",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

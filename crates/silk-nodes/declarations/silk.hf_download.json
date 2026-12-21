@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.hf_download",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "HF Download",
     "class": "Silk AI",
@@ -21,45 +20,47 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "repo",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "revision",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "file",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "target",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "target_folder",
-      "datatype": "dirpath",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "file_path",
-      "datatype": "filepath",
-      "description": ""
-    },
-    {
-      "name": "download_info",
-      "datatype": "dict",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "repo",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "revision",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "file",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "target",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "target_folder",
+        "type": "dirpath",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "file_path",
+        "type": "filepath",
+        "description": ""
+      },
+      {
+        "name": "download_info",
+        "type": "dict",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "text",
@@ -69,7 +70,7 @@
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "search the Hub…"
+      "placeholder": "search the Hub\u2026"
     },
     {
       "kind": "choice",
@@ -90,7 +91,7 @@
         },
         {
           "label": "Recently updated",
-          "value": "lastModified"
+          "value": "last_modified"
         }
       ]
     },
@@ -154,7 +155,7 @@
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "filter files…"
+      "placeholder": "filter files\u2026"
     },
     {
       "kind": "choice",
@@ -287,6 +288,6 @@
   "examples": [],
   "native_kernel": "silk.hf_download",
   "state": {
-    "api": 3
+    "api": 2
   }
 }

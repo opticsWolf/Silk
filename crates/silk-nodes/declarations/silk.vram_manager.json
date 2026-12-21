@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.vram_manager",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "VRAM Manager",
     "class": "Silk AI",
@@ -23,45 +22,47 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "model_obj",
-      "datatype": "model_handle",
-      "description": "A GGUF loader's handle: the llama-server pool this node decides about."
-    },
-    {
-      "name": "embedder",
-      "datatype": "embedder_model",
-      "description": "An ONNX embedder's handle: the embroider host device it names."
-    },
-    {
-      "name": "reranker",
-      "datatype": "reranker_model",
-      "description": "An ONNX reranker's handle."
-    },
-    {
-      "name": "classifier",
-      "datatype": "classifier_model",
-      "description": "A classifier's handle."
-    },
-    {
-      "name": "exec_in",
-      "datatype": "exec",
-      "description": "Wire any agent's 'done' or a trigger here to read the numbers again."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "vram_report",
-      "datatype": "dict",
-      "description": "Every sidecar with its pid, device and estimated MiB, the policies, the budget and what the last enforcement did."
-    },
-    {
-      "name": "total_vram_mb",
-      "datatype": "int",
-      "description": "The estimate for everything Silk holds, in MiB."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "model_obj",
+        "type": "model_handle",
+        "description": "A GGUF loader's handle: the llama-server pool this node decides about."
+      },
+      {
+        "name": "embedder",
+        "type": "embedder_model",
+        "description": "An ONNX embedder's handle: the embroider host device it names."
+      },
+      {
+        "name": "reranker",
+        "type": "reranker_model",
+        "description": "An ONNX reranker's handle."
+      },
+      {
+        "name": "classifier",
+        "type": "classifier_model",
+        "description": "A classifier's handle."
+      },
+      {
+        "name": "exec_in",
+        "type": "exec",
+        "description": "Wire any agent's 'done' or a trigger here to read the numbers again."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "vram_report",
+        "type": "dict",
+        "description": "Every sidecar with its pid, device and estimated MiB, the policies, the budget and what the last enforcement did."
+      },
+      {
+        "name": "total_vram_mb",
+        "type": "int",
+        "description": "The estimate for everything Silk holds, in MiB."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "int",
@@ -119,7 +120,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     },
     {
       "kind": "display",
@@ -128,7 +129,7 @@
       "datatype": "str",
       "persisted": false,
       "multiline": true,
-      "default": "—"
+      "default": "\u2014"
     },
     {
       "kind": "action",
@@ -153,6 +154,6 @@
   "examples": [],
   "native_kernel": "silk.vram_manager",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

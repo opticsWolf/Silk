@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.toolbox",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Silk ToolBox",
     "class": "Silk AI",
@@ -22,50 +21,52 @@
     "version": 6
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "sandbox_roots",
-      "datatype": "dirpath_list",
-      "description": ""
-    },
-    {
-      "name": "toolchains",
-      "datatype": "toolchains",
-      "description": ""
-    },
-    {
-      "name": "mcp",
-      "datatype": "mcp_servers",
-      "description": ""
-    },
-    {
-      "name": "plan",
-      "datatype": "silk_plan",
-      "description": ""
-    },
-    {
-      "name": "embedding_model",
-      "datatype": "model_handle",
-      "description": ""
-    },
-    {
-      "name": "knowledge",
-      "datatype": "okf_graph",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "toolbox",
-      "datatype": "silk_toolbox",
-      "description": ""
-    },
-    {
-      "name": "root_paths",
-      "datatype": "dirpath_list",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "sandbox_roots",
+        "type": "dirpath_list",
+        "description": ""
+      },
+      {
+        "name": "toolchains",
+        "type": "toolchains",
+        "description": ""
+      },
+      {
+        "name": "mcp",
+        "type": "mcp_servers",
+        "description": ""
+      },
+      {
+        "name": "plan",
+        "type": "silk_plan",
+        "description": ""
+      },
+      {
+        "name": "embedding_model",
+        "type": "model_handle",
+        "description": ""
+      },
+      {
+        "name": "knowledge",
+        "type": "okf_graph",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "toolbox",
+        "type": "silk_toolbox",
+        "description": ""
+      },
+      {
+        "name": "root_paths",
+        "type": "dirpath_list",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "int",
@@ -177,11 +178,11 @@
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
-      "default": "All categories",
+      "default": "all_categories",
       "options": [
         {
           "label": "All categories",
-          "value": "All categories"
+          "value": "all_categories"
         },
         {
           "label": "context",
@@ -201,7 +202,7 @@
         },
         {
           "label": "node-dev",
-          "value": "node-dev"
+          "value": "node_dev"
         },
         {
           "label": "planning",
@@ -274,6 +275,6 @@
   "examples": [],
   "native_kernel": "silk.toolbox",
   "state": {
-    "api": 7
+    "api": 2
   }
 }

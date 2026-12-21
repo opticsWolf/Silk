@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.task_hub",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Task Hub",
     "class": "Silk AI",
@@ -24,35 +23,37 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "roots",
-      "datatype": "dirpath_list",
-      "description": "The sandbox roots whose plans the board shows \u2014 wire the folder list the ToolBox reads."
-    },
-    {
-      "name": "event",
-      "datatype": "events",
-      "description": "An agent's events: decision requests are counted, never answered."
-    },
-    {
-      "name": "refresh",
-      "datatype": "exec",
-      "description": "Re-read the plans; they change because agents write, not because inputs do."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "plans_json",
-      "datatype": "dict",
-      "description": "Every plan, its lanes and its actors, as plain data."
-    },
-    {
-      "name": "pending",
-      "datatype": "int",
-      "description": "How many agents are waiting on a decision."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "roots",
+        "type": "dirpath_list",
+        "description": "The sandbox roots whose plans the board shows \u2014 wire the folder list the ToolBox reads."
+      },
+      {
+        "name": "event",
+        "type": "events",
+        "description": "An agent's events: decision requests are counted, never answered."
+      },
+      {
+        "name": "refresh",
+        "type": "exec",
+        "description": "Re-read the plans; they change because agents write, not because inputs do."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "plans_json",
+        "type": "dict",
+        "description": "Every plan, its lanes and its actors, as plain data."
+      },
+      {
+        "name": "pending",
+        "type": "int",
+        "description": "How many agents are waiting on a decision."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "display",
@@ -87,6 +88,6 @@
   "examples": [],
   "native_kernel": "silk.task_hub",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

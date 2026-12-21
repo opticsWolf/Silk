@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.opencode_go",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "OpenCode Go",
     "class": "Silk AI",
@@ -23,35 +22,37 @@
     "version": 2
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "model",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "context_length",
-      "datatype": "int",
-      "description": ""
-    },
-    {
-      "name": "credential",
-      "datatype": "string",
-      "description": ""
-    },
-    {
-      "name": "supports_tools",
-      "datatype": "bool",
-      "description": ""
-    }
-  ],
-  "outputs": [
-    {
-      "name": "model_obj",
-      "datatype": "model_handle",
-      "description": ""
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "model",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "context_length",
+        "type": "int",
+        "description": ""
+      },
+      {
+        "name": "credential",
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "supports_tools",
+        "type": "bool",
+        "description": ""
+      }
+    ],
+    "outputs": [
+      {
+        "name": "model_obj",
+        "type": "model_handle",
+        "description": ""
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "choice",
@@ -60,59 +61,59 @@
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
-      "default": "muse-spark-1.3-contributor",
+      "default": "muse_spark_1_3_contributor",
       "options": [
         {
           "label": "beam-free",
-          "value": "beam-free"
+          "value": "beam_free"
         },
         {
           "label": "cat-jam-free",
-          "value": "cat-jam-free"
+          "value": "cat_jam_free"
         },
         {
           "label": "claude-haiku-5-5",
-          "value": "claude-haiku-5-5"
+          "value": "claude_haiku_5_5"
         },
         {
           "label": "deepseek-v4-pro",
-          "value": "deepseek-v4-pro"
+          "value": "deepseek_v4_pro"
         },
         {
           "label": "deepseek-v4.1-flash",
-          "value": "deepseek-v4.1-flash"
+          "value": "deepseek_v4_1_flash"
         },
         {
           "label": "gemini-4-argon",
-          "value": "gemini-4-argon"
+          "value": "gemini_4_argon"
         },
         {
           "label": "gemini-4-argon-contributor",
-          "value": "gemini-4-argon-contributor"
+          "value": "gemini_4_argon_contributor"
         },
         {
           "label": "glm-5.2",
-          "value": "glm-5.2"
+          "value": "glm_5_2"
         },
         {
           "label": "glm-5.3",
-          "value": "glm-5.3"
+          "value": "glm_5_3"
         },
         {
           "label": "glm-5.3-flash",
-          "value": "glm-5.3-flash"
+          "value": "glm_5_3_flash"
         },
         {
           "label": "gpt-5.6-luna",
-          "value": "gpt-5.6-luna"
+          "value": "gpt_5_6_luna"
         },
         {
           "label": "gpt-6-luna",
-          "value": "gpt-6-luna"
+          "value": "gpt_6_luna"
         },
         {
           "label": "grok-4.7",
-          "value": "grok-4.7"
+          "value": "grok_4_7"
         },
         {
           "label": "hy3",
@@ -120,95 +121,95 @@
         },
         {
           "label": "hy4-preview",
-          "value": "hy4-preview"
+          "value": "hy4_preview"
         },
         {
           "label": "iceman-contributor-free",
-          "value": "iceman-contributor-free"
+          "value": "iceman_contributor_free"
         },
         {
           "label": "kimi-k2.7-code",
-          "value": "kimi-k2.7-code"
+          "value": "kimi_k2_7_code"
         },
         {
           "label": "kimi-k3",
-          "value": "kimi-k3"
+          "value": "kimi_k3"
         },
         {
           "label": "kimi-k3.1-pro",
-          "value": "kimi-k3.1-pro"
+          "value": "kimi_k3_1_pro"
         },
         {
           "label": "longcat-2.0",
-          "value": "longcat-2.0"
+          "value": "longcat_2_0"
         },
         {
           "label": "longcat-2.5-preview-free",
-          "value": "longcat-2.5-preview-free"
+          "value": "longcat_2_5_preview_free"
         },
         {
           "label": "mimo-v2.5",
-          "value": "mimo-v2.5"
+          "value": "mimo_v2_5"
         },
         {
           "label": "mimo-v2.5-pro",
-          "value": "mimo-v2.5-pro"
+          "value": "mimo_v2_5_pro"
         },
         {
           "label": "mimo-v2.6-flash",
-          "value": "mimo-v2.6-flash"
+          "value": "mimo_v2_6_flash"
         },
         {
           "label": "mimo-v2.6-pro",
-          "value": "mimo-v2.6-pro"
+          "value": "mimo_v2_6_pro"
         },
         {
           "label": "minimax-m2.7",
-          "value": "minimax-m2.7"
+          "value": "minimax_m2_7"
         },
         {
           "label": "minimax-m3",
-          "value": "minimax-m3"
+          "value": "minimax_m3"
         },
         {
           "label": "minimax-m3.1-flash",
-          "value": "minimax-m3.1-flash"
+          "value": "minimax_m3_1_flash"
         },
         {
           "label": "minimax-m3.1-flash-free",
-          "value": "minimax-m3.1-flash-free"
+          "value": "minimax_m3_1_flash_free"
         },
         {
           "label": "muse-spark-1.2-contributor",
-          "value": "muse-spark-1.2-contributor"
+          "value": "muse_spark_1_2_contributor"
         },
         {
           "label": "muse-spark-1.3-contributor",
-          "value": "muse-spark-1.3-contributor"
+          "value": "muse_spark_1_3_contributor"
         },
         {
           "label": "qwen3.7-plus",
-          "value": "qwen3.7-plus"
+          "value": "qwen3_7_plus"
         },
         {
           "label": "qwen3.8-flash",
-          "value": "qwen3.8-flash"
+          "value": "qwen3_8_flash"
         },
         {
           "label": "qwen3.8-max",
-          "value": "qwen3.8-max"
+          "value": "qwen3_8_max"
         },
         {
           "label": "space-bunny",
-          "value": "space-bunny"
+          "value": "space_bunny"
         },
         {
           "label": "step-5-preview",
-          "value": "step-5-preview"
+          "value": "step_5_preview"
         },
         {
           "label": "step-5-preview-free",
-          "value": "step-5-preview-free"
+          "value": "step_5_preview_free"
         }
       ]
     },
@@ -259,7 +260,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "37 models · refreshed 31 days ago · models.dev only (the endpoint did not list models)"
+      "default": "37 models \u00b7 refreshed 31 days ago \u00b7 models.dev only (the endpoint did not list models)"
     },
     {
       "kind": "display",

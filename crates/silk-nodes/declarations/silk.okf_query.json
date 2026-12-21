@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.okf_query",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Knowledge Query",
     "class": "Silk AI",
@@ -22,35 +21,37 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "knowledge_graph",
-      "datatype": "okf_graph",
-      "description": "The graph to ask: wire a Knowledge Graph node's handle here and its database, lane and space are the ones searched. Empty means the db_path below is the graph."
-    },
-    {
-      "name": "query",
-      "datatype": "string",
-      "description": "What to look for. Wire a prompt or a worker's question here."
-    }
-  ],
-  "outputs": [
-    {
-      "name": "results",
-      "datatype": "list",
-      "description": "The hits, in the graph's own order: id, title, type, score and the chunk text each one matched on."
-    },
-    {
-      "name": "context_text",
-      "datatype": "string",
-      "description": "The hits as one block an agent can read, each under its title, with the scores kept out of the prose."
-    },
-    {
-      "name": "count",
-      "datatype": "int",
-      "description": "How many hits came back."
-    }
-  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "knowledge_graph",
+        "type": "okf_graph",
+        "description": "The graph to ask: wire a Knowledge Graph node's handle here and its database, lane and space are the ones searched. Empty means the db_path below is the graph."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "description": "What to look for. Wire a prompt or a worker's question here."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "results",
+        "type": "list",
+        "description": "The hits, in the graph's own order: id, title, type, score and the chunk text each one matched on."
+      },
+      {
+        "name": "context_text",
+        "type": "string",
+        "description": "The hits as one block an agent can read, each under its title, with the scores kept out of the prose."
+      },
+      {
+        "name": "count",
+        "type": "int",
+        "description": "How many hits came back."
+      }
+    ]
+  },
   "controls": [
     {
       "kind": "path",
@@ -112,7 +113,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "—"
+      "default": "\u2014"
     }
   ],
   "structure": {
@@ -123,6 +124,6 @@
   "examples": [],
   "native_kernel": "silk.okf_query",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

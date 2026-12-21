@@ -5,7 +5,7 @@
 //! and the sandboxed WASM tool loader, driven the way a canvas drives them.
 //!
 //! What is provable without a process is proved here: every declaration keeps
-//! `weave-declaration-1`, every port a node emits is a value its own type accepts,
+//! `weave-declaration-2`, every port a node emits is a value its own type accepts,
 //! every refusal names the field to fix, and a memory written by one kernel is
 //! read back by another one on the same file — that last one being the whole
 //! point of a *persistent* memory.
@@ -107,9 +107,8 @@ fn every_kind_this_gate_covers_keeps_the_declaration_contract() {
         assert!(problems.is_empty(), "{id}: {problems:#?}");
         assert_eq!(declaration["kind"], id);
         assert_eq!(declaration["native_kernel"], id);
-        assert_eq!(declaration["format"], "weave-declaration-1");
+        assert_eq!(declaration["format"], "weave-declaration-2");
         assert_eq!(declaration["execution"], "native");
-        assert_eq!(declaration["source"], "native");
         assert_eq!(declaration["language"], "rust");
         assert_eq!(declaration["provider"], "native");
         assert!(declaration["meta"].get("supersedes").is_none(), "{id} aliases a V6 class");
@@ -128,8 +127,8 @@ fn every_port_a_kind_declares_is_a_type_weave_can_make() {
     for id in KINDS {
         let declaration = kind(id).expect("a registered kind").declaration();
         for (direction, ports) in [("inputs", "inputs"), ("outputs", "outputs")] {
-            for port in declaration[ports].as_array().into_iter().flatten() {
-                let datatype = port["datatype"].as_str().unwrap_or_default();
+            for port in declaration["ports"][ports].as_array().into_iter().flatten() {
+                let datatype = port["type"].as_str().unwrap_or_default();
                 let known = silk_wire::PORT_TYPES.iter().any(|known| known.name == datatype)
                     || matches!(
                         datatype,

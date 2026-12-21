@@ -1,10 +1,9 @@
 {
-  "format": "weave-declaration-1",
+  "format": "weave-declaration-2",
   "kind": "silk.chat_display",
   "module": "silk-nodes",
   "language": "rust",
   "provider": "native",
-  "source": "native",
   "meta": {
     "name": "Chat Log Display",
     "class": "Silk AI",
@@ -21,14 +20,16 @@
     "version": 1
   },
   "execution": "native",
-  "inputs": [
-    {
-      "name": "event",
-      "datatype": "events",
-      "description": "An agent's events: the chat turns are kept, the rest is ignored."
-    }
-  ],
-  "outputs": [],
+  "ports": {
+    "inputs": [
+      {
+        "name": "event",
+        "type": "events",
+        "description": "An agent's events: the chat turns are kept, the rest is ignored."
+      }
+    ],
+    "outputs": []
+  },
   "controls": [
     {
       "kind": "display",
@@ -55,6 +56,6 @@
   "examples": [],
   "native_kernel": "silk.chat_display",
   "state": {
-    "api": 1
+    "api": 2
   }
 }

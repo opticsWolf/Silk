@@ -46,11 +46,14 @@ pub const REVISION: &str = "1.0";
 pub struct ControlError {
     pub code: Option<i64>,
     pub message: String,
+    /// JSON-RPC error `data`, when the server sent one (a choice refusal's
+    /// allowed `{value, label}` options ride here).
+    pub data: Option<J>,
 }
 
 impl ControlError {
     fn transport(message: impl Into<String>) -> Self {
-        ControlError { code: None, message: message.into() }
+        ControlError { code: None, message: message.into(), data: None }
     }
     /// Weave answered, and the answer was no.
     pub fn refused(&self) -> bool {
@@ -195,6 +198,7 @@ impl Transport {
                 return Err(ControlError {
                     code: Some(e["code"].as_i64().unwrap_or(-32000)),
                     message: e["message"].as_str().unwrap_or("refused").to_string(),
+                    data: e.get("data").cloned().filter(|v| !v.is_null()),
                 });
             }
             return Ok(reply.get("result").cloned().unwrap_or(J::Null));

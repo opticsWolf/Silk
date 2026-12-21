@@ -462,6 +462,6 @@ mod tests {
             declaration["meta"].get("supersedes").is_none(),
             "ChatDisplayNode: a v7 declaration aliases no V6 class"
         );
-        assert!(declaration["outputs"].as_array().unwrap().is_empty(), "a sink has no outputs");
+        assert!(declaration["ports"]["outputs"].as_array().unwrap().is_empty(), "a sink has no outputs");
     }
 }

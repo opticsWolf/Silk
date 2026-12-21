@@ -69,16 +69,14 @@ pub fn outputs(declaration: &Value) -> Vec<Port<'_>> {
 
 fn ports_of<'a>(declaration: &'a Value, key: &str) -> Vec<Port<'a>> {
     declaration
-        .get(key)
+        .get("ports")
+        .and_then(|ports| ports.get(key))
         .and_then(Value::as_array)
         .map(|ports| {
             ports
                 .iter()
                 .filter_map(|port| {
-                    Some(Port {
-                        name: port.get("name")?.as_str()?,
-                        datatype: port.get("datatype")?.as_str()?,
-                    })
+                    Some(Port { name: port.get("name")?.as_str()?, datatype: port.get("type")?.as_str()? })
                 })
                 .collect()
         })
@@ -205,11 +203,13 @@ mod tests {
 
     fn declaration() -> Value {
         json!({
-            "format": "weave-declaration-1",
+            "format": "weave-declaration-2",
             "kind": "silk.example",
             "meta": {"name": "Example"},
-            "inputs": [{"name": "root", "datatype": "string"}],
-            "outputs": [{"name": "plan", "datatype": "silk_plan"}],
+            "ports": {
+                "inputs": [{"name": "root", "type": "string"}],
+                "outputs": [{"name": "plan", "type": "silk_plan"}],
+            },
             "controls": [
                 {"kind": "choice", "name": "mode", "persisted": true, "datatype": "string",
                  "options": [{"label": "a", "value": "a"}, {"label": "b", "value": "b"}]},
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn a_silk_port_type_wins_over_the_control_kind() {
         let declaration = json!({
-            "format": "weave-declaration-1",
+            "format": "weave-declaration-2",
             "kind": "k",
             "controls": [{"kind": "text", "name": "roots", "datatype": "dirpath_list"}],
         });

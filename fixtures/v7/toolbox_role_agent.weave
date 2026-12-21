@@ -209,9 +209,9 @@
           ]
         ],
         "params": {
-          "knowledge_level": "as ToolBox",
+          "knowledge_level": "as_toolbox",
           "allow_all": false,
-          "category_filter": "All categories"
+          "category_filter": "all_categories"
         }
       }
     },
@@ -263,7 +263,7 @@
           "max_rounds": 16,
           "allow_all": false,
           "max_risk": "low",
-          "category_filter": "All categories"
+          "category_filter": "all_categories"
         }
       }
     },
@@ -428,7 +428,7 @@
           ]
         ],
         "params": {
-          "plan_choice": "(new plan)",
+          "plan_choice": "new_plan",
           "plan_name": "docs-refresh"
         }
       }

@@ -6,7 +6,7 @@ kind, and this crate is those three:
 
 | | what it is | where |
 |---|---|---|
-| **declaration** | what a kind *is*, as `weave-declaration-1` JSON (R3) | `declarations/<kind>.json` |
+| **declaration** | what a kind *is*, as `weave-declaration-2` JSON (R3) | `declarations/<kind>.json` |
 | **kernel** | what it *computes* (§15.2) | `src/kinds/<kind>.rs` |
 | **validator** | what a *port* carries (§5.3) | `src/ports.rs` |
 
@@ -16,7 +16,7 @@ in a `weave_core::Kernel` (§17.1). Nothing here renders: a renderer lives in
 `silk-gpui` (§16).
 
 ```
-contracts/weave-declaration-1.schema.json   a byte copy of Weave's schema (+ digest)
+contracts/weave-declaration-2.schema.json   a byte copy of Weave's schema (+ digest)
 declarations/<kind>.json                    the declarations, one per kind
 src/kernel.rs     SilkKernel, SilkCx, LiveSink, PortValues, Outputs, NodeError, ActionOutcome
 src/sinks.rs      PrintSink (silk-cli), RecordingSink (tests)
@@ -54,10 +54,11 @@ one-role aliases (§15.1 rows 27–29), which a v7 graph spells with the loader'
 The worked example is `silk.task` (§15.1 row 10): read `src/kinds/task.rs` and
 `declarations/silk.task.json` before starting.
 
-1. **The declaration**: `declarations/<kind>.json`, with `"kind": "silk.<name>"`,
-   `"module": "silk-nodes"`, `"language": "rust"`, `"provider": "native"`,
-   `"source": "native"`, `"native_kernel": "silk.<name>"` and
-   `"state": {"api": <V6 node_state_api>}`. **Not** `signature`: that is the hash
+1. **The declaration**: `declarations/<kind>.json`, with `"format":
+   "weave-declaration-2"`, `"kind": "silk.<name>"`, `"module": "silk-nodes"`,
+   `"language": "rust"`, `"provider": "native"`, `"native_kernel": "silk.<name>"`,
+   nested `"ports": {"inputs": [...], "outputs": [...]}` with each port's `"type"`,
+   and `"state": {"api": 2}`. **Not** `signature`: that is the hash
    of Weave's own canonical state shape (`Declaration::signature()`, weave-lint's
    WL170) and is Weave's to record with `update_state_manifest`; a copy here would
    drift from it silently. **Not** `meta.supersedes`: see above. A control V6
@@ -135,8 +136,8 @@ in the library rather than in the test so Weave's own validators can call it, an
 
 ## The contract
 
-`contracts/weave-declaration-1.schema.json` is a byte copy of Weave's
-`weave-contracts/contracts/weave-declaration/1.0-draft/declaration.schema.json`,
+`contracts/weave-declaration-2.schema.json` is a byte copy of Weave's
+`weave-contracts/contracts/weave-declaration/2.0-draft/declaration.schema.json`,
 held to a SHA-256 by `tests/contract.rs` — and to `silk-wire`'s copy of the same
 file, so a Weave revision is one digest change in both places (R3).
 
