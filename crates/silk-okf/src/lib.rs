@@ -20,8 +20,8 @@
 //!   (§10.8, D12): find a running Brocart through its discovery record or start
 //!   the installed binary, `/graphs/ensure` a graph, and call its `brocart.*`
 //!   JSON-RPC methods. Silk owns no graph store.
-//! * [`Ops`] — §12.4's ops, typed, one `POST /ops/<op>` each, plus [`jobs`] for
-//!   the long ones: submit, live Server-Sent Events, cancel.
+//! * [`Ops`] — the session ops, typed, one `POST /ops/<op>` each; the
+//!   knowledge-graph ops belong to Brocart's `brocart.*` RPC methods.
 //! * [`Daemon`] — one attached server: its URL, its record, its `/health`, its
 //!   pins, its lease.
 //!
@@ -62,10 +62,10 @@ pub mod daemon;
 pub mod discovery;
 pub mod error;
 mod handshake;
-pub mod jobs;
 pub mod lease;
 mod log_tail;
 pub mod ops;
+pub mod options;
 pub mod paths;
 
 #[cfg(test)]
@@ -77,7 +77,6 @@ pub use daemon::{Daemon, DaemonOptions, DaemonStatus, OkfDaemonManager, Stop};
 pub use discovery::{DiscoveryRecord, LockedRefusal};
 pub use error::{Error, Result};
 pub use handshake::pid_alive;
-pub use jobs::Watch;
 pub use lease::LeaseKeeper;
 pub use ops::Ops;
 

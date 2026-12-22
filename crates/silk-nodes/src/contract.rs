@@ -36,7 +36,7 @@ pub const DECLARATION_SCHEMA: &str = include_str!("../contracts/weave-declaratio
 /// SHA-256 of the file above; the same digest as
 /// `silk_wire::contracts::WEAVE_DECLARATION_2_0::sha256`.
 pub const DECLARATION_SCHEMA_SHA256: &str =
-    "6fff965bb69fdd794d58ef712b1a253cba461b00822f7e312dc56823d0e92c27";
+    "40148e8c6eb7d6009533f03c39f619edad4807186134202f208e04e7f0e09c94";
 
 /// Where the copy lives, relative to this crate's manifest.
 pub const DECLARATION_SCHEMA_PATH: &str = "contracts/weave-declaration-2.schema.json";
@@ -354,6 +354,7 @@ const CONTROL_RULES: &[Rule] = &[
         "language",
         "widget_class",
         "on_click",
+        "effect",
     ]),
     Rule::Bools(&["persisted", "multiline", "muted", "editable", "checkable", "enabled"]),
     Rule::Numbers(&["minimum", "maximum", "step", "decimals", "history", "debounce_ms"]),
@@ -470,7 +471,8 @@ fn control_kind_is_a_kind(object: &Map<String, Value>, at: &str, problems: &mut 
 /// `state.api` is an integer when present.
 fn api_is_an_integer(object: &Map<String, Value>, at: &str, problems: &mut Vec<String>) -> bool {
     match object.get("api") {
-        None | Some(Value::Number(_)) => {}
+        None => {}
+        Some(Value::Number(number)) if number.is_i64() || number.is_u64() => {}
         Some(other) => problems.push(format!("{}: {other}, not an integer", field(at, "api"))),
     }
     true
@@ -656,8 +658,32 @@ mod tests {
     #[test]
     fn the_schema_copy_is_the_declaration_contract() {
         let schema = schema();
-        assert_eq!(schema["$id"], "weave-declaration 2.0-draft");
+        assert_eq!(schema["$id"], "weave-declaration 2.0");
         assert_eq!(schema["properties"]["format"]["const"], FORMAT);
+    }
+
+    #[test]
+    fn a_controls_effect_is_a_string_and_a_state_api_is_an_integer() {
+        let problems = violations(&json!({
+            "format": FORMAT,
+            "kind": "k",
+            "controls": [{"kind": "text", "name": "a", "effect": 1}],
+            "state": {"api": 1.5},
+        }));
+        assert_eq!(
+            problems,
+            vec![
+                "controls[0].effect: 1, not a string".to_string(),
+                "state.api: 1.5, not an integer".to_string(),
+            ]
+        );
+        let ok = violations(&json!({
+            "format": FORMAT,
+            "kind": "k",
+            "controls": [{"kind": "text", "name": "a", "effect": "write"}],
+            "state": {"api": 2},
+        }));
+        assert!(ok.is_empty(), "{ok:?}");
     }
 
     #[test]

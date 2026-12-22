@@ -1,9 +1,9 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Graph authoring (§18, D69–D73): the thirteen tools an agent uses to find,
-//! describe, preview, place, wire, configure, evaluate and read nodes in a
-//! Weave graph.
+//! Graph authoring (§18, D69–D73): the fourteen tools an agent uses to find,
+//! describe, preview, place, wire, configure, evaluate, press and read nodes in
+//! a Weave graph.
 //!
 //! The port of Python's `graph_author.py` (the rules), `control_seam.py`
 //! (the ops over the control API) and `tools/graph_authoring.py` (the
@@ -46,10 +46,11 @@ pub const OP_READ: &str = "read_output";
 pub const OP_FIND: &str = "find_kinds";
 pub const OP_DESCRIBE_KIND: &str = "describe_kind";
 pub const OP_PREVIEW_KIND: &str = "preview_kind";
+pub const OP_PRESS: &str = "press_node_action";
 
-/// The thirteen, in the order the model sees them (read, then write,
-/// destructive, run).
-pub const OPS: [&str; 13] = [
+/// The fourteen, in the order the model sees them (read, then write,
+/// destructive, run and press).
+pub const OPS: [&str; 14] = [
     OP_LIST,
     OP_DESCRIBE,
     OP_SETTINGS,
@@ -63,6 +64,7 @@ pub const OPS: [&str; 13] = [
     OP_DISCONNECT,
     OP_REMOVE,
     OP_EVALUATE,
+    OP_PRESS,
 ];
 
 const SETTABLE_ROLES: [&str; 2] = ["INPUT", "BIDIRECTIONAL"];
@@ -574,32 +576,48 @@ impl GraphSeam {
                "connected": p["connected"].as_bool().unwrap_or(false)})
     }
 
+    /// One `list_placeable_nodes` row from either a full declaration or a
+    /// compact `graph.kinds` index row.
     fn entry(decl: &J) -> J {
         let meta = &decl["meta"];
-        let category: Vec<&str> = [meta["class"].as_str(), meta["subclass"].as_str()]
-            .into_iter()
-            .flatten()
-            .filter(|c| !c.is_empty())
-            .collect();
+        let kind = decl["kind"].as_str().or_else(|| decl["class_name"].as_str()).unwrap_or_default();
+        let display_name =
+            meta["name"].as_str().or_else(|| decl["name"].as_str()).filter(|n| !n.is_empty()).unwrap_or(kind);
+        let description = meta["description"]
+            .as_str()
+            .or_else(|| decl["description"].as_str())
+            .or_else(|| decl["summary"].as_str())
+            .unwrap_or_default()
+            .trim();
+        let class = meta["class"].as_str().or_else(|| decl["class"].as_str()).unwrap_or_default();
+        let subclass = meta["subclass"].as_str().or_else(|| decl["subclass"].as_str()).unwrap_or_default();
+        let category: Vec<&str> = [class, subclass].into_iter().filter(|c| !c.is_empty()).collect();
+        let tags = meta.get("tags").or_else(|| decl.get("tags")).and_then(J::as_array).cloned();
         let ports = |side: &str| -> Vec<J> {
             decl["ports"][side]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|p| {
-                    json!({"name": p["name"].as_str().unwrap_or_default(),
-                                 "datatype": p["type"].as_str().unwrap_or_default(),
-                                 "description": p["description"].as_str().unwrap_or_default()})
+                .filter_map(|p| match p {
+                    J::String(text) => {
+                        let (name, datatype) = text.split_once(':').unwrap_or((text.as_str(), ""));
+                        Some(json!({"name": name, "datatype": datatype, "description": ""}))
+                    }
+                    J::Object(_) => Some(json!({
+                        "name": p["name"].as_str().unwrap_or_default(),
+                        "datatype": p["type"].as_str().or_else(|| p["datatype"].as_str()).unwrap_or_default(),
+                        "description": p["description"].as_str().unwrap_or_default(),
+                    })),
+                    _ => None,
                 })
                 .collect()
         };
-        let kind = decl["kind"].as_str().unwrap_or_default();
         json!({
             "class_name": kind,
-            "display_name": meta["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(kind),
-            "description": meta["description"].as_str().unwrap_or_default().trim(),
+            "display_name": display_name,
+            "description": description,
             "category": category.join("/"),
-            "tags": meta["tags"].as_array().cloned().unwrap_or_default(),
+            "tags": tags.unwrap_or_default(),
             "inputs": ports("inputs"),
             "outputs": ports("outputs"),
         })
@@ -609,12 +627,27 @@ impl GraphSeam {
     fn rows(&self, node: &J) -> Result<Vec<J>, SeamError> {
         let kind = node["kind"].as_str().unwrap_or_default();
         let decl = self.kind(kind, false)?;
-        let controls: HashMap<&str, &J> = decl["controls"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|c| Some((c["name"].as_str()?, c)))
-            .collect();
+        // Start from the kind's declared controls, then overlay the node's own
+        // (dynamic) control rows field by field: a dynamic shape may change
+        // defaults, options or visibility per field without replacing the
+        // declaration wholesale.
+        let mut controls: HashMap<String, J> = HashMap::new();
+        for control in decl["controls"].as_array().into_iter().flatten() {
+            if let Some(name) = control["name"].as_str() {
+                controls.insert(name.to_string(), control.clone());
+            }
+        }
+        for control in node["controls"].as_array().into_iter().flatten() {
+            let Some(name) = control["name"].as_str() else { continue };
+            let entry = controls.entry(name.to_string()).or_insert_with(|| json!({}));
+            if let (Some(entry), Some(given)) = (entry.as_object_mut(), control.as_object()) {
+                for (key, value) in given {
+                    if !value.is_null() {
+                        entry.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
         let connected: HashSet<&str> = node["inputs"]
             .as_array()
             .into_iter()
@@ -691,18 +724,29 @@ impl GraphSeam {
             OP_FIND => self.find(args),
             OP_DESCRIBE_KIND => self.describe_kind(args),
             OP_PREVIEW_KIND => self.preview_kind(args),
+            OP_PRESS => self.press(args),
             _ => refused(format!("unknown operation '{op}'")),
         }
     }
 
     fn list(&self, args: &J) -> Op {
+        let allowed: Vec<J> = args["allowed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(J::as_str)
+            .map(|name| json!(name))
+            .collect();
+        if allowed.is_empty() {
+            return Ok(json!({"total": 0, "nodes": []}));
+        }
+        let found = self.api("graph.kinds", json!({"only": allowed}))?;
         let mut entries = Vec::new();
-        for name in args["allowed"].as_array().into_iter().flatten().filter_map(J::as_str) {
-            let Ok(decl) = self.kind(name, false) else { continue };
-            if decl["availability"].as_str().is_some_and(|a| a != "available") {
+        for row in found["kinds"].as_array().into_iter().flatten() {
+            if row["availability"].as_str().is_some_and(|availability| availability != "available") {
                 continue;
             }
-            entries.push(Self::entry(&decl));
+            entries.push(Self::entry(row));
         }
         Ok(json!({"total": entries.len(), "nodes": entries}))
     }
@@ -720,7 +764,24 @@ impl GraphSeam {
         if let Some(only) = args.get("only").and_then(J::as_array).filter(|a| !a.is_empty()) {
             params.insert("only".into(), J::Array(only.clone()));
         }
+        for key in ["limit", "offset"] {
+            if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+                params.insert(key.into(), value.clone());
+            }
+        }
         self.api("graph.kinds", J::Object(params))
+    }
+
+    fn press(&self, args: &J) -> Op {
+        let uid = str_of(args, "uid");
+        let action = str_of(args, "action");
+        if uid.trim().is_empty() {
+            return refused("No node id was given.");
+        }
+        if action.trim().is_empty() {
+            return refused("No action was given.");
+        }
+        self.api("node.press", json!({"uid": uid, "action": action}))
     }
 
     fn describe_kind(&self, args: &J) -> Op {
@@ -934,6 +995,10 @@ impl GraphSeam {
                 .map(String::from)
                 .collect();
         }
+        let targets = Self::eval_targets(&described, &ids, &exclude);
+        if let Some(refusal) = self.effect_refusal(&described, &targets, "evaluate") {
+            return Err(refusal);
+        }
         let manual = self.manual_nodes(&described, &ids, &exclude);
         let params = if ids.is_empty() { json!({}) } else { json!({"roots": ids}) };
         let out = self.api("graph.evaluate", params)?;
@@ -946,15 +1011,15 @@ impl GraphSeam {
         Ok(result)
     }
 
-    /// The manual kinds among the nodes an evaluation runs, with the action
-    /// evaluation leaves unrun. Pressing an action is not evaluation's job.
-    fn manual_nodes(&self, described: &J, ids: &[String], exclude: &HashSet<String>) -> Vec<J> {
+    /// The nodes one evaluation would run: `ids` plus their upstream, or every
+    /// node when `ids` is empty, with `exclude` subtracted from all of them.
+    fn eval_targets(described: &J, ids: &[String], exclude: &HashSet<String>) -> BTreeSet<String> {
         let nodes = described["nodes"].as_array().cloned().unwrap_or_default();
         let edges = edges_of(described);
         let mut targets: BTreeSet<String> = BTreeSet::new();
         if ids.is_empty() {
             for node in &nodes {
-                if let Some(uid) = node["uid"].as_str().filter(|u| !exclude.contains(*u)) {
+                if let Some(uid) = node["uid"].as_str() {
                     targets.insert(uid.to_string());
                 }
             }
@@ -964,6 +1029,77 @@ impl GraphSeam {
                 targets.extend(upstream_of(id, &edges));
             }
         }
+        targets.retain(|uid| !exclude.contains(uid));
+        targets
+    }
+
+    /// A refusal when any node that would be run is declared destructive or
+    /// writes outside its ports: those need the user's explicit approval.
+    fn effect_refusal(&self, described: &J, targets: &BTreeSet<String>, action: &str) -> Option<SeamError> {
+        let nodes = described["nodes"].as_array().cloned().unwrap_or_default();
+        let mut risky = Vec::new();
+        for uid in targets {
+            let Some(node) = nodes.iter().find(|n| n["uid"].as_str() == Some(uid.as_str())) else {
+                continue;
+            };
+            let kind = node["kind"].as_str().unwrap_or_default();
+            let Ok(decl) = self.kind(kind, false) else { continue };
+            let effects = &decl["effects"];
+            let destructive = effects["destructive"].as_bool() == Some(true);
+            let writes: Vec<&str> = effects["writes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(J::as_str)
+                .filter(|written| !written.trim().is_empty())
+                .collect();
+            if !destructive && writes.is_empty() {
+                continue;
+            }
+            let mut what = Vec::new();
+            if destructive {
+                what.push("destructive".to_string());
+            }
+            if !writes.is_empty() {
+                what.push(format!("writes {}", writes.join(", ")));
+            }
+            risky.push(json!({
+                "id": uid,
+                "kind": kind,
+                "destructive": destructive,
+                "writes": writes,
+                "effects": what.join("; "),
+            }));
+        }
+        if risky.is_empty() {
+            return None;
+        }
+        let names: Vec<String> = risky
+            .iter()
+            .map(|row| {
+                format!(
+                    "'{}' ({}, {})",
+                    row["id"].as_str().unwrap_or_default(),
+                    row["kind"].as_str().unwrap_or_default(),
+                    row["effects"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+        Some(SeamError::RefusedWithData {
+            message: format!(
+                "Refused: {action} would run nodes with side effects: {}. Ask the user before running \
+                 them, or exclude them.",
+                names.join(", ")
+            ),
+            data: json!({"needs_approval": risky}),
+        })
+    }
+
+    /// The manual kinds among the nodes an evaluation runs, with the action
+    /// evaluation leaves unrun. Pressing an action is not evaluation's job.
+    fn manual_nodes(&self, described: &J, ids: &[String], exclude: &HashSet<String>) -> Vec<J> {
+        let nodes = described["nodes"].as_array().cloned().unwrap_or_default();
+        let targets = Self::eval_targets(described, ids, exclude);
         let mut rows = Vec::new();
         for uid in targets {
             let Some(node) = nodes.iter().find(|n| n["uid"].as_str() == Some(uid.as_str())) else {
@@ -1004,7 +1140,19 @@ impl GraphSeam {
             }
             return refused(format!("'{uid}' has no output '{port}' (its outputs: {names})."));
         }
-        let method = if args["evaluate"].as_bool().unwrap_or(true) { "node.request" } else { "node.cached" };
+        let evaluate = args["evaluate"].as_bool().unwrap_or(true);
+        if evaluate {
+            let described = self.api("graph.describe", json!({}))?;
+            let edges = edges_of(&described);
+            let mut targets: BTreeSet<String> = upstream_of(&uid, &edges).into_iter().collect();
+            targets.insert(uid.clone());
+            if let Some(refusal) =
+                self.effect_refusal(&described, &targets, &format!("reading '{uid}.{port}'"))
+            {
+                return Err(refusal);
+            }
+        }
+        let method = if evaluate { "node.request" } else { "node.cached" };
         let out = self.api(method, json!({"uid": uid, "port": port}))?;
         Ok(
             json!({"id": uid, "port": port, "value": out["value"], "state": out["state"], "error": out["error"]}),
@@ -1149,10 +1297,11 @@ fn described(desc: &str, procedure: &str) -> String {
     format!("{desc}\n\n{procedure}")
 }
 
-/// The thirteen graph-authoring tools against *whitelist*, finding their
+/// The fourteen graph-authoring tools against *whitelist*, finding their
 /// graph in *slot*. Reads (including the three declaration tools) are
-/// read-only; edits and evaluation are mutating, so the standard policy asks
-/// before each (disconnect and remove too, which Python always asked about).
+/// read-only; edits, evaluation and pressing a manual action are mutating, so
+/// the standard policy asks before each (disconnect and remove too, which
+/// Python always asked about).
 pub fn graph_tools(whitelist: Whitelist, slot: &GraphSlot) -> Vec<Arc<dyn Tool>> {
     let empty_note = if whitelist.is_empty() {
         "\n- NOTE: no node classes are whitelisted, so placement will be refused. Ask the user to tick classes on the ToolBox node."
@@ -1228,15 +1377,17 @@ pub fn graph_tools(whitelist: Whitelist, slot: &GraphSlot) -> Vec<Arc<dyn Tool>>
             OP_FIND,
             described(
                 "Search the node kinds this Weave can build: compact index rows (kind, name, class, subclass, summary, ports, execution, dynamic, availability). Use it to find a kind by purpose before describe_kind.",
-                "Find a kind.\n- query matches the kind id, name, summary, description, tags, aliases and port names/types; an empty query matches all.\n- class filters by class (case-insensitive); only restricts to exact kind ids.\n- Rows are compact: no controls or examples. Call describe_kind for the full declaration and preview_kind for a dynamic kind's ports and controls.\n- availability must be \"available\" to place a kind; an unavailable row says why (load its plugin set first).",
+                "Find a kind.\n- query matches the kind id, name, summary, description, tags, aliases and port names/types; an omitted or empty query matches all.\n- class filters by class (case-insensitive); only restricts to exact kind ids.\n- limit and offset page the rows; total says how many matched.\n- Rows are compact: no controls or examples. Call describe_kind for the full declaration and preview_kind for a dynamic kind's ports and controls.\n- availability must be \"available\" to place a kind; an unavailable row says why (load its plugin set first).",
             ),
             object(
                 &[
-                    ("query", string("Words to match in the kind id, name, summary, tags, aliases or port names/types (empty matches all).")),
+                    ("query", string("Words to match in the kind id, name, summary, tags, aliases or port names/types (omitted matches all).")),
                     ("class", string("Only kinds in this class (case-insensitive).")),
                     ("only", strings("Only these exact kind ids.")),
+                    ("limit", json!({"type": "integer", "minimum": 0, "description": "Maximum number of rows to return."})),
+                    ("offset", json!({"type": "integer", "minimum": 0, "description": "Number of rows to skip before returning."})),
                 ],
-                &["query"],
+                &[],
             ),
             Floor::ReadOnly,
             slot,
@@ -1401,7 +1552,7 @@ pub fn graph_tools(whitelist: Whitelist, slot: &GraphSlot) -> Vec<Arc<dyn Tool>>
             OP_EVALUATE,
             described(
                 "Evaluate the graph -- or the given nodes and what feeds them -- so their outputs are current. Returns the nodes that failed, and any manual nodes an evaluation leaves unrun.",
-                "Run what you built.\n- After placing, configuring and connecting, evaluate before reading an output.\n- 'errors' lists nodes that failed, with why.\n- Evaluation does not press manual actions: any manual nodes evaluated are listed under 'manual' with trigger_note and the action to call with node.press.\n- This agent and what feeds it are never evaluated: the graph running you is not yours to re-run.",
+                "Run what you built.\n- After placing, configuring and connecting, evaluate before reading an output.\n- 'errors' lists nodes that failed, with why.\n- Evaluation does not press manual actions: any manual nodes evaluated are listed under 'manual' with trigger_note and the action to call with node.press.\n- Kinds whose effects are destructive or write outside their ports are refused: ask the user before running them, or exclude those nodes.\n- This agent and what feeds it are never evaluated: the graph running you is not yours to re-run.",
             ),
             object(&[("ids", strings("Ids of the nodes to evaluate (with what feeds them); empty evaluates the whole graph."))], &[]),
             Floor::Mutating,
@@ -1419,6 +1570,30 @@ pub fn graph_tools(whitelist: Whitelist, slot: &GraphSlot) -> Vec<Arc<dyn Tool>>
                 let mut exclude: Vec<String> = protected_nodes(&b.agent_uid, &edges).into_iter().collect();
                 exclude.sort();
                 answered(OP_EVALUATE, b.seam.call(OP_EVALUATE, &json!({"ids": ids, "exclude": exclude})))
+            },
+        ),
+        tool(
+            OP_PRESS,
+            described(
+                "Press a node's action button: runs the node's handler (for a manual node, the trigger_actions evaluation leaves unrun).",
+                "Run a manual action.\n- Use list_node_settings or describe_kind to find a manual node's trigger_actions; evaluation leaves those actions unrun.\n- 'uid' is the node id and 'action' is the action/button name.\n- Pressing changes the node and is one undo step for the user.\n- The user is asked to approve before it happens.\n- You may not press yourself or any node upstream of you.",
+            ),
+            object(
+                &[
+                    ("uid", string("Id of the node whose action to press.")),
+                    ("action", json!({"type": "string", "minLength": 1, "description": "Action/button name (see trigger_actions)."})),
+                ],
+                &["uid", "action"],
+            ),
+            Floor::Mutating,
+            slot,
+            w,
+            |_, b, a| {
+                let uid = util::s(a, "uid", "");
+                if let Some(r) = edit_refusal(OP_PRESS, b, &uid, &[]) {
+                    return refusal(r);
+                }
+                answered(OP_PRESS, b.seam.call(OP_PRESS, &J::Object(a.clone())))
             },
         ),
     ]

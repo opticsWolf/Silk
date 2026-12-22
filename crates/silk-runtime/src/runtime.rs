@@ -44,6 +44,7 @@ use silk_ledger::registry::LedgerRegistry;
 use silk_mcp::supervisor::{McpSupervisor, ServerStatus, SupervisorConfig};
 use silk_models::llama_pool::{LlamaPoolManager, PoolStatus};
 use silk_models::registry::ModelRegistry;
+use silk_okf::brocart::{Brocart, BrocartConfig};
 use silk_okf::daemon::{DaemonStatus, OkfDaemonManager, Stop};
 use silk_sandbox::pins::PinStore;
 use silk_sandbox::Sandbox;
@@ -279,6 +280,9 @@ pub struct SilkRuntime {
     pub converters: OnnxSidecarManager,
     /// §12.2: one `okf serve` owner per canonical database path.
     pub okf: OkfDaemonManager,
+    /// §10.8/D12: the client for the `opticswolf/brocart` knowledge-graph
+    /// plugin; agent knowledge tools go through this handle.
+    pub brocart: Brocart,
     /// §13: one session per `(node_uid, server_id)`, kept across runs.
     pub mcp: McpSupervisor,
     /// §4.2 `LedgerRegistry`: one session database handle per canonical path.
@@ -535,9 +539,10 @@ impl SilkRuntime {
     /// 2. **decisions** — every open decision is denied, its own run's first
     ///    (D36/D38).
     /// 3. **mcp** — every MCP session closes (2 s).
-    /// 4. **sidecars** — the `llama-server` pools and the `okf serve` owners
-    ///    (5 s). Nothing is killed: `okf` leases go back and the daemon exits on
-    ///    its own idle timer (§12.2).
+    /// 4. **sidecars** — the `llama-server` pools, plugin hosts, the `okf serve`
+    ///    owners and an owned Brocart plugin (5 s). Nothing is killed: `okf`
+    ///    leases go back and the daemon exits on its own idle timer (§12.2); a
+    ///    joined Brocart is left running.
     /// 5. **ledgers** — every open session database releases its daemon
     ///    lease; the server flushes and exits on its own idle timer.
     ///
@@ -691,7 +696,7 @@ impl SilkRuntime {
         let started = Instant::now();
         let bound = self.config.limits.sidecars;
         let stopped = tokio::time::timeout(bound, async {
-            let (pools, onnx, converters, okf) = tokio::join!(
+            let (pools, onnx, converters, okf, brocart) = tokio::join!(
                 async {
                     match self.models.pools() {
                         Some(pools) => {
@@ -705,13 +710,16 @@ impl SilkRuntime {
                 self.onnx.shutdown(bound),
                 self.converters.shutdown(bound),
                 self.okf.shutdown(),
+                self.brocart.shutdown(),
             );
             let released = okf.iter().filter(|(_, stop)| matches!(stop, Stop::Released)).count();
             let left = okf.len() - released;
             let sidecars = onnx + converters;
+            let brocart = usize::from(brocart);
             format!(
                 "{pools} llama pool(s) stopped; {sidecars} onnx sidecar(s) stopped; \
-                 {released} okf lease(s) released, {left} owner(s) left running"
+                 {brocart} brocart plugin(s) stopped; {released} okf lease(s) released, \
+                 {left} owner(s) left running"
             )
         })
         .await;
@@ -923,6 +931,7 @@ pub struct RuntimeBuilder {
     mcp: Option<SupervisorConfig>,
     onnx: Option<OnnxConfig>,
     bobine: Option<OnnxConfig>,
+    brocart: Option<BrocartConfig>,
 }
 
 impl std::fmt::Debug for RuntimeBuilder {
@@ -995,6 +1004,13 @@ impl RuntimeBuilder {
         self
     }
 
+    /// §10.8/D12: how the `opticswolf/brocart` plugin is found, started and
+    /// stopped. A test names the binary and discovery directory it just built.
+    pub fn brocart_config(mut self, config: BrocartConfig) -> Self {
+        self.brocart = Some(config);
+        self
+    }
+
     /// Build it: `Arc<SilkRuntime>`, the one handle every other part of Silk
     /// holds.
     #[allow(deprecated)] // The deprecated `rt` field is still what is built.
@@ -1052,6 +1068,7 @@ impl RuntimeBuilder {
         };
         drop(entered);
         let ledger_daemon = config.ledger_daemon.clone();
+        let brocart = Brocart::with_config(self.brocart.unwrap_or_else(|| config.brocart.clone()));
         Ok(Arc::new(SilkRuntime {
             rt,
             owned: Mutex::new(owned),
@@ -1061,6 +1078,7 @@ impl RuntimeBuilder {
             onnx,
             converters,
             okf: OkfDaemonManager::new(),
+            brocart,
             mcp,
             ledgers: LedgerRegistry::with_options(ledger_daemon),
             tools,
@@ -1078,6 +1096,7 @@ impl RuntimeBuilder {
 mod tests {
     use super::*;
     use silk_sandbox::Access;
+    use std::time::Duration;
 
     /// M6: the sandbox refuses Silk's own state whatever the grants say (D34),
     /// and "its own state" is wherever the config says it is. A deployment that
@@ -1182,6 +1201,75 @@ mod tests {
         // worker back, it does not take the runtime down.
         let status = rt.status().await;
         assert!(status.threads.external_handle, "the handle this test gave is the one it used");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_owned_brocart_sidecar_is_stopped_and_reported_by_the_runtime() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("a loopback port");
+        let addr = listener.local_addr().expect("the address");
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = socket.read(&mut buf).await;
+                    let body = r#"{"engine":"brocart"}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        let url = format!("http://{addr}");
+        let script = tmp.path().join(if cfg!(windows) { "fake-brocart.cmd" } else { "fake-brocart" });
+        let text = if cfg!(windows) {
+            format!("@echo off\r\necho {{\"url\":\"{url}\"}}\r\nping -n 60 127.0.0.1 >NUL\r\n")
+        } else {
+            format!("#!/bin/sh\necho '{{\"url\":\"{url}\"}}'\nsleep 60\n")
+        };
+        std::fs::write(&script, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let config = crate::config::RuntimeConfig::at(tmp.path().join("silk")).environment_only();
+        let mut brocart = silk_okf::BrocartConfig::default()
+            .with_exe(&script)
+            .with_discovery_dir(tmp.path().join("discovery"));
+        brocart.start_timeout = Duration::from_secs(10);
+        let runtime = SilkRuntime::builder()
+            .config(config)
+            .handle(Handle::current())
+            .brocart_config(brocart)
+            .build()
+            .expect("the runtime builds");
+        assert_eq!(runtime.brocart.endpoint().await.expect("Brocart starts"), url);
+        let report = runtime.shutdown().await;
+        let sidecars = report.step(ShutdownStep::Sidecars).expect("the sidecars step ran");
+        assert!(sidecars.detail.contains("1 brocart plugin(s) stopped"), "{}", sidecars.detail);
+        server.abort();
+    }
+
+    #[test]
+    fn runtime_config_and_builder_carry_the_brocart_configuration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = crate::config::RuntimeConfig::at(tmp.path().join("silk")).environment_only();
+        assert_eq!(config.brocart.exe, None);
+        let configured =
+            config.with_brocart(silk_okf::BrocartConfig::default().with_idle_exit(Duration::from_secs(7)));
+        assert_eq!(configured.brocart.idle_exit, Duration::from_secs(7));
+        let runtime = SilkRuntime::builder()
+            .config(configured)
+            .brocart_config(silk_okf::BrocartConfig::default().with_idle_exit(Duration::from_secs(11)))
+            .build()
+            .expect("the runtime builds");
+        assert_eq!(runtime.brocart.config().idle_exit, Duration::from_secs(11));
     }
 
     /// §A6, case 3: a `current_thread` runtime has the single thread the

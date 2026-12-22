@@ -12,7 +12,7 @@
 //!
 //! M-S4, over Weave's control API (`weave`, the `WeaveControlClient`):
 //!
-//! * `graph`: the thirteen graph-authoring tools and the rules they obey.
+//! * `graph`: the fourteen graph-authoring tools and the rules they obey.
 //! * `suites`: the load verb (`list_suites`, `load_suite`, `reload_suite`,
 //!   `request_relaunch`).
 //! * `node_dev`: the ten `node_dev_*` tools over the `weave-dev` CLI.

@@ -589,6 +589,11 @@ async fn run_child(
         .unwrap_or_default();
     let roots = spec.toolset.as_ref().map(toolbox::sandbox_roots).unwrap_or_default();
     let mut boxed: ToolBox = agent::toolbox_for(Some(runtime), &selection, &roots, &Value::Null);
+    if let Some(recipe) = spec.toolset.as_ref().and_then(toolbox::knowledge_recipe) {
+        for tool in agent::knowledge_tools(runtime, &recipe) {
+            boxed.add(tool);
+        }
+    }
     // The cycle guard, in the roster: a child never receives itself, and a child
     // at depth-1 mounts no delegation tools at all.
     let below: Vec<WorkerSpec> = workers.iter().filter(|spec| spec.name != worker_name).cloned().collect();

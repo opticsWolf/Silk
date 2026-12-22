@@ -157,7 +157,10 @@ pub(super) fn embroider_version(text: &str) -> Option<&str> {
     for marker in ["(embroider ", "embroider "] {
         if let Some(start) = text.find(marker) {
             let rest = &text[start + marker.len()..];
-            let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+            // Keep pre-release and build suffixes (`0.17.1-rc.1`, `0.17.1+git`)
+            // in the token: only whitespace, `)` and `,` end it, so a suffix
+            // cannot be silently dropped to match the bare version.
+            let end = rest.find(|c: char| c.is_whitespace() || c == ')' || c == ',').unwrap_or(rest.len());
             let version = &rest[..end];
             if !version.is_empty() {
                 return Some(version);
@@ -410,5 +413,16 @@ mod tests {
             Some("0.17.1")
         );
         assert_eq!(embroider_version("embroider-plugin 0.1.0"), None);
+        assert_eq!(
+            embroider_version("embroider-plugin 0.1.0 (embroider 0.17.1-rc.1)"),
+            Some("0.17.1-rc.1"),
+            "a pre-release suffix is part of the version token"
+        );
+        assert_ne!(embroider_version("embroider-plugin 0.1.0 (embroider 0.17.1-rc.1)"), Some("0.17.1"));
+        assert_eq!(
+            embroider_version("bobine-plugin 0.1.0 (bobine 0.13.0, embroider 0.17.1+build.2)"),
+            Some("0.17.1+build.2"),
+            "a build suffix runs to the closing parenthesis"
+        );
     }
 }

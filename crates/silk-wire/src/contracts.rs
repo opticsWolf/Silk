@@ -29,12 +29,11 @@ pub const WEAVE_FN_1_0: Vendored = Vendored {
     sha256: "ef306c71389350a3ef696e861c1b0c2da0995167b2b3f45d2cb0444e76a43028",
 };
 
-/// `weave-declaration 2.0-draft`. A draft in Weave: this digest moves with
-/// it until it is frozen.
+/// `weave-declaration 2.0`, the promoted declaration contract.
 pub const WEAVE_DECLARATION_2_0: Vendored = Vendored {
-    revision: "weave-declaration 2.0-draft",
-    path: "weave-declaration/2.0-draft/declaration.schema.json",
-    sha256: "6fff965bb69fdd794d58ef712b1a253cba461b00822f7e312dc56823d0e92c27",
+    revision: "weave-declaration 2.0",
+    path: "weave-declaration/2.0/declaration.schema.json",
+    sha256: "40148e8c6eb7d6009533f03c39f619edad4807186134202f208e04e7f0e09c94",
 };
 
 /// Every vendored file.

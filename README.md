@@ -85,16 +85,20 @@ HTTP to them.
   `~/.weave`) and trusts a record only when its pid is alive and `GET /health`
   agrees on the pinned `embroider` version (`0.17.1`). A joined host is not
   Silk's to stop; a spawned one gets `--listen 127.0.0.1:0 --idle 0
-  --device <word> --token-stdin` and is read from its one-line `{url, pid}`
-  stdout announcement. Silk never passes `--reuse` with `--token-stdin`.
+  --device <word>` (bobine also gets `--token-stdin`) and is read from its
+  one-line `{url, pid}` stdout announcement. Silk never passes `--reuse` with
+  `--token-stdin`.
 - **Versions:** `--version` is accepted with the `embroider-plugin` and
   `bobine-plugin` prefixes and must carry `(embroider 0.17.1)`; bobine's own
   `/health` (`bobine_version` `0.13.0`, `embroider_version` `0.17.1`,
   `warm_converters[]`) is checked too.
-- **Tokens:** Silk hands tokens to spawned hosts on stdin (`--token-stdin`).
-  For a manually started bobine host the documented variable is
-  `BOBINE_PLUGIN_TOKEN` (bobine also reads `SILK_ONNX_TOKEN` as a fallback);
-  embroider reads `SILK_ONNX_TOKEN`.
+- **Tokens:** Silk hands a token to a spawned bobine over stdin
+  (`--token-stdin`); embroider's loopback admin routes are open, so it is
+  spawned without that flag and no token line is written. For a manually
+  started or joined host the documented variable is `BOBINE_PLUGIN_TOKEN` for
+  bobine (which also reads `SILK_ONNX_TOKEN` as a fallback); embroider reads
+  `SILK_ONNX_TOKEN`. A configured token is sent as the admin bearer token for
+  loopback and non-loopback hosts alike.
 
 ## Knowledge graphs (`brocart`)
 

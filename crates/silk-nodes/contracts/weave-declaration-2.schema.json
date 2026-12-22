@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "weave-declaration 2.0-draft",
+  "$id": "weave-declaration 2.0",
   "title": "weave-declaration-2",
   "description": "A node declaration: what a node is, as data. Its ports and their types, its control schema (kinds, order, layout rows, defaults, ranges, choices, visibility rules), its execution mode, what it decides a dynamic shape from, its effects, its metadata, the capabilities it asks for, its examples and its saved-state version. Emitted by Python NodeDefs, probes of hand-written nodes, native kernels (weave_core::declaration::Declaration), the guest SDKs and Silk's node kinds. A reader fills an absent field with its default and refuses any format but weave-declaration-2.",
   "type": "object",

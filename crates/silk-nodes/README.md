@@ -140,7 +140,7 @@ in the library rather than in the test so Weave's own validators can call it, an
 ## The contract
 
 `contracts/weave-declaration-2.schema.json` is a byte copy of Weave's
-`weave-contracts/contracts/weave-declaration/2.0-draft/declaration.schema.json`,
+`weave-contracts/contracts/weave-declaration/2.0/declaration.schema.json`,
 held to a SHA-256 by `tests/contract.rs` — and to `silk-wire`'s copy of the same
 file, so a Weave revision is one digest change in both places (R3).
 

@@ -251,6 +251,8 @@ pub struct Prepared {
     /// Whether the run's turns should be kept in the sandbox root's transcript
     /// ledger ([`TRANSCRIPT_LEDGER_CONTROL`], `true` by default).
     pub transcript_ledger: bool,
+    /// The knowledge-graph recipe a `silk.okf_tools` toolset names, if any.
+    pub knowledge: Option<toolbox::KnowledgeRecipe>,
 }
 
 impl Prepared {
@@ -534,6 +536,7 @@ impl AgentKernel {
         selection.sort();
         selection.dedup();
         let roots = toolbox::sandbox_roots(&toolset);
+        let knowledge = toolbox::knowledge_recipe(&toolset);
 
         let transcript_ledger =
             controls::flag(inputs, TRANSCRIPT_LEDGER_CONTROL, true).map_err(|error| error.message)?;
@@ -557,6 +560,7 @@ impl AgentKernel {
             roots,
             permissions,
             transcript_ledger,
+            knowledge,
         })
     }
 
@@ -1281,10 +1285,28 @@ fn active_handle(active: &mut Option<RunId>, cx: &SilkCx<'_>) -> Option<RunHandl
 fn build_toolbox(mounts: &[Arc<dyn Tool>], prepared: &Prepared, cx: &SilkCx<'_>) -> ToolBox {
     let mut boxed =
         toolbox_for(cx.runtime_arc(), &prepared.selection, &prepared.roots, &prepared.permissions);
+    if let (Some(runtime), Some(recipe)) = (cx.runtime_arc(), prepared.knowledge.as_ref()) {
+        for tool in knowledge_tools(runtime, recipe) {
+            boxed.add(tool);
+        }
+    }
     for tool in mounts {
         boxed.add(tool.clone());
     }
     boxed
+}
+
+/// The Brocart-backed tools a knowledge recipe names, mounted on a run's
+/// toolbox with the runtime's Brocart client.
+pub fn knowledge_tools(runtime: &SilkRuntime, recipe: &toolbox::KnowledgeRecipe) -> Vec<Arc<dyn Tool>> {
+    let offered = |name: &str| recipe.tools.iter().any(|tool| tool == name);
+    super::okf_tools::knowledge_tools(
+        runtime.brocart.clone(),
+        silk_okf::BrocartGraphOptions::new(&recipe.db_path),
+        offered(super::okf_tools::TOOL_SEARCH),
+        offered(super::okf_tools::TOOL_READ),
+        offered(super::okf_tools::TOOL_INGEST),
+    )
 }
 
 /// Point a node's ledger cursor at the root this run writes to.
@@ -2036,6 +2058,7 @@ mod tests {
             roots: Vec::new(),
             permissions: Value::Null,
             transcript_ledger: false,
+            knowledge: None,
         };
         let message = outbox(&prepared, "done", "final");
         ports::validate("agent_message", &message).expect("an agent_message");
@@ -2251,6 +2274,44 @@ mod tests {
         );
         assert_eq!(live.outcome(), None, "nothing was started, so nothing finishes");
         assert!(kernel.active_run().is_none());
+    }
+
+    #[test]
+    fn a_knowledge_recipe_is_read_by_prepare_and_mounted_from_the_runtimes_brocart() {
+        let recipe = crate::kinds::toolbox::KnowledgeRecipe {
+            db_path: "knowledge/db.db".into(),
+            tools: vec![
+                crate::kinds::okf_tools::TOOL_SEARCH.into(),
+                crate::kinds::okf_tools::TOOL_INGEST.into(),
+            ],
+            approval_floor: "write".into(),
+        };
+        let descriptor = crate::kinds::okf_tools::toolset(
+            &recipe.db_path,
+            &[crate::kinds::okf_tools::TOOL_SEARCH, crate::kinds::okf_tools::TOOL_INGEST],
+            &recipe.approval_floor,
+            true,
+            false,
+            true,
+        );
+        let inputs = PortValues::new()
+            .with("model_obj", model())
+            .with("user_prompt", "hi")
+            .with("toolset", descriptor);
+        let prepared = AgentKernel::new().prepare(&inputs).expect("a knowledge toolset prepares");
+        assert_eq!(prepared.knowledge, Some(recipe.clone()));
+
+        let state = tempfile::tempdir().unwrap();
+        let config = silk_runtime::RuntimeConfig::at(state.path().join("silk")).environment_only();
+        let runtime = SilkRuntime::builder().config(config).build().expect("a runtime");
+        let tools = knowledge_tools(&runtime, &recipe);
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name()).collect();
+        assert_eq!(
+            names,
+            [crate::kinds::okf_tools::TOOL_SEARCH, crate::kinds::okf_tools::TOOL_INGEST],
+            "only the recipe's offered tools are mounted"
+        );
+        assert_eq!(tools[1].floor(), silk_core::Floor::Mutating, "ingest asks for approval");
     }
 
     #[test]

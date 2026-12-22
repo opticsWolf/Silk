@@ -148,35 +148,6 @@ impl FakeOwner {
     pub fn killed(&self) -> bool {
         false
     }
-
-    /// The next `GET /jobs/{id}/events` answers with `frame` (one SSE frame, the
-    /// whole `event: …\ndata: …\n\n` text).
-    pub fn push_event(&self, frame: impl Into<String>) {
-        self.change(|state| state.events.push(frame.into()));
-    }
-
-    pub fn push_job(&self, view: Value) {
-        self.change(|state| state.job_views.push(view));
-    }
-
-    /// `POST /ops/{op}` answers `data`.
-    pub fn set_op_data(&self, op: &str, data: Value) {
-        self.change(|state| {
-            state.op_data.insert(op.to_string(), data);
-        });
-    }
-
-    /// `POST /ops/{op}` answers an error envelope body.
-    pub fn set_op_error(&self, op: &str, error: Value) {
-        self.change(|state| {
-            state.op_errors.insert(op.to_string(), error);
-        });
-    }
-
-    /// The requests seen, as `"METHOD /path"`, oldest first.
-    pub fn seen(&self) -> Vec<String> {
-        self.with(|state| state.seen.clone())
-    }
 }
 
 impl Drop for FakeOwner {

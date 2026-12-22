@@ -86,7 +86,8 @@ async fn live_session_server_serves_session_ops_and_refuses_graph_ops() {
     assert!(!created.conv_id.is_empty(), "a conversation id came back");
 
     // A graph op sent to the session server is a typed Silk bug, not a retry.
-    let err = ops.list_directory(&Default::default()).await.expect_err("session mode refuses graph ops");
+    let params = serde_json::Map::from_iter([("directory_id".to_string(), serde_json::json!("root"))]);
+    let err = ops.call_raw("list_directory", &params).await.expect_err("session mode refuses graph ops");
     assert!(matches!(err, Error::SessionModeRefused { .. }), "{err:?}");
     assert_eq!(err.code(), Some("FEATURE_DISABLED"));
     assert_eq!(err.category(), Some(okfgraph::error::ErrorCategory::FeatureDisabled));

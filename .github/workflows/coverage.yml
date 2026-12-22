@@ -25,7 +25,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # The Weave branch the Rust port tracks, as `rust.yml` has it.
-  WEAVE_REF: lace-0.5
+  WEAVE_REF: dev_okfgraph
   # The OKFgraph release Silk pins (OKFGRAPH_INTEGRATION_PLAN.md, OKF-11).
   OKFGRAPH_REF: v0.21.1
 
@@ -86,10 +86,10 @@ jobs:
       - name: Fetch the fn-guest fixture's dependencies
         run: cargo fetch --manifest-path crates/silk-tools/tests/fixtures/fn-guest/Cargo.toml
 
-      # The session-store tests talk to a real `okf serve` (silk-acp included),
-      # so the coverage run downloads the same checked release binary rust.yml
-      # uses and exports SILK_OKF for it.
-      - name: Download the OKFgraph release binary
+      # The session-store tests talk to a real session server (silk-acp
+      # included), so the coverage run downloads the same checked release
+      # binaries rust.yml uses and exports SILK_OKF and SILK_CANETTE for them.
+      - name: Download the OKFgraph release binaries
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -102,8 +102,11 @@ jobs:
           sha256sum -c --ignore-missing SHA256SUMS
           tar -xzf "$asset"
           binary="$PWD/okfgraph-$version-x86_64-unknown-linux-gnu/okf"
+          canette="$PWD/okfgraph-$version-x86_64-unknown-linux-gnu/canette"
           test -x "$binary" || { echo "::error::$asset holds no executable okf at $binary"; exit 1; }
+          test -x "$canette" || { echo "::error::$asset holds no executable canette at $canette"; exit 1; }
           echo "SILK_OKF=$binary" >> "$GITHUB_ENV"
+          echo "SILK_CANETTE=$canette" >> "$GITHUB_ENV"
 
       # One run, two outputs: the lcov record the summary step reads and the
       # artifact below. Branch counters stay empty on stable rustc (branch

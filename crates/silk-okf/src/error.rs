@@ -37,7 +37,7 @@ pub enum Error {
     /// Brocart answered a route with an HTTP refusal or could not be reached.
     BrocartUnavailable { detail: String },
     /// Brocart answered a `brocart.*` RPC with a JSON-RPC error object.
-    BrocartRpc { method: String, code: i64, message: String },
+    BrocartRpc { method: String, code: i64, message: String, data: Option<serde_json::Value> },
     /// The binary is there but would not say which release it is.
     VersionUnreadable { path: PathBuf, detail: String },
     /// Another okfgraph release than the one linked in: its ops are not the
@@ -117,9 +117,12 @@ impl Error {
             Error::BrocartUnavailable { detail } => format!(
                 "check that the running {PLUGIN_ID} plugin answers /health, or restart it: {detail}"
             ),
-            Error::BrocartRpc { method, message, .. } => {
-                format!("{PLUGIN_ID} refused `{method}`: {message}")
-            }
+            Error::BrocartRpc { data, .. } => match data {
+                Some(data) if !data.is_null() => {
+                    format!("Brocart returned details for the refusal: {data}")
+                }
+                _ => "check the arguments sent to Brocart and that the graph is open".to_string(),
+            },
             Error::VersionUnreadable { path, .. } => format!(
                 "run `{} --version` by hand; a binary that cannot say what it is cannot be trusted with a graph",
                 path.display()
@@ -191,8 +194,12 @@ impl std::fmt::Display for Error {
             Error::BrocartUnavailable { detail } => {
                 write!(f, "the {PLUGIN_ID} plugin is unavailable: {detail}")
             }
-            Error::BrocartRpc { method, code, message } => {
-                write!(f, "{PLUGIN_ID} refused `{method}` ({code}): {message}")
+            Error::BrocartRpc { method, code, message, data } => {
+                write!(f, "{PLUGIN_ID} refused `{method}` ({code}): {message}")?;
+                if let Some(data) = data.as_ref().filter(|data| !data.is_null()) {
+                    write!(f, " (details: {data})")?;
+                }
+                Ok(())
             }
             Error::VersionUnreadable { path, detail } => {
                 write!(f, "{} would not say which release it is: {detail}", path.display())
@@ -340,5 +347,21 @@ mod tests {
         };
         assert!(mismatch.fix().contains("okfgraph 0.18.0"));
         assert!(mismatch.to_string().contains("0.17.0"));
+    }
+
+    #[test]
+    fn a_brocart_rpc_refusal_keeps_its_data_and_a_fix_that_adds_to_it() {
+        let err = Error::BrocartRpc {
+            method: "brocart.search".into(),
+            code: -32602,
+            message: "bad query".into(),
+            data: Some(json!({"field": "query"})),
+        };
+        let shown = err.to_string();
+        assert!(shown.contains("bad query"), "{shown}");
+        assert!(shown.contains("query"), "the RPC data is shown: {shown}");
+        let fix = err.fix();
+        assert!(fix.contains("field"), "the fix adds the details: {fix}");
+        assert!(!fix.contains("refused `brocart.search`"), "the fix does not repeat display: {fix}");
     }
 }

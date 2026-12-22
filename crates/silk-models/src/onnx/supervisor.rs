@@ -46,7 +46,8 @@ pub(super) struct Sidecar {
     /// to shut down or count as stopped.
     pub(super) owned: bool,
     /// The bearer token the admin routes require. Never logged, never in a
-    /// status row. Empty for a joined host, which carries no token of ours.
+    /// status row. Empty when the host's admin routes are open on loopback and
+    /// no token was configured.
     pub(super) token: String,
     /// The device this sidecar is filed under (resolved, never `auto`).
     pub(super) device: OnnxDevice,
@@ -180,8 +181,8 @@ pub(super) fn aligned_to_partner(sidecar: &Sidecar, mut req: OnnxModelRequest) -
 /// handle kills the tree.
 pub(super) struct Process {
     pub(super) child: Child,
-    /// The child's stdin: the token line goes here, and the pipe then stays
-    /// open for the child's whole life.
+    /// The child's stdin: bobine reads its token line here, and for both
+    /// plugins the pipe stays open for the child's whole life.
     ///
     /// Closing it is EOF, and EOF is how a host learns its parent is gone —
     /// the one answer that works the same on Windows, Linux and macOS.
@@ -600,7 +601,7 @@ impl SidecarSupervisor {
                 base_url: record.url.trim_end_matches('/').to_string(),
                 pid: Some(record.pid),
                 owned: false,
-                token: String::new(),
+                token: admin_token(plugin, &record.url),
                 device: resolved,
                 requested: policy.as_str(),
                 engine_version,
@@ -620,7 +621,7 @@ impl SidecarSupervisor {
             return Ok(Arc::new(joined));
         }
         let exe = self.discovery.executable().await?;
-        let token = self.token();
+        let token = if writes_token_stdin(self.config.plugin) { self.token() } else { String::new() };
         let exe_name = exe.display().to_string();
         let (mut process, tail, pid) = spawn_host(&self.config, &exe, policy, &token).await?;
         let ctx = StartCtx {
@@ -635,6 +636,14 @@ impl SidecarSupervisor {
                 return Err(killed(OnnxError::Start { exe: exe_name, detail }, process).await)
             }
             Err(StartFailure::As(err)) => return Err(killed(err, process).await),
+        };
+        // Embroider's admin routes are open on loopback, so a locally spawned
+        // host carries the minted token only for bobine (`--token-stdin`);
+        // either plugin uses the configured environment token when one exists.
+        let token = if writes_token_stdin(self.config.plugin) {
+            token
+        } else {
+            admin_token(self.config.plugin, &ready.base_url)
         };
         Ok(Arc::new(Sidecar {
             plugin: self.config.plugin,
@@ -709,11 +718,14 @@ async fn spawn_host(
         if let Some(cache) = &cache {
             command.arg("--cache-dir").arg(cache);
         }
-        // The token arrives on stdin, never on a command line every process
-        // can read. `--reuse` is deliberately never passed with
+        // Only bobine reads a token from stdin (`--token-stdin`); embroider's
+        // loopback admin routes are open, so a local embroider is spawned
+        // without the flag. `--reuse` is deliberately never passed with
         // `--token-stdin` (embroider refuses the pair, and this manager checks
         // the discovery record itself before spawning).
-        command.arg("--token-stdin");
+        if writes_token_stdin(config.plugin) {
+            command.arg("--token-stdin");
+        }
         if let Some(dir) = &discovery_dir {
             // Both plugin discovery conventions point at the test's isolated
             // state root: plugin-common (`WEAVE_PLUGINS_STATE_DIR`) writes
@@ -739,15 +751,70 @@ async fn spawn_host(
         })?;
     let pid = child.id();
     let tail = Tail::drain(child.take_stderr());
-    // The token first, and the pipe *stays open*: the host reads one line and
-    // then watches the rest of stdin, where EOF is this process closing — or
-    // dying (H2).
+    // For bobine the token goes first, and the pipe *stays open*: the host
+    // reads one line and then watches the rest of stdin, where EOF is this
+    // process closing — or dying (H2). Embroider writes no token line, and its
+    // stdin pipe is still kept open for the same parent-gone signal.
     let mut stdin = child.take_stdin();
-    if let Some(stdin) = stdin.as_mut() {
-        let _ = stdin.write_all(format!("{token}\n").as_bytes()).await;
-        let _ = stdin.flush().await;
+    if writes_token_stdin(config.plugin) {
+        if let Some(stdin) = stdin.as_mut() {
+            let _ = stdin.write_all(format!("{token}\n").as_bytes()).await;
+            let _ = stdin.flush().await;
+        }
     }
     Ok((Process { child, stdin }, tail, pid))
+}
+
+/// Whether this plugin reads its admin token from stdin (`--token-stdin`).
+/// Bobine does; embroider's loopback admin is open and takes no token flag.
+fn writes_token_stdin(plugin: PluginKind) -> bool {
+    matches!(plugin, PluginKind::Bobine)
+}
+
+/// The environment variables a joined or manually started host takes its admin
+/// bearer token from, highest precedence first.
+fn token_env_vars(plugin: PluginKind) -> &'static [&'static str] {
+    match plugin {
+        PluginKind::Embroider => &["SILK_ONNX_TOKEN"],
+        PluginKind::Bobine => &["BOBINE_PLUGIN_TOKEN", "SILK_ONNX_TOKEN"],
+    }
+}
+
+/// The first non-blank token among `vars`.
+fn token_from(vars: &[&str], get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    vars.iter()
+        .find_map(|name| get(name).map(|token| token.trim().to_string()).filter(|token| !token.is_empty()))
+}
+
+/// The admin bearer token configured for this plugin, if any.
+fn configured_token(plugin: PluginKind) -> Option<String> {
+    token_from(token_env_vars(plugin), |name| std::env::var(name).ok())
+}
+
+/// The bearer token an admin call to `base_url` carries. A configured token is
+/// sent for a loopback or non-loopback host alike; with none, a loopback host
+/// is called open (and a non-loopback host gets its 401 as the answer).
+fn admin_token(plugin: PluginKind, base_url: &str) -> String {
+    let configured = configured_token(plugin);
+    if configured.is_some() || !is_loopback(base_url) {
+        configured.unwrap_or_default()
+    } else {
+        String::new()
+    }
+}
+
+/// Whether `base_url` names a loopback host.
+fn is_loopback(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else { return false };
+    match url.host_str() {
+        Some(host) if host.eq_ignore_ascii_case("localhost") => true,
+        Some(host) => host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => false,
+    }
 }
 
 /// Everything a start borrows from the manager: the client its routes go
@@ -1005,4 +1072,90 @@ fn verify_health(
         ));
     }
     Ok((engine_version, resolved))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_bobine_reads_its_token_from_stdin() {
+        assert!(!writes_token_stdin(PluginKind::Embroider));
+        assert!(writes_token_stdin(PluginKind::Bobine));
+    }
+
+    #[test]
+    fn a_configured_environment_token_is_the_bearer_for_loopback_and_remote_hosts() {
+        let old_onnx = std::env::var_os("SILK_ONNX_TOKEN");
+        let old_bobine = std::env::var_os("BOBINE_PLUGIN_TOKEN");
+        std::env::set_var("SILK_ONNX_TOKEN", "onnx-joined");
+        std::env::remove_var("BOBINE_PLUGIN_TOKEN");
+        assert_eq!(admin_token(PluginKind::Embroider, "http://127.0.0.1:1"), "onnx-joined");
+        assert_eq!(admin_token(PluginKind::Bobine, "http://127.0.0.1:1"), "onnx-joined");
+        assert_eq!(admin_token(PluginKind::Embroider, "http://10.0.0.5:1"), "onnx-joined");
+        std::env::set_var("BOBINE_PLUGIN_TOKEN", "bobine-joined");
+        assert_eq!(admin_token(PluginKind::Bobine, "http://127.0.0.1:1"), "bobine-joined");
+        assert_eq!(
+            admin_token(PluginKind::Embroider, "http://127.0.0.1:1"),
+            "onnx-joined",
+            "embroider reads only SILK_ONNX_TOKEN"
+        );
+        match old_onnx {
+            Some(value) => std::env::set_var("SILK_ONNX_TOKEN", value),
+            None => std::env::remove_var("SILK_ONNX_TOKEN"),
+        }
+        match old_bobine {
+            Some(value) => std::env::set_var("BOBINE_PLUGIN_TOKEN", value),
+            None => std::env::remove_var("BOBINE_PLUGIN_TOKEN"),
+        }
+    }
+
+    #[test]
+    fn a_joined_host_takes_its_token_from_the_plugins_environment_variables() {
+        assert_eq!(token_env_vars(PluginKind::Embroider), ["SILK_ONNX_TOKEN"]);
+        assert_eq!(token_env_vars(PluginKind::Bobine), ["BOBINE_PLUGIN_TOKEN", "SILK_ONNX_TOKEN"]);
+
+        let lookup = |values: &[(&str, &str)]| {
+            let values: Vec<(String, String)> =
+                values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            move |name: &str| values.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone())
+        };
+
+        let both = lookup(&[("BOBINE_PLUGIN_TOKEN", "bobine-token"), ("SILK_ONNX_TOKEN", "onnx-token")]);
+        assert_eq!(
+            token_from(token_env_vars(PluginKind::Bobine), &both).as_deref(),
+            Some("bobine-token"),
+            "BOBINE_PLUGIN_TOKEN wins for bobine"
+        );
+        assert_eq!(
+            token_from(token_env_vars(PluginKind::Embroider), &both).as_deref(),
+            Some("onnx-token"),
+            "embroider reads only SILK_ONNX_TOKEN"
+        );
+
+        let fallback = lookup(&[("SILK_ONNX_TOKEN", " onnx-token ")]);
+        assert_eq!(
+            token_from(token_env_vars(PluginKind::Bobine), &fallback).as_deref(),
+            Some("onnx-token"),
+            "bobine falls back to SILK_ONNX_TOKEN and trims it"
+        );
+        let blank = lookup(&[("BOBINE_PLUGIN_TOKEN", " "), ("SILK_ONNX_TOKEN", "onnx-token")]);
+        assert_eq!(
+            token_from(token_env_vars(PluginKind::Bobine), &blank).as_deref(),
+            Some("onnx-token"),
+            "a blank token falls through"
+        );
+        let none = lookup(&[]);
+        assert_eq!(token_from(token_env_vars(PluginKind::Embroider), &none), None);
+    }
+
+    #[test]
+    fn loopback_addresses_are_recognised() {
+        assert!(is_loopback("http://127.0.0.1:8080"));
+        assert!(is_loopback("http://[::1]:8080"));
+        assert!(is_loopback("http://localhost:8080"));
+        assert!(is_loopback("http://LOCALHOST:8080"));
+        assert!(!is_loopback("http://192.168.1.5:8080"));
+        assert!(!is_loopback("http://example.test:8080"));
+    }
 }

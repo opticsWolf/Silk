@@ -61,6 +61,52 @@ pub const RESCAN: &str = "btn_rescan";
 /// `silk.hf_cache`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry { id: "silk.hf_cache", declaration: DECLARATION, make: new_kernel };
 
+/// The Model row's stable tokens and the HuggingFace repo IDs they stand for.
+///
+/// Kept beside the kernel rather than read from the declaration at run time:
+/// a missing or renamed option is a compile-visible table edit and a test
+/// holds [`MODEL_TOKENS`] to the declaration's options.
+pub const MODEL_TOKENS: &[(&str, &str)] = &[
+    ("cross_encoder_mmarco_mminilmv2_l12_h384_v1", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"),
+    ("cross_encoder_ms_marco_minilm_l_6_v2", "cross-encoder/ms-marco-MiniLM-L-6-v2"),
+    ("google_embeddinggemma_2", "google/embeddinggemma-2"),
+    ("jinaai_jina_embeddings_v5_omni_nano_retrieval", "jinaai/jina-embeddings-v5-omni-nano-retrieval"),
+    ("jinaai_jina_embeddings_v5_omni_small_retrieval", "jinaai/jina-embeddings-v5-omni-small-retrieval"),
+    ("jinaai_jina_embeddings_v5_text_nano_retrieval", "jinaai/jina-embeddings-v5-text-nano-retrieval"),
+    ("kensho_potatr_v1_1_pub", "kensho/POTATR-v1.1-Pub"),
+    ("knowledgator_gliclass_small_v1_0", "knowledgator/gliclass-small-v1.0"),
+    ("knowledgator_gliclass_v4_edge", "knowledgator/gliclass-v4-edge"),
+    ("oleehyo_texteller", "OleehyO/TexTeller"),
+    ("opticswolf_mmarco_mminilmv2_l12_h384_v1_q8_onnx", "opticsWolf/mmarco-mMiniLMv2-L12-H384-v1-q8-onnx"),
+    ("opticswolf_ms_marco_minilm_l_6_v2_q8_onnx", "opticsWolf/ms-marco-MiniLM-L-6-v2-q8-onnx"),
+    ("opticswolf_potatr_onnx", "opticsWolf/potatr-onnx"),
+    ("opticswolf_pp_doclayout_plus_l_onnx", "opticsWolf/pp-doclayout-plus-l-onnx"),
+    ("opticswolf_rapidocr_ppocrv5_onnx", "opticsWolf/rapidocr-ppocrv5-onnx"),
+    ("opticswolf_slanet_plus_onnx", "opticsWolf/slanet-plus-onnx"),
+    ("opticswolf_texteller3_onnx", "opticsWolf/texteller3-onnx"),
+    ("paddlepaddle_pp_doclayout_plus_l_onnx", "PaddlePaddle/PP-DocLayout_plus-L_onnx"),
+    ("paddlepaddle_pp_doclayoutv2_onnx", "PaddlePaddle/PP-DocLayoutV2_onnx"),
+    ("paddlepaddle_pp_ocrv5_mobile_det_onnx", "PaddlePaddle/PP-OCRv5_mobile_det_onnx"),
+    ("paddlepaddle_pp_ocrv5_mobile_rec_onnx", "PaddlePaddle/PP-OCRv5_mobile_rec_onnx"),
+    ("paddlepaddle_pp_ocrv5_server_det_onnx", "PaddlePaddle/PP-OCRv5_server_det_onnx"),
+    ("paddlepaddle_pp_ocrv5_server_rec_onnx", "PaddlePaddle/PP-OCRv5_server_rec_onnx"),
+    ("qwen_qwen3_5_2b_base", "Qwen/Qwen3.5-2B-Base"),
+    ("shawnw3i_qwen3_reranker_0_6b_seq_cls_onnx", "shawnw3i/Qwen3-Reranker-0.6B-seq-cls-ONNX"),
+    ("strandsagents_strands_decider_2b_qwen3_5_v1_2610", "StrandsAgents/strands-decider-2B-qwen3.5-v1-2610"),
+    ("twmht_pp_ocrv5_server_rec_onnx", "twmht/PP-OCRv5_server_rec_onnx"),
+    ("wybxc_doclayout_yolo_docstructbench_onnx", "wybxc/DocLayout-YOLO-DocStructBench-onnx"),
+];
+
+/// Resolve a Model row token to its repo ID; an unknown or hand-typed value
+/// passes through unchanged.
+pub fn model_repo(token: &str) -> String {
+    MODEL_TOKENS
+        .iter()
+        .find(|(value, _)| *value == token)
+        .map(|(_, label)| (*label).to_string())
+        .unwrap_or_else(|| token.to_string())
+}
+
 /// A new `silk.hf_cache` kernel: what [`KindEntry::make`] hands a node.
 pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(HFCacheKernel)
@@ -106,11 +152,7 @@ impl SilkKernel for HFCacheKernel {
         let repos = silk_models::hf::scan_cache(&dir);
         info.insert("repos".into(), json!(repos.len()));
         let model_token = controls::text_trimmed(inputs, "model", "")?;
-        let wanted_repo = if model_token.is_empty() {
-            String::new()
-        } else {
-            controls::choice_label(DECLARATION, "model", &model_token)
-        };
+        let wanted_repo = if model_token.is_empty() { String::new() } else { model_repo(&model_token) };
         let Some(repo) = repos.iter().find(|repo| repo.repo_id == wanted_repo) else {
             let note = if wanted_repo.is_empty() {
                 "Pick a model.".to_string()
@@ -280,6 +322,24 @@ mod tests {
             PortValues::new().with("cache_path", cache.path().to_string_lossy()).with("model", "org/other"),
         );
         assert_eq!(missing, "1 repos (explicit). org/other is not in the cache.");
+    }
+
+    #[test]
+    fn the_model_token_table_matches_the_declaration_options() {
+        let declaration = HFCacheKernel::declaration();
+        let options = declaration["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|control| control["name"] == "model")
+            .and_then(|control| control["options"].as_array())
+            .expect("the Model row has options");
+        let declared: Vec<(&str, &str)> = options
+            .iter()
+            .map(|option| (option["value"].as_str().unwrap(), option["label"].as_str().unwrap()))
+            .collect();
+        assert_eq!(MODEL_TOKENS, declared.as_slice());
+        assert_eq!(model_repo("unknown/repo"), "unknown/repo");
     }
 
     #[test]

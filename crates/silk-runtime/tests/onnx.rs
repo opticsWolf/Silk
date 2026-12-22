@@ -785,6 +785,46 @@ async fn a_bobine_host_is_checked_by_its_own_health_shape() {
     assert!(text.contains("0.17.1"), "and the version it needs: {text}");
 }
 
+/// Decision #1: a locally spawned embroider has open loopback admin routes and
+/// is started without `--token-stdin` (and gets no token line on stdin); a
+/// spawned bobine still receives its minted token over stdin.
+#[tokio::test(flavor = "multi_thread")]
+async fn embroider_spawns_without_token_stdin_and_bobine_with_it() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    let served = Health::serve(healthy("cpu")).await;
+    let args = tmp.path().join("embroider-args.txt");
+    let body = format!("{}{}", record_args(&args), announce_and_wait(&served.url));
+    let exe = honest_fake(tmp.path(), "embroider-args", &body);
+    let manager = manager_for(config(tmp.path(), exe));
+    let lease = manager.ensure_converter(OnnxDevicePolicy::Cpu).await.expect("embroider starts");
+    let recorded = std::fs::read_to_string(&args).unwrap_or_default();
+    assert!(recorded.contains("--listen"), "the spawn args were recorded: {recorded:?}");
+    assert!(
+        !recorded.contains("--token-stdin"),
+        "embroider's loopback admin is open, so it gets no --token-stdin: {recorded:?}"
+    );
+    lease.release().await;
+    assert_eq!(manager.shutdown(Duration::from_secs(5)).await, 1);
+
+    let served = Health::serve(bobine_healthy("cpu")).await;
+    let args = tmp.path().join("bobine-args.txt");
+    let token_file = tmp.path().join("bobine-token.txt");
+    let body =
+        format!("{}{}{}", record_args(&args), read_stdin_token(&token_file), announce_and_wait(&served.url));
+    let exe = fake(tmp.path(), "bobine-args", BOBINE_FAKE_VERSION, 0, &body);
+    let manager = manager_for(config_for(tmp.path(), PluginKind::Bobine, exe));
+    let lease = manager.ensure_converter(OnnxDevicePolicy::Cpu).await.expect("bobine starts");
+    let recorded = std::fs::read_to_string(&args).unwrap_or_default();
+    assert!(recorded.contains("--token-stdin"), "bobine reads its token over stdin: {recorded:?}");
+    let token = std::fs::read_to_string(&token_file).unwrap_or_default();
+    let token = token.trim();
+    assert_eq!(token.len(), 64, "bobine read a 64-hex token line from stdin: {token:?}");
+    assert!(token.chars().all(|c| c.is_ascii_hexdigit()), "not hex: {token:?}");
+    lease.release().await;
+    assert_eq!(manager.shutdown(Duration::from_secs(5)).await, 1);
+}
+
 /// Live check against the real `bobine-plugin`: its `--version` line parses,
 /// its own `/health` shape passes the pin, and shutdown stops it. Skips with a
 /// message when the plugin or its ONNX Runtime library is not installed.
@@ -991,6 +1031,35 @@ fn record_start(marker: &Path) -> String {
     #[cfg(unix)]
     {
         format!("echo started >> '{}'\n", marker.display())
+    }
+}
+
+/// Record the fake host's arguments, one line, so a test can see how Silk
+/// spawned it.
+fn record_args(marker: &Path) -> String {
+    #[cfg(windows)]
+    {
+        format!(">\"{}\" echo %*\n", marker.display())
+    }
+    #[cfg(unix)]
+    {
+        format!("printf '%s\\n' \"$@\" > '{}'\n", marker.display())
+    }
+}
+
+/// Read the token line Silk writes to stdin and save it, so a test can assert
+/// what the host received.
+fn read_stdin_token(marker: &Path) -> String {
+    #[cfg(windows)]
+    {
+        format!(
+            "set \"SILK_TOKEN=\"\r\nset /p SILK_TOKEN=\r\n>\"{}\" echo(%SILK_TOKEN%\r\n",
+            marker.display()
+        )
+    }
+    #[cfg(unix)]
+    {
+        format!("IFS= read -r SILK_TOKEN || true\nprintf '%s' \"$SILK_TOKEN\" > '{}'\n", marker.display())
     }
 }
 

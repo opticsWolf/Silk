@@ -236,6 +236,9 @@ pub fn status(tools: &[&'static str], floor: &str, raised: bool, db: &str) -> St
 /// `brocart.read`, `okf_ingest` → `brocart.import` (a file path) or
 /// `brocart.ingest` (text). A caller that has no runtime still gets the
 /// descriptor from the kernel; these are what an agent actually calls.
+///
+/// `title`, `tags` and `namespace` apply only to text imports: Brocart's
+/// `brocart.import` reads a file's own metadata and ignores extra fields.
 pub fn knowledge_tools(
     brocart: Brocart,
     graph: GraphOptions,
@@ -272,7 +275,7 @@ pub fn knowledge_tools(
                         let result = brocart
                             .search(&graph, Value::Object(args))
                             .await
-                            .map_err(|err| format!("{err} ({})", err.fix()))?;
+                            .map_err(tool_error)?;
                         serde_json::to_string(&result).map_err(|err| err.to_string())
                     }
                 },
@@ -304,10 +307,7 @@ pub fn knowledge_tools(
                     let brocart = brocart.clone();
                     let graph = graph.clone();
                     async move {
-                        let result = brocart
-                            .read(&graph, Value::Object(args))
-                            .await
-                            .map_err(|err| format!("{err} ({})", err.fix()))?;
+                        let result = brocart.read(&graph, Value::Object(args)).await.map_err(tool_error)?;
                         serde_json::to_string(&result).map_err(|err| err.to_string())
                     }
                 },
@@ -321,24 +321,22 @@ pub fn knowledge_tools(
         tools.push(
             FnTool::new(
                 TOOL_INGEST,
-                "Write to the connected knowledge graph through Brocart: import a file path, or store text as a concept.",
+                "Write to the connected knowledge graph through Brocart: import a file path, or store text as a concept. title, tags and namespace apply only to text imports; a path import reads its metadata from the file.",
                 json!({
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "A file path to import."},
                         "text": {"type": "string", "description": "Text to store as a concept."},
-                        "title": {"type": "string", "description": "Title for the stored text."},
-                        "tags": {"type": "array", "items": {"type": "string"}},
-                        "namespace": {"type": "string", "description": "Topic folder for the concept."}
+                        "title": {"type": "string", "description": "Title for the stored text (text imports only)."},
+                        "tags": {"type": "array", "items": {"type": "string"}, "description": "Tags for the stored text (text imports only)."},
+                        "namespace": {"type": "string", "description": "Topic folder for the concept (text imports only)."}
                     }
                 }),
                 move |args, _ctx| {
                     let brocart = brocart.clone();
                     let graph = graph.clone();
                     async move {
-                        let result = ingest_call(&brocart, &graph, args)
-                            .await
-                            .map_err(|err| format!("{err} ({})", err.fix()))?;
+                        let result = ingest_call(&brocart, &graph, args).await?;
                         serde_json::to_string(&result).map_err(|err| err.to_string())
                     }
                 },
@@ -350,27 +348,43 @@ pub fn knowledge_tools(
     tools
 }
 
+/// A tool error as one sentence: the display text, plus the fix only when the
+/// fix says something the display text did not already say.
+fn tool_error(err: silk_okf::Error) -> String {
+    let text = err.to_string();
+    let fix = err.fix();
+    if fix.is_empty() || text.contains(&fix) {
+        return text;
+    }
+    if let silk_okf::Error::BrocartRpc { data: Some(data), .. } = &err {
+        // `Error::fix` for an RPC refusal restates the data its Display already
+        // prints; keep one copy of it.
+        if !data.is_null() && text.contains(&data.to_string()) {
+            return text;
+        }
+    }
+    format!("{text} ({fix})")
+}
+
 async fn ingest_call(
     brocart: &Brocart,
     graph: &GraphOptions,
     args: Map<String, Value>,
-) -> silk_okf::Result<Value> {
+) -> Result<Value, String> {
     let path = args.get("path").and_then(Value::as_str).map(str::trim).filter(|path| !path.is_empty());
     if let Some(path) = path {
+        // title, tags and namespace are deliberately ignored for a path
+        // import: the file's own front matter carries its metadata.
         let mut params = Map::new();
         params.insert("file_path".into(), json!(path));
-        return brocart.import(graph, Value::Object(params)).await;
+        return brocart.import(graph, Value::Object(params)).await.map_err(tool_error);
     }
     let text = ["text", "content", "value"]
         .iter()
         .find_map(|key| args.get(*key).and_then(Value::as_str))
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .ok_or_else(|| silk_okf::Error::BrocartRpc {
-            method: "brocart.ingest".to_string(),
-            code: -32602,
-            message: "okf_ingest needs 'path' or 'text'".to_string(),
-        })?;
+        .ok_or_else(|| "okf_ingest needs 'path' or 'text'".to_string())?;
     let title = args
         .get("title")
         .and_then(Value::as_str)
@@ -402,5 +416,37 @@ async fn ingest_call(
     params.insert("title".into(), json!(title));
     params.insert("topic".into(), json!(topic));
     params.insert("tags".into(), json!(tags));
-    brocart.ingest(graph, Value::Object(params)).await
+    brocart.ingest(graph, Value::Object(params)).await.map_err(tool_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_rpc_refusal_with_details_does_not_repeat_the_details_in_the_fix() {
+        let err = silk_okf::Error::BrocartRpc {
+            method: "brocart.search".into(),
+            code: -32602,
+            message: "bad query".into(),
+            data: Some(json!({"field": "query"})),
+        };
+        let shown = tool_error(err);
+        assert!(shown.contains("bad query"), "{shown}");
+        assert_eq!(shown.matches("\"field\"").count(), 1, "the details appear once: {shown}");
+    }
+
+    #[tokio::test]
+    async fn ingest_without_a_path_or_text_is_a_local_refusal_before_brocart() {
+        let dir = tempfile::tempdir().unwrap();
+        let brocart = Brocart::with_config(
+            silk_okf::BrocartConfig::default()
+                .with_exe(dir.path().join("no-brocart"))
+                .with_discovery_dir(dir.path()),
+        );
+        let graph = GraphOptions::new("knowledge/db.db");
+        let err = ingest_call(&brocart, &graph, Map::new()).await.unwrap_err();
+        assert_eq!(err, "okf_ingest needs 'path' or 'text'");
+        assert!(!err.contains("opticswolf/brocart"), "no plugin was asked: {err}");
+    }
 }

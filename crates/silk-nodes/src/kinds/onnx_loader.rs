@@ -81,12 +81,43 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(OnnxLoaderKernel)
 }
 
+/// The Model row's stable tokens and the model IDs they stand for.
+///
+/// Kept beside the kernel rather than read from the declaration at run time:
+/// a missing or renamed option is a compile-visible table edit and a test
+/// holds [`MODEL_TOKENS`] to the declaration's options.
+pub const MODEL_TOKENS: &[(&str, &str)] = &[
+    ("google_embeddinggemma_2", "google/embeddinggemma-2"),
+    ("jinaai_jina_embeddings_v5_text_small_retrieval", "jinaai/jina-embeddings-v5-text-small-retrieval"),
+    ("jinaai_jina_embeddings_v5_text_nano_retrieval", "jinaai/jina-embeddings-v5-text-nano-retrieval"),
+    ("cross_encoder_mmarco_mminilmv2_l12_h384_v1", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"),
+    ("cross_encoder_ms_marco_minilm_l_6_v2", "cross-encoder/ms-marco-MiniLM-L-6-v2"),
+    ("google_embeddinggemma_2_vision", "google/embeddinggemma-2-vision"),
+    ("jina_v5_omni_nano_retrieval_vision", "jina-v5-omni-nano-retrieval-vision"),
+    ("convaiinnovations_laya", "convaiinnovations/laya"),
+    ("convaiinnovations_laya_multilingual", "convaiinnovations/laya-multilingual"),
+    ("convaiinnovations_laya_typed_decisions", "convaiinnovations/laya-typed-decisions"),
+    ("knowledgator_gliclass_v4_edge", "knowledgator/gliclass-v4-edge"),
+    ("knowledgator_gliclass_small_v1_0", "knowledgator/gliclass-small-v1.0"),
+    ("mapika_decider_2b", "Mapika/decider-2b"),
+];
+
+/// Resolve a Model row token to its model ID; an unknown or hand-typed value
+/// passes through unchanged.
+pub fn model_label(token: &str) -> String {
+    MODEL_TOKENS
+        .iter()
+        .find(|(value, _)| *value == token)
+        .map(|(_, label)| (*label).to_string())
+        .unwrap_or_else(|| token.to_string())
+}
+
 /// The role's model id: the Model row, or the role's first model when the row
 /// is blank (Python's `model_id or ROLE_MODELS[role][0]`).
 pub fn model_id(role: &str, inputs: &PortValues) -> Result<String, NodeError> {
     let read = inputs.text("model_id")?;
     if !read.is_empty() {
-        return Ok(super::controls::choice_label(DECLARATION, "model_id", &read));
+        return Ok(model_label(&read));
     }
     Ok(onnx_roles::models(role).first().copied().unwrap_or_default().to_string())
 }
@@ -207,6 +238,24 @@ mod tests {
         let (outputs, status) = compute(form().with("model_id", "google_embeddinggemma_2"));
         assert_eq!(outputs.get("model_obj").unwrap()["model_id"], "google/embeddinggemma-2");
         assert_eq!(status, "Embedder google/embeddinggemma-2 on cpu: loads when a node uses it.");
+        assert_eq!(model_label("unknown_or_explicit/model"), "unknown_or_explicit/model");
+    }
+
+    #[test]
+    fn the_model_token_table_matches_the_declaration_options() {
+        let declaration: Value = serde_json::from_str(DECLARATION).expect("the declaration parses");
+        let options = declaration["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|control| control["name"] == "model_id")
+            .and_then(|control| control["options"].as_array())
+            .expect("the Model row has options");
+        let declared: Vec<(&str, &str)> = options
+            .iter()
+            .map(|option| (option["value"].as_str().unwrap(), option["label"].as_str().unwrap()))
+            .collect();
+        assert_eq!(MODEL_TOKENS, declared.as_slice());
     }
 
     #[test]

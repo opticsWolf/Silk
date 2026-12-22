@@ -22,8 +22,8 @@ use silk_tools::weave::{Transport, WeaveControlClient};
 fn hello() -> J {
     json!({
         "contract": "weave-control",
-        "revision": "1.0",
-        "drafts": ["1.1-draft"],
+        "revision": "1.1",
+        "drafts": [],
         "methods": ["weave.handshake", "history.begin", "history.end"],
     })
 }
@@ -67,12 +67,12 @@ fn a_tcp_handshake_carries_its_token() {
         "silk",
     )
     .expect("the handshake authenticates");
-    assert_eq!(client.info().revision, "1.0");
-    assert_eq!(client.info().drafts, ["1.1-draft"]);
+    assert_eq!(client.info().revision, "1.1");
+    assert!(client.info().drafts.is_empty());
     let params = seen.join().expect("the listener finished");
     assert_eq!(params["token"], json!("s3cret-token"));
     assert_eq!(params["client"], json!("silk"));
-    assert_eq!(params["revision"], json!("1.0"));
+    assert_eq!(params["revision"], json!("1.1"));
 }
 
 /// A wrong token is a refusal with Weave's own code, not a broken transport:

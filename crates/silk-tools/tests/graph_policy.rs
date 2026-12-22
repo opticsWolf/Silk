@@ -187,6 +187,20 @@ fn unavailable_decl() -> J {
     d
 }
 
+fn destructive_decl() -> J {
+    let mut d = decl("DangerNode");
+    d["effects"] = json!({
+        "reads": [],
+        "writes": ["fs"],
+        "destructive": true,
+        "net": false,
+        "gpu": false,
+        "deterministic": false,
+        "cost": "expensive"
+    });
+    d
+}
+
 fn decl_for(kind: &str) -> Option<J> {
     match kind {
         "Constant" | "Arith" => Some(decl(kind)),
@@ -194,8 +208,34 @@ fn decl_for(kind: &str) -> Option<J> {
         "ManualSave" => Some(manual_decl()),
         "DisplayOnly" => Some(display_decl()),
         "UnavailableNode" => Some(unavailable_decl()),
+        "DangerNode" => Some(destructive_decl()),
         _ => None,
     }
+}
+
+/// One compact `graph.kinds` index row for a kind the fake serves.
+fn index_row(kind: &str) -> Option<J> {
+    let decl = decl_for(kind)?;
+    let meta = &decl["meta"];
+    let ports = |side: &str| -> Vec<String> {
+        decl["ports"][side]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| Some(format!("{}:{}", p["name"].as_str()?, p["type"].as_str()?)))
+            .collect()
+    };
+    Some(json!({
+        "kind": kind,
+        "name": meta["name"],
+        "class": meta["class"],
+        "subclass": meta["subclass"],
+        "summary": meta["description"],
+        "ports": {"inputs": ports("inputs"), "outputs": ports("outputs")},
+        "execution": decl["execution"],
+        "dynamic": false,
+        "availability": decl["availability"],
+    }))
 }
 
 /// A Weave that knows the handshake and records what it was asked.
@@ -203,12 +243,18 @@ fn fake(log: Arc<Mutex<Vec<String>>>) -> WeaveControlClient {
     let t = Transport::in_memory(move |m, p| {
         log.lock().unwrap().push(m.to_string());
         match m {
-            "weave.handshake" => Ok(json!({"contract": "weave-control", "revision": "1.0",
+            "weave.handshake" => Ok(json!({"contract": "weave-control", "revision": "1.1",
                                            "methods": ["graph.describe", "kind.describe",
                                                        "graph.kinds", "kind.preview",
                                                        "history.begin", "history.end"]})),
             "history.begin" | "history.end" => Ok(json!({})),
             "graph.describe" => Ok(json!({"nodes": [], "wires": []})),
+            "graph.kinds" => {
+                let only: Vec<&str> =
+                    p["only"].as_array().into_iter().flatten().filter_map(J::as_str).collect();
+                let kinds: Vec<J> = only.iter().filter_map(|kind| index_row(kind)).collect();
+                Ok(json!({"kinds": kinds, "total": kinds.len()}))
+            }
             "kind.describe" => {
                 let kind = p["kind"].as_str().unwrap_or_default();
                 match decl_for(kind) {
@@ -266,6 +312,15 @@ async fn tools_answer_with_results_never_errors() {
     assert_eq!(out["result"]["total"], 1);
     assert_eq!(out["result"]["nodes"][0]["class_name"], "Constant");
     assert_eq!(out["result"]["nodes"][0]["outputs"][0]["datatype"], "float");
+    assert_eq!(
+        log.lock().unwrap().iter().filter(|m| m.as_str() == "graph.kinds").count(),
+        1,
+        "list_placeable_nodes uses one graph.kinds call"
+    );
+    assert!(
+        !log.lock().unwrap().iter().any(|m| m == "kind.describe"),
+        "and does not describe each kind separately"
+    );
     let a = json!({"kind": "NoSuchKind"}).as_object().cloned().unwrap();
     let out: J = serde_json::from_str(&by(graph::OP_DESCRIBE_KIND).call(a, &ctx()).await.unwrap()).unwrap();
     assert_eq!(out["message"], "Refused: no declaration of \"NoSuchKind\" (graph.kinds)");
@@ -277,23 +332,33 @@ async fn tools_answer_with_results_never_errors() {
 
 /// A fake with nodes, choice refusal data, and recording of `(method, params)`.
 fn world(log: Arc<Mutex<Vec<(String, J)>>>) -> WeaveControlClient {
+    world_with(log, false)
+}
+
+fn world_with(log: Arc<Mutex<Vec<(String, J)>>>, danger: bool) -> WeaveControlClient {
     let t = Transport::in_memory(move |m, p| {
         log.lock().unwrap().push((m.to_string(), p.clone()));
         match m {
-            "weave.handshake" => Ok(json!({"contract": "weave-control", "revision": "1.0",
+            "weave.handshake" => Ok(json!({"contract": "weave-control", "revision": "1.1",
                                            "methods": ["graph.describe", "node.describe",
                                                        "kind.describe", "kind.preview", "graph.kinds",
-                                                       "graph.evaluate", "param.set",
+                                                       "graph.evaluate", "param.set", "node.press",
                                                        "node.add", "history.begin", "history.end"]})),
             "history.begin" | "history.end" => Ok(json!({})),
-            "graph.describe" => Ok(json!({
-                "nodes": [
-                    {"uid": "n1", "kind": "ChoiceNode", "title": "choice"},
-                    {"uid": "m1", "kind": "ManualSave", "title": "save"},
-                    {"uid": "d1", "kind": "DisplayOnly", "title": "show"},
-                ],
-                "wires": [],
-            })),
+            "graph.describe" => {
+                let mut nodes = vec![
+                    json!({"uid": "n1", "kind": "ChoiceNode", "title": "choice"}),
+                    json!({"uid": "m1", "kind": "ManualSave", "title": "save"}),
+                    json!({"uid": "d1", "kind": "DisplayOnly", "title": "show"}),
+                ];
+                if danger {
+                    nodes.push(json!({"uid": "x1", "kind": "DangerNode", "title": "danger"}));
+                }
+                Ok(json!({
+                    "nodes": nodes,
+                    "wires": [["m1", "result", "n1", "in"]],
+                }))
+            }
             "node.describe" => match p["uid"].as_str().unwrap_or_default() {
                 "n1" => Ok(json!({
                     "uid": "n1", "kind": "ChoiceNode", "title": "choice",
@@ -301,6 +366,10 @@ fn world(log: Arc<Mutex<Vec<(String, J)>>>) -> WeaveControlClient {
                     "params": [
                         {"name": "op", "role": "BIDIRECTIONAL", "value": "a", "default": "a"},
                         {"name": "value", "role": "BIDIRECTIONAL", "value": 1.0, "default": 1.0},
+                    ],
+                    "controls": [
+                        {"kind": "choice", "name": "op", "description": "Dynamic description."},
+                        {"kind": "float", "name": "value", "description": "Dynamic value."}
                     ],
                 })),
                 "m1" => Ok(json!({
@@ -312,6 +381,11 @@ fn world(log: Arc<Mutex<Vec<(String, J)>>>) -> WeaveControlClient {
                     "uid": "d1", "kind": "DisplayOnly", "title": "show",
                     "inputs": [], "outputs": [],
                     "params": [{"name": "display", "role": "DISPLAY", "value": "hello", "default": ""}],
+                })),
+                "x1" => Ok(json!({
+                    "uid": "x1", "kind": "DangerNode", "title": "danger",
+                    "inputs": [], "outputs": [{"name": "result", "datatype": "float", "connected": false}],
+                    "params": [],
                 })),
                 uid => {
                     Err(ControlError { code: Some(-32000), message: format!("no node {uid:?}"), data: None })
@@ -339,6 +413,8 @@ fn world(log: Arc<Mutex<Vec<(String, J)>>>) -> WeaveControlClient {
                 "execution": "native", "dynamic": false, "availability": "available",
             }], "total": 1})),
             "graph.evaluate" => Ok(json!({"errors": []})),
+            "node.cached" | "node.request" => Ok(json!({"value": 1.0, "state": "ready"})),
+            "node.press" => Ok(json!({"recorded": true})),
             "param.set" => {
                 let value = &p["value"];
                 if p["uid"] == "n1" && p["name"] == "op" && value != "a" && value != "b" {
@@ -384,6 +460,11 @@ async fn declaration_tools_read_the_compact_index_describe_and_preview() {
     let sent = log.lock().unwrap().iter().find(|(m, _)| m == "graph.kinds").unwrap().1.clone();
     assert_eq!(sent, json!({"query": "choice", "class": "Basic", "only": ["ChoiceNode"]}));
 
+    let paged = call(graph::OP_FIND, json!({"limit": 5, "offset": 2})).await;
+    assert_eq!(paged["ok"], true, "{paged}");
+    let sent = log.lock().unwrap().iter().rev().find(|(m, _)| m == "graph.kinds").unwrap().1.clone();
+    assert_eq!(sent, json!({"limit": 5, "offset": 2}), "query is optional; limit/offset pass through");
+
     let described = call(graph::OP_DESCRIBE_KIND, json!({"kind": "ChoiceNode"})).await;
     assert_eq!(described["ok"], true, "{described}");
     assert_eq!(described["result"]["ports"]["outputs"][0]["type"], "float");
@@ -418,8 +499,12 @@ async fn settings_show_choice_options_and_manual_actions() {
     let rows = settings["result"]["settings"].as_array().unwrap();
     let op = rows.iter().find(|r| r["name"] == "op").unwrap();
     assert_eq!(op["kind"], "choice");
-    assert_eq!(op["options"], choices());
+    assert_eq!(op["options"], choices(), "fields the node's controls did not override stay declared");
+    assert_eq!(op["description"], "Dynamic description.", "dynamic controls win field-wise");
     assert_eq!(op["settable"], true);
+    let value = rows.iter().find(|r| r["name"] == "value").unwrap();
+    assert_eq!(value["description"], "Dynamic value.");
+    assert_eq!(value["kind"], "float");
 
     let manual: J = serde_json::from_str(
         &by(graph::OP_SETTINGS)
@@ -501,6 +586,116 @@ async fn evaluate_reports_manual_kinds_and_their_action() {
     assert!(
         manual.iter().all(|r| r["id"] != "n1" && r["id"] != "d1"),
         "automatic kinds are not listed as manual"
+    );
+}
+
+#[tokio::test]
+async fn evaluate_refuses_destructive_or_writing_nodes_and_read_cannot_bypass_it() {
+    let log = Arc::new(Mutex::new(vec![]));
+    let slot = GraphSlot::default();
+    slot.bind(Some(GraphBinding::new(world_with(log.clone(), true), "")));
+    let tools = graph_tools(Whitelist::new(["DangerNode"]), &slot);
+    let by = |n: &str| tools.iter().find(|t| t.name() == n).unwrap().clone();
+
+    let eval: J =
+        serde_json::from_str(&by(graph::OP_EVALUATE).call(Default::default(), &ctx()).await.unwrap())
+            .unwrap();
+    assert_eq!(eval["ok"], false, "{eval}");
+    let message = eval["message"].as_str().unwrap();
+    assert!(message.contains("x1") && message.contains("DangerNode"), "{message}");
+    assert!(message.contains("destructive") && message.contains("fs"), "{message}");
+    assert_eq!(eval["result"]["needs_approval"][0]["id"], "x1");
+    assert!(
+        !log.lock().unwrap().iter().any(|(m, _)| m == "graph.evaluate"),
+        "the risky nodes were never evaluated"
+    );
+
+    let read: J = serde_json::from_str(
+        &by(graph::OP_READ)
+            .call(json!({"id": "x1", "port": "result"}).as_object().cloned().unwrap(), &ctx())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read["ok"], false, "{read}");
+    assert!(read["message"].as_str().unwrap().contains("DangerNode"), "{read}");
+    assert!(
+        !log.lock().unwrap().iter().any(|(m, _)| m == "node.request"),
+        "reading did not evaluate the risky node"
+    );
+    let cached: J = serde_json::from_str(
+        &by(graph::OP_READ)
+            .call(
+                json!({"id": "x1", "port": "result", "evaluate": false}).as_object().cloned().unwrap(),
+                &ctx(),
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cached["ok"], true, "evaluate=false reads what is already there: {cached}");
+}
+
+#[tokio::test]
+async fn evaluate_does_not_list_an_excluded_manual_node_even_when_it_feeds_a_root() {
+    let log = Arc::new(Mutex::new(vec![]));
+    let slot = GraphSlot::default();
+    slot.bind(Some(GraphBinding::new(world(log.clone()), "m1")));
+    let tools = graph_tools(Whitelist::new(["ChoiceNode"]), &slot);
+    let t = tools.iter().find(|t| t.name() == graph::OP_EVALUATE).unwrap().clone();
+    let out: J = serde_json::from_str(
+        &t.call(json!({"ids": ["n1"]}).as_object().cloned().unwrap(), &ctx()).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(
+        out["result"]
+            .get("manual")
+            .is_none_or(|manual| manual.as_array().is_some_and(|rows| rows.is_empty())),
+        "the protected upstream manual node was excluded: {out}"
+    );
+}
+
+#[tokio::test]
+async fn pressing_a_node_action_guards_the_agent_path() {
+    let log = Arc::new(Mutex::new(vec![]));
+    let slot = GraphSlot::default();
+    slot.bind(Some(GraphBinding::new(world(log.clone()), "")));
+    let tools = graph_tools(Whitelist::new(["ManualSave"]), &slot);
+    assert_eq!(tools.iter().find(|t| t.name() == graph::OP_PRESS).unwrap().floor(), Floor::Mutating);
+    let press = tools.iter().find(|t| t.name() == graph::OP_PRESS).unwrap().clone();
+    let out: J = serde_json::from_str(
+        &press
+            .call(json!({"uid": "m1", "action": "btn_save"}).as_object().cloned().unwrap(), &ctx())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["result"]["recorded"], true);
+    let sent = log.lock().unwrap().iter().rev().find(|(m, _)| m == "node.press").unwrap().1.clone();
+    assert_eq!(sent, json!({"uid": "m1", "action": "btn_save"}));
+
+    let calls = log.lock().unwrap().iter().filter(|(m, _)| m == "node.press").count();
+    let guarded_slot = GraphSlot::default();
+    guarded_slot.bind(Some(GraphBinding::new(world(log.clone()), "m1")));
+    let guarded = graph_tools(Whitelist::new(["ManualSave"]), &guarded_slot)
+        .into_iter()
+        .find(|t| t.name() == graph::OP_PRESS)
+        .unwrap();
+    let refused: J = serde_json::from_str(
+        &guarded
+            .call(json!({"uid": "m1", "action": "btn_save"}).as_object().cloned().unwrap(), &ctx())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("this agent"), "{refused}");
+    assert_eq!(
+        log.lock().unwrap().iter().filter(|(m, _)| m == "node.press").count(),
+        calls,
+        "the guarded press never reached Weave"
     );
 }
 

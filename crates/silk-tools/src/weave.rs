@@ -4,8 +4,8 @@
 //! `WeaveControlClient` (§9.6): Silk's side of Weave's control API.
 //!
 //! Silk does not depend on `weave-control`; it speaks the protocol that
-//! crate serves (JSON-RPC 2.0, one message a line, `weave-control 1.0` and
-//! its `1.1-draft` plugin methods). Three transports:
+//! crate serves (JSON-RPC 2.0, one message a line, `weave-control 1.1` and its
+//! plugin methods). Three transports:
 //!
 //! * [`Transport::spawn`]: a child serving stdio (`weave-dev serve
 //!   --headless`, `weave-control`), killed when the client drops;
@@ -39,7 +39,7 @@ use serde_json::{json, Value as J};
 use silk_sandbox::process;
 
 /// The revision this client was written against.
-pub const REVISION: &str = "1.0";
+pub const REVISION: &str = "1.1";
 
 /// A refusal from Weave (`code` set) or a broken transport (`code` None).
 #[derive(Clone, Debug, PartialEq)]

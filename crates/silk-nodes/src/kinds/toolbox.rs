@@ -285,6 +285,34 @@ pub fn recipe_of(toolbox: &Value) -> Vec<Value> {
     toolbox.get(RECIPE).and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
+/// The knowledge-graph source a toolset descriptor names, when one is wired.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KnowledgeRecipe {
+    /// The database path the Brocart tools act on.
+    pub db_path: String,
+    /// The tool names the descriptor offers (`okf_search`, `okf_read`, `okf_ingest`).
+    pub tools: Vec<String>,
+    /// The approval floor the descriptor emitted (`read` or `write`).
+    pub approval_floor: String,
+}
+
+/// The knowledge-graph recipe entry in *toolset*, if it has one.
+pub fn knowledge_recipe(toolset: &Value) -> Option<KnowledgeRecipe> {
+    let entry = recipe_of(toolset).into_iter().find(|entry| entry["source"].as_str() == Some("knowledge"))?;
+    let db_path = entry["db_path"].as_str().map(str::trim).filter(|path| !path.is_empty())?.to_string();
+    let mut tools = strings(entry.get("tools"));
+    if tools.is_empty() {
+        tools = strings(toolset.get("tools"));
+    }
+    let approval_floor = entry["approval_floor"]
+        .as_str()
+        .map(str::trim)
+        .filter(|floor| !floor.is_empty())
+        .unwrap_or("read")
+        .to_string();
+    Some(KnowledgeRecipe { db_path, tools, approval_floor })
+}
+
 /// The tools a toolbox's own tree reported ticked.
 pub fn selection_of(toolbox: &Value) -> Vec<String> {
     strings(toolbox.get("selection"))
@@ -560,6 +588,27 @@ mod tests {
         assert!(kernel.seen().is_empty());
         kernel.set_state(&Value::Null);
         assert!(kernel.seen().is_empty());
+    }
+
+    #[test]
+    fn a_knowledge_recipe_is_read_with_its_database_tools_and_floor() {
+        let toolset = json!({
+            "recipe": [
+                {"source": "hooks", "names": [], "configs": {}},
+                {"source": "knowledge", "db_path": "knowledge/db.db",
+                 "tools": ["okf_search", "okf_ingest"], "approval_floor": "write"},
+            ],
+            "tools": ["okf_search", "okf_ingest"],
+        });
+        let recipe = knowledge_recipe(&toolset).expect("a knowledge recipe");
+        assert_eq!(recipe.db_path, "knowledge/db.db");
+        assert_eq!(recipe.tools, ["okf_search", "okf_ingest"]);
+        assert_eq!(recipe.approval_floor, "write");
+        assert!(knowledge_recipe(&json!({"recipe": []})).is_none());
+        assert!(knowledge_recipe(&json!({"recipe": [{"source": "knowledge", "db_path": " "}]})).is_none());
+        let top_level =
+            json!({"recipe": [{"source": "knowledge", "db_path": "g.db"}], "tools": ["okf_read"]});
+        assert_eq!(knowledge_recipe(&top_level).unwrap().tools, ["okf_read"]);
     }
 
     #[test]

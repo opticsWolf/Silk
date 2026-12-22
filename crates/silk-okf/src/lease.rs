@@ -227,7 +227,7 @@ fn retake_name(lease: &Lease) -> String {
         .rest
         .get("client")
         .and_then(|value| value.as_str())
-        .unwrap_or(crate::daemon::CLIENT_NAME)
+        .unwrap_or(crate::options::CLIENT_NAME)
         .to_string()
 }
 

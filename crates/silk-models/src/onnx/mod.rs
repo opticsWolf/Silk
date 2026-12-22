@@ -20,13 +20,14 @@
 //! `GET /health` agrees the host is the build Silk pins. A joined host is not
 //! owned by this manager: releasing its last lease does not stop it, and the
 //! idle timer only forgets it. A spawned host is started with `--listen
-//! 127.0.0.1:0 --idle 0 --device <word> --token-stdin`; the token goes over
-//! stdin (never `--reuse`, which is incompatible with `--token-stdin` and is
-//! not needed because the discovery file is checked here first). For a
-//! manually started bobine host the documented token variable is
-//! `BOBINE_PLUGIN_TOKEN` (bobine also accepts `SILK_ONNX_TOKEN` as a fallback;
-//! embroider reads `SILK_ONNX_TOKEN`), while Silk itself always hands tokens to
-//! the processes it spawns over `--token-stdin`.
+//! 127.0.0.1:0 --idle 0 --device <word>`; bobine additionally gets
+//! `--token-stdin` with the token over stdin (never `--reuse`, which is
+//! incompatible with `--token-stdin` and is not needed because the discovery
+//! file is checked here first). Embroider's loopback admin routes are open, so
+//! Silk spawns it without `--token-stdin` and writes no token line; either
+//! plugin uses the configured environment token (`BOBINE_PLUGIN_TOKEN` then
+//! `SILK_ONNX_TOKEN` for bobine; `SILK_ONNX_TOKEN` for embroider) as the admin
+//! bearer token whenever one is set, including on a joined host.
 //!
 //! ```text
 //! ensure_model(req)  ─┬─► the sidecar for req.device (started when none is up)

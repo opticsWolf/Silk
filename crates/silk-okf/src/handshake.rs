@@ -20,10 +20,10 @@ use std::time::Duration;
 use okfgraph::client::OkfClient;
 
 use crate::binary::{self, OkfBinary, SessionServer};
-use crate::daemon::DaemonOptions;
 use crate::discovery::{DiscoveryRecord, LockedRefusal, LOCKED_EXIT};
 use crate::error::{Error, Result};
 use crate::log_tail::{open_stderr, rotate_if_due, rotation_lock_path, stderr_path, RotationLock, Tail};
+use crate::options::DaemonOptions;
 
 /// How long the start loop looks for the record.
 const POLL: Duration = Duration::from_millis(50);

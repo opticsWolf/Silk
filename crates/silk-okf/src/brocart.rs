@@ -16,6 +16,7 @@
 //! Brocart's per-graph `okf serve`-equivalent server, and every call goes over
 //! loopback HTTP.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -195,6 +196,10 @@ struct Inner {
     http: reqwest::Client,
     endpoint: AsyncMutex<Option<Endpoint>>,
     owned: AsyncMutex<Option<OwnedChild>>,
+    /// Graphs already ensured in a particular Brocart endpoint, keyed by
+    /// `(endpoint URL, graph controls)`. `/graphs/ensure` is called once for a
+    /// graph on an endpoint and then skipped for every later RPC on it.
+    ensured: AsyncMutex<HashMap<(String, String), Value>>,
 }
 
 /// Silk's Brocart client. Cheap to clone; every clone shares the joined or
@@ -224,6 +229,7 @@ impl Brocart {
                 http,
                 endpoint: AsyncMutex::new(None),
                 owned: AsyncMutex::new(None),
+                ensured: AsyncMutex::new(HashMap::new()),
             }),
         }
     }
@@ -241,6 +247,7 @@ impl Brocart {
                 return Ok(ep.url);
             }
             *slot = None;
+            self.forget_ensured(&ep.url).await;
             if ep.owned {
                 if let Some(mut owned) = self.inner.owned.lock().await.take() {
                     owned.child.kill_and_wait().await;
@@ -259,10 +266,12 @@ impl Brocart {
         Ok(url)
     }
 
-    /// One JSON-RPC 2.0 call to `/rpc`, returning its `result` or a typed
-    /// refusal.
-    pub async fn rpc(&self, method: &str, params: Value) -> Result<Value> {
-        let url = self.endpoint().await?;
+    async fn forget_ensured(&self, url: &str) {
+        self.inner.ensured.lock().await.retain(|(endpoint, _), _| endpoint != url);
+    }
+
+    /// One JSON-RPC 2.0 call to `/rpc` on an already-resolved endpoint.
+    async fn rpc_at(&self, url: &str, method: &str, params: Value) -> Result<Value> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         let response = self
             .inner
@@ -293,15 +302,35 @@ impl Brocart {
             let code = error.get("code").and_then(Value::as_i64).unwrap_or(-32000);
             let message =
                 error.get("message").and_then(Value::as_str).unwrap_or("Brocart RPC error").to_string();
-            return Err(Error::BrocartRpc { method: method.to_string(), code, message });
+            let data = error.get("data").cloned().filter(|data| !data.is_null());
+            return Err(Error::BrocartRpc { method: method.to_string(), code, message, data });
         }
         Ok(value.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    /// `POST /graphs/ensure`: open or create one graph in Brocart.
+    /// One JSON-RPC 2.0 call to `/rpc`, returning its `result` or a typed
+    /// refusal.
+    pub async fn rpc(&self, method: &str, params: Value) -> Result<Value> {
+        let url = self.endpoint().await?;
+        self.rpc_at(&url, method, params).await
+    }
+
+    /// `POST /graphs/ensure`: open or create one graph in Brocart. The answer
+    /// is cached per endpoint and graph controls, so repeated RPCs to the
+    /// same graph do not re-ensure it.
     pub async fn ensure_graph(&self, options: &GraphOptions) -> Result<Value> {
         let url = self.endpoint().await?;
-        let body = Value::Object(options.controls());
+        self.ensure_graph_at(&url, options).await
+    }
+
+    async fn ensure_graph_at(&self, url: &str, options: &GraphOptions) -> Result<Value> {
+        let controls = options.controls();
+        let key =
+            (url.to_string(), serde_json::to_string(&Value::Object(controls.clone())).unwrap_or_default());
+        if let Some(value) = self.inner.ensured.lock().await.get(&key) {
+            return Ok(value.clone());
+        }
+        let body = Value::Object(controls);
         let response = self
             .inner
             .http
@@ -327,12 +356,14 @@ impl Brocart {
                 detail: format!("/graphs/ensure answered HTTP {}: {detail}", status.as_u16()),
             });
         }
+        self.inner.ensured.lock().await.insert(key, value.clone());
         Ok(value)
     }
 
     /// Ensure `options`' graph and call one `brocart.*` method on it.
     pub async fn call_graph(&self, method: &str, options: &GraphOptions, params: Value) -> Result<Value> {
-        self.ensure_graph(options).await?;
+        let url = self.endpoint().await?;
+        self.ensure_graph_at(&url, options).await?;
         let mut map = match params {
             Value::Object(map) => map,
             Value::Null => Map::new(),
@@ -345,7 +376,7 @@ impl Brocart {
         for (key, value) in options.controls() {
             map.insert(key, value);
         }
-        self.rpc(method, Value::Object(map)).await
+        self.rpc_at(&url, method, Value::Object(map)).await
     }
 
     /// `brocart.search` (ensures the graph first).
@@ -407,12 +438,14 @@ impl Brocart {
         self.rpc("brocart.graphs", json!({})).await
     }
 
-    /// Stop a Brocart this client started; a joined one is left alone.
-    pub async fn shutdown(&self) {
+    /// Stop a Brocart this client started; a joined one is left alone. Returns
+    /// whether an owned Brocart was stopped.
+    pub async fn shutdown(&self) -> bool {
         let ep = self.inner.endpoint.lock().await.take();
-        let Some(ep) = ep else { return };
+        let Some(ep) = ep else { return false };
+        self.forget_ensured(&ep.url).await;
         if !ep.owned {
-            return;
+            return false;
         }
         let _ = self
             .inner
@@ -426,6 +459,7 @@ impl Brocart {
             let _ = tokio::time::timeout(Duration::from_secs(2), owned.child.wait()).await;
             owned.child.kill_and_wait().await;
         }
+        true
     }
 
     async fn spawn(&self, exe: &Path) -> Result<Endpoint> {
@@ -503,6 +537,15 @@ impl Brocart {
                 });
             }
         };
+        // The host has announced itself; keep its stdout drained for the rest of
+        // its life so a chatty host never blocks on a full pipe.
+        tokio::spawn(async move {
+            let mut reader = reader;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                line.clear();
+            }
+        });
         let announcement: Value = serde_json::from_str(&line).map_err(|err| Error::BrocartStart {
             exe: exe.display().to_string(),
             detail: format!("its announcement is not JSON ({err}): {line}"),
@@ -573,10 +616,7 @@ async fn health_ok(http: &reqwest::Client, url: &str, timeout: Duration) -> bool
         return false;
     }
     match response.json::<Value>().await {
-        Ok(value) => {
-            value.get("ok").and_then(Value::as_bool) == Some(true)
-                || value.get("engine").and_then(Value::as_str) == Some("brocart")
-        }
+        Ok(value) => value.get("engine").and_then(Value::as_str) == Some("brocart"),
         Err(_) => false,
     }
 }
@@ -791,5 +831,261 @@ mod tests {
         let err = brocart.ping().await.unwrap_err();
         assert!(matches!(err, Error::BrocartMissing { .. }), "{err:?}");
         assert!(err.to_string().contains(PLUGIN_ID), "{err}");
+    }
+
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Default)]
+    struct Counters {
+        health: AtomicUsize,
+        ensure: AtomicUsize,
+        rpc: AtomicUsize,
+    }
+
+    struct FakeServer {
+        url: String,
+        counters: Arc<Counters>,
+        last_rpc: Arc<Mutex<Option<Value>>>,
+    }
+
+    /// A loopback Brocart-shaped HTTP server: `/health`, `/graphs/ensure`,
+    /// `/rpc` and `/admin/shutdown`.
+    async fn fake_server(engine: &'static str, rpc_error: Option<Value>) -> FakeServer {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("a loopback port");
+        let address = listener.local_addr().expect("the address");
+        let counters = Arc::new(Counters::default());
+        let last_rpc = Arc::new(Mutex::new(None));
+        let c = counters.clone();
+        let l = last_rpc.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                let c = c.clone();
+                let l = l.clone();
+                let rpc_error = rpc_error.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let n = match socket.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        raw.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&raw);
+                        let Some(head_end) = text.find("\r\n\r\n") else { continue };
+                        let len = text[..head_end]
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= head_end + 4 + len {
+                            break;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+                    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let (status, answer) = match (method, path) {
+                        ("GET", "/health") => {
+                            c.health.fetch_add(1, AtomicOrdering::SeqCst);
+                            ("200 OK", json!({"engine": engine}))
+                        }
+                        ("POST", "/graphs/ensure") => {
+                            c.ensure.fetch_add(1, AtomicOrdering::SeqCst);
+                            ("200 OK", json!({"ok": true}))
+                        }
+                        ("POST", "/rpc") => {
+                            c.rpc.fetch_add(1, AtomicOrdering::SeqCst);
+                            let request: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                            *l.lock().unwrap() = Some(request.clone());
+                            if request["method"] == "brocart.fail" {
+                                let error = rpc_error.clone().unwrap_or_else(|| {
+                                    json!({"code": -32602, "message": "bad query",
+                                           "data": {"field": "query"}})
+                                });
+                                ("200 OK", json!({"jsonrpc": "2.0", "id": 1, "error": error}))
+                            } else {
+                                ("200 OK", json!({"jsonrpc": "2.0", "id": 1, "result": {"pong": true}}))
+                            }
+                        }
+                        ("POST", "/admin/shutdown") => ("200 OK", json!({})),
+                        _ => ("404 Not Found", json!({"error": {"message": "no route"}})),
+                    };
+                    let body = answer.to_string();
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        FakeServer { url: format!("http://{address}"), counters, last_rpc }
+    }
+
+    #[tokio::test]
+    async fn health_ok_requires_the_brocart_engine_and_discovery_skips_other_engines() {
+        let right = fake_server("brocart", None).await;
+        let wrong = fake_server("okf", None).await;
+        let http = reqwest::Client::new();
+        assert!(health_ok(&http, &right.url, HEALTH_TIMEOUT).await);
+        assert!(!health_ok(&http, &wrong.url, HEALTH_TIMEOUT).await, "another engine is not Brocart");
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = BrocartConfig::default().with_discovery_dir(dir.path());
+        let record = |url: &str| {
+            std::fs::write(
+                dir.path().join("brocart.json"),
+                json!({"url": url, "pid": std::process::id(), "version": "0.1.0"}).to_string(),
+            )
+            .unwrap();
+        };
+        record(&wrong.url);
+        assert!(find_running(&config, &http).await.is_none(), "wrong engine is not joined");
+        record(&right.url);
+        let found = find_running(&config, &http).await.expect("right engine is joined");
+        assert_eq!(found.url, right.url);
+    }
+
+    #[tokio::test]
+    async fn graphs_are_ensured_once_per_endpoint_and_controls() {
+        let one = fake_server("brocart", None).await;
+        let two = fake_server("brocart", None).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("brocart.json"),
+            json!({"url": one.url, "pid": std::process::id(), "version": "0.1.0"}).to_string(),
+        )
+        .unwrap();
+        let brocart = Brocart::with_config(BrocartConfig::default().with_discovery_dir(dir.path()));
+        let graph = GraphOptions::new("a.db");
+        let wider = GraphOptions::new("a.db").embedding_dim(256);
+
+        brocart.ensure_graph_at(&one.url, &graph).await.expect("ensured");
+        brocart.ensure_graph_at(&one.url, &graph).await.expect("cached");
+        assert_eq!(one.counters.ensure.load(AtomicOrdering::SeqCst), 1, "same endpoint + controls");
+
+        brocart.ensure_graph_at(&one.url, &wider).await.expect("a different graph control");
+        assert_eq!(one.counters.ensure.load(AtomicOrdering::SeqCst), 2);
+
+        brocart.ensure_graph_at(&two.url, &graph).await.expect("a different endpoint");
+        assert_eq!(two.counters.ensure.load(AtomicOrdering::SeqCst), 1);
+
+        let result = brocart
+            .call_graph("brocart.search", &graph, json!({"query": "hello"}))
+            .await
+            .expect("the rpc answers");
+        assert_eq!(result["pong"], true);
+        let sent = one.last_rpc.lock().unwrap().clone().expect("an rpc was sent");
+        assert_eq!(sent["params"]["query"], "hello");
+        assert_eq!(sent["params"]["db_path"], "a.db");
+        assert_eq!(
+            one.counters.ensure.load(AtomicOrdering::SeqCst),
+            2,
+            "call_graph reuses the cached ensure"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_rpc_refusal_keeps_its_data() {
+        let server = fake_server(
+            "brocart",
+            Some(json!({"code": -32602, "message": "bad query", "data": {"field": "query"}})),
+        )
+        .await;
+        let brocart = Brocart::new();
+        let err = brocart.rpc_at(&server.url, "brocart.fail", json!({})).await.unwrap_err();
+        match err {
+            Error::BrocartRpc { method, code, message, data } => {
+                assert_eq!(method, "brocart.fail");
+                assert_eq!(code, -32602);
+                assert_eq!(message, "bad query");
+                assert_eq!(data, Some(json!({"field": "query"})));
+            }
+            other => panic!("an RPC refusal, not {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_spawned_brocart_has_its_stdout_drained_after_the_announcement() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = fake_server("brocart", None).await;
+        let marker = dir.path().join("drained");
+        let stop = dir.path().join("stop");
+        let script = fake_brocart_script(dir.path(), &server.url, &marker, &stop);
+        let mut config =
+            BrocartConfig::default().with_exe(script).with_discovery_dir(dir.path().join("state"));
+        config.start_timeout = Duration::from_secs(20);
+        let brocart = Brocart::with_config(config);
+        assert_eq!(brocart.endpoint().await.expect("spawned and healthy"), server.url);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !marker.exists() {
+            assert!(Instant::now() < deadline, "stdout filled its pipe and blocked the host");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::write(&stop, b"stop").unwrap();
+        assert!(brocart.shutdown().await, "an owned Brocart reports that it stopped");
+        assert!(!brocart.shutdown().await, "nothing is left to stop");
+    }
+
+    #[tokio::test]
+    async fn a_joined_brocart_is_called_with_its_discovery_record_and_not_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let server = fake_server("brocart", None).await;
+        std::fs::write(
+            dir.path().join("brocart.json"),
+            json!({"url": server.url, "pid": std::process::id(), "version": "0.1.0"}).to_string(),
+        )
+        .unwrap();
+        let brocart = Brocart::with_config(BrocartConfig::default().with_discovery_dir(dir.path()));
+        let answer = brocart.ping().await.expect("joined and called");
+        assert_eq!(answer["pong"], true);
+        assert!(!brocart.shutdown().await, "a joined Brocart is not Silk's to stop");
+        assert!(health_ok(&reqwest::Client::new(), &server.url, HEALTH_TIMEOUT).await);
+    }
+
+    fn fake_brocart_script(dir: &Path, url: &str, marker: &Path, stop: &Path) -> PathBuf {
+        let filler = "filler-filler-filler-filler-filler-filler-filler-filler";
+        let (path, text) = if cfg!(windows) {
+            let text = format!(
+                "@echo off\r\necho {{\"url\":\"{url}\"}}\r\n\
+                 for /L %%i in (1,1,2000) do @echo {filler}\r\n\
+                 >\"{}\" echo done\r\n\
+                 :wait\r\n\
+                 if exist \"{}\" exit /b 0\r\n\
+                 ping -n 1 127.0.0.1 >NUL\r\n\
+                 goto wait\r\n",
+                marker.display(),
+                stop.display()
+            );
+            (dir.join("fake-brocart.cmd"), text)
+        } else {
+            let text = format!(
+                "#!/bin/sh\n\
+                 echo '{{\"url\":\"{url}\"}}'\n\
+                 i=0\n\
+                 while [ \"$i\" -lt 2000 ]; do echo {filler}; i=$((i + 1)); done\n\
+                 echo done > '{}'\n\
+                 while [ ! -f '{}' ]; do sleep 0.05; done\n",
+                marker.display(),
+                stop.display()
+            );
+            (dir.join("fake-brocart"), text)
+        };
+        std::fs::write(&path, text).expect("the fake brocart script");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("executable");
+        }
+        path
     }
 }

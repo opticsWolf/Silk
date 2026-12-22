@@ -124,6 +124,8 @@ pub struct RuntimeConfig {
     /// How the runtime's ledger registry finds or starts the session
     /// database's `okf serve`.
     pub ledger_daemon: silk_okf::DaemonOptions,
+    /// How the runtime finds and starts the `opticswolf/brocart` plugin.
+    pub brocart: silk_okf::BrocartConfig,
 }
 
 impl Default for RuntimeConfig {
@@ -146,6 +148,7 @@ impl RuntimeConfig {
             grants_file: root.join("grants.json"),
             limits: Limits::default(),
             ledger_daemon: silk_okf::DaemonOptions::default(),
+            brocart: silk_okf::BrocartConfig::default(),
             root,
         }
     }
@@ -166,6 +169,13 @@ impl RuntimeConfig {
     /// (a short idle exit for tests, or an explicit `okf` binary).
     pub fn with_ledger_daemon(mut self, options: silk_okf::DaemonOptions) -> Self {
         self.ledger_daemon = options;
+        self
+    }
+
+    /// How the runtime's Brocart client finds and starts the plugin (a test's
+    /// isolated binary/discovery directory, or a shorter start bound).
+    pub fn with_brocart(mut self, config: silk_okf::BrocartConfig) -> Self {
+        self.brocart = config;
         self
     }
 
