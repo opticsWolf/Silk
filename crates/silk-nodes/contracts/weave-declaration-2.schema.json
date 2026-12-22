@@ -162,6 +162,10 @@
         "from": { "description": "Where the fact comes from (control:dims, input:A).", "type": "string" },
         "minimum": { "type": "number" },
         "maximum": { "type": "number" },
+        "options": {
+          "description": "The allowed values of a choice-like fact.",
+          "type": "array"
+        },
         "default": { "description": "Any JSON value." },
         "doc": { "type": "string" }
       }

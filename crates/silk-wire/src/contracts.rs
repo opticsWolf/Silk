@@ -33,7 +33,7 @@ pub const WEAVE_FN_1_0: Vendored = Vendored {
 pub const WEAVE_DECLARATION_2_0: Vendored = Vendored {
     revision: "weave-declaration 2.0",
     path: "weave-declaration/2.0/declaration.schema.json",
-    sha256: "40148e8c6eb7d6009533f03c39f619edad4807186134202f208e04e7f0e09c94",
+    sha256: "18ed47f9e9d434fdbbf5f1786caadab97649e3580caadac70ed3a183b2b17a32",
 };
 
 /// Every vendored file.

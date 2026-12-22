@@ -36,7 +36,7 @@ pub const DECLARATION_SCHEMA: &str = include_str!("../contracts/weave-declaratio
 /// SHA-256 of the file above; the same digest as
 /// `silk_wire::contracts::WEAVE_DECLARATION_2_0::sha256`.
 pub const DECLARATION_SCHEMA_SHA256: &str =
-    "40148e8c6eb7d6009533f03c39f619edad4807186134202f208e04e7f0e09c94";
+    "18ed47f9e9d434fdbbf5f1786caadab97649e3580caadac70ed3a183b2b17a32";
 
 /// Where the copy lives, relative to this crate's manifest.
 pub const DECLARATION_SCHEMA_PATH: &str = "contracts/weave-declaration-2.schema.json";
@@ -144,7 +144,7 @@ const OPTION_KEYS: &[&str] = &["children", "doc", "label", "value"];
 
 const STRUCTURE_KEYS: &[&str] = &["dynamic", "facts", "keys", "shape_doc"];
 
-const FACT_KEYS: &[&str] = &["default", "doc", "from", "maximum", "minimum", "name", "type"];
+const FACT_KEYS: &[&str] = &["default", "doc", "from", "maximum", "minimum", "name", "options", "type"];
 
 const STATE_KEYS: &[&str] = &["api", "signature"];
 
@@ -333,6 +333,7 @@ const FACT_RULES: &[Rule] = &[
     Rule::Keys(FACT_KEYS),
     Rule::Strings(&["name", "type", "from", "doc"]),
     Rule::Numbers(&["minimum", "maximum"]),
+    Rule::Check(fact_options_is_an_array),
 ];
 
 /// `state`'s rules.
@@ -431,6 +432,12 @@ fn facts_are_arrays_of_facts(object: &Map<String, Value>, _at: &str, problems: &
             None => problems.push(format!("{at}: not an object")),
         }
     }
+    true
+}
+
+/// A structure fact's `options` is an array when present.
+fn fact_options_is_an_array(object: &Map<String, Value>, at: &str, problems: &mut Vec<String>) -> bool {
+    array_or_absent(object, "options", at, problems);
     true
 }
 
