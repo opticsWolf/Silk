@@ -44,7 +44,8 @@ use crate::blobs::BlobStore;
 use crate::channel::ControlChannel;
 use crate::control::{self, RunRequest};
 use crate::live::{LiveTarget, RecordingLive, CHAT};
-use crate::nodes::{Nodes, SilkNode};
+use crate::nodes::{state_text, Nodes, SilkNode};
+use crate::out::Out;
 use crate::rpc::{parse, reply, wait, RpcError};
 
 /// What the agent-ui methods read.
@@ -55,8 +56,11 @@ pub struct AgentUi {
     pub previews: Arc<PreviewCache>,
     /// Where a ledger blob a page named lives: hash → ledger path.
     homes: Mutex<HashMap<String, String>>,
-    /// The host, for `node.trigger` when a prompt needs a fresh evaluation.
+    /// The host, for `node.trigger` when a real document `$uid` is known.
     pub channel: Option<Arc<ControlChannel>>,
+    /// The protocol frame writer, for emitting `set_state` when `pulse_run`
+    /// mutates kernel state outside a compute.
+    pub out: Option<Out>,
 }
 
 impl AgentUi {
@@ -69,12 +73,19 @@ impl AgentUi {
             previews: Arc::new(PreviewCache::new()),
             homes: Mutex::new(HashMap::new()),
             channel: None,
+            out: None,
         }
     }
 
     /// These methods, able to ask the host to evaluate a node.
     pub fn with_channel(mut self, channel: Arc<ControlChannel>) -> Self {
         self.channel = Some(channel);
+        self
+    }
+
+    /// These methods, able to emit `set_state` frames to the host.
+    pub fn with_out(mut self, out: Out) -> Self {
+        self.out = Some(out);
         self
     }
 
@@ -322,7 +333,9 @@ impl AgentUi {
         }
         let outcome = self.pulse_run(&node, json!({"text": text, "mode": mode.as_str()}))?;
         if outcome == ActionOutcome::Reevaluate {
-            self.trigger(&node);
+            if let Some(doc_uid) = node.doc_uid() {
+                self.trigger(doc_uid)?;
+            }
         }
         Ok(Submitted { run: None, queued: Some("next".to_string()) })
     }
@@ -332,21 +345,30 @@ impl AgentUi {
         let mut sink = RecordingLive::default();
         let uid = node.uid.clone();
         let mut cx = SilkCx::new(&self.runtime, &uid, &mut sink);
-        slot.kernel
+        let outcome = slot
+            .kernel
             .on_pulse(silk_nodes::kinds::agent::RUN_PORT, &payload, &mut cx)
-            .map_err(|e| RpcError::new(RpcError::REFUSED, e.message))
+            .map_err(|e| RpcError::new(RpcError::REFUSED, e.message))?;
+        let now = state_text(slot.kernel.as_ref());
+        if now != slot.host_state {
+            if let (Some(out), Some(text)) = (&self.out, &now) {
+                let frame = json!({"op": "set_state", "instance": node.instance, "state": text});
+                if out.send(&frame, &[]) {
+                    slot.host_state = now;
+                }
+            }
+        }
+        Ok(outcome)
     }
 
-    /// Ask the host to evaluate *node*: best effort, since a host that cannot
-    /// still evaluates it on its next pulse.
-    fn trigger(&self, node: &SilkNode) {
-        if let Some(channel) = &self.channel {
-            let channel = Arc::clone(channel);
-            let uid = node.uid.clone();
-            std::thread::spawn(move || {
-                let _ = channel.call("node.trigger", json!({"uid": uid}));
-            });
-        }
+    /// Ask the host to evaluate document node *doc_uid*. Only called when the
+    /// host supplied a real `$uid` (never with the numeric plugin instance id).
+    fn trigger(&self, doc_uid: &str) -> Result<(), RpcError> {
+        let Some(channel) = &self.channel else { return Ok(()) };
+        channel.call("node.trigger", json!({"uid": doc_uid})).map(|_| ()).map_err(|error| {
+            eprintln!("silk-weave: node.trigger({doc_uid:?}) failed: {error}");
+            RpcError::new(error.code.unwrap_or(RpcError::INTERNAL), format!("node.trigger failed: {error}"))
+        })
     }
 
     /// `silk.prompt.cancel`: stop the live run (soft unless `force`).

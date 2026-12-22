@@ -5,7 +5,7 @@
 //! real Silk runtime (OKFGRAPH plan §9.3): an offloaded body's 4 KiB preview
 //! and its chunked `blob.get`, decisions, the run queue, and grants.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value as J};
 use silk_core::toolbox::Floor;
@@ -20,7 +20,34 @@ use weave_contracts::agent_ui::{
 struct Fixture {
     service: Service,
     runtime: Arc<SilkRuntime>,
+    frames: Arc<Mutex<Vec<u8>>>,
+    channel: Arc<ControlChannel>,
     _root: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn captured_frames(&self) -> Vec<J> {
+        let bytes = self.frames.lock().unwrap().clone();
+        let mut cursor = std::io::Cursor::new(bytes);
+        let mut headers = Vec::new();
+        while let Ok(Some((header, _))) = weave_node::wire::read_frame(&mut cursor) {
+            headers.push(header);
+        }
+        headers
+    }
+}
+
+struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedBuf {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 impl Drop for Fixture {
@@ -33,10 +60,11 @@ impl Drop for Fixture {
 fn fixture() -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let runtime = SilkRuntime::builder().root(root.path()).build().unwrap();
-    let out = Out::new(Box::new(std::io::sink()));
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let out = Out::new(Box::new(SharedBuf(Arc::clone(&frames))));
     let channel = ControlChannel::new(out.clone());
-    let service = Service::new(runtime.clone(), out, channel);
-    Fixture { service, runtime, _root: root }
+    let service = Service::new(runtime.clone(), out, Arc::clone(&channel));
+    Fixture { service, runtime, frames, channel, _root: root }
 }
 
 /// A resident `silk.agent` node "1" holding *state*.
@@ -251,4 +279,90 @@ fn silk_control_methods_answer_beside_the_agent_ui_ones() {
     assert_eq!(wrong.code, RpcError::METHOD_NOT_FOUND);
     let outside = rpc_error(&fixture, "other.history.page", json!({}));
     assert_eq!(outside.code, RpcError::METHOD_NOT_FOUND);
+}
+
+#[test]
+fn prompt_submit_without_doc_uid_emits_set_state_and_skips_node_trigger() {
+    let fixture = fixture();
+    agent(&fixture, &json!({}));
+
+    let submitted =
+        rpc(&fixture, "silk.prompt.submit", json!({"uid": "1", "text": "hello idle", "mode": "send"}));
+    assert_eq!(submitted["run"], J::Null);
+    assert_eq!(submitted["queued"], "next");
+
+    let frames = fixture.captured_frames();
+    assert!(
+        frames.iter().all(|frame| frame["op"] != "control"),
+        "must not send numeric instance id to node.trigger: {frames:?}"
+    );
+    let state_frame = frames
+        .iter()
+        .find(|frame| frame["op"] == "set_state" && frame["instance"] == 1)
+        .unwrap_or_else(|| panic!("expected set_state for instance 1: {frames:?}"));
+    let state_text = state_frame["state"].as_str().expect("state text");
+    assert!(state_text.contains("hello idle"), "state should persist the queued prompt: {state_text}");
+}
+
+#[test]
+fn prompt_submit_with_doc_uid_triggers_document_node_and_propagates_errors() {
+    let fixture = fixture();
+    fixture.service.nodes().get_or_insert(7, "silk.agent", || {
+        Arc::new(
+            SilkNode::new("silk.agent", "node-abc", 7, kinds::make("silk.agent").unwrap())
+                .with_doc_uid(Some("node-abc".into())),
+        )
+    });
+
+    // Responder that replies to control requests once they appear on the pipe.
+    let answer_next = |fixture: &Fixture, response: J| {
+        let frames = Arc::clone(&fixture.frames);
+        let channel = Arc::clone(&fixture.channel);
+        let start = fixture.captured_frames().len();
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                let bytes = frames.lock().unwrap().clone();
+                let mut cursor = std::io::Cursor::new(bytes);
+                let mut seen = Vec::new();
+                while let Ok(Some((header, _))) = weave_node::wire::read_frame(&mut cursor) {
+                    seen.push(header);
+                }
+                if let Some(req) = seen[start..].iter().find(|f| f["op"] == "control") {
+                    let id = req["id"].as_u64().unwrap();
+                    channel.deliver(id, response);
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        })
+    };
+
+    let ok_responder = answer_next(&fixture, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+    let submitted =
+        rpc(&fixture, "silk.prompt.submit", json!({"uid": "node-abc", "text": "first", "mode": "send"}));
+    ok_responder.join().unwrap();
+    assert_eq!(submitted["run"], J::Null);
+    assert_eq!(submitted["queued"], "next");
+
+    let frames = fixture.captured_frames();
+    let trigger = frames
+        .iter()
+        .find(|f| f["op"] == "control" && f["request"]["method"] == "node.trigger")
+        .unwrap_or_else(|| panic!("expected node.trigger control frame: {frames:?}"));
+    assert_eq!(trigger["request"]["params"]["uid"], "node-abc");
+    assert!(frames.iter().any(|f| f["op"] == "set_state" && f["instance"] == 7));
+
+    let err_responder = answer_next(
+        &fixture,
+        json!({"jsonrpc": "2.0", "id": 2, "error": {"code": -32000, "message": "boom"}}),
+    );
+    let err = rpc_error(
+        &fixture,
+        "silk.prompt.submit",
+        json!({"uid": "node-abc", "text": "second", "mode": "send"}),
+    );
+    err_responder.join().unwrap();
+    assert_eq!(err.code, -32000);
+    assert!(err.message.contains("boom"), "{err:?}");
 }

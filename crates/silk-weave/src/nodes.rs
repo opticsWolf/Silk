@@ -51,6 +51,9 @@ pub struct LiveSlot {
 pub struct SilkNode {
     pub kind: String,
     pub uid: String,
+    /// The real document node uid when the host provided `$uid`; `None` when
+    /// `uid` is only the plugin's numeric instance id fallback.
+    doc_uid: Option<String>,
     pub instance: u64,
     kernel: Mutex<KernelSlot>,
     live: Mutex<LiveSlot>,
@@ -70,10 +73,22 @@ impl SilkNode {
         SilkNode {
             kind: kind.to_string(),
             uid: uid.to_string(),
+            doc_uid: None,
             instance,
             kernel: Mutex::new(KernelSlot { kernel, host_state: None }),
             live: Mutex::new(LiveSlot::default()),
         }
+    }
+
+    /// Record the host's document uid when it provided `$uid`.
+    pub fn with_doc_uid(mut self, doc_uid: Option<String>) -> Self {
+        self.doc_uid = doc_uid.filter(|s| !s.is_empty());
+        self
+    }
+
+    /// The host's document uid, if `$uid` was supplied.
+    pub fn doc_uid(&self) -> Option<&str> {
+        self.doc_uid.as_deref()
     }
 
     /// The live slot.

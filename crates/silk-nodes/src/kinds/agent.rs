@@ -464,14 +464,18 @@ impl AgentKernel {
     /// `history` the file already has, which is what keeps a resumed node from
     /// appending the turns it was saved with a second time.
     pub fn state_value(&self) -> Value {
-        json!({
+        let mut state = json!({
             "conv_id": self.conv_id,
             "session_id": self.session_id,
             "history": self.history,
             "ledger_conv_id": self.transcript.conv_id,
             "ledger_root": self.transcript.root.as_ref().map(|root| root.display().to_string()),
             "persisted_turns": self.transcript.persisted_turns,
-        })
+        });
+        if let Some(prompt) = &self.pending_prompt {
+            state["pending_prompt"] = json!(prompt);
+        }
+        state
     }
 
     /// Whether a run is live right now.
@@ -828,9 +832,11 @@ impl SilkKernel for AgentKernel {
                 .map(|turns| turns as usize)
                 .unwrap_or_default(),
         };
-        // A restored node is idle: nothing is live and nothing waits.
+        // A restored node is idle: nothing is live, while a queued prompt
+        // persisted via `set_state` survives the restore.
         self.active = None;
-        self.pending_prompt = None;
+        self.pending_prompt =
+            state.get("pending_prompt").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
         self.run_queued = false;
         self.clear_pending = false;
     }

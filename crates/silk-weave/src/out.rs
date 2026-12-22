@@ -54,12 +54,17 @@ impl Out {
 pub fn protocol_out() -> Box<dyn Write + Send> {
     #[cfg(unix)]
     // SAFETY: plain descriptor duplication on the process's own stdio; the
-    // new descriptor is owned by the returned file and nothing else.
+    // new descriptor is close-on-exec and owned by the returned file and
+    // nothing else.
     unsafe {
         use std::os::fd::FromRawFd;
-        let fd = libc::dup(1);
-        if fd >= 0 && libc::dup2(2, 1) >= 0 {
-            return Box::new(BufWriter::new(std::fs::File::from_raw_fd(fd)));
+        // F_DUPFD_CLOEXEC prevents spawned sidecars from inheriting the pipe.
+        let fd = libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 3);
+        if fd >= 0 {
+            if libc::dup2(2, 1) >= 0 {
+                return Box::new(BufWriter::new(std::fs::File::from_raw_fd(fd)));
+            }
+            libc::close(fd);
         }
     }
     #[cfg(windows)]

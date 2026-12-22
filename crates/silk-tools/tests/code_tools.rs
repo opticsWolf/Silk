@@ -443,6 +443,9 @@ fn serve_fake(root: String) {
                 reply(ok(json!({"noisy": true})));
             }
             "craie.cancelled" => reply(ok(json!(cancelled.lock().unwrap().clone()))),
+            "craie.null_error" => {
+                reply(json!({"jsonrpc": "2.0", "id": id, "result": {"ok": true}, "error": null}));
+            }
             "craie.exit" => {
                 let _ = writeln!(std::io::stderr(), "fake craie: exiting on request");
                 std::process::exit(3);
@@ -554,5 +557,14 @@ async fn the_code_tools_work_over_stdio_too() {
     assert!(!apply.error, "{apply:?}");
     let reply: J = serde_json::from_str(&apply.result).unwrap();
     assert_eq!(reply["result"]["params"]["dry_run"], false);
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_null_error_is_treated_as_success() {
+    let tmp = tempfile::tempdir().unwrap();
+    let client = CraieClient::standalone(fake_config(tmp.path()));
+    let reply = within("null_error", client.call("craie.null_error", json!({}))).await.unwrap();
+    assert_eq!(reply, json!({"ok": true}));
     client.shutdown().await;
 }

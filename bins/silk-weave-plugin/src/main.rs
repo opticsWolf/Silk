@@ -22,11 +22,30 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use silk_runtime::SilkRuntime;
+use silk_runtime::{RuntimeConfig, SilkRuntime};
 use silk_weave::{protocol_out, routed_runtime, ControlChannel, Out, Service};
 
+/// Total graceful shutdown budget (Weave waits 5 s after `bye` before kill).
+#[cfg(test)]
+const SHUTDOWN_BUDGET: Duration = Duration::from_millis(4500);
+
 /// How long shutdown waits for detached runs to report `finished`.
-const RELEASE_BOUND: Duration = Duration::from_secs(2);
+const RELEASE_BOUND: Duration = Duration::from_secs(1);
+
+fn runtime_config(root: Option<PathBuf>) -> RuntimeConfig {
+    let mut config = match root {
+        Some(root) => RuntimeConfig::at(root),
+        None => RuntimeConfig::default(),
+    };
+    // Keep runtime.shutdown_blocking() <= 3.5 s so RELEASE_BOUND + shutdown
+    // fits within SHUTDOWN_BUDGET (4.5 s total < Weave's 5 s deadline).
+    config.limits.runs = Duration::from_millis(500);
+    config.limits.decisions = Duration::from_millis(250);
+    config.limits.mcp = Duration::from_millis(750);
+    config.limits.sidecars = Duration::from_millis(1250);
+    config.limits.ledgers = Duration::from_millis(750);
+    config
+}
 
 fn root() -> Option<PathBuf> {
     let mut args = std::env::args().skip(1);
@@ -45,10 +64,7 @@ fn main() -> ExitCode {
     // First, before any thread can print: frames own the real stdout.
     let out = Out::new(protocol_out());
     let channel = ControlChannel::new(out.clone());
-    let mut builder = SilkRuntime::builder();
-    if let Some(root) = root() {
-        builder = builder.root(root);
-    }
+    let builder = SilkRuntime::builder().config(runtime_config(root()));
     let runtime = match routed_runtime(builder, &channel) {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -65,4 +81,23 @@ fn main() -> ExitCode {
         Err(error) => eprintln!("silk-weave-plugin: {ended:?}; shutdown refused: {error:?}"),
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_budget_fits_within_host_deadline() {
+        let config = runtime_config(None);
+        let runtime_budget = config.limits.runs
+            + config.limits.decisions
+            + config.limits.mcp
+            + config.limits.sidecars
+            + config.limits.ledgers;
+        assert!(
+            RELEASE_BOUND + runtime_budget <= SHUTDOWN_BUDGET,
+            "RELEASE_BOUND ({RELEASE_BOUND:?}) + runtime ({runtime_budget:?}) > SHUTDOWN_BUDGET ({SHUTDOWN_BUDGET:?})"
+        );
+    }
 }

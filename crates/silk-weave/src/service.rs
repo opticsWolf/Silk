@@ -93,7 +93,8 @@ impl Service {
         let blobs = Arc::new(BlobStore::new());
         let agent_ui = Arc::new(
             AgentUi::new(Arc::clone(&runtime), Arc::clone(&nodes), Arc::clone(&blobs))
-                .with_channel(Arc::clone(&channel)),
+                .with_channel(Arc::clone(&channel))
+                .with_out(out.clone()),
         );
         Service {
             inner: Arc::new(Inner {
@@ -279,12 +280,16 @@ impl Service {
 
     fn node_for(&self, kind: &str, instance: Option<u64>, params: &J) -> Result<Arc<SilkNode>, String> {
         let entry = kinds::entry(kind).ok_or_else(|| format!("silk has no kind {kind:?}"))?;
-        let uid = params
-            .get("$uid")
-            .and_then(J::as_str)
-            .map(str::to_string)
+        let doc_uid = params.get("$uid").and_then(J::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+        let uid = doc_uid
+            .clone()
             .unwrap_or_else(|| instance.map_or_else(|| format!("{kind}#once"), |n| n.to_string()));
-        let make = || Arc::new(SilkNode::new(kind, &uid, instance.unwrap_or(0), (entry.make)()));
+        let make = || {
+            Arc::new(
+                SilkNode::new(kind, &uid, instance.unwrap_or(0), (entry.make)())
+                    .with_doc_uid(doc_uid.clone()),
+            )
+        };
         Ok(match instance {
             Some(instance) => self.inner.nodes.get_or_insert(instance, kind, make),
             None => make(),

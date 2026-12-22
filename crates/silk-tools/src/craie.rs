@@ -530,7 +530,7 @@ fn spawn_serve(exe: &Path, leading: &[String], root: &Path) -> Result<Serve, Cra
                 let Some(tx) = pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) else {
                     continue;
                 };
-                let answer = match reply.get("error") {
+                let answer = match reply.get("error").filter(|error| !error.is_null()) {
                     Some(error) => Err(CraieError::from_reply(error)),
                     None => Ok(reply.get("result").cloned().unwrap_or(J::Null)),
                 };
