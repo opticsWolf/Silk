@@ -109,8 +109,8 @@ silk-weave = { path = "crates/silk-weave" }
 # `weave-agent-ui/1` wire types, both pinned to one Weave commit. Neither links
 # `weave-core`'s engine, and neither pulls ONNX, SQLite, tree-sitter or gix
 # (`cargo xtask pins` holds that line).
-weave-node = { git = "https://github.com/opticsWolf/Weave", rev = "3e8574ecdb83818062ed26b3a928e548c0780fc4" }
-weave-contracts = { git = "https://github.com/opticsWolf/Weave", rev = "3e8574ecdb83818062ed26b3a928e548c0780fc4" }
+weave-node = { git = "https://github.com/opticsWolf/Weave", rev = "ba69dd242365c43ba3f878ee20ffa2fe109f2f87" }
+weave-contracts = { git = "https://github.com/opticsWolf/Weave", rev = "ba69dd242365c43ba3f878ee20ffa2fe109f2f87" }
 blake3 = "1.8"
 # The OKFgraph client (R4, §12.1): settings, model metadata, the typed op
 # contract `okf-ops/1`, discovery and the async `OkfClient` -- and no
