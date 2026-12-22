@@ -1,0 +1,34 @@
+# Changelog
+
+## 0.7.0 (2026-12-22)
+
+### Added
+
+- **Weave service plugin:** `silk-weave` and `silk-weave-plugin` serve Silk as a
+  Weave service plugin on `weave-node 2.0` and `weave-plugin 1.3`. The set
+  declares 21 Silk port types and 50 documented `weave-declaration-2` kinds,
+  answers `silk.*` RPC including the `weave-agent-ui 1.0-draft` methods, serves
+  4 KiB BLAKE3-addressed previews and bounded 256 KiB `blob.get` chunks, and
+  streams detached compute output at 30 Hz with byte-exact coalescing.
+- **Native code toolbox:** 28 `code_*` tools over direct `craie.*` RPC, with
+  `Control` and `Stdio` dual transports, plan-before-apply mutations and
+  per-tool contract schemas from the vendored `craie-rpc-1` contract.
+- **Runtime knowledge integration:** Brocart knowledge tools are wired into
+  `SilkRuntime`, with a shared loopback `embroider` host, the Canette session
+  store, and plugin manifest requirements for Craie, Embroider, Bobine and
+  Brocart.
+
+### Changed
+
+- Repinned `weave-node` and `weave-contracts` from a Weave commit to the
+  `v0.3.0` release tag.
+- Bumped the workspace and `silk-weave-plugin` manifest to `0.7.0`.
+- Updated Silk's node documentation and catalog to the `weave-declaration-2`
+  format, with rich declarations, aliases, summaries and per-kind effects.
+
+### Removed
+
+- Deleted the V6 Silk class table (`LEGACY_V6_CLASSES` and its helpers); V6
+  class names are now unknown kinds with no migration aliases.
+- Retired `silk-gpui`: Weave renders Silk's agent surfaces natively over
+  `weave-agent-ui`, and `weave-silk` no longer links Silk's GUI views.

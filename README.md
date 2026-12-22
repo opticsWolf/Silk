@@ -19,31 +19,38 @@ agents into a Weave canvas:
   hosts, the Brocart knowledge-graph client, the session OKFgraph server, MCP
   sessions, ledgers and the tool loader, built once per process and looked up
   by id
+- **Weave service plugin** — `silk-weave` and `silk-weave-plugin` run Silk as a
+  Weave service plugin on `weave-node 2.0` and `weave-plugin 1.3`
+- **Code intelligence** — a native `code` toolbox of 28 `code_*` tools over
+  direct `craie.*` RPC, with `Control` and `Stdio` transports
 
-There is no Python package, plugin manifest or Python CI any more. The last
-commit that carried one is tag **`v0.1-python-archive`**; its architecture,
-node, tool and open-topics documents are kept, with a banner, under
+There is no Python package or Python CI any more. The last commit that carried
+one is tag **`v0.1-python-archive`**; its architecture, node, tool and
+open-topics documents are kept, with a banner, under
 [`docs/archive/`](docs/archive/README.md).
 
 ## Repository layout
 
 ```
-Cargo.toml          the workspace: 12 crates, 1 binary, xtask
+Cargo.toml          the workspace: 13 crates, 2 binaries, xtask
 crates/
   silk-wire         the values on a Silk wire: serde types only, no socket or pool in them
   silk-core         the agent loop, tool box, roles, hooks, compaction, usage limits
   silk-ledger       what Silk remembers: session database (OKFgraph), task, history and cost ledgers
   silk-sandbox      what a tool may touch, checked where it is touched
-  silk-tools        the Tier 1 tools: files, search, plan, context, toolchain, wasm
+  silk-tools        the Tier 1 tools plus the native `code` toolbox over `craie.*` RPC
   silk-acp          Silk as an ACP agent, and an ACP client for external agents
   silk-models       model pools, llama-server, endpoints, classifier, ensemble
   silk-okf          the OKFgraph lane: the Brocart knowledge-graph client, and `canette` / `okf serve --mode session` for the session database
   silk-mcp          MCP servers as Tier 3 tools, one live session per server
   silk-runtime      one `Arc<SilkRuntime>` per process; every manager built once
-  silk-nodes        the node kinds: declaration, kernel and port validator
-  silk-gpui         the views a Weave window draws (outside `default-members`)
+  silk-nodes        the 50 node kinds: `weave-declaration-2`, kernel and port validator
+  silk-weave        Silk as a Weave service plugin on `weave-node 2.0`: kinds, live frames, control channel, `silk.*` RPC and `weave-agent-ui/1`
+  silk-gpui         retired views crate (outside `default-members`); Weave renders Silk's surfaces via `weave-agent-ui`
 bins/
   silk-cli          `silk-cli run`, `silk-cli acp`
+  silk-weave-plugin the `bin/silk-weave-plugin` service process declared in `plugin/weave-plugin.toml`
+plugin/             `weave-plugin.toml`: the `weave-plugin 1.3` service manifest
 contracts/          byte copies of Weave's `weave:fn@1.0` and `weave-declaration-2`
 fixtures/v7/        four native v7 `.weave` graphs the declarations are tested against
 xtask/              `cargo xtask pins`: the pin and dependency invariants
@@ -60,15 +67,51 @@ cargo xtask pins --weave <Weave>/rust/Cargo.lock
 cargo deny check
 ```
 
-`silk-gpui` is left out of `default-members`, so a host without GUI system
-libraries still builds and tests the rest of the workspace. Ask for it by name
-(`cargo test -p silk-gpui`) or use `--workspace`.
+`silk-gpui` is retired and left out of `default-members`; Weave renders Silk's
+agent surfaces natively over `weave-agent-ui`, so a host without GUI system
+libraries builds and tests the default workspace. The retired crate can still
+be built by name (`cargo test -p silk-gpui`) or with `--workspace`.
 
 `crates/silk-wire/tests/contracts.rs` always holds each vendored contract file
 to the SHA-256 in `crates/silk-wire/src/contracts.rs`; its second test compares
 them with Weave's own copies. Point `WEAVE_CONTRACTS` at a Weave checkout's
 `crates/weave-contracts/contracts` (a sibling `../Weave` is found on its own),
 and where no Weave checkout can exist, `SILK_OFFLINE=1` skips that comparison.
+
+## Weave service plugin (`silk-weave`, `silk-weave-plugin`)
+
+Silk runs as a Weave service plugin: `plugin/weave-plugin.toml` declares the
+`opticswolf/silk` set in `weave-plugin 1.3` format, and the single
+`bin/silk-weave-plugin` process serves the set on `weave-node 2.0`.
+
+- **Kinds and ports:** the manifest declares 21 Silk port types and the service
+  component lists all 50 bundled `weave-declaration-2` kinds.
+- **RPC:** the `silk.*` namespace answers the runtime methods and the
+  `weave-agent-ui 1.0-draft` methods (`history.page`, `blob.get`,
+  `prompt.submit` / `cancel`, decisions, runs, grants), and reaches `craie.*`
+  and `brocart.*` through the control channel.
+- **Agent UI:** large bodies offload to BLAKE3-addressed blobs with 4 KiB
+  previews; `silk.blob.get` returns bounded chunks of at most 256 KiB.
+- **Streaming:** detached computes coalesce streamed text to at most 30 frames
+  per second (33 ms window) while preserving byte-exact transcript order.
+- **Lifecycle:** on `bye` or end of input the plugin shuts Silk's runtime and
+  sidecars down.
+
+## Code intelligence (`code` toolbox)
+
+`crates/silk-tools` ships the native `code` toolbox: 28 `code_*` tools that
+call `craie.*` RPC directly, never through MCP. Read tools (`code_search`,
+`code_explore`, `code_affected`, `code_blame`, …) answer from the code graph;
+each mutation is split into a read-only `code_plan_<op>` dry run and a
+mutating `code_<op>` apply that requires a matching plan and the approval
+floor. Parameter schemas come from the vendored `craie-rpc-1` contract, while
+`root`, `session_id` and `dry_run` are filled by Silk.
+
+`CraieClient` supports two transports: **Control** (inside Weave, forwarding
+`craie.*` over the control channel) and **Stdio** (standalone ACP/CLI, lazily
+starting `craie serve --root <repo>` and speaking JSON-RPC 2.0 over stdio with
+cancellation). CodeRadar/tree-sitter/gix remain in the Craie plugin, never in
+Silk.
 
 ## Plugin hosts (`embroider`, `bobine-plugin`)
 
@@ -121,8 +164,11 @@ Silk keeps `silk.okf_tools` and calls Brocart over loopback HTTP:
   `POST /rpc` with `brocart.search`, `brocart.read`, `brocart.ingest`,
   `brocart.import`, `brocart.traverse`, `brocart.reembed`, `brocart.pin_info`
   or `brocart.op`.
-- **Manifest:** Silk has no `weave-plugin.toml`; when one is added it needs
-  `requires = ["opticswolf/brocart >=0.1, <0.2"]` and `calls = ["brocart"]`.
+- **Manifest and runtime:** `plugin/weave-plugin.toml` requires
+  `opticswolf/brocart >=0.1` and calls `["craie", "brocart"]`. Brocart
+  knowledge tools (`silk.okf_tools` and the graph tool contract) are wired into
+  `SilkRuntime`; inside the plugin they route through the control channel. The
+  runtime also shares a loopback `embroider` host and the Canette session store.
 
 ## Session database server
 
@@ -152,15 +198,18 @@ fallback); a non-session op sent to a session-mode server comes back as
 
 ## How Weave gets Silk
 
-Weave consumes Silk as a **pinned git tag**, the way it consumes Lace-gpui, and
-adapts it in its own `weave-silk` crate. The dependency runs one way only: Weave
-calls Silk, never the reverse. What crosses the boundary is JSON —
-declarations and port values in, kernel results and live frames out — so
-neither workspace needs the other's types.
+Weave runs Silk as a **service plugin** declared by `plugin/weave-plugin.toml`
+on `weave-node 2.0` and `weave-plugin 1.3`. The dependency runs one way only:
+Weave calls Silk, never the reverse. What crosses the boundary is weave-node
+frames and JSON — 50 `weave-declaration-2` kind declarations and port values in,
+kernel results, `silk.*` RPC replies and live frames out — so neither
+workspace links the other's runtime.
 
-A Weave tree that still checks this repository out at `weave/plugins/silk` now
-finds the Rust workspace there; the Python package that used to sit at that path
-is unchanged on tag `v0.1-python-archive`.
+M7 retired the old in-host integration: the V6 Silk class table and its legacy
+migration aliases are deleted, `weave-silk` is removed from Weave, and
+`silk-gpui` is retired. Weave renders Silk's agent surfaces natively over
+`weave-agent-ui 1.0-draft`. The Python package that used to sit at
+`weave/plugins/silk` is unchanged on tag `v0.1-python-archive`.
 
 ## Docs
 
