@@ -5,7 +5,7 @@
   "namespace": "craie",
   "coderadar": "0.19",
   "transports": {
-    "weave-node": "craie --weave-node: weave-node 2.0 service child; {\"op\":\"rpc\"} / {\"op\":\"rpc_cancel\"} frames, replies {\"op\":\"rpc_result\"}.",
+    "weave-node": "craie --weave-node: weave-node 2.0 service child; {\"op\":\"rpc\"} / {\"op\":\"rpc_cancel\"} frames, replies {\"op\":\"rpc_result\"}. service_rpc drops progress frames (weave-node 2.0 has no RPC progress frame); detached craie.project reindex node computes emit progress frames.",
     "serve": "craie serve --root <repo>: JSON-RPC 2.0, one JSON object per line on stdin/stdout; cancel with the $/cancelRequest notification {\"id\": k}; long calls send craie.progress notifications {\"id\", \"done\", \"message\"}."
   },
   "access": {
@@ -24,7 +24,7 @@
   "methods": [
     {
       "name": "craie.search",
-      "api": "coderadar::api::Project::search",
+      "api": "coderadar::api::Project::search (mode semantic -> search_similar, hybrid -> search_hybrid)",
       "access": "read",
       "summary": "Keyword search over symbols; mode semantic or hybrid ranks with embroider's HTTP embeddings.",
       "params": {
@@ -51,7 +51,12 @@
           },
           "mode": {
             "type": "string",
-            "default": "keyword"
+            "default": "keyword",
+            "enum": [
+              "keyword",
+              "semantic",
+              "hybrid"
+            ]
           }
         },
         "required": [
@@ -181,7 +186,12 @@
           },
           "direction": {
             "type": "string",
-            "default": "both"
+            "default": "both",
+            "enum": [
+              "both",
+              "upstream",
+              "downstream"
+            ]
           },
           "max_files": {
             "type": "integer",
@@ -414,7 +424,14 @@
           },
           "direction": {
             "type": "string",
-            "default": "both"
+            "default": "both",
+            "enum": [
+              "both",
+              "upstream",
+              "downstream",
+              "in",
+              "out"
+            ]
           },
           "edge_kinds": {
             "items": {
@@ -497,7 +514,12 @@
           },
           "strictness": {
             "type": "string",
-            "default": "normal"
+            "default": "normal",
+            "enum": [
+              "normal",
+              "strict",
+              "loose"
+            ]
           }
         },
         "required": [
@@ -625,7 +647,12 @@
           },
           "level": {
             "type": "string",
-            "default": "file"
+            "default": "file",
+            "enum": [
+              "file",
+              "function",
+              "type"
+            ]
           },
           "min_size": {
             "type": "integer",
@@ -1322,7 +1349,8 @@
         "required": []
       },
       "result": {
-        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+        "type": "object",
+        "description": "Craie liveness response: {\"pong\": true, \"engine\": \"craie\", \"version\": \"...\"}."
       }
     },
     {
@@ -1336,7 +1364,8 @@
         "required": []
       },
       "result": {
-        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+        "type": "object",
+        "description": "This craie-rpc-1 contract document (methods, schemas, transports, and error codes)."
       }
     },
     {
@@ -1350,7 +1379,8 @@
         "required": []
       },
       "result": {
-        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+        "type": "object",
+        "description": "Registry status: idle_ms, projects (root, loaded, loading, users, idle_ms, embedding_endpoint, watching), loads, and evictions."
       }
     }
   ]
