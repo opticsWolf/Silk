@@ -13,7 +13,7 @@ use serde::Deserialize;
 use silk_sandbox::process::{self, SpawnPolicy};
 use tokio::sync::Mutex;
 
-use super::{OnnxConfig, OnnxError, PluginKind, EXPECTED_EMBROIDER_VERSION};
+use super::{OnnxConfig, OnnxError, PluginKind, EXPECTED_BOBINE_VERSION, EXPECTED_EMBROIDER_VERSION};
 
 /// The search for a plugin binary and its `--version` pin, with the one
 /// executable both settle on cached for the life of the manager.
@@ -135,26 +135,42 @@ impl BinaryDiscovery {
                 detail: format!("`--version` failed ({}): {}", output.status, first_line(&text)),
             });
         }
-        match embroider_version(&text) {
-            Some(found) if found == EXPECTED_EMBROIDER_VERSION => Ok(()),
-            found => Err(OnnxError::VersionMismatch {
-                plugin: plugin.id().to_string(),
-                exe: exe.display().to_string(),
-                expected: EXPECTED_EMBROIDER_VERSION.to_string(),
-                found: found.map_or_else(|| first_line(&text), str::to_string),
-            }),
-        }
+        check_version(plugin, exe, &text)
     }
 }
 
-/// The `(embroider <version>)` token of a `--version` answer.
-///
-/// The token is compared whole: `contains("embroider 0.17.1")` would accept
-/// `0.17.10` as well, and that is a different engine. Both plugin prefixes are
-/// accepted: `embroider-plugin <crate> (embroider 0.17.1)` and
-/// `bobine-plugin <crate> (bobine 0.13.0, embroider 0.17.1)`.
-pub(super) fn embroider_version(text: &str) -> Option<&str> {
-    for marker in ["(embroider ", "embroider "] {
+fn check_version(plugin: PluginKind, exe: &Path, text: &str) -> Result<(), OnnxError> {
+    match embroider_version(text) {
+        Some(found) if found == EXPECTED_EMBROIDER_VERSION => {}
+        found => {
+            return Err(OnnxError::VersionMismatch {
+                plugin: plugin.id().to_string(),
+                exe: exe.display().to_string(),
+                expected: EXPECTED_EMBROIDER_VERSION.to_string(),
+                found: found.map_or_else(|| first_line(text), str::to_string),
+            });
+        }
+    }
+    if plugin == PluginKind::Bobine {
+        match bobine_version(text) {
+            Some(found) if found == EXPECTED_BOBINE_VERSION => {}
+            found => {
+                return Err(OnnxError::VersionMismatch {
+                    plugin: plugin.id().to_string(),
+                    exe: exe.display().to_string(),
+                    expected: EXPECTED_BOBINE_VERSION.to_string(),
+                    found: found.map_or_else(|| first_line(text), str::to_string),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Extract a tagged version token (`<marker><version>`) without stripping
+/// pre-release or build suffixes.
+fn tagged_version<'a>(text: &'a str, markers: &[&str]) -> Option<&'a str> {
+    for marker in markers {
         if let Some(start) = text.find(marker) {
             let rest = &text[start + marker.len()..];
             // Keep pre-release and build suffixes (`0.17.1-rc.1`, `0.17.1+git`)
@@ -168,6 +184,21 @@ pub(super) fn embroider_version(text: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// The `(embroider <version>)` token of a `--version` answer.
+///
+/// The token is compared whole: `contains("embroider 0.17.1")` would accept
+/// `0.17.10` as well, and that is a different engine. Both plugin prefixes are
+/// accepted: `embroider-plugin <crate> (embroider 0.17.1)` and
+/// `bobine-plugin <crate> (bobine 0.13.0, embroider 0.17.1)`.
+pub(super) fn embroider_version(text: &str) -> Option<&str> {
+    tagged_version(text, &["(embroider ", "embroider "])
+}
+
+/// The `bobine <version>` token of a `bobine-plugin --version` answer.
+pub(super) fn bobine_version(text: &str) -> Option<&str> {
+    tagged_version(text, &["(bobine ", "bobine "])
 }
 
 /// The first non-empty line, for an error message about a binary that said
@@ -314,52 +345,11 @@ pub(crate) fn live_records(config: &OnnxConfig, plugin: PluginKind) -> Vec<Servi
 /// both families are checked. A configured `discovery_dir` isolates a test's
 /// plugins from the user's running ones.
 fn record_paths(config: &OnnxConfig, plugin: PluginKind) -> Vec<PathBuf> {
-    let file = format!("{}.json", plugin.id());
-    let mut out = Vec::new();
-    let mut push = |path: PathBuf| {
-        if !out.iter().any(|existing| existing == &path) {
-            out.push(path);
-        }
-    };
-    if let Some(dir) = &config.discovery_dir {
-        push(dir.join(&file));
-        push(dir.join("weave-plugins").join(&file));
-        return out;
-    }
-    let env_dir = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty()).map(PathBuf::from);
-    if let Some(dir) = env_dir("WEAVE_PLUGINS_STATE_DIR") {
-        push(dir.join(&file));
-        push(dir.join("weave-plugins").join(&file));
-    }
-    if let Some(dir) = env_dir("WEAVE_STATE_DIR") {
-        push(dir.join("weave-plugins").join(&file));
-    }
-    if let Some(home) = home_dir() {
-        push(home.join(".weave").join("weave-plugins").join(&file));
-    }
-    if cfg!(windows) {
-        if let Some(local) = env_dir("LOCALAPPDATA") {
-            push(local.join("weave-plugins").join(&file));
-        } else if let Some(home) = home_dir() {
-            push(home.join("AppData").join("Local").join("weave-plugins").join(&file));
-        }
-    } else if cfg!(target_os = "macos") {
-        if let Some(home) = home_dir() {
-            push(home.join("Library").join("Application Support").join("weave-plugins").join(&file));
-        }
-    } else if let Some(state) = env_dir("XDG_STATE_HOME").filter(|dir| dir.is_absolute()) {
-        push(state.join("weave-plugins").join(&file));
-    } else if let Some(home) = home_dir() {
-        push(home.join(".local").join("state").join("weave-plugins").join(&file));
-    }
-    out
+    silk_okf::paths::plugin_record_paths(plugin.id(), config.discovery_dir.as_deref())
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
-        .map(PathBuf::from)
+    silk_okf::paths::home_dir()
 }
 
 #[cfg(test)]
@@ -424,5 +414,41 @@ mod tests {
             Some("0.17.1+build.2"),
             "a build suffix runs to the closing parenthesis"
         );
+        assert_eq!(bobine_version("bobine-plugin 0.1.0 (bobine 0.13.0, embroider 0.17.1)"), Some("0.13.0"));
+        assert_eq!(
+            bobine_version("bobine-plugin 0.1.0 (bobine 0.13.0-rc.1, embroider 0.17.1)"),
+            Some("0.13.0-rc.1")
+        );
+        assert_eq!(bobine_version("embroider-plugin 0.1.0 (embroider 0.17.1)"), None);
+    }
+
+    #[test]
+    fn bobine_probe_checks_both_embroider_and_bobine_versions() {
+        let exe = Path::new("bobine-plugin");
+        let ok = format!(
+            "bobine-plugin 0.1.0 (bobine {EXPECTED_BOBINE_VERSION}, embroider {EXPECTED_EMBROIDER_VERSION})"
+        );
+        assert!(check_version(PluginKind::Bobine, exe, &ok).is_ok());
+
+        let wrong_bobine =
+            format!("bobine-plugin 0.1.0 (bobine 0.12.0, embroider {EXPECTED_EMBROIDER_VERSION})");
+        let err = check_version(PluginKind::Bobine, exe, &wrong_bobine).unwrap_err();
+        assert!(matches!(err, OnnxError::VersionMismatch { expected, found, .. }
+                if expected == EXPECTED_BOBINE_VERSION && found == "0.12.0"));
+
+        let missing_bobine = format!("bobine-plugin 0.1.0 (embroider {EXPECTED_EMBROIDER_VERSION})");
+        let err = check_version(PluginKind::Bobine, exe, &missing_bobine).unwrap_err();
+        assert!(
+            matches!(err, OnnxError::VersionMismatch { expected, .. } if expected == EXPECTED_BOBINE_VERSION)
+        );
+
+        let wrong_embroider =
+            format!("bobine-plugin 0.1.0 (bobine {EXPECTED_BOBINE_VERSION}, embroider 0.16.0)");
+        let err = check_version(PluginKind::Bobine, exe, &wrong_embroider).unwrap_err();
+        assert!(matches!(err, OnnxError::VersionMismatch { expected, found, .. }
+                if expected == EXPECTED_EMBROIDER_VERSION && found == "0.16.0"));
+
+        // Embroider only checks embroider_version.
+        assert!(check_version(PluginKind::Embroider, Path::new("embroider"), &missing_bobine).is_ok());
     }
 }

@@ -128,26 +128,29 @@ impl Error {
                 path.display()
             ),
             Error::VersionMismatch { path, found, expected } => format!(
-                "use an okf built from okfgraph {expected} (the release Silk links), or update Silk to {found}; \
-                 this binary is at {}",
+                "use an okf built from okfgraph {expected} (or a matching canette, the release Silk links), \
+                 or update Silk to {found}; this binary is at {}",
                 path.display()
             ),
             Error::ServeFailed { detail, .. } => {
                 if detail.trim().is_empty() {
-                    "run `okf serve --db-path <db>` by hand to see why it exits".to_string()
+                    "run `canette serve --db-path <db>` (or `okf serve --mode session --db-path <db>`) by \
+                     hand to see why it exits"
+                        .to_string()
                 } else {
                     detail.clone()
                 }
             }
             Error::StartTimeout { db, .. } => format!(
-                "check that {} is writable and that no other program holds it; `okf serve --db-path {}` \
-                 prints why it will not start",
+                "check that {} is writable and that no other program holds it; `canette serve --db-path {}` \
+                 (or `okf serve --mode session --db-path {}`) prints why it will not start",
+                db.display(),
                 db.display(),
                 db.display()
             ),
             Error::BadRecord { path, .. } => format!(
-                "delete {} if no `okf serve` is running, or stop the owner and start it again; the record \
-                 is rewritten on every start",
+                "delete {} if no session server (`canette` / `okf serve`) is running, or stop the owner and \
+                 start it again; the record is rewritten on every start",
                 path.display()
             ),
             Error::Locked { db, refusal } => refusal.fix.clone().unwrap_or_else(|| {
@@ -157,7 +160,8 @@ impl Error {
                 )
             }),
             Error::Decode { .. } => {
-                "update Silk or okf so the client and server speak the same okf-ops/1 fields".to_string()
+                "update Silk, canette or okf so the client and server speak the same okf-ops/1 fields"
+                    .to_string()
             }
             Error::Io { .. } => "check that the path exists and is writable".to_string(),
         }
@@ -205,10 +209,13 @@ impl std::fmt::Display for Error {
                 write!(f, "{} would not say which release it is: {detail}", path.display())
             }
             Error::VersionMismatch { found, expected, .. } => {
-                write!(f, "okf {found} speaks another okfgraph release than {expected}")
+                write!(
+                    f,
+                    "session server (canette/okf) {found} speaks another okfgraph release than {expected}"
+                )
             }
             Error::ServeFailed { db, status, detail } => {
-                write!(f, "okf serve for {} exited (status {status:?})", db.display())?;
+                write!(f, "session server for {} exited (status {status:?})", db.display())?;
                 if !detail.trim().is_empty() {
                     write!(f, ": {detail}")?;
                 }
@@ -216,7 +223,7 @@ impl std::fmt::Display for Error {
             }
             Error::StartTimeout { db, waited, .. } => write!(
                 f,
-                "okf serve for {} published no record within {:.1}s",
+                "session server for {} published no record within {:.1}s",
                 db.display(),
                 waited.as_secs_f64()
             ),

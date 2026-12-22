@@ -181,12 +181,9 @@ impl SessionServer {
 /// The `okf` Silk must run, resolved per §12.2, or an error listing the three
 /// places that were looked in.
 pub fn find_okf() -> Result<PathBuf> {
+    let explicit = std::env::var_os(ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
     let looked = candidates();
-    match resolve(
-        std::env::var_os(ENV).as_deref().map(Path::new),
-        home_dir().as_deref(),
-        std::env::var_os("PATH").as_deref(),
-    ) {
+    match resolve(explicit.as_deref(), home_dir().as_deref(), std::env::var_os("PATH").as_deref())? {
         Some(path) => Ok(path),
         None => Err(Error::NoBinary { looked }),
     }
@@ -195,14 +192,11 @@ pub fn find_okf() -> Result<PathBuf> {
 /// The `canette` to run, if one is found: `SILK_CANETTE`, the sidecar folder
 /// (`~/.weave/silk/bin/canette/`, then `~/.weave/silk/bin/`), then `PATH`.
 pub fn find_canette() -> Option<PathBuf> {
+    let env_canette = std::env::var_os(CANETTE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
     let path_var = std::env::var_os("PATH");
-    resolve_named(
-        CANETTE_NAMES,
-        None,
-        std::env::var_os(CANETTE_ENV).as_deref().map(Path::new),
-        home_dir().as_deref(),
-        path_var.as_deref(),
-    )
+    resolve_named(CANETTE_NAMES, None, env_canette.as_deref(), home_dir().as_deref(), path_var.as_deref())
+        .ok()
+        .flatten()
 }
 
 /// The server for a session database: `canette` if found, else `okf serve
@@ -210,13 +204,14 @@ pub fn find_canette() -> Option<PathBuf> {
 ///
 /// `explicit_canette` is `DaemonOptions::canette` (a configured path) and
 /// `explicit_okf` is `DaemonOptions::exe`; each is tried before the matching
-/// environment variable and sidecar places.
+/// environment variable and sidecar places. An explicit path that does not
+/// exist fails hard instead of falling through.
 pub fn find_session_server(
     explicit_canette: Option<&Path>,
     explicit_okf: Option<&Path>,
 ) -> Result<SessionServer> {
-    let env_canette = std::env::var_os(CANETTE_ENV).map(PathBuf::from);
-    let env_okf = std::env::var_os(ENV).map(PathBuf::from);
+    let env_canette = std::env::var_os(CANETTE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let env_okf = std::env::var_os(ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = home_dir();
     let path_var = std::env::var_os("PATH");
     resolve_session(
@@ -226,7 +221,7 @@ pub fn find_session_server(
         env_okf.as_deref(),
         home.as_deref(),
         path_var.as_deref(),
-    )
+    )?
     .ok_or_else(|| Error::NoBinary { looked: session_candidates(explicit_canette, explicit_okf) })
 }
 
@@ -288,43 +283,54 @@ fn path_is_canette(path: &Path) -> bool {
 
 /// The three places, in order. Split out from [`find_okf`] so the order can be
 /// tested without touching the process environment.
-fn resolve(explicit: Option<&Path>, home: Option<&Path>, path_var: Option<&OsStr>) -> Option<PathBuf> {
+fn resolve(
+    explicit: Option<&Path>,
+    home: Option<&Path>,
+    path_var: Option<&OsStr>,
+) -> Result<Option<PathBuf>> {
     resolve_named(BINARY_NAMES, None, explicit, home, path_var)
 }
 
 /// The shared lookup order for one program name: explicit config path, then
 /// explicit environment path, then the sidecar folder, then `PATH`.
+///
+/// An explicit config or environment path that does not exist fails hard rather
+/// than silently falling through to another binary, matching `brocart::find_binary`
+/// and `silk-models`' plugin discovery.
 fn resolve_named(
     names: &[&str],
     config: Option<&Path>,
     env: Option<&Path>,
     home: Option<&Path>,
     path_var: Option<&OsStr>,
-) -> Option<PathBuf> {
+) -> Result<Option<PathBuf>> {
     if let Some(path) = config {
         if path.is_file() {
-            return Some(path.to_path_buf());
+            return Ok(Some(path.to_path_buf()));
         }
+        return Err(Error::NoBinary { looked: vec![path.to_path_buf()] });
     }
     if let Some(path) = env {
         if path.is_file() {
-            return Some(path.to_path_buf());
+            return Ok(Some(path.to_path_buf()));
         }
+        return Err(Error::NoBinary { looked: vec![path.to_path_buf()] });
     }
     if let Some(home) = home {
         if let Some(candidate) = home_binary_named(home, names[0]).into_iter().find(|path| path.is_file()) {
-            return Some(candidate);
+            return Ok(Some(candidate));
         }
     }
-    for dir in std::env::split_paths(path_var?) {
+    let Some(path_var) = path_var else { return Ok(None) };
+    for dir in std::env::split_paths(path_var) {
         for name in names {
             let candidate = dir.join(name);
             if candidate.is_file() {
-                return Some(candidate);
+                return Ok(Some(candidate));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Choose the session server from explicit inputs, `canette` first, then the
@@ -337,11 +343,11 @@ fn resolve_session(
     okf_env: Option<&Path>,
     home: Option<&Path>,
     path_var: Option<&OsStr>,
-) -> Option<SessionServer> {
-    if let Some(path) = resolve_named(CANETTE_NAMES, canette_config, canette_env, home, path_var) {
-        return Some(SessionServer::Canette(path));
+) -> Result<Option<SessionServer>> {
+    if let Some(path) = resolve_named(CANETTE_NAMES, canette_config, canette_env, home, path_var)? {
+        return Ok(Some(SessionServer::Canette(path)));
     }
-    resolve_named(BINARY_NAMES, okf_config, okf_env, home, path_var).map(SessionServer::Okf)
+    Ok(resolve_named(BINARY_NAMES, okf_config, okf_env, home, path_var)?.map(SessionServer::Okf))
 }
 
 /// Where `okf` can be in the sidecar folder, in lookup order.
@@ -360,7 +366,7 @@ fn home_binary_named(home: &Path, name: &str) -> Vec<PathBuf> {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)
+    crate::paths::home_dir()
 }
 
 /// Ask `binary` which release it is, and refuse it when that is not the release
@@ -548,18 +554,18 @@ mod tests {
         // The environment variable wins over both.
         let explicit = dir.path().join("chosen-okf");
         std::fs::write(&explicit, b"").unwrap();
-        assert_eq!(resolve(Some(&explicit), Some(&home), Some(&path_var)), Some(explicit.clone()));
-        // A variable that names nothing is skipped, not an error (§12.2's order
-        // is a preference, not a demand).
+        assert_eq!(resolve(Some(&explicit), Some(&home), Some(&path_var)).unwrap(), Some(explicit.clone()));
+        // An explicit path that names nothing fails hard instead of falling through.
         let missing = dir.path().join("no-such-okf");
-        assert_eq!(resolve(Some(&missing), Some(&home), Some(&path_var)), Some(home_okf.clone()));
+        let err = resolve(Some(&missing), Some(&home), Some(&path_var)).unwrap_err();
+        assert!(matches!(err, Error::NoBinary { looked } if looked == vec![missing]));
         // Without the installed one, PATH answers.
         std::fs::remove_file(&home_okf).unwrap();
-        assert_eq!(resolve(None, Some(&home), Some(&path_var)), Some(path_okf));
+        assert_eq!(resolve(None, Some(&home), Some(&path_var)).unwrap(), Some(path_okf));
         // Nowhere at all.
         std::fs::remove_dir_all(&on_path).unwrap();
-        assert_eq!(resolve(None, Some(&home), Some(&path_var)), None);
-        assert_eq!(resolve(None, None, None), None);
+        assert_eq!(resolve(None, Some(&home), Some(&path_var)).unwrap(), None);
+        assert_eq!(resolve(None, None, None).unwrap(), None);
     }
 
     #[test]
@@ -579,17 +585,17 @@ mod tests {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, b"").unwrap();
         }
-        assert_eq!(resolve(None, Some(&home), None), Some(installed_okf.clone()));
+        assert_eq!(resolve(None, Some(&home), None).unwrap(), Some(installed_okf.clone()));
         assert_eq!(
-            resolve_session(None, None, None, None, Some(&home), None),
+            resolve_session(None, None, None, None, Some(&home), None).unwrap(),
             Some(SessionServer::Canette(installed_canette.clone()))
         );
         // A binary dropped straight into `bin/` still answers.
-        assert_eq!(resolve(None, Some(&flat_home), None), Some(flat_okf));
+        assert_eq!(resolve(None, Some(&flat_home), None).unwrap(), Some(flat_okf));
         // Without any canette, the installed okf is the session fallback.
         std::fs::remove_dir_all(bin.join("canette")).unwrap();
         assert_eq!(
-            resolve_session(None, None, None, None, Some(&home), None),
+            resolve_session(None, None, None, None, Some(&home), None).unwrap(),
             Some(SessionServer::Okf(installed_okf))
         );
     }
@@ -633,7 +639,8 @@ mod tests {
                 Some(&env_okf),
                 Some(&home),
                 Some(&path_var),
-            ),
+            )
+            .unwrap(),
             Some(SessionServer::Canette(config_canette.clone()))
         );
         assert_eq!(
@@ -644,57 +651,69 @@ mod tests {
                 Some(&env_okf),
                 Some(&home),
                 Some(&path_var),
-            ),
+            )
+            .unwrap(),
             Some(SessionServer::Canette(env_canette.clone()))
         );
         assert_eq!(
-            resolve_session(None, None, Some(&config_okf), Some(&env_okf), Some(&home), Some(&path_var)),
+            resolve_session(None, None, Some(&config_okf), Some(&env_okf), Some(&home), Some(&path_var))
+                .unwrap(),
             Some(SessionServer::Canette(home_canette.clone()))
         );
         std::fs::remove_file(&home_canette).unwrap();
         assert_eq!(
-            resolve_session(None, None, Some(&config_okf), Some(&env_okf), Some(&home), Some(&path_var)),
+            resolve_session(None, None, Some(&config_okf), Some(&env_okf), Some(&home), Some(&path_var))
+                .unwrap(),
             Some(SessionServer::Canette(path_canette.clone()))
         );
 
-        // No canette anywhere: fall back to okf, in the same order.
+        // An explicit missing canette fails hard instead of falling through.
         std::fs::remove_file(&path_canette).unwrap();
+        let missing_canette = dir.path().join("missing-canette");
+        let err = resolve_session(
+            Some(&missing_canette),
+            None,
+            Some(&config_okf),
+            Some(&env_okf),
+            Some(&home),
+            Some(&path_var),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::NoBinary { looked } if looked == vec![missing_canette]),
+            "a missing explicit canette fails hard"
+        );
+        // No canette anywhere: fall back to okf, in the same order.
         assert_eq!(
-            resolve_session(
-                Some(&dir.path().join("missing-canette")),
-                None,
-                Some(&config_okf),
-                Some(&env_okf),
-                Some(&home),
-                Some(&path_var),
-            )
-            .map(|server| (server.is_canette(), server.path().to_path_buf())),
+            resolve_session(None, None, Some(&config_okf), Some(&env_okf), Some(&home), Some(&path_var))
+                .unwrap()
+                .map(|server| (server.is_canette(), server.path().to_path_buf())),
             Some((false, config_okf.clone())),
-            "a missing explicit canette falls through to okf"
         );
         std::fs::write(&home_okf, b"").unwrap();
         std::fs::write(&path_okf, b"").unwrap();
         assert_eq!(
-            resolve_session(None, None, Some(&config_okf), Some(&env_okf), Some(&home), Some(&path_var)),
+            resolve_session(None, None, Some(&config_okf), Some(&env_okf), Some(&home), Some(&path_var))
+                .unwrap(),
             Some(SessionServer::Okf(config_okf.clone()))
         );
         assert_eq!(
-            resolve_session(None, None, None, Some(&env_okf), Some(&home), Some(&path_var)),
+            resolve_session(None, None, None, Some(&env_okf), Some(&home), Some(&path_var)).unwrap(),
             Some(SessionServer::Okf(env_okf.clone()))
         );
         std::fs::remove_file(&env_okf).unwrap();
         assert_eq!(
-            resolve_session(None, None, None, None, Some(&home), Some(&path_var)),
+            resolve_session(None, None, None, None, Some(&home), Some(&path_var)).unwrap(),
             Some(SessionServer::Okf(home_okf.clone()))
         );
         std::fs::remove_file(&home_okf).unwrap();
         assert_eq!(
-            resolve_session(None, None, None, None, Some(&home), Some(&path_var)),
+            resolve_session(None, None, None, None, Some(&home), Some(&path_var)).unwrap(),
             Some(SessionServer::Okf(path_okf.clone()))
         );
         std::fs::remove_file(&path_okf).unwrap();
-        assert_eq!(resolve_session(None, None, None, None, Some(&home), Some(&path_var)), None);
-        assert_eq!(resolve_session(None, None, None, None, None, None), None);
+        assert_eq!(resolve_session(None, None, None, None, Some(&home), Some(&path_var)).unwrap(), None);
+        assert_eq!(resolve_session(None, None, None, None, None, None).unwrap(), None);
     }
 
     #[test]

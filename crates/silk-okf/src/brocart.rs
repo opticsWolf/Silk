@@ -179,6 +179,14 @@ pub struct ServiceRecord {
     pub engine_version: Option<String>,
 }
 
+fn rpc_error_object(method: &str, value: &Value) -> Option<Error> {
+    let error = value.get("error")?.as_object()?;
+    let code = error.get("code")?.as_i64()?;
+    let message = error.get("message").and_then(Value::as_str).unwrap_or("Brocart RPC error").to_string();
+    let data = error.get("data").cloned().filter(|data| !data.is_null());
+    Some(Error::BrocartRpc { method: method.to_string(), code, message, data })
+}
+
 fn ensure_key(url: &str, controls: &Map<String, Value>) -> (String, String) {
     (url.to_string(), serde_json::to_string(&Value::Object(controls.clone())).unwrap_or_default())
 }
@@ -301,6 +309,9 @@ impl Brocart {
             detail: format!("{method}: Brocart answered HTTP {} without JSON: {err}", status.as_u16()),
         })?;
         if !status.is_success() {
+            if let Some(err) = rpc_error_object(method, &value) {
+                return Err(err);
+            }
             let detail = value
                 .get("error")
                 .and_then(|error| error.get("message").and_then(Value::as_str).or_else(|| error.as_str()))
@@ -684,45 +695,7 @@ pub async fn find_running(config: &BrocartConfig, http: &reqwest::Client) -> Opt
 
 /// Where Brocart's discovery record may live, in lookup order.
 fn record_paths(config: &BrocartConfig) -> Vec<PathBuf> {
-    let file = format!("{SERVICE_NAME}.json");
-    let mut out = Vec::new();
-    let mut push = |path: PathBuf| {
-        if !out.iter().any(|existing| existing == &path) {
-            out.push(path);
-        }
-    };
-    if let Some(dir) = &config.discovery_dir {
-        push(dir.join(&file));
-        push(dir.join("weave-plugins").join(&file));
-        return out;
-    }
-    let env_dir = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty()).map(PathBuf::from);
-    if let Some(dir) = env_dir("WEAVE_PLUGINS_STATE_DIR") {
-        push(dir.join(&file));
-        push(dir.join("weave-plugins").join(&file));
-    }
-    if let Some(dir) = env_dir("WEAVE_STATE_DIR") {
-        push(dir.join("weave-plugins").join(&file));
-    }
-    if let Some(home) = home_dir() {
-        push(home.join(".weave").join("weave-plugins").join(&file));
-    }
-    if cfg!(windows) {
-        if let Some(local) = env_dir("LOCALAPPDATA") {
-            push(local.join("weave-plugins").join(&file));
-        } else if let Some(home) = home_dir() {
-            push(home.join("AppData").join("Local").join("weave-plugins").join(&file));
-        }
-    } else if cfg!(target_os = "macos") {
-        if let Some(home) = home_dir() {
-            push(home.join("Library").join("Application Support").join("weave-plugins").join(&file));
-        }
-    } else if let Some(state) = env_dir("XDG_STATE_HOME").filter(|dir| dir.is_absolute()) {
-        push(state.join("weave-plugins").join(&file));
-    } else if let Some(home) = home_dir() {
-        push(home.join(".local").join("state").join("weave-plugins").join(&file));
-    }
-    out
+    crate::paths::plugin_record_paths(SERVICE_NAME, config.discovery_dir.as_deref())
 }
 
 /// Find the Brocart binary: an explicit path, `SILK_BROCART`, the installed
@@ -743,8 +716,10 @@ pub fn find_binary(config: &BrocartConfig) -> Result<PathBuf> {
         return Err(Error::BrocartMissing { looked: vec![path] });
     }
     let mut looked = Vec::new();
-    let root =
-        config.plugin_root.clone().or_else(|| home_dir().map(|home| home.join(".weave").join("plugins")));
+    let root = config
+        .plugin_root
+        .clone()
+        .or_else(|| crate::paths::home_dir().map(|home| home.join(".weave").join("plugins")));
     if let Some(root) = root {
         let dir = root.join("opticswolf").join("brocart");
         for candidate in [dir.join("bin").join(&name), dir.join(&name)] {
@@ -772,13 +747,6 @@ fn binary_name() -> String {
     } else {
         BINARY.to_string()
     }
-}
-
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
-        .map(PathBuf::from)
 }
 
 /// The installed Weave plugin layout, exposed for tests and documentation.
@@ -1199,6 +1167,81 @@ mod tests {
         assert!(matches!(err, Error::BrocartRpc { code: -32602, .. }), "{err:?}");
         assert_eq!(ensure_count.load(AtomicOrdering::SeqCst), 2, "bad params kept ensured cache");
         assert_eq!(rpc_count.load(AtomicOrdering::SeqCst), 4, "bad params was not retried");
+    }
+
+    #[tokio::test]
+    async fn non_2xx_structured_jsonrpc_error_returns_brocart_rpc_while_plain_error_is_unavailable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let Ok(n) = socket.read(&mut chunk).await else { return };
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&chunk[..n]);
+                        let Some(head_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let head = String::from_utf8_lossy(&raw[..head_end]);
+                        let len: usize = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= head_end + 4 + len {
+                            break;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    let (_, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+                    let request: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                    let (status, answer) = if request["method"] == "brocart.bad_request" {
+                        (
+                            "400 Bad Request",
+                            json!({"jsonrpc": "2.0", "id": 1,
+                                   "error": {"code": -32602, "message": "bad field",
+                                             "data": {"field": "limit"}}}),
+                        )
+                    } else {
+                        ("503 Service Unavailable", json!({"error": "gateway down"}))
+                    };
+                    let body = answer.to_string();
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let url = format!("http://{address}");
+        let brocart = Brocart::new();
+        let structured = brocart.rpc_at(&url, "brocart.bad_request", json!({})).await.unwrap_err();
+        match structured {
+            Error::BrocartRpc { method, code, message, data } => {
+                assert_eq!(method, "brocart.bad_request");
+                assert_eq!(code, -32602);
+                assert_eq!(message, "bad field");
+                assert_eq!(data, Some(json!({"field": "limit"})));
+            }
+            other => panic!("expected BrocartRpc for structured HTTP 400 body, got {other:?}"),
+        }
+
+        let plain = brocart.rpc_at(&url, "brocart.down", json!({})).await.unwrap_err();
+        assert!(
+            matches!(plain, Error::BrocartUnavailable { .. }),
+            "expected BrocartUnavailable for plain HTTP 503 error, got {plain:?}"
+        );
     }
 
     fn fake_brocart_script(dir: &Path, url: &str, marker: &Path, stop: &Path) -> PathBuf {

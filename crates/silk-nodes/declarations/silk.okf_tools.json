@@ -26,7 +26,7 @@
       {
         "name": "knowledge_graph",
         "type": "okf_graph",
-        "description": "The graph the tools act on. Without it the toolset names the database below instead, and the tools refuse rather than guess."
+        "description": "The graph the tools act on. Without it, the toolset uses 'db_path' below; if neither is set, no toolset is emitted."
       }
     ],
     "outputs": [

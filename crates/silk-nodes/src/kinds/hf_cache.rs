@@ -35,10 +35,10 @@
 //! reported as `None` only in the loose case — the same `null` here.
 //!
 //! The `file` control's `options` in the declaration are the exporter's own
-//! cache (one entry, `model.safetensors (448.8 MB)`), because a declaration is
-//! data and a scan is not. A person picks from the catalogue of the *cache* on
-//! the canvas; a saved graph carries the name, and a name the cache no longer
-//! holds falls through to the first weight file, as Python's did.
+//! cache (one entry, `model.safetensors`), because a declaration is data and a
+//! scan is not. A person picks from the catalogue of the *cache* on the canvas;
+//! a saved graph carries the name, and a name the cache no longer holds falls
+//! through to the first weight file, as Python's did.
 
 use std::path::PathBuf;
 
@@ -96,6 +96,19 @@ pub const MODEL_TOKENS: &[(&str, &str)] = &[
     ("twmht_pp_ocrv5_server_rec_onnx", "twmht/PP-OCRv5_server_rec_onnx"),
     ("wybxc_doclayout_yolo_docstructbench_onnx", "wybxc/DocLayout-YOLO-DocStructBench-onnx"),
 ];
+
+/// The File row's stable tokens and the weight file names they stand for.
+pub const FILE_TOKENS: &[(&str, &str)] = &[("model_safetensors", "model.safetensors")];
+
+/// Resolve a File row token to its weight file name; an unknown or hand-typed
+/// value passes through unchanged.
+pub fn file_name(token: &str) -> String {
+    FILE_TOKENS
+        .iter()
+        .find(|(value, _)| *value == token)
+        .map(|(_, label)| (*label).to_string())
+        .unwrap_or_else(|| token.to_string())
+}
 
 /// Resolve a Model row token to its repo ID; an unknown or hand-typed value
 /// passes through unchanged.
@@ -166,11 +179,7 @@ impl SilkKernel for HFCacheKernel {
                 .with("file_info", Value::Object(info)));
         };
 
-        let wanted_file = controls::text_trimmed(inputs, "file", "")?;
-        let wanted_file = match wanted_file.as_str() {
-            "model_safetensors" => "model.safetensors".to_string(),
-            _ => wanted_file,
-        };
+        let wanted_file = file_name(&controls::text_trimmed(inputs, "file", "")?);
         let picked = pick_file(repo, &wanted_file);
         let Some(picked) = picked else {
             cx.display("status", json!(format!("{}: no weight files in this snapshot.", repo.repo_id)));
@@ -340,6 +349,20 @@ mod tests {
             .collect();
         assert_eq!(MODEL_TOKENS, declared.as_slice());
         assert_eq!(model_repo("unknown/repo"), "unknown/repo");
+
+        let file_options = declaration["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|control| control["name"] == "file")
+            .and_then(|control| control["options"].as_array())
+            .expect("the File row has options");
+        let declared_files: Vec<(&str, &str)> = file_options
+            .iter()
+            .map(|option| (option["value"].as_str().unwrap(), option["label"].as_str().unwrap()))
+            .collect();
+        assert_eq!(FILE_TOKENS, declared_files.as_slice());
+        assert_eq!(file_name("custom.safetensors"), "custom.safetensors");
     }
 
     #[test]

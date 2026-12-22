@@ -41,8 +41,18 @@ async fn session_prefers_canette_and_falls_back_to_okf_session_mode() {
     std::env::set_var("HOME", &home);
     std::env::set_var("USERPROFILE", &home);
     std::env::set_var("PATH", "");
-    std::env::set_var(ENV, tmp.path().join("missing-okf.exe"));
-    std::env::set_var(CANETTE_ENV, tmp.path().join("missing-canette.exe"));
+    std::env::remove_var(ENV);
+    std::env::remove_var(CANETTE_ENV);
+
+    // An explicit missing SILK_CANETTE fails hard instead of falling through.
+    let missing_canette = tmp.path().join("missing-canette.exe");
+    std::env::set_var(CANETTE_ENV, &missing_canette);
+    let err = silk_okf::find_session_server(None, Some(&fake_okf())).unwrap_err();
+    assert!(
+        matches!(err, silk_okf::Error::NoBinary { looked } if looked == vec![missing_canette]),
+        "missing SILK_CANETTE must fail hard"
+    );
+    std::env::remove_var(CANETTE_ENV);
 
     // No canette anywhere: the okf fallback starts in session mode.
     let fallback_db = db_in(&tmp.path().join("fallback"));

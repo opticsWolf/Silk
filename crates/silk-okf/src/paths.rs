@@ -78,6 +78,67 @@ fn beside(db: &Path, suffix: &str) -> PathBuf {
     db.with_file_name(format!("{name}{suffix}"))
 }
 
+/// The current user's home directory, ignoring empty environment variables.
+///
+/// Prefers `USERPROFILE` on Windows and `HOME` elsewhere, falling back to the
+/// other variable when the primary one is unset or empty.
+pub fn home_dir() -> Option<PathBuf> {
+    let (primary, secondary) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    std::env::var_os(primary)
+        .filter(|home| !home.is_empty())
+        .or_else(|| std::env::var_os(secondary).filter(|home| !home.is_empty()))
+        .map(PathBuf::from)
+}
+
+/// Every place a plugin's discovery record (`<service_id>.json`) may live, in
+/// lookup order.
+///
+/// Covers both plugin-common (`WEAVE_PLUGINS_STATE_DIR` / platform state dir)
+/// and bobine (`WEAVE_STATE_DIR` / `~/.weave/weave-plugins`). When
+/// `discovery_dir` is given, only that directory is searched so tests stay
+/// isolated from the user's running plugins.
+pub fn plugin_record_paths(service_id: &str, discovery_dir: Option<&Path>) -> Vec<PathBuf> {
+    let file = format!("{service_id}.json");
+    let mut out = Vec::new();
+    let mut push = |path: PathBuf| {
+        if !out.iter().any(|existing| existing == &path) {
+            out.push(path);
+        }
+    };
+    if let Some(dir) = discovery_dir {
+        push(dir.join(&file));
+        push(dir.join("weave-plugins").join(&file));
+        return out;
+    }
+    let env_dir = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if let Some(dir) = env_dir("WEAVE_PLUGINS_STATE_DIR") {
+        push(dir.join(&file));
+        push(dir.join("weave-plugins").join(&file));
+    }
+    if let Some(dir) = env_dir("WEAVE_STATE_DIR") {
+        push(dir.join("weave-plugins").join(&file));
+    }
+    if let Some(home) = home_dir() {
+        push(home.join(".weave").join("weave-plugins").join(&file));
+    }
+    if cfg!(windows) {
+        if let Some(local) = env_dir("LOCALAPPDATA") {
+            push(local.join("weave-plugins").join(&file));
+        } else if let Some(home) = home_dir() {
+            push(home.join("AppData").join("Local").join("weave-plugins").join(&file));
+        }
+    } else if cfg!(target_os = "macos") {
+        if let Some(home) = home_dir() {
+            push(home.join("Library").join("Application Support").join("weave-plugins").join(&file));
+        }
+    } else if let Some(state) = env_dir("XDG_STATE_HOME").filter(|dir| dir.is_absolute()) {
+        push(state.join("weave-plugins").join(&file));
+    } else if let Some(home) = home_dir() {
+        push(home.join(".local").join("state").join("weave-plugins").join(&file));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

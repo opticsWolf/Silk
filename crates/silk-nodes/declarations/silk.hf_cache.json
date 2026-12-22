@@ -217,7 +217,7 @@
       "default": "model_safetensors",
       "options": [
         {
-          "label": "model.safetensors (448.8 MB)",
+          "label": "model.safetensors",
           "value": "model_safetensors"
         }
       ]

@@ -638,13 +638,9 @@ impl SidecarSupervisor {
             Err(StartFailure::As(err)) => return Err(killed(err, process).await),
         };
         // Embroider's admin routes are open on loopback, so a locally spawned
-        // host carries the minted token only for bobine (`--token-stdin`);
-        // either plugin uses the configured environment token when one exists.
-        let token = if writes_token_stdin(self.config.plugin) {
-            token
-        } else {
-            admin_token(self.config.plugin, &ready.base_url)
-        };
+        // host carries the minted token only for bobine (`--token-stdin`) and
+        // never sends an ambient `SILK_ONNX_TOKEN` to an unauthenticated spawn.
+        let token = spawned_token(self.config.plugin, token);
         Ok(Arc::new(Sidecar {
             plugin: self.config.plugin,
             base_url: ready.base_url,
@@ -769,6 +765,16 @@ async fn spawn_host(
 /// Bobine does; embroider's loopback admin is open and takes no token flag.
 fn writes_token_stdin(plugin: PluginKind) -> bool {
     matches!(plugin, PluginKind::Bobine)
+}
+
+/// The bearer token attached to a locally spawned host: only plugins started
+/// with `--token-stdin` receive a token.
+fn spawned_token(plugin: PluginKind, minted: String) -> String {
+    if writes_token_stdin(plugin) {
+        minted
+    } else {
+        String::new()
+    }
 }
 
 /// The environment variables a joined or manually started host takes its admin
@@ -1078,6 +1084,27 @@ fn verify_health(
 mod tests {
     use super::*;
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    impl EnvGuard {
+        fn new(keys: &[&'static str]) -> Self {
+            EnvGuard(keys.iter().map(|key| (*key, std::env::var_os(key))).collect())
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (key, value) in &self.0 {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
     #[test]
     fn only_bobine_reads_its_token_from_stdin() {
         assert!(!writes_token_stdin(PluginKind::Embroider));
@@ -1085,9 +1112,18 @@ mod tests {
     }
 
     #[test]
+    fn a_locally_spawned_embroider_omits_bearer_even_when_env_token_is_set() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvGuard::new(&["SILK_ONNX_TOKEN"]);
+        std::env::set_var("SILK_ONNX_TOKEN", "onnx-joined");
+        assert_eq!(spawned_token(PluginKind::Embroider, "minted".into()), "");
+        assert_eq!(spawned_token(PluginKind::Bobine, "minted".into()), "minted");
+    }
+
+    #[test]
     fn a_configured_environment_token_is_the_bearer_for_loopback_and_remote_hosts() {
-        let old_onnx = std::env::var_os("SILK_ONNX_TOKEN");
-        let old_bobine = std::env::var_os("BOBINE_PLUGIN_TOKEN");
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvGuard::new(&["SILK_ONNX_TOKEN", "BOBINE_PLUGIN_TOKEN"]);
         std::env::set_var("SILK_ONNX_TOKEN", "onnx-joined");
         std::env::remove_var("BOBINE_PLUGIN_TOKEN");
         assert_eq!(admin_token(PluginKind::Embroider, "http://127.0.0.1:1"), "onnx-joined");
@@ -1100,14 +1136,6 @@ mod tests {
             "onnx-joined",
             "embroider reads only SILK_ONNX_TOKEN"
         );
-        match old_onnx {
-            Some(value) => std::env::set_var("SILK_ONNX_TOKEN", value),
-            None => std::env::remove_var("SILK_ONNX_TOKEN"),
-        }
-        match old_bobine {
-            Some(value) => std::env::set_var("BOBINE_PLUGIN_TOKEN", value),
-            None => std::env::remove_var("BOBINE_PLUGIN_TOKEN"),
-        }
     }
 
     #[test]
