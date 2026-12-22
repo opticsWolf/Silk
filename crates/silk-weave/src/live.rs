@@ -320,6 +320,10 @@ impl LiveTarget for FrameTarget {
                         self.send_locked(&mut gate, header, payload);
                     }
                 }
+                if let Some(ref text) = state.as_ref().filter(|s| !s.is_null()).map(J::to_string) {
+                    let header = json!({"op": "set_state", "instance": self.instance, "state": text});
+                    self.send_locked(&mut gate, header, Vec::new());
+                }
                 final_state = state;
                 let mut outgoing = Outgoing::new();
                 match outgoing.values(&kinds::output_values(&outputs)) {
@@ -721,5 +725,41 @@ mod tests {
         }
         assert_eq!(ops, ["detached", "stream", "finished"]);
         assert!(!target.stream("response", json!("late")));
+    }
+
+    #[test]
+    fn a_frame_target_emits_set_state_before_finished() {
+        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+        struct Shared(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Shared {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let out = Out::new(Box::new(Shared(buffer.clone())));
+        let target = FrameTarget::new(out.clone(), 9);
+        out.send(&json!({"op": "detached", "instance": 9}), &[]);
+        target.open();
+        target.stream("response", json!("chunk"));
+        target.finish(DetachedOutcome::Complete {
+            outputs: Outputs::new().with("response", "chunk"),
+            pulses: Vec::new(),
+            displays: Vec::new(),
+            state: Some(json!({"conv_id": "c1"})),
+        });
+        let bytes = buffer.lock().unwrap().clone();
+        let mut reader = std::io::Cursor::new(bytes);
+        let mut frames = Vec::new();
+        while let Some((header, _)) = weave_node::wire::read_frame(&mut reader).unwrap() {
+            frames.push(header);
+        }
+        let ops: Vec<&str> = frames.iter().map(|f| f["op"].as_str().unwrap()).collect();
+        assert_eq!(ops, ["detached", "stream", "set_state", "finished"]);
+        assert_eq!(frames[2]["instance"], 9);
+        assert_eq!(frames[2]["state"], json!({"conv_id": "c1"}).to_string());
     }
 }

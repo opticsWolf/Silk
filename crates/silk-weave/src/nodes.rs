@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde_json::Value as J;
 use silk_nodes::SilkKernel;
 
-use crate::live::{FrameTarget, LiveTarget};
+use crate::live::{CoalescingDetachedLive, FrameTarget, LiveTarget};
 
 /// A kernel and the state the host last gave or was told.
 pub struct KernelSlot {
@@ -41,6 +41,8 @@ pub struct LiveSlot {
     pub token: Option<String>,
     /// The frame target of the run in flight.
     pub target: Option<Arc<FrameTarget>>,
+    /// The coalescer sitting above `view`, so out-of-band updates flush text first.
+    pub coalescer: Option<Arc<CoalescingDetachedLive>>,
     /// The agent-ui view of that target, for decision updates between events.
     pub view: Option<Arc<dyn LiveTarget>>,
     /// The state a finished run left, not yet applied to the kernel.
@@ -136,6 +138,7 @@ impl SilkNode {
         live.finished_state = Some(state);
         live.token = None;
         live.target = None;
+        live.coalescer = None;
         live.view = None;
     }
 }

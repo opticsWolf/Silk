@@ -366,3 +366,58 @@ fn prompt_submit_with_doc_uid_triggers_document_node_and_propagates_errors() {
     assert_eq!(err.code, -32000);
     assert!(err.message.contains("boom"), "{err:?}");
 }
+
+#[test]
+fn decision_resolve_flushes_coalesced_text_before_decisions_display() {
+    use silk_nodes::DetachedLive;
+    use silk_weave::live::{CoalescingDetachedLive, FrameTarget, CHAT};
+    use silk_weave::AgentUiView;
+    use weave_contracts::agent_ui::DECISIONS_DISPLAY;
+
+    let fixture = fixture();
+    let node = agent(&fixture, &json!({}));
+    let out = Out::new(Box::new(SharedBuf(Arc::clone(&fixture.frames))));
+    let target = Arc::new(FrameTarget::new(out.clone(), 1));
+    out.send(&json!({"op": "detached", "instance": 1}), &[]);
+    target.open();
+    let view: Arc<dyn silk_weave::LiveTarget> = Arc::new(AgentUiView::new(
+        target.clone(),
+        "1",
+        Arc::clone(&fixture.runtime),
+        Arc::new(silk_weave::BlobStore::new()),
+    ));
+    let coalescer =
+        Arc::new(CoalescingDetachedLive::with_window(Arc::clone(&view), std::time::Duration::from_secs(60)));
+    // Buffer chat text that would stay held in the coalescer for 60 s.
+    coalescer.display(CHAT, json!("buffered text"));
+    {
+        let mut live = node.live();
+        live.target = Some(target);
+        live.coalescer = Some(coalescer);
+        live.view = Some(view);
+    }
+
+    let _run = fixture.runtime.runs.start(RunSpec::new("run-1").node("1").agent("tester")).unwrap();
+    let _ticket = fixture.runtime.decisions.open(DecisionRequest {
+        id: "d-flush".into(),
+        run_id: "run-1".into(),
+        chain: vec!["tester".into()],
+        tool: "write_file".into(),
+        call_id: "call-1".into(),
+        args_preview: "{}".into(),
+        floor: Floor::Mutating,
+        reason: "writes".into(),
+    });
+    rpc(&fixture, "silk.decision.resolve", json!({"id": "d-flush", "verdict": "allow"}));
+
+    let frames = fixture.captured_frames();
+    let chat_pos = frames
+        .iter()
+        .position(|f| f["op"] == "display" && f["name"] == CHAT)
+        .unwrap_or_else(|| panic!("expected flushed chat display before decisions: {frames:?}"));
+    let decisions_pos = frames
+        .iter()
+        .position(|f| f["op"] == "display" && f["name"] == DECISIONS_DISPLAY)
+        .unwrap_or_else(|| panic!("expected decisions display: {frames:?}"));
+    assert!(chat_pos < decisions_pos, "chat text must flush before decisions: {frames:?}");
+}

@@ -67,6 +67,94 @@ enum Incoming {
     End,
 }
 
+/// Maximum concurrent background worker threads for RPCs, cancels and releases.
+pub const MAX_RPC_WORKERS: usize = 16;
+
+type WorkerJob = Box<dyn FnOnce() + Send + 'static>;
+
+struct WorkerPool {
+    max: usize,
+    sender: Mutex<Option<mpsc::Sender<WorkerJob>>>,
+    receiver: Arc<Mutex<mpsc::Receiver<WorkerJob>>>,
+    done_tx: mpsc::Sender<()>,
+    done_rx: Mutex<mpsc::Receiver<()>>,
+    handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+impl WorkerPool {
+    fn new(max: usize) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        WorkerPool {
+            max: max.max(1),
+            sender: Mutex::new(Some(tx)),
+            receiver: Arc::new(Mutex::new(rx)),
+            done_tx,
+            done_rx: Mutex::new(done_rx),
+            handles: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn spawn(&self, job: WorkerJob) -> bool {
+        let tx = {
+            let sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(tx) = sender.as_ref() else { return false };
+            tx.clone()
+        };
+        if tx.send(job).is_err() {
+            return false;
+        }
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        if handles.len() < self.max {
+            let receiver = Arc::clone(&self.receiver);
+            let done = self.done_tx.clone();
+            let index = handles.len();
+            if let Ok(handle) =
+                std::thread::Builder::new().name(format!("silk-weave-worker-{index}")).spawn(move || {
+                    loop {
+                        let job = {
+                            let guard = receiver.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.recv()
+                        };
+                        let Ok(job) = job else { break };
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    }
+                    let _ = done.send(());
+                })
+            {
+                handles.push(handle);
+            }
+        }
+        true
+    }
+
+    fn shutdown(&self, deadline: Instant) {
+        // Closing the sender wakes every idle worker to exit.
+        let _ = self.sender.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let expected = self.handles.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let mut exited = 0usize;
+        let done_rx = self.done_rx.lock().unwrap_or_else(|e| e.into_inner());
+        while exited < expected {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            if done_rx.recv_timeout(deadline - now).is_ok() {
+                exited += 1;
+            } else {
+                break;
+            }
+        }
+        drop(done_rx);
+        let handles = std::mem::take(&mut *self.handles.lock().unwrap_or_else(|e| e.into_inner()));
+        for handle in handles {
+            if exited >= expected || handle.is_finished() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
 struct Inner {
     runtime: Arc<SilkRuntime>,
     nodes: Arc<Nodes>,
@@ -75,7 +163,7 @@ struct Inner {
     channel: Arc<ControlChannel>,
     agent_ui: Arc<AgentUi>,
     rpc_cancels: Mutex<std::collections::HashMap<u64, Arc<AtomicBool>>>,
-    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    workers: WorkerPool,
 }
 
 /// The plugin's service: one per process.
@@ -105,7 +193,7 @@ impl Service {
                 channel,
                 agent_ui,
                 rpc_cancels: Mutex::new(std::collections::HashMap::new()),
-                workers: Mutex::new(Vec::new()),
+                workers: WorkerPool::new(MAX_RPC_WORKERS),
             }),
         }
     }
@@ -321,6 +409,7 @@ impl Service {
                                 let mut live = node.live();
                                 live.token = None;
                                 live.target = None;
+                                live.coalescer = None;
                                 live.view = None;
                             }
                         }
@@ -337,19 +426,22 @@ impl Service {
                 target.clone()
             };
             let live = Arc::new(CoalescingDetachedLive::new(Arc::clone(&view)));
-            let mut cx = SilkCx::new(runtime, &uid, &mut sink).with_detached_live(live);
+            let live_dyn: Arc<dyn silk_nodes::DetachedLive> = live.clone();
+            let mut cx = SilkCx::new(runtime, &uid, &mut sink).with_detached_live(live_dyn);
             match slot.kernel.compute_or_detach(&inputs, &mut cx) {
                 Ok(ComputeOutcome::Detached { token }) => {
                     {
                         let mut held = node.live();
                         held.token = Some(token);
                         held.target = Some(Arc::clone(&target));
+                        held.coalescer = Some(Arc::clone(&live));
                         held.view = Some(view);
                     }
                     if target.is_finished() {
                         let mut held = node.live();
                         held.token = None;
                         held.target = None;
+                        held.coalescer = None;
                         held.view = None;
                     }
                     report_state(out, &mut slot);
@@ -381,7 +473,7 @@ impl Service {
     fn cancel_detached(&self, instance: u64) {
         let Some(node) = self.inner.nodes.get(instance) else { return };
         let service = self.clone();
-        std::thread::spawn(move || service.cancel_node(&node));
+        self.inner.workers.spawn(Box::new(move || service.cancel_node(&node)));
     }
 
     fn cancel_node(&self, node: &SilkNode) {
@@ -405,13 +497,13 @@ impl Service {
         if let Some(node) = self.inner.nodes.remove(instance) {
             if node.live().token.is_some() {
                 let service = self.clone();
-                std::thread::spawn(move || service.cancel_node(&node));
+                self.inner.workers.spawn(Box::new(move || service.cancel_node(&node)));
             }
         }
     }
 
-    /// Cancel every detached run and drop every node: what `bye` and end of
-    /// input mean. Waits up to *bound* for the runs to say `finished`.
+    /// Cancel every detached run, drop every node, and drain the worker pool
+    /// within *bound*: what `bye` and end of input mean.
     pub fn release_all(&self, bound: Duration) {
         let nodes = self.inner.nodes.clear();
         for node in &nodes {
@@ -423,12 +515,7 @@ impl Service {
         {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let workers = std::mem::take(&mut *self.inner.workers.lock().unwrap_or_else(|e| e.into_inner()));
-        for worker in workers {
-            if worker.is_finished() {
-                let _ = worker.join();
-            }
-        }
+        self.inner.workers.shutdown(deadline);
     }
 
     // ── hooks ────────────────────────────────────────────────────────────
@@ -466,6 +553,11 @@ impl Service {
         Ok(kinds::structure_json(&shape))
     }
 
+    /// Handle `on_action` and `on_finished` hook frames (weave-node 2.0).
+    ///
+    /// `SilkKernel` has no `on_finished` hook and `SilkKernel::on_action`
+    /// takes no `cached` port snapshot, so `on_finished` returns empty effects
+    /// (reporting any state diff) and `header["cached"]` is intentionally ignored.
     fn hook(&self, op: &str, header: &J) -> Result<(J, Vec<u8>), String> {
         let kind = header["kind"].as_str().ok_or("a hook without a kind")?;
         let node = self.node_for(kind, header["instance"].as_u64(), &header["params"])?;
@@ -511,7 +603,7 @@ impl Service {
         let cancelled = Arc::new(AtomicBool::new(false));
         self.inner.rpc_cancels.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::clone(&cancelled));
         let service = self.clone();
-        let worker = std::thread::spawn(move || {
+        let accepted = self.inner.workers.spawn(Box::new(move || {
             let answer =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| service.rpc(&method, &params)))
                     .unwrap_or_else(|_| Err(RpcError::internal(format!("{method} panicked"))));
@@ -524,10 +616,16 @@ impl Service {
                 Err(error) => json!({"op": "rpc_result", "id": id, "error": error.to_json()}),
             };
             service.inner.out.send(&frame, &[]);
-        });
-        let mut workers = self.inner.workers.lock().unwrap_or_else(|e| e.into_inner());
-        workers.retain(|worker| !worker.is_finished());
-        workers.push(worker);
+        }));
+        if !accepted {
+            self.inner.rpc_cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            let frame = json!({
+                "op": "rpc_result",
+                "id": id,
+                "error": RpcError::internal("plugin service is shutting down").to_json(),
+            });
+            self.inner.out.send(&frame, &[]);
+        }
     }
 }
 
@@ -539,5 +637,29 @@ fn report_state(out: &Out, slot: &mut crate::nodes::KernelSlot) {
             out.send(&json!({"op": "set_state", "state": text}), &[]);
         }
         slot.host_state = now;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn worker_pool_bounds_threads_and_joins_on_shutdown() {
+        let pool = WorkerPool::new(4);
+        let ran = Arc::new(AtomicUsize::new(0));
+        for _ in 0..20 {
+            let ran = Arc::clone(&ran);
+            assert!(pool.spawn(Box::new(move || {
+                std::thread::sleep(Duration::from_millis(5));
+                ran.fetch_add(1, Ordering::SeqCst);
+            })));
+        }
+        assert!(pool.handles.lock().unwrap().len() <= 4);
+        pool.shutdown(Instant::now() + Duration::from_secs(2));
+        assert_eq!(ran.load(Ordering::SeqCst), 20);
+        assert!(pool.handles.lock().unwrap().is_empty());
+        assert!(!pool.spawn(Box::new(|| {})), "refuses jobs after shutdown");
     }
 }

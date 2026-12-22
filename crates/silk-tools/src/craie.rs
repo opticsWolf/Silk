@@ -392,6 +392,11 @@ impl StdioTransport {
     /// died) when there is none.
     async fn serve_for(&self, params: &J) -> Result<Arc<Serve>, CraieError> {
         let mut slot = self.serve.lock().await;
+        // Re-check `closed` under `self.serve` so a concurrent `shutdown()`
+        // cannot finish and then have us respawn a fresh `craie serve`.
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(CraieError::transport("the craie transport is shut down"));
+        }
         if let Some(serve) = slot.as_ref().filter(|serve| serve.alive.load(Ordering::SeqCst)) {
             return Ok(serve.clone());
         }
@@ -412,8 +417,12 @@ impl StdioTransport {
     /// Close stdin, wait [`SHUTDOWN_GRACE`] for the child to go, kill the tree
     /// if it does not. Every call still waiting is answered with an error.
     pub async fn shutdown(&self) -> bool {
-        self.closed.store(true, Ordering::SeqCst);
-        let Some(serve) = self.serve.lock().await.take() else { return false };
+        let serve = {
+            let mut slot = self.serve.lock().await;
+            self.closed.store(true, Ordering::SeqCst);
+            slot.take()
+        };
+        let Some(serve) = serve else { return false };
         stop_serve(serve).await
     }
 }

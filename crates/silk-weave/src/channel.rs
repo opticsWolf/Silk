@@ -89,12 +89,17 @@ impl ControlChannel {
 
     /// Call *method* on the host's control API, blocking.
     pub fn call(&self, method: &str, params: J) -> Result<J, ChannelError> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(ChannelError::channel("the host's control channel is closed"));
-        }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        // Re-check `closed` under the `pending` lock so `close()` cannot race
+        // between the check and the insert and strand the caller until timeout.
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if self.closed.load(Ordering::Acquire) {
+                return Err(ChannelError::channel("the host's control channel is closed"));
+            }
+            pending.insert(id, tx);
+        }
         let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         if !self.out.send(&json!({"op": "control", "id": id, "request": request}), &[]) {
             self.forget(id);
@@ -156,8 +161,9 @@ impl ControlChannel {
 
     /// The host is gone: fail every waiting call and refuse new ones.
     pub fn close(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         self.closed.store(true, Ordering::Release);
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        pending.clear();
     }
 
     /// How many calls are waiting.
@@ -211,5 +217,22 @@ impl BrocartRoute for ChannelBrocart {
                 None => silk_okf::Error::BrocartUnavailable { detail: error.message },
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn call_after_close_fails_immediately_without_inserting_waiter() {
+        let out = Out::new(Box::new(std::io::sink()));
+        let channel = ControlChannel::with_timeout(out, Duration::from_secs(30));
+        channel.close();
+        let started = std::time::Instant::now();
+        let err = channel.call("graph.describe", json!({})).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(1), "must not wait for timeout");
+        assert!(err.message.contains("closed"), "{err}");
+        assert_eq!(channel.in_flight(), 0);
     }
 }

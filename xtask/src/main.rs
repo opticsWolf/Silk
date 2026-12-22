@@ -59,11 +59,17 @@ const NOT_SHARED: [&str; 3] = ["gpui-kit", "lace-gpui", "lace-widgets"];
 
 /// Crates that must stay out of every workspace member but the named ones:
 /// `(crate, allowed members, reason)`.
-const BANNED: [(&str, &[&str], &str); 4] = [
+const BANNED: [(&str, &[&str], &str); 10] = [
     ("ort", &[], "ONNX Runtime runs in the embroider and bobine-plugin Weave plugins, never in Silk"),
     ("lbug", &[], "LadybugDB runs in okf serve (okfgraph's client feature has none)"),
     ("pyo3", &[], "Rust Silk has no Python"),
     ("qt_core", &[], "no Qt in Rust Silk"),
+    ("rusqlite", &[], "SQLite is gone (session storage lives in OKFgraph / Canette)"),
+    ("libsqlite3-sys", &[], "SQLite is gone (session storage lives in OKFgraph / Canette)"),
+    ("libsql", &[], "libsql/Macrame is gone (session storage lives in OKFgraph / Canette)"),
+    ("tree-sitter", &[], "tree-sitter stays in the opticswolf/craie plugin, never in Silk"),
+    ("gix", &[], "gix stays in the opticswolf/craie plugin, never in Silk"),
+    ("coderadar", &[], "CodeRadar stays in the opticswolf/craie plugin, never in Silk"),
 ];
 
 /// Edges the banned-crate walk does not follow, because a *feature* decides
@@ -89,12 +95,27 @@ const EDGE_CUTS: [(&str, &str, &str); 1] = [(
 /// `silk-wire` and the three GUI libraries, never over a runtime, a sidecar's
 /// crate or Qt. While it is still a workspace member the rule covers it: a
 /// view that reached `ort` would be in this walk.
-const RUNTIMES: [&str; 3] = ["silk-runtime", "silk-nodes", "silk-gpui"];
+/// `silk-weave` and `silk-weave-plugin` (M7) are the plugin process crates that
+/// host `silk-runtime` and `silk-nodes` over weave-node 2.0; they are walked
+/// here so no sidecar/SQLite/Craie crate can sneak in via the plugin layer.
+const RUNTIMES: [&str; 5] = ["silk-runtime", "silk-nodes", "silk-gpui", "silk-weave", "silk-weave-plugin"];
 
 /// What the runtime may not reach: ONNX Runtime and LadybugDB (sidecars),
-/// PyO3 and Qt (gone with the Python app), and any `llama*` crate (the pool
-/// talks to `llama-server`, it never links llama.cpp).
-const RUNTIME_BANNED: [&str; 4] = ["ort", "lbug", "pyo3", "qt_core"];
+/// SQLite/libsql (removed), tree-sitter/gix/coderadar (Craie plugin), PyO3 and
+/// Qt (gone with the Python app), and any `llama*` crate (the pool talks to
+/// `llama-server`, it never links llama.cpp).
+const RUNTIME_BANNED: [&str; 10] = [
+    "ort",
+    "lbug",
+    "pyo3",
+    "qt_core",
+    "rusqlite",
+    "libsqlite3-sys",
+    "libsql",
+    "tree-sitter",
+    "gix",
+    "coderadar",
+];
 
 /// Whether `name` is one of §3.3 invariant 2's banned crates: the list above,
 /// or the `qt*` and `llama*` families the plan names.
@@ -105,9 +126,9 @@ fn banned_for_runtime(name: &str) -> bool {
 /// Crates Silk and OKFgraph must resolve to the same version (OKF-11), and
 /// what drifts when they do not: `(crate, reason)`.
 const OKFGRAPH_SHARED: [(&str, &str); 6] = [
-    ("embroider", "lane B parity: the embroider plugin and okfgraph's embed lane must load the same models and write the same vectors"),
-    ("ort", "the ONNX Runtime ABI embroider links (embroider 0.17.1 pins ort =2.0.0-rc.13)"),
-    ("bobine", "PDF and Office import must produce the same documents on both sides"),
+    ("embroider", "model registry parity between okfgraph's client feature and Silk's catalog (inference runs in the embroider plugin)"),
+    ("ort", "ONNX Runtime ABI shared across the embroider and bobine plugins (neither Silk nor okfgraph's client feature links ort)"),
+    ("bobine", "document converter plugin parity (Silk no longer links bobine directly)"),
     ("mordant", "the converter engine bobine drives"),
     ("rmcp", "silk-mcp and okf-mcp must speak the same protocol"),
     ("image", "the vision lane must decode the same pixels"),

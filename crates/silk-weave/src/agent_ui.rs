@@ -24,12 +24,12 @@
 //! result becomes a transcript entry, and a decision request republishes the
 //! node's pending list on the `decisions` display.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value as J};
 use silk_ledger::{LedgerKind, PreviewCache};
-use silk_nodes::{ActionOutcome, SilkCx};
+use silk_nodes::{ActionOutcome, DetachedLive, SilkCx};
 use silk_runtime::SilkRuntime;
 use silk_wire::NodeUid;
 use weave_contracts::agent_ui::{
@@ -48,14 +48,55 @@ use crate::nodes::{state_text, Nodes, SilkNode};
 use crate::out::Out;
 use crate::rpc::{parse, reply, wait, RpcError};
 
+/// Maximum hash → ledger-path entries retained by [`AgentUi::homes`].
+const HOMES_LIMIT: usize = 1024;
+
+#[derive(Debug)]
+struct HomeCache {
+    limit: usize,
+    map: HashMap<String, String>,
+    order: VecDeque<String>,
+}
+
+impl HomeCache {
+    fn new(limit: usize) -> Self {
+        HomeCache { limit: limit.max(1), map: HashMap::new(), order: VecDeque::new() }
+    }
+
+    fn insert(&mut self, hash: String, path: String) {
+        if let Some(existing) = self.map.get_mut(&hash) {
+            *existing = path;
+            return;
+        }
+        while self.map.len() >= self.limit {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(hash.clone());
+        self.map.insert(hash, path);
+    }
+
+    fn get(&self, hash: &str) -> Option<&str> {
+        self.map.get(hash).map(String::as_str)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+
 /// What the agent-ui methods read.
 pub struct AgentUi {
     pub runtime: Arc<SilkRuntime>,
     pub nodes: Arc<Nodes>,
     pub blobs: Arc<BlobStore>,
     pub previews: Arc<PreviewCache>,
-    /// Where a ledger blob a page named lives: hash → ledger path.
-    homes: Mutex<HashMap<String, String>>,
+    /// Where a ledger blob a page named lives: hash → ledger path (bounded FIFO).
+    homes: Mutex<HomeCache>,
     /// The host, for `node.trigger` when a real document `$uid` is known.
     pub channel: Option<Arc<ControlChannel>>,
     /// The protocol frame writer, for emitting `set_state` when `pulse_run`
@@ -71,7 +112,7 @@ impl AgentUi {
             nodes,
             blobs,
             previews: Arc::new(PreviewCache::new()),
-            homes: Mutex::new(HashMap::new()),
+            homes: Mutex::new(HomeCache::new(HOMES_LIMIT)),
             channel: None,
             out: None,
         }
@@ -287,7 +328,7 @@ impl AgentUi {
                 &bytes[params.offset as usize..end as usize],
             ));
         }
-        let home = self.homes.lock().unwrap_or_else(|e| e.into_inner()).get(&hash).cloned();
+        let home = self.homes.lock().unwrap_or_else(|e| e.into_inner()).get(&hash).map(str::to_string);
         let Some(path) = home else {
             return Err(RpcError::new(RpcError::UNKNOWN_BLOB, format!("no blob {hash}")));
         };
@@ -414,10 +455,20 @@ impl AgentUi {
         }
         if let Some(uid) = owner {
             if let Some(node) = self.nodes.by_uid(&uid) {
-                let view = node.live().view.clone();
-                if let Some(view) = view {
+                let (coalescer, view) = {
+                    let live = node.live();
+                    (live.coalescer.clone(), live.view.clone())
+                };
+                if coalescer.is_some() || view.is_some() {
                     let event = DecisionsEvent { uid: uid.clone(), pending: self.decisions(Some(&uid)) };
-                    view.display(ui::DECISIONS_DISPLAY, serde_json::to_value(&event).unwrap_or(J::Null));
+                    let payload = serde_json::to_value(&event).unwrap_or(J::Null);
+                    // Go through the coalescer when live so buffered chat text
+                    // flushes strictly before this decisions frame.
+                    if let Some(coalescer) = coalescer {
+                        coalescer.display(ui::DECISIONS_DISPLAY, payload);
+                    } else if let Some(view) = view {
+                        view.display(ui::DECISIONS_DISPLAY, payload);
+                    }
                 }
             }
         }
@@ -865,5 +916,21 @@ mod tests {
             other => panic!("expected an offloaded result, got {other:?}"),
         }
         assert!(AgentUiView::entry_of(&json!({"type": "model.request"}), &blobs).is_none());
+    }
+
+    #[test]
+    fn home_cache_evicts_oldest_entries_past_limit() {
+        let mut homes = HomeCache::new(2);
+        homes.insert("h1".into(), "/a".into());
+        homes.insert("h2".into(), "/b".into());
+        assert_eq!(homes.len(), 2);
+        homes.insert("h1".into(), "/a2".into());
+        assert_eq!(homes.get("h1"), Some("/a2"));
+        assert_eq!(homes.len(), 2);
+        homes.insert("h3".into(), "/c".into());
+        assert_eq!(homes.len(), 2);
+        assert_eq!(homes.get("h1"), None, "oldest key evicted");
+        assert_eq!(homes.get("h2"), Some("/b"));
+        assert_eq!(homes.get("h3"), Some("/c"));
     }
 }
