@@ -199,7 +199,7 @@ async fn silk_knowledge_tools_reach_a_live_brocart_through_embroider() {
     );
     let graph = BrocartGraphOptions::new(&db_path).model_id("google/embeddinggemma-2").embedding_dim(512);
 
-    let tools = knowledge_tools(brocart.clone(), graph, true, true, true);
+    let tools = knowledge_tools(brocart.clone(), graph, true, true, true, silk_core::Floor::ReadOnly);
     let names: BTreeMap<&str, ()> = tools.iter().map(|tool| (tool.name(), ())).collect();
     assert!(names.contains_key(TOOL_SEARCH), "search offered");
     assert!(names.contains_key(TOOL_READ), "read offered");

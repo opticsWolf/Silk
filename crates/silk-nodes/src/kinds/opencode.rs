@@ -80,6 +80,96 @@ pub fn new_go() -> Box<dyn SilkKernel> {
     Box::new(OpenCodeGoKernel(OpenCodeKernel::new(&Plan::GO)))
 }
 
+/// OpenCode Zen's Model row tokens and the model IDs they stand for.
+///
+/// Kept beside the kernel rather than read from the declaration at run time:
+/// a missing or renamed option is a compile-visible table edit and a test
+/// holds [`ZEN_MODEL_TOKENS`] to `silk.opencode_zen.json`.
+pub const ZEN_MODEL_TOKENS: &[(&str, &str)] = &[
+    ("beam_free", "beam-free"),
+    ("big_pickle", "big-pickle"),
+    ("claude_haiku_5_5", "claude-haiku-5-5"),
+    ("claude_opus_5_5", "claude-opus-5-5"),
+    ("claude_sonnet_5_5", "claude-sonnet-5-5"),
+    ("crouton_alpha_free", "crouton-alpha-free"),
+    ("deepseek_v4_pro", "deepseek-v4-pro"),
+    ("deepseek_v4_1_flash", "deepseek-v4.1-flash"),
+    ("deepseek_v4_1_flash_free", "deepseek-v4.1-flash-free"),
+    ("flint_40b_free", "flint-40b-free"),
+    ("gemini_3_8_flash", "gemini-3.8-flash"),
+    ("gemini_4_argon", "gemini-4-argon"),
+    ("glm_5_3", "glm-5.3"),
+    ("glm_5_3_flash", "glm-5.3-flash"),
+    ("glm_5_3_flash_free", "glm-5.3-flash-free"),
+    ("gpt_5_3_codex", "gpt-5.3-codex"),
+    ("gpt_5_3_codex_spark", "gpt-5.3-codex-spark"),
+    ("gpt_5_5", "gpt-5.5"),
+    ("gpt_6_astra", "gpt-6-astra"),
+    ("gpt_6_luna", "gpt-6-luna"),
+    ("gpt_6_sol", "gpt-6-sol"),
+    ("gpt_6_1_sol", "gpt-6.1-sol"),
+    ("grok_4_7", "grok-4.7"),
+    ("grok_build_0_1", "grok-build-0.1"),
+    ("kimi_k2_7_code", "kimi-k2.7-code"),
+    ("kimi_k3", "kimi-k3"),
+    ("mimo_v2_6_flash_free", "mimo-v2.6-flash-free"),
+    ("minimax_m3", "minimax-m3"),
+    ("mistral_large_4", "mistral-large-4"),
+    ("muse_spark_1_3", "muse-spark-1.3"),
+    ("muse_wonder_1_0", "muse-wonder-1.0"),
+    ("nemotron_3_5_lightning_free", "nemotron-3.5-lightning-free"),
+    ("nemotron_3_5_super_vl_free", "nemotron-3.5-super-vl-free"),
+    ("pulse_alpha_free", "pulse-alpha-free"),
+    ("qwen3_6_plus", "qwen3.6-plus"),
+    ("qwen3_8_flash", "qwen3.8-flash"),
+    ("qwen3_8_max", "qwen3.8-max"),
+];
+
+/// OpenCode Go's Model row tokens and the model IDs they stand for.
+///
+/// Kept beside the kernel rather than read from the declaration at run time:
+/// a missing or renamed option is a compile-visible table edit and a test
+/// holds [`GO_MODEL_TOKENS`] to `silk.opencode_go.json`.
+pub const GO_MODEL_TOKENS: &[(&str, &str)] = &[
+    ("beam_free", "beam-free"),
+    ("cat_jam_free", "cat-jam-free"),
+    ("claude_haiku_5_5", "claude-haiku-5-5"),
+    ("deepseek_v4_pro", "deepseek-v4-pro"),
+    ("deepseek_v4_1_flash", "deepseek-v4.1-flash"),
+    ("gemini_4_argon", "gemini-4-argon"),
+    ("gemini_4_argon_contributor", "gemini-4-argon-contributor"),
+    ("glm_5_2", "glm-5.2"),
+    ("glm_5_3", "glm-5.3"),
+    ("glm_5_3_flash", "glm-5.3-flash"),
+    ("gpt_5_6_luna", "gpt-5.6-luna"),
+    ("gpt_6_luna", "gpt-6-luna"),
+    ("grok_4_7", "grok-4.7"),
+    ("hy3", "hy3"),
+    ("hy4_preview", "hy4-preview"),
+    ("iceman_contributor_free", "iceman-contributor-free"),
+    ("kimi_k2_7_code", "kimi-k2.7-code"),
+    ("kimi_k3", "kimi-k3"),
+    ("kimi_k3_1_pro", "kimi-k3.1-pro"),
+    ("longcat_2_0", "longcat-2.0"),
+    ("longcat_2_5_preview_free", "longcat-2.5-preview-free"),
+    ("mimo_v2_5", "mimo-v2.5"),
+    ("mimo_v2_5_pro", "mimo-v2.5-pro"),
+    ("mimo_v2_6_flash", "mimo-v2.6-flash"),
+    ("mimo_v2_6_pro", "mimo-v2.6-pro"),
+    ("minimax_m2_7", "minimax-m2.7"),
+    ("minimax_m3", "minimax-m3"),
+    ("minimax_m3_1_flash", "minimax-m3.1-flash"),
+    ("minimax_m3_1_flash_free", "minimax-m3.1-flash-free"),
+    ("muse_spark_1_2_contributor", "muse-spark-1.2-contributor"),
+    ("muse_spark_1_3_contributor", "muse-spark-1.3-contributor"),
+    ("qwen3_7_plus", "qwen3.7-plus"),
+    ("qwen3_8_flash", "qwen3.8-flash"),
+    ("qwen3_8_max", "qwen3.8-max"),
+    ("space_bunny", "space-bunny"),
+    ("step_5_preview", "step-5-preview"),
+    ("step_5_preview_free", "step-5-preview-free"),
+];
+
 /// One OpenCode plan: what the two kinds differ in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -87,13 +177,27 @@ pub struct Plan {
     pub key: &'static str,
     /// The declaration this plan's kind publishes.
     pub declaration: &'static str,
+    /// Explicit token-to-model-ID mapping for the `model` choice control.
+    pub model_tokens: &'static [(&'static str, &'static str)],
 }
 
 impl Plan {
     /// OpenCode Zen: pay as you go.
-    pub const ZEN: Plan = Plan { key: "opencode", declaration: ZEN_DECLARATION };
+    pub const ZEN: Plan =
+        Plan { key: "opencode", declaration: ZEN_DECLARATION, model_tokens: ZEN_MODEL_TOKENS };
     /// OpenCode Go: the subscription plan.
-    pub const GO: Plan = Plan { key: "opencode-go", declaration: GO_DECLARATION };
+    pub const GO: Plan =
+        Plan { key: "opencode-go", declaration: GO_DECLARATION, model_tokens: GO_MODEL_TOKENS };
+
+    /// Resolve a `model` choice token to its model ID; an unknown or
+    /// hand-typed value passes through unchanged.
+    pub fn model_id(&self, token: &str) -> String {
+        self.model_tokens
+            .iter()
+            .find(|(value, _)| *value == token)
+            .map(|(_, label)| (*label).to_string())
+            .unwrap_or_else(|| token.to_string())
+    }
 
     /// The catalogue this plan keeps its models in (`silk-models` owns it).
     pub fn catalog(&self) -> &'static CatalogMeta {
@@ -181,11 +285,7 @@ impl OpenCodeKernel {
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
         let catalog = self.catalog(cx);
         let token = super::controls::text_trimmed(inputs, "model", "")?;
-        let model = if token.is_empty() {
-            token
-        } else {
-            super::controls::choice_label(self.plan.declaration, "model", &token)
-        };
+        let model = if token.is_empty() { token } else { self.plan.model_id(&token) };
         let ceiling = catalog.models.get(&model).and_then(|entry| entry.context_length).unwrap_or(0);
         let resolved = inputs.clone().with("model", model.clone());
         let rows = Rows::read_plan(&resolved, self.plan.key, self.plan.base_url(), as_int(ceiling))?;
@@ -445,5 +545,26 @@ mod tests {
             "SilkOpenCodeGoNode: a v7 declaration aliases no V6 class"
         );
         assert_eq!(zen["state"]["api"], 3);
+    }
+
+    #[test]
+    fn the_model_token_tables_match_their_declaration_options() {
+        for plan in [&Plan::ZEN, &Plan::GO] {
+            let declaration: Value = serde_json::from_str(plan.declaration).expect("the declaration parses");
+            let options = declaration["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|control| control["name"] == "model")
+                .and_then(|control| control["options"].as_array())
+                .expect("the model control has options");
+            let declared: Vec<(&str, &str)> = options
+                .iter()
+                .map(|option| (option["value"].as_str().unwrap(), option["label"].as_str().unwrap()))
+                .collect();
+            assert_eq!(plan.model_tokens, declared.as_slice(), "{}", plan.key);
+        }
+        assert_eq!(Plan::ZEN.model_id("custom/model-1"), "custom/model-1");
+        assert_eq!(Plan::GO.model_id("muse_spark_1_3_contributor"), "muse-spark-1.3-contributor");
     }
 }

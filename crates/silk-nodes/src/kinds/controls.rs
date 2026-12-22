@@ -78,32 +78,6 @@ pub fn text(inputs: &PortValues, port: &str, default: &str) -> Result<String, No
     }
 }
 
-/// A choice control's option *label* for the saved *token*, or *token* itself
-/// when the option list does not name it.
-///
-/// A `weave-declaration-2` choice saves a stable token (`google_embeddinggemma_2`),
-/// while a kernel's catalogue, cache and wire values are the option's label
-/// (`google/embeddinggemma-2`). Reading a choice value through this helper keeps
-/// both worlds: a saved token finds its label, and a hand-typed or legacy value
-/// passes through unchanged.
-pub fn choice_label(declaration: &str, control: &str, token: &str) -> String {
-    let parsed = super::parse_declaration(declaration);
-    let label = parsed
-        .get("controls")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|row| row.get("name").and_then(Value::as_str) == Some(control))
-        .and_then(|row| row.get("options"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|option| option.get("value").and_then(Value::as_str) == Some(token))
-        .and_then(|option| option.get("label"))
-        .and_then(Value::as_str);
-    label.map(str::to_string).unwrap_or_else(|| token.to_string())
-}
-
 /// Text, trimmed — Python's `str(value or "").strip()`, which is what every
 /// path, URL and name in this group is read with.
 pub fn text_trimmed(inputs: &PortValues, port: &str, default: &str) -> Result<String, NodeError> {

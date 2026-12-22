@@ -46,6 +46,15 @@ fn access_levels_gate_the_edits() {
         .starts_with("You may not remove it: node 'n1' gives you 'configure' access and this needs 'full'."));
     let r = check_access(graph::OP_SET_VALUE, "n1", "bogus").unwrap();
     assert!(r.reason.contains("gives you 'none' access"), "{}", r.reason);
+    assert!(check_access(graph::OP_PRESS, "n1", "configure").is_none());
+    let r = check_access(graph::OP_PRESS, "n1", "connect").unwrap();
+    assert!(
+        r.reason.starts_with(
+            "You may not press its actions: node 'n1' gives you 'connect' access and this needs 'configure'."
+        ),
+        "{}",
+        r.reason
+    );
 }
 
 #[test]
@@ -634,6 +643,35 @@ async fn evaluate_refuses_destructive_or_writing_nodes_and_read_cannot_bypass_it
     )
     .unwrap();
     assert_eq!(cached["ok"], true, "evaluate=false reads what is already there: {cached}");
+
+    let eval_approved: J = serde_json::from_str(
+        &by(graph::OP_EVALUATE)
+            .call(json!({"approved": true}).as_object().cloned().unwrap(), &ctx())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(eval_approved["ok"], true, "approved evaluate proceeds: {eval_approved}");
+    assert!(
+        log.lock().unwrap().iter().any(|(m, _)| m == "graph.evaluate"),
+        "approved evaluate reached Weave"
+    );
+
+    let read_approved: J = serde_json::from_str(
+        &by(graph::OP_READ)
+            .call(
+                json!({"id": "x1", "port": "result", "approved": true}).as_object().cloned().unwrap(),
+                &ctx(),
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read_approved["ok"], true, "approved read proceeds: {read_approved}");
+    assert!(
+        log.lock().unwrap().iter().any(|(m, _)| m == "node.request"),
+        "approved read evaluated the risky node"
+    );
 }
 
 #[tokio::test]
@@ -660,7 +698,9 @@ async fn evaluate_does_not_list_an_excluded_manual_node_even_when_it_feeds_a_roo
 async fn pressing_a_node_action_guards_the_agent_path() {
     let log = Arc::new(Mutex::new(vec![]));
     let slot = GraphSlot::default();
-    slot.bind(Some(GraphBinding::new(world(log.clone()), "")));
+    let binding = GraphBinding::new(world(log.clone()), "");
+    binding.scope.lock().unwrap().placed("m1");
+    slot.bind(Some(binding));
     let tools = graph_tools(Whitelist::new(["ManualSave"]), &slot);
     assert_eq!(tools.iter().find(|t| t.name() == graph::OP_PRESS).unwrap().floor(), Floor::Mutating);
     let press = tools.iter().find(|t| t.name() == graph::OP_PRESS).unwrap().clone();
@@ -677,8 +717,31 @@ async fn pressing_a_node_action_guards_the_agent_path() {
     assert_eq!(sent, json!({"uid": "m1", "action": "btn_save"}));
 
     let calls = log.lock().unwrap().iter().filter(|(m, _)| m == "node.press").count();
+    let no_access_slot = GraphSlot::default();
+    no_access_slot.bind(Some(GraphBinding::new(world(log.clone()), "")));
+    let no_access = graph_tools(Whitelist::new(["ManualSave"]), &no_access_slot)
+        .into_iter()
+        .find(|t| t.name() == graph::OP_PRESS)
+        .unwrap();
+    let denied: J = serde_json::from_str(
+        &no_access
+            .call(json!({"uid": "m1", "action": "btn_save"}).as_object().cloned().unwrap(), &ctx())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert!(denied["message"].as_str().unwrap().contains("gives you 'none' access"), "{denied}");
+    assert_eq!(
+        log.lock().unwrap().iter().filter(|(m, _)| m == "node.press").count(),
+        calls,
+        "a node with access 'none' cannot be pressed"
+    );
+
     let guarded_slot = GraphSlot::default();
-    guarded_slot.bind(Some(GraphBinding::new(world(log.clone()), "m1")));
+    let guarded_binding = GraphBinding::new(world(log.clone()), "m1");
+    guarded_binding.scope.lock().unwrap().placed("m1");
+    guarded_slot.bind(Some(guarded_binding));
     let guarded = graph_tools(Whitelist::new(["ManualSave"]), &guarded_slot)
         .into_iter()
         .find(|t| t.name() == graph::OP_PRESS)
@@ -696,6 +759,76 @@ async fn pressing_a_node_action_guards_the_agent_path() {
         log.lock().unwrap().iter().filter(|(m, _)| m == "node.press").count(),
         calls,
         "the guarded press never reached Weave"
+    );
+}
+
+#[tokio::test]
+async fn pressing_a_destructive_node_requires_approval_and_access() {
+    let log = Arc::new(Mutex::new(vec![]));
+    let slot = GraphSlot::default();
+    let binding = GraphBinding::new(world_with(log.clone(), true), "");
+    binding.scope.lock().unwrap().placed("x1");
+    slot.bind(Some(binding));
+    let press = graph_tools(Whitelist::new(["DangerNode"]), &slot)
+        .into_iter()
+        .find(|t| t.name() == graph::OP_PRESS)
+        .unwrap();
+
+    let refused: J = serde_json::from_str(
+        &press
+            .call(json!({"uid": "x1", "action": "btn_delete"}).as_object().cloned().unwrap(), &ctx())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["result"]["needs_approval"][0]["id"], "x1");
+    assert!(
+        refused["message"].as_str().unwrap().contains("approved=true"),
+        "refusal tells how to retry once approved: {refused}"
+    );
+    assert!(
+        !log.lock().unwrap().iter().any(|(m, _)| m == "node.press"),
+        "the unapproved press never reached Weave"
+    );
+
+    let approved: J = serde_json::from_str(
+        &press
+            .call(
+                json!({"uid": "x1", "action": "btn_delete", "approved": true}).as_object().cloned().unwrap(),
+                &ctx(),
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(approved["ok"], true, "{approved}");
+    assert_eq!(approved["result"]["recorded"], true);
+    let sent = log.lock().unwrap().iter().rev().find(|(m, _)| m == "node.press").unwrap().1.clone();
+    assert_eq!(sent, json!({"uid": "x1", "action": "btn_delete"}));
+
+    let no_access_slot = GraphSlot::default();
+    no_access_slot.bind(Some(GraphBinding::new(world_with(log.clone(), true), "")));
+    let no_access = graph_tools(Whitelist::new(["DangerNode"]), &no_access_slot)
+        .into_iter()
+        .find(|t| t.name() == graph::OP_PRESS)
+        .unwrap();
+    let denied: J = serde_json::from_str(
+        &no_access
+            .call(
+                json!({"uid": "x1", "action": "btn_delete", "approved": true}).as_object().cloned().unwrap(),
+                &ctx(),
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(denied["ok"], false, "approval never overrides access control: {denied}");
+    assert!(denied["message"].as_str().unwrap().contains("gives you 'none' access"), "{denied}");
+    assert_eq!(
+        log.lock().unwrap().iter().filter(|(m, _)| m == "node.press").count(),
+        1,
+        "denied press did not reach Weave"
     );
 }
 

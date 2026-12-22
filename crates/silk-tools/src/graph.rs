@@ -121,13 +121,16 @@ pub const ACCESS_LEVELS: [&str; 4] = ["none", "connect", "configure", "full"];
 fn access_needed(op: &str) -> Option<&'static str> {
     match op {
         OP_CONNECT | OP_DISCONNECT => Some("connect"),
-        OP_SET_VALUE => Some("configure"),
+        OP_SET_VALUE | OP_PRESS => Some("configure"),
         OP_REMOVE => Some("full"),
         _ => None,
     }
 }
 
-fn access_words(need: &str) -> &'static str {
+fn access_words(op: &str, need: &str) -> &'static str {
+    if op == OP_PRESS {
+        return "press its actions";
+    }
     match need {
         "connect" => "wire into its inputs",
         "configure" => "change its settings",
@@ -160,7 +163,7 @@ pub fn check_access(op: &str, node_uid: &str, level: &str) -> Option<Refusal> {
     Some(Refusal::new(
         format!(
             "You may not {}: node '{node_uid}' gives you '{have}' access and this needs '{need}'. Nodes you placed are yours; any other node's access is set by the user (right-click the node, Agent access). Place your own node, or ask the user.",
-            access_words(need)
+            access_words(op, need)
         ),
         op,
         node_uid,
@@ -781,6 +784,16 @@ impl GraphSeam {
         if action.trim().is_empty() {
             return refused("No action was given.");
         }
+        let approved = args["approved"].as_bool().unwrap_or(false);
+        if !approved {
+            let described = self.api("graph.describe", json!({}))?;
+            let targets = BTreeSet::from([uid.clone()]);
+            if let Some(refusal) =
+                self.effect_refusal(&described, &targets, &format!("pressing '{action}' on '{uid}'"))
+            {
+                return Err(refusal);
+            }
+        }
         self.api("node.press", json!({"uid": uid, "action": action}))
     }
 
@@ -995,9 +1008,12 @@ impl GraphSeam {
                 .map(String::from)
                 .collect();
         }
-        let targets = Self::eval_targets(&described, &ids, &exclude);
-        if let Some(refusal) = self.effect_refusal(&described, &targets, "evaluate") {
-            return Err(refusal);
+        let approved = args["approved"].as_bool().unwrap_or(false);
+        if !approved {
+            let targets = Self::eval_targets(&described, &ids, &exclude);
+            if let Some(refusal) = self.effect_refusal(&described, &targets, "evaluate") {
+                return Err(refusal);
+            }
         }
         let manual = self.manual_nodes(&described, &ids, &exclude);
         let params = if ids.is_empty() { json!({}) } else { json!({"roots": ids}) };
@@ -1088,7 +1104,7 @@ impl GraphSeam {
         Some(SeamError::RefusedWithData {
             message: format!(
                 "Refused: {action} would run nodes with side effects: {}. Ask the user before running \
-                 them, or exclude them.",
+                 them, then retry with approved=true, or exclude them.",
                 names.join(", ")
             ),
             data: json!({"needs_approval": risky}),
@@ -1141,7 +1157,8 @@ impl GraphSeam {
             return refused(format!("'{uid}' has no output '{port}' (its outputs: {names})."));
         }
         let evaluate = args["evaluate"].as_bool().unwrap_or(true);
-        if evaluate {
+        let approved = args["approved"].as_bool().unwrap_or(false);
+        if evaluate && !approved {
             let described = self.api("graph.describe", json!({}))?;
             let edges = edges_of(&described);
             let mut targets: BTreeSet<String> = upstream_of(&uid, &edges).into_iter().collect();
@@ -1358,6 +1375,7 @@ pub fn graph_tools(whitelist: Whitelist, slot: &GraphSlot) -> Vec<Arc<dyn Tool>>
                     ("id", string("Id of the node to read.")),
                     ("port", json!({"type": "string", "minLength": 1, "description": "Output port name."})),
                     ("evaluate", boolean("Evaluate the node first if it is out of date (false: its last value).", true)),
+                    ("approved", boolean("Set true only after the user explicitly approves running the nodes listed in a prior needs_approval refusal.", false)),
                 ],
                 &["id", "port"],
             ),
@@ -1552,9 +1570,15 @@ pub fn graph_tools(whitelist: Whitelist, slot: &GraphSlot) -> Vec<Arc<dyn Tool>>
             OP_EVALUATE,
             described(
                 "Evaluate the graph -- or the given nodes and what feeds them -- so their outputs are current. Returns the nodes that failed, and any manual nodes an evaluation leaves unrun.",
-                "Run what you built.\n- After placing, configuring and connecting, evaluate before reading an output.\n- 'errors' lists nodes that failed, with why.\n- Evaluation does not press manual actions: any manual nodes evaluated are listed under 'manual' with trigger_note and the action to call with node.press.\n- Kinds whose effects are destructive or write outside their ports are refused: ask the user before running them, or exclude those nodes.\n- This agent and what feeds it are never evaluated: the graph running you is not yours to re-run.",
+                "Run what you built.\n- After placing, configuring and connecting, evaluate before reading an output.\n- 'errors' lists nodes that failed, with why.\n- Evaluation does not press manual actions: any manual nodes evaluated are listed under 'manual' with trigger_note and the action to call with node.press.\n- Kinds whose effects are destructive or write outside their ports are refused: ask the user before running them, then retry with approved=true, or exclude those nodes.\n- This agent and what feeds it are never evaluated: the graph running you is not yours to re-run.",
             ),
-            object(&[("ids", strings("Ids of the nodes to evaluate (with what feeds them); empty evaluates the whole graph."))], &[]),
+            object(
+                &[
+                    ("ids", strings("Ids of the nodes to evaluate (with what feeds them); empty evaluates the whole graph.")),
+                    ("approved", boolean("Set true only after the user explicitly approves running the nodes listed in a prior needs_approval refusal.", false)),
+                ],
+                &[],
+            ),
             Floor::Mutating,
             slot,
             w,
@@ -1569,7 +1593,11 @@ pub fn graph_tools(whitelist: Whitelist, slot: &GraphSlot) -> Vec<Arc<dyn Tool>>
                 }
                 let mut exclude: Vec<String> = protected_nodes(&b.agent_uid, &edges).into_iter().collect();
                 exclude.sort();
-                answered(OP_EVALUATE, b.seam.call(OP_EVALUATE, &json!({"ids": ids, "exclude": exclude})))
+                let approved = util::b(a, "approved", false);
+                answered(
+                    OP_EVALUATE,
+                    b.seam.call(OP_EVALUATE, &json!({"ids": ids, "exclude": exclude, "approved": approved})),
+                )
             },
         ),
         tool(
@@ -1582,6 +1610,7 @@ pub fn graph_tools(whitelist: Whitelist, slot: &GraphSlot) -> Vec<Arc<dyn Tool>>
                 &[
                     ("uid", string("Id of the node whose action to press.")),
                     ("action", json!({"type": "string", "minLength": 1, "description": "Action/button name (see trigger_actions)."})),
+                    ("approved", boolean("Set true only after the user explicitly approves pressing a node listed in a prior needs_approval refusal.", false)),
                 ],
                 &["uid", "action"],
             ),

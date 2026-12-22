@@ -229,6 +229,15 @@ pub fn status(tools: &[&'static str], floor: &str, raised: bool, db: &str) -> St
     format!("{offered}{raised} · {db}")
 }
 
+/// Convert a recipe's `approval_floor` (`"read"` or `"write"`) to its [`Floor`].
+pub fn tool_floor(approval_floor: &str) -> Floor {
+    if approval_floor.trim().eq_ignore_ascii_case(WRITE) {
+        Floor::Mutating
+    } else {
+        Floor::ReadOnly
+    }
+}
+
 /// The Brocart-backed tools this node's toggles describe.
 ///
 /// Each tool ensures the graph through Brocart (`/graphs/ensure`) and calls
@@ -236,6 +245,10 @@ pub fn status(tools: &[&'static str], floor: &str, raised: bool, db: &str) -> St
 /// `brocart.read`, `okf_ingest` → `brocart.import` (a file path) or
 /// `brocart.ingest` (text). A caller that has no runtime still gets the
 /// descriptor from the kernel; these are what an agent actually calls.
+///
+/// `min_floor` raises every mounted tool's floor to at least `max(base, min_floor)`
+/// so a recipe with `approval_floor = "write"` gates search and read at
+/// [`Floor::Mutating`] as well as ingest.
 ///
 /// `title`, `tags` and `namespace` apply only to text imports: Brocart's
 /// `brocart.import` reads a file's own metadata and ignores extra fields.
@@ -245,6 +258,7 @@ pub fn knowledge_tools(
     search: bool,
     read: bool,
     ingest: bool,
+    min_floor: Floor,
 ) -> Vec<Arc<dyn Tool>> {
     let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
     if search {
@@ -280,6 +294,7 @@ pub fn knowledge_tools(
                     }
                 },
             )
+            .floor(Floor::ReadOnly.max(min_floor))
             .arc(),
         );
     }
@@ -312,6 +327,7 @@ pub fn knowledge_tools(
                     }
                 },
             )
+            .floor(Floor::ReadOnly.max(min_floor))
             .arc(),
         );
     }
@@ -341,7 +357,7 @@ pub fn knowledge_tools(
                     }
                 },
             )
-            .floor(Floor::Mutating)
+            .floor(Floor::Mutating.max(min_floor))
             .arc(),
         );
     }
@@ -448,5 +464,24 @@ mod tests {
         let err = ingest_call(&brocart, &graph, Map::new()).await.unwrap_err();
         assert_eq!(err, "okf_ingest needs 'path' or 'text'");
         assert!(!err.contains("opticswolf/brocart"), "no plugin was asked: {err}");
+    }
+
+    #[test]
+    fn recipe_approval_floor_raises_effective_tool_floors() {
+        let brocart = Brocart::new();
+        let graph = GraphOptions::new("knowledge/db.db");
+        let read_tools = knowledge_tools(brocart.clone(), graph.clone(), true, true, true, tool_floor(READ));
+        assert_eq!(read_tools[0].floor(), Floor::ReadOnly, "okf_search at read");
+        assert_eq!(read_tools[1].floor(), Floor::ReadOnly, "okf_read at read");
+        assert_eq!(read_tools[2].floor(), Floor::Mutating, "okf_ingest stays mutating at read");
+
+        let write_tools =
+            knowledge_tools(brocart.clone(), graph.clone(), true, true, true, tool_floor(WRITE));
+        assert_eq!(write_tools[0].floor(), Floor::Mutating, "okf_search raised at write");
+        assert_eq!(write_tools[1].floor(), Floor::Mutating, "okf_read raised at write");
+        assert_eq!(write_tools[2].floor(), Floor::Mutating, "okf_ingest stays mutating at write");
+
+        let ext_tools = knowledge_tools(brocart, graph, true, true, true, Floor::External);
+        assert!(ext_tools.iter().all(|tool| tool.floor() == Floor::External));
     }
 }

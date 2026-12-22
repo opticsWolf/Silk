@@ -1306,6 +1306,7 @@ pub fn knowledge_tools(runtime: &SilkRuntime, recipe: &toolbox::KnowledgeRecipe)
         offered(super::okf_tools::TOOL_SEARCH),
         offered(super::okf_tools::TOOL_READ),
         offered(super::okf_tools::TOOL_INGEST),
+        super::okf_tools::tool_floor(&recipe.approval_floor),
     )
 }
 
@@ -2311,7 +2312,17 @@ mod tests {
             [crate::kinds::okf_tools::TOOL_SEARCH, crate::kinds::okf_tools::TOOL_INGEST],
             "only the recipe's offered tools are mounted"
         );
+        assert_eq!(
+            tools[0].floor(),
+            silk_core::Floor::Mutating,
+            "approval_floor=write raises okf_search to Mutating"
+        );
         assert_eq!(tools[1].floor(), silk_core::Floor::Mutating, "ingest asks for approval");
+
+        let read_recipe = crate::kinds::toolbox::KnowledgeRecipe { approval_floor: "read".into(), ..recipe };
+        let read_tools = knowledge_tools(&runtime, &read_recipe);
+        assert_eq!(read_tools[0].floor(), silk_core::Floor::ReadOnly, "search stays ReadOnly at read floor");
+        assert_eq!(read_tools[1].floor(), silk_core::Floor::Mutating, "ingest stays Mutating at read floor");
     }
 
     #[test]

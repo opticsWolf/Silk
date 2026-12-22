@@ -179,6 +179,18 @@ pub struct ServiceRecord {
     pub engine_version: Option<String>,
 }
 
+fn ensure_key(url: &str, controls: &Map<String, Value>) -> (String, String) {
+    (url.to_string(), serde_json::to_string(&Value::Object(controls.clone())).unwrap_or_default())
+}
+
+fn is_stale_graph_error(err: &Error) -> bool {
+    match err {
+        Error::BrocartUnavailable { .. } => true,
+        Error::BrocartRpc { code, .. } => !matches!(*code, -32700 | -32600 | -32601 | -32602),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Endpoint {
     url: String,
@@ -325,8 +337,7 @@ impl Brocart {
 
     async fn ensure_graph_at(&self, url: &str, options: &GraphOptions) -> Result<Value> {
         let controls = options.controls();
-        let key =
-            (url.to_string(), serde_json::to_string(&Value::Object(controls.clone())).unwrap_or_default());
+        let key = ensure_key(url, &controls);
         if let Some(value) = self.inner.ensured.lock().await.get(&key) {
             return Ok(value.clone());
         }
@@ -361,9 +372,13 @@ impl Brocart {
     }
 
     /// Ensure `options`' graph and call one `brocart.*` method on it.
+    ///
+    /// If a cached graph's RPC fails with a transport/server error (e.g. a
+    /// per-graph server exited on idle or Brocart restarted on the same port),
+    /// that entry is evicted from `ensured`, `/graphs/ensure` is re-run, and
+    /// the RPC is retried once.
     pub async fn call_graph(&self, method: &str, options: &GraphOptions, params: Value) -> Result<Value> {
-        let url = self.endpoint().await?;
-        self.ensure_graph_at(&url, options).await?;
+        let controls = options.controls();
         let mut map = match params {
             Value::Object(map) => map,
             Value::Null => Map::new(),
@@ -373,10 +388,35 @@ impl Brocart {
                 })
             }
         };
-        for (key, value) in options.controls() {
-            map.insert(key, value);
+        for (key, value) in &controls {
+            map.insert(key.clone(), value.clone());
         }
-        self.rpc_at(&url, method, Value::Object(map)).await
+        let body = Value::Object(map);
+
+        let url = self.endpoint().await?;
+        let key = ensure_key(&url, &controls);
+        let was_cached = self.inner.ensured.lock().await.contains_key(&key);
+        self.ensure_graph_at(&url, options).await?;
+        match self.rpc_at(&url, method, body.clone()).await {
+            Ok(result) => Ok(result),
+            Err(err) if is_stale_graph_error(&err) => {
+                self.inner.ensured.lock().await.remove(&key);
+                if !was_cached {
+                    return Err(err);
+                }
+                let retry_url = self.endpoint().await?;
+                let retry_key = ensure_key(&retry_url, &controls);
+                self.ensure_graph_at(&retry_url, options).await?;
+                let result = self.rpc_at(&retry_url, method, body).await;
+                if let Err(ref retry_err) = result {
+                    if is_stale_graph_error(retry_err) {
+                        self.inner.ensured.lock().await.remove(&retry_key);
+                    }
+                }
+                result
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// `brocart.search` (ensures the graph first).
@@ -1050,6 +1090,115 @@ mod tests {
         assert_eq!(answer["pong"], true);
         assert!(!brocart.shutdown().await, "a joined Brocart is not Silk's to stop");
         assert!(health_ok(&reqwest::Client::new(), &server.url, HEALTH_TIMEOUT).await);
+    }
+
+    #[tokio::test]
+    async fn call_graph_invalidates_ensured_and_retries_once_on_stale_rpc_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let ensure_count = Arc::new(AtomicUsize::new(0));
+        let rpc_count = Arc::new(AtomicUsize::new(0));
+        let ec = ensure_count.clone();
+        let rc = rpc_count.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                let ec = ec.clone();
+                let rc = rc.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let Ok(n) = socket.read(&mut chunk).await else { return };
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&chunk[..n]);
+                        let Some(head_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let head = String::from_utf8_lossy(&raw[..head_end]);
+                        let len: usize = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= head_end + 4 + len {
+                            break;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+                    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let (status, answer) = match (method, path) {
+                        ("GET", "/health") => ("200 OK", json!({"engine": "brocart"})),
+                        ("POST", "/graphs/ensure") => {
+                            ec.fetch_add(1, AtomicOrdering::SeqCst);
+                            ("200 OK", json!({"ok": true}))
+                        }
+                        ("POST", "/rpc") => {
+                            let request: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                            let n = rc.fetch_add(1, AtomicOrdering::SeqCst);
+                            if request["method"] == "brocart.bad_params" {
+                                (
+                                    "200 OK",
+                                    json!({"jsonrpc": "2.0", "id": 1,
+                                           "error": {"code": -32602, "message": "bad query"}}),
+                                )
+                            } else if n == 1 {
+                                (
+                                    "200 OK",
+                                    json!({"jsonrpc": "2.0", "id": 1,
+                                           "error": {"code": -32000, "message": "graph exited"}}),
+                                )
+                            } else {
+                                ("200 OK", json!({"jsonrpc": "2.0", "id": 1, "result": {"attempt": n}}))
+                            }
+                        }
+                        _ => ("404 Not Found", json!({"error": {"message": "no route"}})),
+                    };
+                    let body = answer.to_string();
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("http://{address}");
+        std::fs::write(
+            dir.path().join("brocart.json"),
+            json!({"url": url, "pid": std::process::id(), "version": "0.1.0"}).to_string(),
+        )
+        .unwrap();
+        let brocart = Brocart::with_config(BrocartConfig::default().with_discovery_dir(dir.path()));
+        let graph = GraphOptions::new("a.db");
+
+        // First call populates the cache (ensure #1, rpc #0).
+        let first = brocart.call_graph("brocart.search", &graph, json!({})).await.unwrap();
+        assert_eq!(first["attempt"], 0);
+        assert_eq!(ensure_count.load(AtomicOrdering::SeqCst), 1);
+
+        // Second call hits cached ensure, fails with server error -32000 (rpc #1),
+        // evicts cache, re-runs /graphs/ensure (ensure #2), and retries once (rpc #2).
+        let second = brocart.call_graph("brocart.search", &graph, json!({})).await.unwrap();
+        assert_eq!(second["attempt"], 2);
+        assert_eq!(ensure_count.load(AtomicOrdering::SeqCst), 2, "stale entry was re-ensured");
+        assert_eq!(rpc_count.load(AtomicOrdering::SeqCst), 3, "failed RPC was retried once");
+
+        // Deterministic -32602 invalid params error does NOT invalidate or retry.
+        let err = brocart.call_graph("brocart.bad_params", &graph, json!({})).await.unwrap_err();
+        assert!(matches!(err, Error::BrocartRpc { code: -32602, .. }), "{err:?}");
+        assert_eq!(ensure_count.load(AtomicOrdering::SeqCst), 2, "bad params kept ensured cache");
+        assert_eq!(rpc_count.load(AtomicOrdering::SeqCst), 4, "bad params was not retried");
     }
 
     fn fake_brocart_script(dir: &Path, url: &str, marker: &Path, stop: &Path) -> PathBuf {
