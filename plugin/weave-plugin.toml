@@ -1,0 +1,194 @@
+# Silk: agents, models, tools and knowledge as a Weave plugin set
+# (OKFGRAPH plan §8.1).
+#
+# Weave starts one service process (`bin/silk-weave-plugin`) for the set. It
+# serves every Silk kind on weave-node 2.0, runs agents as detached computes
+# (their streamed text coalesced to at most 30 flushes a second), answers the
+# `silk.*` RPC namespace (the runtime methods and the weave-agent-ui ones) and
+# reaches the graph, `craie.*` and `brocart.*` through its control channel.
+# On `bye` or end of input it shuts Silk's runtime and sidecars down.
+format = "weave-plugin 1.3"
+
+[plugin]
+publisher = "opticswolf"
+id = "silk"
+version = "0.1.0"
+weave = ">=0.3, <0.4"
+name = "Silk"
+description = "Agents, orchestrators, models, tools, MCP servers and classifiers as Weave nodes, with the native agent surfaces."
+license = "AGPL-3.0-only"
+rpc = "silk"
+# Code intelligence and knowledge graphs are other sets' namespaces, called
+# through the host (§7.4), never linked in.
+calls = ["craie", "brocart"]
+requires = [
+  "opticswolf/craie >=0.1",
+  "opticswolf/embroider >=0.2",
+  "opticswolf/bobine >=0.2",
+  "opticswolf/brocart >=0.1",
+]
+
+# Agents read and write the workspaces a person grants them (each tool call
+# still passes Silk's sandbox and decisions), Silk keeps its state under
+# ~/.weave/silk, model endpoints are anywhere on the network, and the runtime
+# starts `llama-server`, MCP servers and toolchains. The control channel edits
+# the graph an orchestrator builds and develops nodes (`node_dev`).
+[capabilities]
+fs = ["*"]
+net = ["*"]
+threads = true
+subprocess = true
+control = ["read", "edit", "node_dev"]
+
+# The weave-agent-ui contract's major; the hello frame names the revision
+# (`1.0-draft`).
+[ui]
+contract = "weave-agent-ui/1"
+surfaces = ["transcript", "composer", "decisions", "run_queue", "agent_body", "controls"]
+controls = ["model_picker", "tool_grants"]
+
+# Silk's own port types (silk_wire::PORT_TYPES). `dirpath_list` is built into
+# Weave core and `okf_graph` is declared by Brocart, so neither is here.
+# No base: these handles are not plain dicts to the canvas.
+[[port_type]]
+name = "model_handle"
+description = "a model to generate with: a local pool, an endpoint or a fallback chain"
+
+[[port_type]]
+name = "silk_toolbox"
+description = "the full tool catalog, as a build recipe"
+
+[[port_type]]
+name = "silk_toolset"
+description = "the tools one agent may use, with grants, approval floor and hooks"
+
+[[port_type]]
+name = "file_permissions"
+description = "file grants: paths with blocked, read or read-write access"
+
+[[port_type]]
+name = "toolchains"
+description = "compilers and interpreters the agent may run"
+
+[[port_type]]
+name = "silk_role"
+description = "instructions, tools and limits for one agent"
+
+[[port_type]]
+name = "agent_message"
+description = "one message between agents"
+
+[[port_type]]
+name = "silk_workers"
+description = "the workers an orchestrator may delegate to"
+
+[[port_type]]
+name = "mcp_servers"
+description = "MCP server sessions owned by their nodes"
+
+[[port_type]]
+name = "silk_plan"
+description = "a task plan, named by ledger and id"
+
+[[port_type]]
+name = "silk_classifier"
+description = "a classifier chain with its question, bands and thresholds"
+
+[[port_type]]
+name = "onnx_embedder"
+description = "an ONNX model, described and never loaded in Weave's process"
+
+[[port_type]]
+name = "reranker_model"
+description = "a reranker: ONNX, GGUF or external"
+
+[[port_type]]
+name = "bobine_settings"
+description = "document conversion settings"
+
+[[port_type]]
+name = "image_model"
+description = "an image embedding model and its text partner"
+
+[[port_type]]
+name = "endpoint"
+description = "a model endpoint: provider, base url and credential name"
+
+[[port_type]]
+name = "classifier_model"
+description = "a decision model that answers typed questions"
+
+[[port_type]]
+name = "events"
+description = "the run's stream events"
+
+[[port_type]]
+name = "gen_params"
+description = "generation parameters"
+
+[[port_type]]
+name = "pool_info"
+description = "the status of the local model pools"
+
+[[port_type]]
+name = "embedder_model"
+description = "an embedding model: its backend, its pool and the space it fills"
+
+[[component]]
+id = "silk.service"
+provider = "process"
+path = "bin/silk-weave-plugin"
+contract = "weave-node 2.0"
+mode = "service"
+nodes = [
+  "silk.agent",
+  "silk.orchestrator",
+  "silk.worker",
+  "silk.prompt",
+  "silk.chat_display",
+  "silk.toolbox",
+  "silk.toolset",
+  "silk.role",
+  "silk.toolchain",
+  "silk.task",
+  "silk.task_hub",
+  "silk.plan_viewer",
+  "silk.hook_monitor",
+  "silk.gguf_loader",
+  "silk.pool_monitor",
+  "silk.inference_settings",
+  "silk.endpoint",
+  "silk.model",
+  "silk.model_endpoint",
+  "silk.opencode_zen",
+  "silk.opencode_go",
+  "silk.model_fallback",
+  "silk.hf_cache",
+  "silk.hf_download",
+  "silk.embedder_loader",
+  "silk.reranker_loader",
+  "silk.onnx_loader",
+  "silk.classifier_loader",
+  "silk.jev_loader",
+  "silk.classifier",
+  "silk.ensemble",
+  "silk.mcp_server",
+  "silk.mcp_aggregator",
+  "silk.document_converter",
+  "silk.excel_converter",
+  "silk.jats_converter",
+  "silk.converter_settings",
+  "silk.vram_manager",
+  "silk.okf_tools",
+  "silk.memory",
+  "silk.tool_loader",
+  "silk.sub_agent",
+  "silk.graph_invoke",
+  "silk.map",
+  "silk.verify_gate",
+  "silk.human_gate",
+  "silk.debate",
+  "silk.contract_net",
+  "silk.model_router",
+  "silk.acp_agent",
+]

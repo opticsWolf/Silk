@@ -1,0 +1,188 @@
+// Copyright (c) 2026 opticsWolf
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The resident Silk nodes this plugin keeps, by weave-node instance.
+//!
+//! weave-node 2.0 gives a resident node one `instance` number for all of its
+//! computes, and the host's saved state wins over the instance's own: a compute
+//! restores `state` only when it differs from the state the instance last had
+//! (process.md 1.2). [`SilkNode::prepare`] is that rule.
+//!
+//! A detached run ends on another thread, and its final state (the agent's
+//! conversation) is parked in [`LiveSlot::finished_state`] rather than written
+//! into the kernel from there: the kernel may be busy with a compute, and the
+//! next access applies it.
+//!
+//! **Node uids.** The host sends no document uid with a compute, only the
+//! instance number, so a node's uid is its instance number as text — or the
+//! `$uid` parameter when a host sends one. Every `silk.*` and weave-agent-ui
+//! method that takes a `uid` takes this one.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use serde_json::Value as J;
+use silk_nodes::SilkKernel;
+
+use crate::live::{FrameTarget, LiveTarget};
+
+/// A kernel and the state the host last gave or was told.
+pub struct KernelSlot {
+    pub kernel: Box<dyn SilkKernel>,
+    /// The state text the instance last had (restored, or reported with
+    /// `set_state`).
+    pub host_state: Option<String>,
+}
+
+/// What a running detached compute holds.
+#[derive(Default)]
+pub struct LiveSlot {
+    /// The run's token, for `cancel_detached`.
+    pub token: Option<String>,
+    /// The frame target of the run in flight.
+    pub target: Option<Arc<FrameTarget>>,
+    /// The agent-ui view of that target, for decision updates between events.
+    pub view: Option<Arc<dyn LiveTarget>>,
+    /// The state a finished run left, not yet applied to the kernel.
+    pub finished_state: Option<J>,
+}
+
+/// One resident node.
+pub struct SilkNode {
+    pub kind: String,
+    pub uid: String,
+    pub instance: u64,
+    kernel: Mutex<KernelSlot>,
+    live: Mutex<LiveSlot>,
+}
+
+/// A kernel's state as the text weave-node carries (`None` for `Null`).
+pub fn state_text(kernel: &dyn SilkKernel) -> Option<String> {
+    match kernel.get_state() {
+        J::Null => None,
+        state => Some(state.to_string()),
+    }
+}
+
+impl SilkNode {
+    /// A node of *kind* around *kernel*.
+    pub fn new(kind: &str, uid: &str, instance: u64, kernel: Box<dyn SilkKernel>) -> Self {
+        SilkNode {
+            kind: kind.to_string(),
+            uid: uid.to_string(),
+            instance,
+            kernel: Mutex::new(KernelSlot { kernel, host_state: None }),
+            live: Mutex::new(LiveSlot::default()),
+        }
+    }
+
+    /// The live slot.
+    pub fn live(&self) -> MutexGuard<'_, LiveSlot> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The kernel, with a finished run's state applied first.
+    pub fn kernel(&self) -> MutexGuard<'_, KernelSlot> {
+        let mut slot = self.kernel.lock().unwrap_or_else(|e| e.into_inner());
+        let finished = self.live().finished_state.take();
+        if let Some(state) = finished {
+            slot.kernel.set_state(&state);
+        }
+        slot
+    }
+
+    /// The kernel for a request that carries the host's *state*: the host's
+    /// state is restored when it differs from what the instance last had.
+    pub fn prepare(&self, state: Option<&str>) -> MutexGuard<'_, KernelSlot> {
+        let mut slot = self.kernel.lock().unwrap_or_else(|e| e.into_inner());
+        let finished = self.live().finished_state.take();
+        let host_differs = state.is_some() && state != slot.host_state.as_deref();
+        if host_differs {
+            if let Some(text) = state {
+                if let Ok(value) = serde_json::from_str::<J>(text) {
+                    slot.kernel.set_state(&value);
+                }
+            }
+            slot.host_state = state.map(str::to_string);
+        } else if let Some(finished) = finished {
+            slot.kernel.set_state(&finished);
+        }
+        slot
+    }
+
+    /// The node's state now, as JSON.
+    pub fn state(&self) -> J {
+        self.kernel().kernel.get_state()
+    }
+
+    /// Park *state* from a finished run.
+    pub fn park_finished_state(&self, state: J) {
+        let mut live = self.live();
+        live.finished_state = Some(state);
+        live.token = None;
+        live.target = None;
+        live.view = None;
+    }
+}
+
+/// The resident nodes, by instance.
+#[derive(Default)]
+pub struct Nodes {
+    map: Mutex<HashMap<u64, Arc<SilkNode>>>,
+}
+
+impl Nodes {
+    /// An empty table.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<u64, Arc<SilkNode>>> {
+        self.map.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Node *instance*.
+    pub fn get(&self, instance: u64) -> Option<Arc<SilkNode>> {
+        self.lock().get(&instance).cloned()
+    }
+
+    /// Node *instance*, built with *make* on first use. A node whose kind
+    /// changed under the same instance is rebuilt.
+    pub fn get_or_insert(
+        &self,
+        instance: u64,
+        kind: &str,
+        make: impl FnOnce() -> Arc<SilkNode>,
+    ) -> Arc<SilkNode> {
+        let mut map = self.lock();
+        if let Some(node) = map.get(&instance) {
+            if node.kind == kind {
+                return Arc::clone(node);
+            }
+        }
+        let node = make();
+        map.insert(instance, Arc::clone(&node));
+        node
+    }
+
+    /// Drop node *instance*.
+    pub fn remove(&self, instance: u64) -> Option<Arc<SilkNode>> {
+        self.lock().remove(&instance)
+    }
+
+    /// Every node.
+    pub fn all(&self) -> Vec<Arc<SilkNode>> {
+        self.lock().values().cloned().collect()
+    }
+
+    /// Drop every node.
+    pub fn clear(&self) -> Vec<Arc<SilkNode>> {
+        self.lock().drain().map(|(_, node)| node).collect()
+    }
+
+    /// The node whose uid is *uid*.
+    pub fn by_uid(&self, uid: &str) -> Option<Arc<SilkNode>> {
+        let map = self.lock();
+        map.values().find(|node| node.uid == uid).cloned()
+    }
+}

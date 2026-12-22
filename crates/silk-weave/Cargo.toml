@@ -1,0 +1,42 @@
+[package]
+name = "silk-weave"
+description = "Silk as a Weave service plugin (OKFGRAPH plan §8.1): every Silk kind over weave-node 2.0, the live sink and its ≤ 30 Hz coalescer, the control channel back to the host, and the `silk.*` RPC namespace with the `weave-agent-ui/1` methods."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# What was `weave-silk`'s non-UI half, re-hosted on the weave-node 2.0 guest
+# SDK: no `weave-core`, no `weave-control`, no GPUI. Everything that crosses to
+# Weave is a weave-node frame or a weave-control JSON-RPC request on the
+# plugin's control channel.
+[dependencies]
+silk-wire.workspace = true
+silk-core.workspace = true
+silk-ledger.workspace = true
+silk-sandbox.workspace = true
+silk-tools.workspace = true
+silk-okf.workspace = true
+silk-runtime.workspace = true
+silk-nodes.workspace = true
+weave-node.workspace = true
+weave-contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+# §9.3: offloaded bodies are addressed by their BLAKE3 hash (already in the
+# lock through okfgraph's client).
+blake3.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }

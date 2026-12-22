@@ -72,7 +72,10 @@ pub mod paths;
 mod fake;
 
 pub use binary::{find_canette, find_okf, find_session_server, OkfBinary, OkfVersion, SessionServer};
-pub use brocart::{Brocart, BrocartConfig, GraphOptions as BrocartGraphOptions};
+pub use brocart::{
+    Brocart, BrocartConfig, BrocartRoute, GraphOptions as BrocartGraphOptions,
+    RouteFuture as BrocartRouteFuture,
+};
 pub use daemon::{Daemon, DaemonOptions, DaemonStatus, OkfDaemonManager, Stop};
 pub use discovery::{DiscoveryRecord, LockedRefusal};
 pub use error::{Error, Result};

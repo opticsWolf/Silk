@@ -19,7 +19,10 @@ members = [
     # §16's views: Silk's GPUI front end, a layer over `weave-silk`'s
     # `SilkUiBackend` and nothing below it.
     "crates/silk-gpui",
+    # OKFGRAPH plan §8.1: Silk as a Weave service plugin (weave-node 2.0).
+    "crates/silk-weave",
     "bins/silk-cli",
+    "bins/silk-weave-plugin",
     "xtask",
 ]
 # Headless default build, as Weave's `rust/Cargo.toml` has it: `silk-gpui` is
@@ -38,7 +41,9 @@ default-members = [
     "crates/silk-mcp",
     "crates/silk-runtime",
     "crates/silk-nodes",
+    "crates/silk-weave",
     "bins/silk-cli",
+    "bins/silk-weave-plugin",
     "xtask",
 ]
 
@@ -95,6 +100,16 @@ lace-widgets = { git = "https://github.com/opticsWolf/Lace-gpui", tag = "v0.5.0"
 # §4.1: the one `Arc<SilkRuntime>`. `silk-acp` and `silk-cli` depend on it;
 # it depends on no front end (there is no `acp` feature: that would be a cycle).
 silk-runtime = { path = "crates/silk-runtime" }
+silk-nodes = { path = "crates/silk-nodes" }
+silk-weave = { path = "crates/silk-weave" }
+# OKFGRAPH plan §7, §8.3 steps 2-3: Silk as a Weave service plugin. The
+# weave-node 2.0 guest SDK (frames, `Plugin`/`Kind` tables, values) and the
+# `weave-agent-ui/1` wire types, both pinned to one Weave commit. Neither links
+# `weave-core`'s engine, and neither pulls ONNX, SQLite, tree-sitter or gix
+# (`cargo xtask pins` holds that line).
+weave-node = { git = "https://github.com/opticsWolf/Weave", rev = "4f3f5349d96bd5e9c2cf9ccc840e483f2dab3efa" }
+weave-contracts = { git = "https://github.com/opticsWolf/Weave", rev = "4f3f5349d96bd5e9c2cf9ccc840e483f2dab3efa" }
+blake3 = "1.8"
 # The OKFgraph client (R4, §12.1): settings, model metadata, the typed op
 # contract `okf-ops/1`, discovery and the async `OkfClient` -- and no
 # LadybugDB, SQLite, embroider runtime or ORT, because `client` is the whole

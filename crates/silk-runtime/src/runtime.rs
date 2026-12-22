@@ -958,6 +958,7 @@ pub struct RuntimeBuilder {
     onnx: Option<OnnxConfig>,
     bobine: Option<OnnxConfig>,
     brocart: Option<BrocartConfig>,
+    brocart_client: Option<Brocart>,
     craie: Option<CraieClient>,
 }
 
@@ -1047,6 +1048,14 @@ impl RuntimeBuilder {
         self
     }
 
+    /// OKFGRAPH plan §7.3: the Brocart client itself, when the caller has one
+    /// (Silk's Weave plugin routes `brocart.*` over its control channel with
+    /// [`Brocart::routed`]). Beats [`brocart_config`](Self::brocart_config).
+    pub fn brocart(mut self, client: Brocart) -> Self {
+        self.brocart_client = Some(client);
+        self
+    }
+
     /// Build it: `Arc<SilkRuntime>`, the one handle every other part of Silk
     /// holds.
     #[allow(deprecated)] // The deprecated `rt` field is still what is built.
@@ -1104,7 +1113,10 @@ impl RuntimeBuilder {
         };
         drop(entered);
         let ledger_daemon = config.ledger_daemon.clone();
-        let brocart = Brocart::with_config(self.brocart.unwrap_or_else(|| config.brocart.clone()));
+        let brocart = match self.brocart_client {
+            Some(client) => client,
+            None => Brocart::with_config(self.brocart.unwrap_or_else(|| config.brocart.clone())),
+        };
         let craie = match (self.craie, self.weave.as_ref()) {
             (Some(client), _) => client,
             (None, Some(weave)) => CraieClient::over_weave(weave.clone()),

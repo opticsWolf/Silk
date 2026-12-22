@@ -211,7 +211,24 @@ struct OwnedChild {
     _pid: Option<u32>,
 }
 
+/// The future a [`BrocartRoute`] answers with.
+pub type RouteFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + 'a>>;
+
+/// Another way to reach `brocart.*` (OKFGRAPH plan §7.3): Silk's Weave plugin
+/// sends every call over its control channel, and Weave forwards it to the
+/// Brocart set's service child, so no loopback HTTP and no second Brocart.
+///
+/// A routed call carries the graph's controls at the top level, as the HTTP
+/// `/rpc` call does, and Brocart's own service ensures the graph for it; a
+/// separate `ensure` is `brocart.ensure`.
+pub trait BrocartRoute: Send + Sync {
+    /// One `brocart.*` JSON-RPC call: its `result`, or a typed refusal.
+    fn call<'a>(&'a self, method: &'a str, params: Value) -> RouteFuture<'a>;
+}
+
 struct Inner {
+    /// Set when every call goes through a [`BrocartRoute`] instead of HTTP.
+    route: Option<Arc<dyn BrocartRoute>>,
     config: BrocartConfig,
     http: reqwest::Client,
     endpoint: AsyncMutex<Option<Endpoint>>,
@@ -245,6 +262,7 @@ impl Brocart {
             reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).build().unwrap_or_default();
         Brocart {
             inner: Arc::new(Inner {
+                route: None,
                 config,
                 http,
                 endpoint: AsyncMutex::new(None),
@@ -252,6 +270,21 @@ impl Brocart {
                 ensured: AsyncMutex::new(HashMap::new()),
             }),
         }
+    }
+
+    /// A client whose every call goes through *route* (OKFGRAPH plan §7.3):
+    /// it never spawns, joins or health-checks a Brocart of its own.
+    pub fn routed(route: Arc<dyn BrocartRoute>) -> Brocart {
+        let mut client = Brocart::new();
+        if let Some(inner) = Arc::get_mut(&mut client.inner) {
+            inner.route = Some(route);
+        }
+        client
+    }
+
+    /// Whether calls go through a [`BrocartRoute`].
+    pub fn is_routed(&self) -> bool {
+        self.inner.route.is_some()
     }
 
     pub fn config(&self) -> &BrocartConfig {
@@ -334,6 +367,9 @@ impl Brocart {
     /// One JSON-RPC 2.0 call to `/rpc`, returning its `result` or a typed
     /// refusal.
     pub async fn rpc(&self, method: &str, params: Value) -> Result<Value> {
+        if let Some(route) = &self.inner.route {
+            return route.call(method, params).await;
+        }
         let url = self.endpoint().await?;
         self.rpc_at(&url, method, params).await
     }
@@ -342,6 +378,9 @@ impl Brocart {
     /// is cached per endpoint and graph controls, so repeated RPCs to the
     /// same graph do not re-ensure it.
     pub async fn ensure_graph(&self, options: &GraphOptions) -> Result<Value> {
+        if let Some(route) = &self.inner.route {
+            return route.call("brocart.ensure", Value::Object(options.controls())).await;
+        }
         let url = self.endpoint().await?;
         self.ensure_graph_at(&url, options).await
     }
@@ -403,6 +442,10 @@ impl Brocart {
             map.insert(key.clone(), value.clone());
         }
         let body = Value::Object(map);
+        if let Some(route) = &self.inner.route {
+            // Brocart's service ensures the graph a call names itself.
+            return route.call(method, body).await;
+        }
 
         let url = self.endpoint().await?;
         let key = ensure_key(&url, &controls);
@@ -492,6 +535,10 @@ impl Brocart {
     /// Stop a Brocart this client started; a joined one is left alone. Returns
     /// whether an owned Brocart was stopped.
     pub async fn shutdown(&self) -> bool {
+        if self.inner.route.is_some() {
+            // A routed client owns no Brocart: the host's set does.
+            return false;
+        }
         let ep = self.inner.endpoint.lock().await.take();
         let Some(ep) = ep else { return false };
         self.forget_ensured(&ep.url).await;
