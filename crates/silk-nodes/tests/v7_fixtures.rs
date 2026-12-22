@@ -9,8 +9,8 @@
 //! dialect of it. Four checks hold each of them to the crate:
 //!
 //! 1. it is a session file, with nodes and wires in it;
-//! 2. every node names a **v7** kind — a `silk.*` id `kind()` resolves, and not
-//!    one of the 40 V6 classes [`LEGACY_V6_CLASSES`] refuses;
+//! 2. every node names a **v7** kind — a `silk.*` id `kind()` resolves (a V6
+//!    class name resolves to nothing);
 //! 3. every saved control is one the kind declares, carrying what that control
 //!    carries (`declaration::control_violations`);
 //! 4. every wire joins a declared output to a declared input of the same
@@ -26,7 +26,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use silk_nodes::kinds::model_fallback::{GROWTH_PREFIX, MEMBER_TYPE};
-use silk_nodes::{control_violations, declaration, is_legacy_v6_class, kind, KindEntry, LEGACY_V6_CLASSES};
+use silk_nodes::{control_violations, declaration, kind, KindEntry};
 
 /// The fixtures this suite knows about.
 ///
@@ -145,7 +145,6 @@ fn every_fixture_is_a_session_file() {
 
 #[test]
 fn every_node_names_a_v7_silk_kind() {
-    let legacy: BTreeSet<&str> = LEGACY_V6_CLASSES.iter().map(|class| class.class).collect();
     for (name, document) in fixtures() {
         for node in nodes(&document) {
             assert_eq!(
@@ -155,10 +154,8 @@ fn every_node_names_a_v7_silk_kind() {
                 node.uid
             );
             assert!(node.class.starts_with("silk."), "{name}: {} is not a v7 Silk class", node.class);
-            assert!(!legacy.contains(node.class), "{name}: {} is a V6 class", node.class);
             let entry = entry_of(&name, node.uid, node.class);
             assert_eq!(entry.id, node.class);
-            assert!(!is_legacy_v6_class(node.class), "{name}: {} must be refused as a V6 class", node.class);
         }
     }
 }

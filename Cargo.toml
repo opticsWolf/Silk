@@ -16,8 +16,11 @@ members = [
     "crates/silk-mcp",
     "crates/silk-runtime",
     "crates/silk-nodes",
-    # §16's views: Silk's GPUI front end, a layer over `weave-silk`'s
-    # `SilkUiBackend` and nothing below it.
+    # §16's views, RETIRED by OKFGRAPH plan M7: `weave-silk` (the only crate
+    # that drew them) is deleted from Weave, which renders Silk's agent
+    # surfaces natively over `weave-agent-ui`. Nothing in Silk's plugin or CLI
+    # depends on it; it stays a non-default member that still compiles, until
+    # it is removed.
     "crates/silk-gpui",
     # OKFGRAPH plan §8.1: Silk as a Weave service plugin (weave-node 2.0).
     "crates/silk-weave",
@@ -25,10 +28,9 @@ members = [
     "bins/silk-weave-plugin",
     "xtask",
 ]
-# Headless default build, as Weave's `rust/Cargo.toml` has it: `silk-gpui` is
-# left out, so a CI host without GUI system libraries still runs `cargo check`
-# and `cargo test` at the workspace root. It is built by `-p silk-gpui` or
-# `--workspace`.
+# Headless default build: the retired `silk-gpui` is left out, so `cargo
+# check` and `cargo test` at the workspace root never build GUI libraries. It
+# is built only by `-p silk-gpui` or `--workspace`.
 default-members = [
     "crates/silk-wire",
     "crates/silk-core",

@@ -45,8 +45,8 @@ pub fn kind(declaration: &Value) -> Option<&str> {
 
 /// The class names this kind replaces (§15.1's `supersedes`).
 ///
-/// A v7 declaration carries none — a V6 class is refused by name through
-/// [`crate::registry::is_legacy_v6_class`] rather than aliased onto a kind — so
+/// A v7 declaration carries none — a V6 class name is an unknown kind rather
+/// than aliased onto one — so
 /// this reader exists for the check that says so.
 pub fn supersedes(declaration: &Value) -> Vec<&str> {
     declaration

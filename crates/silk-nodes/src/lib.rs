@@ -13,7 +13,7 @@
 //! catalog() ─► KindEntry ─┬─ declaration()  §15.1  weave-declaration-2
 //!                         └─ make()         §15.2  the kernel
 //! kind("silk.task") ─► Some(&KindEntry)
-//! legacy_v6_replacement("SilkTaskNode") ─► Some("silk.task")
+//! kind("SilkTaskNode") ─► None (a V6 class name is an unknown kind)
 //! control_violations(&declaration, &params) ─► [] (a saved graph's controls)
 //! validate("model_handle", &value) ─► Ok(()) | PortError naming the fix
 //! contract::violations(&declaration) ─► [] (the schema's rules, restated)
@@ -34,10 +34,8 @@
 //!   `RecordingSink` (what a test reads), and `RecordingDetachedLive`.
 //! * [`ports`] — `validate(port_type, &Value)` for all 23 port types in
 //!   `silk-wire`, ported from Python `nodes/silk_ports.py`.
-//! * [`registry`] — `catalog()`, `kind(id)`, and the V6 class table
-//!   [`LEGACY_V6_CLASSES`](registry::LEGACY_V6_CLASSES) with
-//!   `is_legacy_v6_class` / `legacy_v6_replacement`: a v6 `.weave` file's class
-//!   is refused by name, with the kind to make instead.
+//! * [`registry`] — `catalog()` and `kind(id)`. A V6 class name is not a kind,
+//!   so a v6 `.weave` file that names one fails as an unknown kind.
 //! * [`kinds`] — one module per kind (`kinds::task`).
 //! * [`contract`] — the `weave-declaration-2` schema copy, its digest, and the
 //!   hand-written check every declaration is held to.
@@ -77,8 +75,5 @@ pub use kernel::{
     SilkCx, SilkKernel,
 };
 pub use ports::{validate, PortError};
-pub use registry::{
-    catalog, is_legacy_v6_class, kind, legacy_v6_replacement, KindEntry, LegacyV6Class, KINDS,
-    LEGACY_V6_CLASSES,
-};
+pub use registry::{catalog, kind, KindEntry, KINDS};
 pub use sinks::{Frame, PrintSink, RecordingDetachedLive, RecordingSink};

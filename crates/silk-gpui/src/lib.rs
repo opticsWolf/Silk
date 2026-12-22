@@ -3,6 +3,14 @@
 
 //! # silk-gpui: Silk's GPUI front end (SILK_RUST_PLAN §16)
 //!
+//! **Retired (OKFGRAPH plan M7, §8.3 step 6).** Silk now runs as the
+//! `silk-weave-plugin` service process, and Weave draws its agent surfaces
+//! natively over `weave-agent-ui`; `weave-silk`, the one crate that built these
+//! views, is deleted from Weave. Nothing in Silk's plugin or CLI depends on this
+//! crate. It is a non-default workspace member, so `cargo test` at the root does
+//! not build it, and it is kept compiling only until it is removed. Its GUI
+//! libraries are no longer pinned to Weave's (`cargo xtask pins`).
+//!
 //! Python Silk's `widgets/` (3.7k lines) and the Qt halves of `nodes/` become
 //! this crate: the views a Weave window draws for Silk's nodes, the six
 //! `x-silk.*` custom controls, and the two docks. Everything is built on

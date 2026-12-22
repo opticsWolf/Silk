@@ -21,7 +21,7 @@ declarations/<kind>.json                    the declarations, one per kind
 src/kernel.rs     SilkKernel, SilkCx, LiveSink, PortValues, Outputs, NodeError, ActionOutcome
 src/sinks.rs      PrintSink (silk-cli), RecordingSink (tests)
 src/ports.rs      validate(port_type, &Value) for all 23 port types
-src/registry.rs   KindEntry, catalog(), and LEGACY_V6_CLASSES: the 40 V6 classes and their kinds
+src/registry.rs   KindEntry, catalog() and kind(id)
 src/kinds/        one module per kind: DECLARATION, ENTRY, the kernel
 src/contract.rs   the schema's rules, restated (no JSON Schema crate in the lock)
 src/declaration.rs the readers, and control_violations for a saved node's params
@@ -34,20 +34,14 @@ builds first, with a `README.md` that describes each and the two places the
 declarations decided against the sketch. `tests/v7_fixtures.rs` holds every node,
 port, control and wire in them to this crate.
 
-## The 40 V6 classes are refused, not aliased
+## V6 classes are unknown kinds, not aliases
 
 A v6 graph names a class this crate no longer has — `SilkTaskNode`, `GGUFLNode`,
-`SilkOnnxEmbedderNode`. `registry::LEGACY_V6_CLASSES` is the whole list, with the
-`silk.*` kind that replaces each, and a declaration carries **no**
-`meta.supersedes`: Weave's `Catalog::add` would alias the old class onto the new
-kind, and the graph would open with ports, controls and state that are not what it
-saved, without a word said about it. Instead Weave's Silk version guard asks
-`is_legacy_v6_class(class)` and answers with `legacy_v6_replacement(class)`, so a
-person is told to place a `silk.task` where the `SilkTaskNode` was.
-
-Three classes share `silk.onnx_loader` — the loader itself and the two deprecated
-one-role aliases (§15.1 rows 27–29), which a v7 graph spells with the loader's
-`role` control.
+`SilkOnnxEmbedderNode`. None of them is a kind, so such a graph fails to load as
+naming an unknown kind (OKFGRAPH plan §8.3 step 6: no legacy table, no
+replacement hints). A declaration carries **no** `meta.supersedes` either:
+Weave's `Catalog::add` would alias the old class onto the new kind, and the graph
+would open with ports, controls and state that are not what it saved.
 
 ## Adding a kind
 
@@ -71,9 +65,8 @@ The worked example is `silk.task` (§15.1 row 10): read `src/kinds/task.rs` and
    a port and looks it up through `cx.runtime()` (§5) — never a socket or a
    handle of its own. Port a Python rule word for word where one exists
    (`inputs.text()` is Python's `text_input`).
-3. **Register it**: add the `ENTRY` to `registry::KINDS`, in §15.1 row order — a
-   test holds `KINDS` to `LEGACY_V6_CLASSES`' order, so `catalog()` reads like the
-   plan — and add the class it replaces to `LEGACY_V6_CLASSES` if the set is new.
+3. **Register it**: add the `ENTRY` to `registry::KINDS`, in §15.1 row order, so
+   `catalog()` reads like the plan.
 4. **Fixture it**: add the kind to one of `fixtures/v7/`'s graphs (their README
    says which shape each is), with the ports and the persisted controls its
    declaration has, and run `cargo test -p silk-nodes --test v7_fixtures`.
@@ -91,12 +84,9 @@ and 4 — `silk.agent`, `silk.orchestrator`, `silk.prompt`). 37 of them are §15
 rows; 13 are §20's new kinds (`silk.vram_manager` in M8 plus M-S10's 12 kinds:
 `silk.okf_tools`, `silk.memory`, `silk.tool_loader`, `silk.sub_agent`,
 `silk.graph_invoke`, `silk.map`, `silk.verify_gate`, `silk.human_gate`,
-`silk.debate`, `silk.contract_net`, `silk.model_router`, and `silk.acp_agent`),
-none of which replaces a V6 class, so each has no row in `LEGACY_V6_CLASSES`.
+`silk.debate`, `silk.contract_net`, `silk.model_router`, and `silk.acp_agent`).
 The three knowledge-graph kinds (`silk.knowledge_graph`, `silk.okf_ingest`,
-`silk.okf_query`) moved to the `opticswolf/brocart` plugin. Every one of the
-**40 V6 classes** has a replacement there (`SilkKnowledgeGraphNode` →
-`brocart.knowledge_graph`; the rest are `silk.*` kinds). **Zero `widget_class`
+`silk.okf_query`) moved to the `opticswolf/brocart` plugin. **Zero `widget_class`
 controls** remain:
 `git grep '"widget_class"' declarations/` is empty, and `tests/contract.rs` fails
 if one comes back.

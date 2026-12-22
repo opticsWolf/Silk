@@ -115,8 +115,8 @@ fn no_declaration_names_a_v6_widget_class() {
 }
 
 /// `meta.supersedes` is what Weave's `Catalog::add` aliases a legacy class onto,
-/// so a v7 declaration must not carry one: a V6 class is refused by name instead
-/// (`silk_nodes::is_legacy_v6_class`), never half-loaded.
+/// so a v7 declaration must not carry one: a V6 class name fails as an unknown
+/// kind instead, never half-loaded.
 #[test]
 fn no_declaration_supersedes_a_v6_class() {
     let mut aliasing = Vec::new();

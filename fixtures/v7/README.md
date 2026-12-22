@@ -3,7 +3,7 @@
 Four `weave-document-1` session files, written by hand against the declarations in
 `crates/silk-nodes/declarations/` and held to them by
 `crates/silk-nodes/tests/v7_fixtures.rs`. Nothing here is a V6 file: a v6 graph's
-class names are refused by `silk_nodes::LEGACY_V6_CLASSES`, and the value of these
+class names are not kinds and fail to load as unknown kinds, and the value of these
 fixtures is that every class, port, datatype and saved control in them is one v7
 actually has.
 
@@ -68,8 +68,7 @@ Both are visible in the files, and both are why `tests/v7_fixtures.rs` checks th
 ## What the suite checks
 
 1. it is a session file (`format`, nodes, wires, `groups: []`, unique uids);
-2. every node names a `silk.*` kind `kind()` resolves and `LEGACY_V6_CLASSES` does
-   not contain;
+2. every node names a `silk.*` kind `kind()` resolves;
 3. every saved control is one the kind declares and persists, carrying what that
    control carries (`declaration::control_violations`);
 4. every wire joins a declared output to a declared input of the same datatype —

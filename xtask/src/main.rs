@@ -6,9 +6,14 @@
 //! The pin invariants of SILK_RUST_PLAN §3.3 and OKF-11, checked from the
 //! manifests with no network and no dependencies:
 //!
-//! 1. The crates Silk and Weave both link into `weave-gpui.exe` resolve to
-//!    the same versions in `Cargo.lock` and Weave's `rust/Cargo.lock`, or
-//!    Cargo builds two copies of each.
+//! 1. The runtime crates Silk and Weave share (the WASM tool host, serde and
+//!    tokio, under the `weave-node` / `weave-contracts` wire both speak)
+//!    resolve to the same versions in `Cargo.lock` and Weave's `Cargo.lock`.
+//!    The GUI libraries (`gpui-kit`, `lace-gpui`, `lace-widgets`) are not
+//!    shared any more: since OKFGRAPH plan M7, Silk runs as the
+//!    `silk-weave-plugin` process, `weave-silk` is gone from Weave, and Weave
+//!    draws Silk's surfaces natively over `weave-agent-ui`, so nothing links
+//!    Silk's retired `silk-gpui` into `weave-gpui.exe`.
 //! 2. No crate that must stay out of Silk's libraries reaches one: ONNX
 //!    Runtime and LadybugDB live in the Weave plugin binaries / okf serve,
 //!    PyO3 and Qt are gone with the Python app, and SQLite is banned outright:
@@ -46,8 +51,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Crates that must resolve to the same version in both lock files.
-const SHARED: [&str; 8] =
-    ["wasmtime", "wasmtime-wasi", "gpui-kit", "lace-gpui", "lace-widgets", "serde", "serde_json", "tokio"];
+const SHARED: [&str; 5] = ["wasmtime", "wasmtime-wasi", "serde", "serde_json", "tokio"];
+
+/// The GUI libraries Silk no longer shares with Weave (M7): `silk-gpui` is
+/// retired and Weave renders Silk's surfaces itself, so these may drift.
+const NOT_SHARED: [&str; 3] = ["gpui-kit", "lace-gpui", "lace-widgets"];
 
 /// Crates that must stay out of every workspace member but the named ones:
 /// `(crate, allowed members, reason)`.
@@ -77,11 +85,10 @@ const EDGE_CUTS: [(&str, &str, &str); 1] = [(
 /// sidecar's crate directly would be caught here, which is exactly the mistake
 /// worth catching.
 ///
-/// `silk-gpui` (M-S9b) is §16's front end and the plan's other explicit case:
-/// views over `silk-wire` and the three GUI libraries, never over a runtime,
-/// a sidecar's crate or Qt. It is deliberately *not* a GUI exception to the
-/// rule but a member the rule covers: a view that reached `ort` would be in
-/// this walk.
+/// `silk-gpui` (M-S9b, retired by M7) is §16's front end: views over
+/// `silk-wire` and the three GUI libraries, never over a runtime, a sidecar's
+/// crate or Qt. While it is still a workspace member the rule covers it: a
+/// view that reached `ort` would be in this walk.
 const RUNTIMES: [&str; 3] = ["silk-runtime", "silk-nodes", "silk-gpui"];
 
 /// What the runtime may not reach: ONNX Runtime and LadybugDB (sidecars),
@@ -488,6 +495,10 @@ fn pins(weave: Option<String>, okfgraph: Option<String>) -> Result<Vec<String>, 
                     _ => {}
                 }
             }
+            println!(
+                "pins: not comparing {} with Weave: silk-gpui is retired and Weave renders Silk's UI natively (M7)",
+                NOT_SHARED.join(", ")
+            );
         }
     }
     match okfgraph_path(okfgraph) {
@@ -548,6 +559,13 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gui_libraries_are_not_shared_with_weave_any_more() {
+        for name in NOT_SHARED {
+            assert!(!SHARED.contains(&name), "{name}: M7 retired silk-gpui, so Weave need not share it");
+        }
+    }
 
     /// A one-off lock file, so the reachability rule is tested without
     /// touching the workspace's own.
