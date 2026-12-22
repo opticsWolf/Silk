@@ -10609,7 +10609,7 @@ dependencies = [
 [[package]]
 name = "weave-array"
 version = "0.2.6"
-source = "git+https://github.com/opticsWolf/Weave?rev=4f3f5349d96bd5e9c2cf9ccc840e483f2dab3efa#4f3f5349d96bd5e9c2cf9ccc840e483f2dab3efa"
+source = "git+https://github.com/opticsWolf/Weave?rev=3e8574ecdb83818062ed26b3a928e548c0780fc4#3e8574ecdb83818062ed26b3a928e548c0780fc4"
 dependencies = [
  "serde_json",
 ]
@@ -10617,7 +10617,7 @@ dependencies = [
 [[package]]
 name = "weave-contracts"
 version = "0.2.6"
-source = "git+https://github.com/opticsWolf/Weave?rev=4f3f5349d96bd5e9c2cf9ccc840e483f2dab3efa#4f3f5349d96bd5e9c2cf9ccc840e483f2dab3efa"
+source = "git+https://github.com/opticsWolf/Weave?rev=3e8574ecdb83818062ed26b3a928e548c0780fc4#3e8574ecdb83818062ed26b3a928e548c0780fc4"
 dependencies = [
  "serde",
  "serde_json",
@@ -10627,7 +10627,7 @@ dependencies = [
 [[package]]
 name = "weave-node"
 version = "0.2.6"
-source = "git+https://github.com/opticsWolf/Weave?rev=4f3f5349d96bd5e9c2cf9ccc840e483f2dab3efa#4f3f5349d96bd5e9c2cf9ccc840e483f2dab3efa"
+source = "git+https://github.com/opticsWolf/Weave?rev=3e8574ecdb83818062ed26b3a928e548c0780fc4#3e8574ecdb83818062ed26b3a928e548c0780fc4"
 dependencies = [
  "libc",
  "serde_json",
@@ -10641,7 +10641,7 @@ dependencies = [
 [[package]]
 name = "weave-node-macros"
 version = "0.2.6"
-source = "git+https://github.com/opticsWolf/Weave?rev=4f3f5349d96bd5e9c2cf9ccc840e483f2dab3efa#4f3f5349d96bd5e9c2cf9ccc840e483f2dab3efa"
+source = "git+https://github.com/opticsWolf/Weave?rev=3e8574ecdb83818062ed26b3a928e548c0780fc4#3e8574ecdb83818062ed26b3a928e548c0780fc4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -10651,7 +10651,7 @@ dependencies = [
 [[package]]
 name = "weave-protocol"
 version = "0.2.6"
-source = "git+https://github.com/opticsWolf/Weave?rev=4f3f5349d96bd5e9c2cf9ccc840e483f2dab3efa#4f3f5349d96bd5e9c2cf9ccc840e483f2dab3efa"
+source = "git+https://github.com/opticsWolf/Weave?rev=3e8574ecdb83818062ed26b3a928e548c0780fc4#3e8574ecdb83818062ed26b3a928e548c0780fc4"
 dependencies = [
  "memmap2",
  "serde_json",
