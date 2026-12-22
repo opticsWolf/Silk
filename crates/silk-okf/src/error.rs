@@ -36,8 +36,9 @@ pub enum Error {
     BrocartStart { exe: String, detail: String },
     /// Brocart answered a route with an HTTP refusal or could not be reached.
     BrocartUnavailable { detail: String },
-    /// Brocart answered a `brocart.*` RPC with a JSON-RPC error object.
-    BrocartRpc { method: String, code: i64, message: String, data: Option<serde_json::Value> },
+    /// Brocart answered a `brocart.*` RPC with a JSON-RPC error object. `data` is boxed
+    /// to keep every `Result` in this crate small (`clippy::result_large_err`).
+    BrocartRpc { method: String, code: i64, message: String, data: Option<Box<serde_json::Value>> },
     /// The binary is there but would not say which release it is.
     VersionUnreadable { path: PathBuf, detail: String },
     /// Another okfgraph release than the one linked in: its ops are not the
@@ -332,6 +333,14 @@ mod tests {
         assert_eq!(plain.category(), Some(ErrorCategory::FeatureDisabled));
     }
 
+    /// CI denies `clippy::result_large_err`, whose limit is 128 bytes: a new
+    /// variant with large inline fields fails here, by name, on every platform.
+    #[test]
+    fn the_error_stays_small_enough_to_return_by_value() {
+        let size = std::mem::size_of::<Error>();
+        assert!(size < 128, "silk_okf::Error is {size} bytes; box the largest variant's fields");
+    }
+
     #[test]
     fn silk_own_failures_say_where_to_look() {
         let err = Error::NoBinary { looked: vec![PathBuf::from("/usr/bin/okf")] };
@@ -362,7 +371,7 @@ mod tests {
             method: "brocart.search".into(),
             code: -32602,
             message: "bad query".into(),
-            data: Some(json!({"field": "query"})),
+            data: Some(Box::new(json!({"field": "query"}))),
         };
         let shown = err.to_string();
         assert!(shown.contains("bad query"), "{shown}");

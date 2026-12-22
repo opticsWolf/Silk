@@ -445,7 +445,7 @@ mod tests {
             method: "brocart.search".into(),
             code: -32602,
             message: "bad query".into(),
-            data: Some(json!({"field": "query"})),
+            data: Some(Box::new(json!({"field": "query"}))),
         };
         let shown = tool_error(err);
         assert!(shown.contains("bad query"), "{shown}");

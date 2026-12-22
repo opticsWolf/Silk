@@ -30,6 +30,8 @@
 //!    Runtime it pins, above all. A version Silk is ahead or behind on is
 //!    reported with both versions; OKFgraph announces such a bump under a
 //!    "Pins" heading in its `CHANGELOG.md`.
+//! 4. Every git repository the lock resolves from is in `deny.toml`'s
+//!    `allow-git`, so a new git pin fails here and not only in cargo-deny.
 //!
 //! A lock file cannot see *features*, and one edge in Silk needs that: `silk-okf`
 //! links `okfgraph` with `features = ["client"]`, and that build takes
@@ -444,6 +446,36 @@ fn members_reaching(packages: &[Package], banned: &str) -> BTreeSet<String> {
     found
 }
 
+/// The repositories `deny.toml` lists under `allow-git`, one or several to a
+/// line, comments left out.
+fn allowed_git(deny: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut inside = false;
+    for line in deny.lines().map(str::trim).filter(|line| !line.starts_with('#')) {
+        if !inside && !line.starts_with("allow-git") {
+            continue;
+        }
+        inside = true;
+        // Every odd piece between quotes is a string.
+        out.extend(line.split('"').skip(1).step_by(2).map(str::to_string));
+        if line.ends_with(']') {
+            break;
+        }
+    }
+    out
+}
+
+/// The git repositories the lock resolves from that `deny.toml` does not
+/// allow: what cargo-deny's `sources` check refuses, found without it.
+fn unlisted_git_sources(packages: &[Package], allowed: &BTreeSet<String>) -> BTreeSet<String> {
+    packages
+        .iter()
+        .filter_map(|package| package.source.as_deref()?.strip_prefix("git+"))
+        .map(|url| url.split(['?', '#']).next().unwrap_or(url).to_string())
+        .filter(|url| !allowed.contains(url))
+        .collect()
+}
+
 fn pins(weave: Option<String>, okfgraph: Option<String>) -> Result<Vec<String>, String> {
     let silk_path = repo_root().join("Cargo.lock");
     let silk = read_lock(&silk_path)?;
@@ -452,6 +484,13 @@ fn pins(weave: Option<String>, okfgraph: Option<String>) -> Result<Vec<String>, 
         println!("pins: not following {parent} -> {child}: {why}");
     }
     let mut problems = Vec::new();
+    let deny_path = repo_root().join("deny.toml");
+    let deny = std::fs::read_to_string(&deny_path).map_err(|e| format!("{}: {e}", deny_path.display()))?;
+    for url in unlisted_git_sources(&packages, &allowed_git(&deny)) {
+        problems.push(format!(
+            "{url} is a git source deny.toml does not allow; add it to [sources] allow-git, or drop the dependency"
+        ));
+    }
     for (name, allowed, why) in BANNED {
         if !silk.contains_key(name) {
             continue;
@@ -849,5 +888,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         let (problems, notes) = compare_okfgraph(&pins, &BTreeMap::new());
         assert!(problems.is_empty(), "{problems:?}");
         assert!(notes.iter().any(|note| note.contains("rmcp: Silk does not link it yet")), "{notes:?}");
+    }
+
+    /// The 0.7.0 release linked Weave from git without listing it, which only
+    /// cargo-deny, the last step of CI, would have said.
+    #[test]
+    fn a_git_source_deny_toml_does_not_list_is_named() {
+        let packages = lock(concat!(
+            "[[package]]\nname = \"weave-node\"\nversion = \"0.3.0\"\n",
+            "source = \"git+https://example.com/Weave?tag=v0.3.0#abc\"\n\n",
+            "[[package]]\nname = \"lace-gpui\"\nversion = \"0.5.0\"\n",
+            "source = \"git+https://example.com/Lace?tag=v0.5.0#def\"\n\n",
+            "[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\n",
+        ));
+        let one = allowed_git("[sources]\nallow-git = [\"https://example.com/Lace\"]\n");
+        assert_eq!(
+            unlisted_git_sources(&packages, &one),
+            BTreeSet::from(["https://example.com/Weave".to_string()])
+        );
+        let both = allowed_git(
+            "allow-git = [\n  \"https://example.com/Lace\",\n  # \"why\"\n  \"https://example.com/Weave\",\n]\n",
+        );
+        assert!(unlisted_git_sources(&packages, &both).is_empty());
+    }
+
+    /// The repository's own lock and deny.toml agree.
+    #[test]
+    fn every_git_source_in_the_lock_is_allowed() {
+        let packages = read_packages(&repo_root().join("Cargo.lock")).unwrap();
+        let deny = std::fs::read_to_string(repo_root().join("deny.toml")).unwrap();
+        let unlisted = unlisted_git_sources(&packages, &allowed_git(&deny));
+        assert!(unlisted.is_empty(), "{unlisted:?}");
     }
 }

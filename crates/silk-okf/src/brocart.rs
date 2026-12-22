@@ -183,7 +183,7 @@ fn rpc_error_object(method: &str, value: &Value) -> Option<Error> {
     let error = value.get("error")?.as_object()?;
     let code = error.get("code")?.as_i64()?;
     let message = error.get("message").and_then(Value::as_str).unwrap_or("Brocart RPC error").to_string();
-    let data = error.get("data").cloned().filter(|data| !data.is_null());
+    let data = error.get("data").cloned().filter(|data| !data.is_null()).map(Box::new);
     Some(Error::BrocartRpc { method: method.to_string(), code, message, data })
 }
 
@@ -358,7 +358,7 @@ impl Brocart {
             let code = error.get("code").and_then(Value::as_i64).unwrap_or(-32000);
             let message =
                 error.get("message").and_then(Value::as_str).unwrap_or("Brocart RPC error").to_string();
-            let data = error.get("data").cloned().filter(|data| !data.is_null());
+            let data = error.get("data").cloned().filter(|data| !data.is_null()).map(Box::new);
             return Err(Error::BrocartRpc { method: method.to_string(), code, message, data });
         }
         Ok(value.get("result").cloned().unwrap_or(Value::Null))
@@ -1062,7 +1062,7 @@ mod tests {
                 assert_eq!(method, "brocart.fail");
                 assert_eq!(code, -32602);
                 assert_eq!(message, "bad query");
-                assert_eq!(data, Some(json!({"field": "query"})));
+                assert_eq!(data, Some(Box::new(json!({"field": "query"}))));
             }
             other => panic!("an RPC refusal, not {other:?}"),
         }
@@ -1279,7 +1279,7 @@ mod tests {
                 assert_eq!(method, "brocart.bad_request");
                 assert_eq!(code, -32602);
                 assert_eq!(message, "bad field");
-                assert_eq!(data, Some(json!({"field": "limit"})));
+                assert_eq!(data, Some(Box::new(json!({"field": "limit"}))));
             }
             other => panic!("expected BrocartRpc for structured HTTP 400 body, got {other:?}"),
         }

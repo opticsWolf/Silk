@@ -73,4 +73,8 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = ["https://github.com/opticsWolf/Lace-gpui"]
+allow-git = [
+  "https://github.com/opticsWolf/Lace-gpui",
+  # weave-node and weave-contracts (and what they bring), at one release tag.
+  "https://github.com/opticsWolf/Weave",
+]

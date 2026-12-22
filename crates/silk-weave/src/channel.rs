@@ -211,9 +211,12 @@ impl BrocartRoute for ChannelBrocart {
                 .await
                 .map_err(|e| silk_okf::Error::BrocartUnavailable { detail: format!("{method}: {e}") })?;
             answer.map_err(|error| match error.code {
-                Some(code) => {
-                    silk_okf::Error::BrocartRpc { method, code, message: error.message, data: error.data }
-                }
+                Some(code) => silk_okf::Error::BrocartRpc {
+                    method,
+                    code,
+                    message: error.message,
+                    data: error.data.map(Box::new),
+                },
                 None => silk_okf::Error::BrocartUnavailable { detail: error.message },
             })
         })
