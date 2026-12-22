@@ -197,10 +197,27 @@ impl CodeEnv {
 #[derive(Clone, Default)]
 struct Plans(Arc<Mutex<HashSet<String>>>);
 
+/// Recursively copy *value* with every JSON object's keys sorted, so
+/// `serde_json/preserve_order` cannot break plan-key equality on nested objects.
+fn canonicalize(value: &J) -> J {
+    match value {
+        J::Object(map) => {
+            let sorted: BTreeMap<&String, &J> = map.iter().collect();
+            let mut out = Map::with_capacity(sorted.len());
+            for (k, v) in sorted {
+                out.insert(k.clone(), canonicalize(v));
+            }
+            J::Object(out)
+        }
+        J::Array(items) => J::Array(items.iter().map(canonicalize).collect()),
+        other => other.clone(),
+    }
+}
+
 impl Plans {
     fn key(method: &str, args: &Map<String, J>) -> String {
-        let sorted: BTreeMap<&String, &J> = args.iter().collect();
-        format!("{method} {}", serde_json::to_string(&sorted).unwrap_or_default())
+        let canonical = canonicalize(&J::Object(args.clone()));
+        format!("{method} {}", serde_json::to_string(&canonical).unwrap_or_default())
     }
     fn remember(&self, key: String) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
@@ -314,4 +331,20 @@ pub fn code_tools_selected(client: CraieClient, env: CodeEnv, selection: &[Strin
         .into_iter()
         .filter(|tool| selection.iter().any(|name| name == tool.name()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plans_key_sorts_nested_object_keys_recursively() {
+        let mut a = Map::new();
+        a.insert("z".into(), json!(1));
+        a.insert("a".into(), json!({"y": 2, "x": [{"b": 3, "a": 4}]}));
+        let mut b = Map::new();
+        b.insert("a".into(), json!({"x": [{"a": 4, "b": 3}], "y": 2}));
+        b.insert("z".into(), json!(1));
+        assert_eq!(Plans::key("craie.create_entity", &a), Plans::key("craie.create_entity", &b));
+    }
 }

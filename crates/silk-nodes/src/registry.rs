@@ -123,10 +123,8 @@ mod tests {
     #[test]
     fn the_catalog_is_fifty_kinds_in_plan_order() {
         let kinds = catalog();
-        // §15.1's 38 rows, plus §20's 15 new kinds: M8's VRAM manager and
-        // M-S10's 14 kinds (five knowledge/memory/tool-loader, eight
-        // topologies/router, and the external ACP worker), minus the three
-        // knowledge-graph kinds that moved to `opticswolf/brocart`.
+        // §15.1's 37 rows + M8's `vram_manager` (1) + 12 M-S10 kinds (the
+        // knowledge-graph kinds moved to `opticswolf/brocart`).
         assert_eq!(kinds.len(), 50, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds");
         for entry in kinds {
             assert!(entry.id.starts_with("silk."), "{}: not a Silk kind id", entry.id);

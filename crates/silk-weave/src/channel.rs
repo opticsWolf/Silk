@@ -20,7 +20,7 @@
 //! cancelled with `control_cancel` and fails; a channel whose host has gone
 //! fails every waiting call at once.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -61,7 +61,7 @@ pub struct ControlChannel {
     out: Out,
     next: AtomicU64,
     pending: Mutex<HashMap<u64, mpsc::Sender<J>>>,
-    events: Mutex<Vec<J>>,
+    events: Mutex<VecDeque<J>>,
     closed: AtomicBool,
     timeout: Duration,
 }
@@ -81,7 +81,7 @@ impl ControlChannel {
             out,
             next: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
-            events: Mutex::new(Vec::new()),
+            events: Mutex::new(VecDeque::new()),
             closed: AtomicBool::new(false),
             timeout,
         })
@@ -149,14 +149,14 @@ impl ControlChannel {
     pub fn event(&self, event: J) {
         let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
         if events.len() >= 256 {
-            events.remove(0);
+            events.pop_front();
         }
-        events.push(event);
+        events.push_back(event);
     }
 
     /// The document events received so far, taken.
     pub fn take_events(&self) -> Vec<J> {
-        std::mem::take(&mut *self.events.lock().unwrap_or_else(|e| e.into_inner()))
+        self.events.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect()
     }
 
     /// The host is gone: fail every waiting call and refuse new ones.

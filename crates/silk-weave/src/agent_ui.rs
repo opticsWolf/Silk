@@ -735,11 +735,17 @@ pub fn page(
     let mut start = end.saturating_sub(limit);
     let mut page =
         HistoryPage { session: session.clone(), entries: entries[start..end].to_vec(), before: None };
-    while page.check().is_err() && !page.entries.is_empty() {
+    while page.check().is_err() && page.entries.len() > 1 {
         page.entries.remove(0);
         start += 1;
     }
-    page.check().map_err(|e| RpcError::new(RpcError::LIMIT, e.to_string()))?;
+    if page.check().is_err() {
+        let id = page.entries.first().map(|e| e.id.as_str()).unwrap_or_default();
+        return Err(RpcError::new(
+            RpcError::LIMIT,
+            format!("entry {id:?} exceeds the {} byte page limit", ui::MAX_PAGE_BYTES),
+        ));
+    }
     page.before = (start > 0).then(|| page.entries.first().map(|e| e.id.clone())).flatten();
     Ok(page)
 }
@@ -894,6 +900,23 @@ mod tests {
         let page = page("s".into(), entries, None, None).unwrap();
         assert!(page.check().is_ok());
         assert!(page.entries.len() <= 50);
+    }
+
+    #[test]
+    fn a_single_oversized_entry_returns_limit_instead_of_dropping_before() {
+        let big = "y".repeat(ui::MAX_PAGE_BYTES + 1024);
+        let oversized = Entry {
+            id: "big".into(),
+            role: Role::Assistant,
+            at: None,
+            body: EntryBody::Message {
+                content: Content::Inline { text: big, mime: None },
+                citations: Vec::new(),
+            },
+        };
+        let err = page("s".into(), vec![entry("e0", "ok"), oversized], None, None).unwrap_err();
+        assert_eq!(err.code, RpcError::LIMIT);
+        assert!(err.message.contains("big"), "{err}");
     }
 
     #[test]

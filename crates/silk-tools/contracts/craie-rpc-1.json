@@ -11,7 +11,7 @@
   "access": {
     "read": "Runs concurrently with every other call on the project.",
     "write": "Serialized per project with other writes and reindexes; never blocks reads.",
-    "reindex": "Serialized like write, on a worker; reports progress and returns as soon as it is cancelled.",
+    "reindex": "Serialized like write, on a tracked worker; reports progress (serve mode) and returns -32800 promptly when cancelled. A cancel before the worker acquires the write lock skips the build; once CodeRadar starts building (or computing embeddings), the background worker finishes and publishes atomically under its write lock and is joined within the shutdown budget.",
     "meta": "Touches no project."
   },
   "errors": {
@@ -995,7 +995,7 @@
       "name": "craie.reindex",
       "api": "coderadar::api::Project::reindex",
       "access": "reindex",
-      "summary": "Rebuild or refresh the index; reports progress and honours cancellation.",
+      "summary": "Rebuild or refresh the index; reports progress, returns -32800 promptly on cancel while an already-started build finishes under its write lock.",
       "params": {
         "type": "object",
         "properties": {
@@ -1024,7 +1024,7 @@
       "name": "craie.compute_embeddings",
       "api": "coderadar::api::Project::compute_embeddings",
       "access": "reindex",
-      "summary": "Compute and store embeddings (over embroider's HTTP lane when configured).",
+      "summary": "Compute and store embeddings (over embroider's HTTP lane when configured); returns -32800 promptly on cancel while an already-started run finishes under its write lock.",
       "params": {
         "type": "object",
         "properties": {

@@ -404,8 +404,8 @@ fn runtime_status(runtime: &Arc<SilkRuntime>) -> Result<J, RpcError> {
 fn transcript_list(runtime: &Arc<SilkRuntime>) -> Result<J, RpcError> {
     let owned = runtime.clone();
     let mut ledgers = wait(runtime.handle(), "the open ledgers", async move { owned.ledgers.paths().await })?;
-    let name = silk_ledger::LedgerKind::Transcript.file_name();
-    ledgers.retain(|path| path.ends_with(name));
+    // All three LedgerKinds share the single workspace session database (`session.okf`).
+    ledgers.retain(|path| path.ends_with(silk_ledger::registry::SESSION_FILE));
     Ok(json!({"ledgers": ledgers}))
 }
 

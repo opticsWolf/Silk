@@ -318,6 +318,11 @@ impl Service {
                 _ => {}
             }
             let bye = header["op"] == "bye";
+            if bye {
+                // Close immediately so any compute waiting on control_result
+                // wakes right away instead of blocking for ControlChannel::TIMEOUT.
+                self.inner.channel.close();
+            }
             if tx.send(Incoming::Frame(header, payload)).is_err() || bye {
                 break;
             }
@@ -661,5 +666,34 @@ mod tests {
         assert_eq!(ran.load(Ordering::SeqCst), 20);
         assert!(pool.handles.lock().unwrap().is_empty());
         assert!(!pool.spawn(Box::new(|| {})), "refuses jobs after shutdown");
+    }
+
+    #[test]
+    fn bye_in_read_loop_wakes_blocked_control_call_immediately() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = SilkRuntime::builder().root(tmp.path()).build().unwrap();
+        let out = Out::new(Box::new(std::io::sink()));
+        let channel = ControlChannel::with_timeout(out.clone(), Duration::from_secs(30));
+        let service = Service::new(runtime.clone(), out, Arc::clone(&channel));
+
+        let waiting = Arc::clone(&channel);
+        let caller = std::thread::spawn(move || {
+            let started = Instant::now();
+            let err = waiting.call("graph.describe", json!({})).unwrap_err();
+            (started.elapsed(), err)
+        });
+        while channel.in_flight() == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        let mut buf = Vec::new();
+        wire::write_frame(&mut buf, &json!({"op": "bye"}), &[]).unwrap();
+        let (tx, _rx) = mpsc::channel();
+        service.read_loop(std::io::Cursor::new(buf), tx);
+
+        let (elapsed, err) = caller.join().unwrap();
+        assert!(elapsed < Duration::from_secs(2), "control call should wake immediately on bye: {elapsed:?}");
+        assert!(err.message.contains("closed"), "{err}");
+        let _ = runtime.shutdown_blocking();
     }
 }
