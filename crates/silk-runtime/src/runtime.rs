@@ -38,7 +38,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 use silk_core::secrets::SecretResolver;
-use silk_core::toolbox::{ApprovalPolicy, GrantStore, ToolBox};
+use silk_core::toolbox::{ApprovalPolicy, GrantStore, Tool, ToolBox};
 use silk_ledger::events::RunSink;
 use silk_ledger::registry::LedgerRegistry;
 use silk_mcp::supervisor::{McpSupervisor, ServerStatus, SupervisorConfig};
@@ -49,6 +49,7 @@ use silk_okf::daemon::{DaemonStatus, OkfDaemonManager, Stop};
 use silk_sandbox::pins::PinStore;
 use silk_sandbox::Sandbox;
 use silk_tools::weave::WeaveControlClient;
+use silk_tools::{CodeEnv, CraieClient};
 use tokio::runtime::{Handle, Runtime as TokioRuntime, RuntimeFlavor};
 use tokio::sync::{watch, Mutex as AsyncMutex};
 
@@ -283,6 +284,10 @@ pub struct SilkRuntime {
     /// §10.8/D12: the client for the `opticswolf/brocart` knowledge-graph
     /// plugin; agent knowledge tools go through this handle.
     pub brocart: Brocart,
+    /// OKFGRAPH plan §8.2: the `craie.*` client the `code` tools call — over
+    /// [`weave`](Self::weave)'s control channel inside Weave, a lazily started
+    /// `craie serve` on stdio otherwise.
+    pub craie: CraieClient,
     /// §13: one session per `(node_uid, server_id)`, kept across runs.
     pub mcp: McpSupervisor,
     /// §4.2 `LedgerRegistry`: one session database handle per canonical path.
@@ -384,7 +389,25 @@ impl SilkRuntime {
         }
         let sandbox = self.protected(sandbox);
         let project = silk_sandbox::project_key(Some(sandbox.root()));
-        Ok(self.tools.toolbox(sandbox, approval, self.grants.clone()).with_project(project))
+        let root = sandbox.root().to_path_buf();
+        let mut toolbox = self.tools.toolbox(sandbox, approval, self.grants.clone()).with_project(project);
+        if self.config.code_tools {
+            for tool in self.code_tools(&root, None) {
+                toolbox.add(tool);
+            }
+        }
+        Ok(toolbox)
+    }
+
+    /// OKFGRAPH plan §8.2: the `code` tools over [`craie`](Self::craie), acting
+    /// on the project at *root*. *session* is the conversation id mutations
+    /// carry as `session_id` (the run id when `None`).
+    pub fn code_tools(&self, root: &std::path::Path, session: Option<&str>) -> Vec<Arc<dyn Tool>> {
+        let mut env = CodeEnv::new(root);
+        if let Some(session) = session {
+            env = env.with_session(session);
+        }
+        silk_tools::code_tools(self.craie.clone(), env)
     }
 
     /// `sandbox`, with this runtime's own state refused — §4.1's root and
@@ -540,9 +563,10 @@ impl SilkRuntime {
     ///    (D36/D38).
     /// 3. **mcp** — every MCP session closes (2 s).
     /// 4. **sidecars** — the `llama-server` pools, plugin hosts, the `okf serve`
-    ///    owners and an owned Brocart plugin (5 s). Nothing is killed: `okf`
-    ///    leases go back and the daemon exits on its own idle timer (§12.2); a
-    ///    joined Brocart is left running.
+    ///    owners, an owned Brocart plugin and a standalone `craie serve` (5 s).
+    ///    Nothing is killed: `okf` leases go back and the daemon exits on its own
+    ///    idle timer (§12.2); a joined Brocart is left running; `craie serve`
+    ///    gets EOF on stdin and is killed only if it does not exit.
     /// 5. **ledgers** — every open session database releases its daemon
     ///    lease; the server flushes and exits on its own idle timer.
     ///
@@ -696,7 +720,7 @@ impl SilkRuntime {
         let started = Instant::now();
         let bound = self.config.limits.sidecars;
         let stopped = tokio::time::timeout(bound, async {
-            let (pools, onnx, converters, okf, brocart) = tokio::join!(
+            let (pools, onnx, converters, okf, brocart, craie) = tokio::join!(
                 async {
                     match self.models.pools() {
                         Some(pools) => {
@@ -711,15 +735,17 @@ impl SilkRuntime {
                 self.converters.shutdown(bound),
                 self.okf.shutdown(),
                 self.brocart.shutdown(),
+                self.craie.shutdown(),
             );
             let released = okf.iter().filter(|(_, stop)| matches!(stop, Stop::Released)).count();
             let left = okf.len() - released;
             let sidecars = onnx + converters;
             let brocart = usize::from(brocart);
+            let craie = usize::from(craie);
             format!(
                 "{pools} llama pool(s) stopped; {sidecars} onnx sidecar(s) stopped; \
-                 {brocart} brocart plugin(s) stopped; {released} okf lease(s) released, \
-                 {left} owner(s) left running"
+                 {brocart} brocart plugin(s) stopped; {craie} craie serve(s) stopped; \
+                 {released} okf lease(s) released, {left} owner(s) left running"
             )
         })
         .await;
@@ -932,6 +958,7 @@ pub struct RuntimeBuilder {
     onnx: Option<OnnxConfig>,
     bobine: Option<OnnxConfig>,
     brocart: Option<BrocartConfig>,
+    craie: Option<CraieClient>,
 }
 
 impl std::fmt::Debug for RuntimeBuilder {
@@ -981,6 +1008,15 @@ impl RuntimeBuilder {
     /// §9.6: Weave's control client, when the runtime runs inside Weave.
     pub fn weave(mut self, client: WeaveControlClient) -> Self {
         self.weave = Some(client);
+        self
+    }
+
+    /// OKFGRAPH plan §8.2: the `craie.*` client, when the caller has its own (a
+    /// host's transport, a test's fake). Without one the runtime goes over
+    /// [`weave`](Self::weave) when it has a control client, and starts
+    /// `craie serve` from [`RuntimeConfig::craie`] otherwise.
+    pub fn craie(mut self, client: CraieClient) -> Self {
+        self.craie = Some(client);
         self
     }
 
@@ -1069,6 +1105,11 @@ impl RuntimeBuilder {
         drop(entered);
         let ledger_daemon = config.ledger_daemon.clone();
         let brocart = Brocart::with_config(self.brocart.unwrap_or_else(|| config.brocart.clone()));
+        let craie = match (self.craie, self.weave.as_ref()) {
+            (Some(client), _) => client,
+            (None, Some(weave)) => CraieClient::over_weave(weave.clone()),
+            (None, None) => CraieClient::standalone(config.craie.clone()),
+        };
         Ok(Arc::new(SilkRuntime {
             rt,
             owned: Mutex::new(owned),
@@ -1079,6 +1120,7 @@ impl RuntimeBuilder {
             converters,
             okf: OkfDaemonManager::new(),
             brocart,
+            craie,
             mcp,
             ledgers: LedgerRegistry::with_options(ledger_daemon),
             tools,
@@ -1270,6 +1312,113 @@ mod tests {
             .build()
             .expect("the runtime builds");
         assert_eq!(runtime.brocart.config().idle_exit, Duration::from_secs(11));
+    }
+
+    /// A `craie.*` transport that answers every call with its params and
+    /// counts its shutdowns.
+    #[derive(Default)]
+    struct FakeCraie {
+        stopped: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl silk_tools::CraieTransport for FakeCraie {
+        fn kind(&self) -> &'static str {
+            "fake"
+        }
+        async fn call(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<serde_json::Value, silk_tools::CraieError> {
+            Ok(serde_json::json!({"method": method, "params": params}))
+        }
+        async fn shutdown(&self) -> bool {
+            self.stopped.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        }
+    }
+
+    /// OKFGRAPH plan §8.2: the runtime picks the `craie` transport — the
+    /// caller's, else Weave's control channel, else a standalone `craie serve`.
+    #[test]
+    fn the_craie_transport_is_the_callers_then_weaves_then_stdio() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = || crate::config::RuntimeConfig::at(tmp.path().join("silk")).environment_only();
+        let standalone = SilkRuntime::builder().config(config()).build().expect("the runtime builds");
+        assert_eq!(standalone.craie.transport_kind(), "stdio");
+
+        let transport = silk_tools::weave::Transport::in_memory(|method, _| match method {
+            "weave.handshake" => Ok(serde_json::json!({"contract": "weave-control", "revision": "1.1"})),
+            _ => Ok(serde_json::Value::Null),
+        });
+        let weave = WeaveControlClient::connect(transport, "silk-test").expect("the handshake");
+        let hosted =
+            SilkRuntime::builder().config(config()).weave(weave).build().expect("the runtime builds");
+        assert_eq!(hosted.craie.transport_kind(), "weave-control");
+
+        let explicit = SilkRuntime::builder()
+            .config(config())
+            .craie(CraieClient::new(FakeCraie::default()))
+            .build()
+            .expect("the runtime builds");
+        assert_eq!(explicit.craie.transport_kind(), "fake");
+    }
+
+    /// The `code` tools are opt-in for a runtime's every toolbox, and always
+    /// available by name through [`SilkRuntime::code_tools`].
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn code_tools_are_opt_in_and_the_transport_stops_with_the_runtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sandbox = Arc::new(Sandbox::open(tmp.path()).expect("a sandbox"));
+        let off = SilkRuntime::builder()
+            .config(crate::config::RuntimeConfig::at(tmp.path().join("off")).environment_only())
+            .handle(Handle::current())
+            .build()
+            .expect("the runtime builds");
+        let names = off.toolbox(sandbox.clone(), ApprovalPolicy::standard()).unwrap().names().to_vec();
+        assert!(!names.iter().any(|n| n.starts_with("code_")), "{names:?}");
+        let _ = off.shutdown().await;
+
+        let fake = Arc::new(FakeCraie::default());
+        let on = SilkRuntime::builder()
+            .config(
+                crate::config::RuntimeConfig::at(tmp.path().join("on"))
+                    .environment_only()
+                    .with_code_tools(true),
+            )
+            .handle(Handle::current())
+            .craie(CraieClient::from_arc(fake.clone()))
+            .build()
+            .expect("the runtime builds");
+        let toolbox = on.toolbox(sandbox, ApprovalPolicy::standard()).unwrap();
+        for name in silk_tools::code::tool_names() {
+            assert!(toolbox.get(name).is_some(), "{name} is in the toolbox");
+        }
+        let search = toolbox.get("code_search").unwrap().clone();
+        let ctx = silk_core::toolbox::ToolCtx {
+            call_id: "c".into(),
+            run_id: "r".into(),
+            control: Default::default(),
+            signals: Default::default(),
+        };
+        let mut args = serde_json::Map::new();
+        args.insert("query".into(), serde_json::json!("parse"));
+        let reply: serde_json::Value = serde_json::from_str(&search.call(args, &ctx).await.unwrap()).unwrap();
+        assert_eq!(reply["result"]["method"], "craie.search");
+        assert_eq!(
+            reply["result"]["params"]["root"],
+            tmp.path().to_string_lossy().as_ref(),
+            "the sandbox root is the project"
+        );
+
+        let named = on.code_tools(tmp.path(), Some("conv-1"));
+        assert_eq!(named.len(), silk_tools::code::OPS.len());
+
+        let report = on.shutdown().await;
+        let sidecars = report.step(ShutdownStep::Sidecars).expect("the sidecars step ran");
+        assert!(sidecars.detail.contains("1 craie serve(s) stopped"), "{}", sidecars.detail);
+        assert_eq!(fake.stopped.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     /// §A6, case 3: a `current_thread` runtime has the single thread the

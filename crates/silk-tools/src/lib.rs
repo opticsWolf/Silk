@@ -16,8 +16,16 @@
 //! * `suites`: the load verb (`list_suites`, `load_suite`, `reload_suite`,
 //!   `request_relaunch`).
 //! * `node_dev`: the ten `node_dev_*` tools over the `weave-dev` CLI.
+//!
+//! M7 step 4, over CodeRadar's `craie.*` RPC (OKFGRAPH plan §8.2):
+//!
+//! * `craie`: the [`CraieClient`] and its two transports (Weave's control
+//!   channel, or a standalone `craie serve` on stdio).
+//! * `code`: the `code` toolbox, one typed `craie.*` call per tool.
 
+pub mod code;
 pub mod context;
+pub mod craie;
 pub mod files;
 pub mod graph;
 pub mod node_dev;
@@ -30,7 +38,9 @@ pub mod wasm;
 pub mod weave;
 pub mod web;
 
+pub use code::{code_tools, code_tools_selected, CodeEnv};
 pub use context::{compact_context, memories, recall, Memory};
+pub use craie::{CraieClient, CraieConfig, CraieError, CraieTransport};
 pub use files::file_tools;
 pub use graph::{graph_tools, GraphBinding, GraphSeam, GraphSlot, RunScope, Whitelist};
 pub use node_dev::{node_dev_tools, NodeDevEnv};

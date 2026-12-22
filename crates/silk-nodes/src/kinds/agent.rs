@@ -665,7 +665,7 @@ impl AgentKernel {
             .ok_or_else(|| NodeError::new("this node was asked to detach without a live sink"))?;
         let runtime = runtime_of(cx)?;
         let prepared = ready(self.prepare(inputs), cx)?;
-        let toolbox = build_toolbox(&self.mounts, &prepared, cx);
+        let toolbox = build_toolbox(&self.mounts, &prepared, &self.conv_id, cx);
         let ledger_root = prepared.ledger_root();
         aim_transcript(&mut self.transcript, ledger_root.as_deref());
         let job = RunJob::open(cx, runtime, prepared, toolbox, DeliveryMode::Detached(live)).identified(
@@ -685,7 +685,7 @@ impl AgentKernel {
     pub fn run_sync(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
         let runtime = runtime_of(cx)?;
         let prepared = ready(self.prepare(inputs), cx)?;
-        let toolbox = build_toolbox(&self.mounts, &prepared, cx);
+        let toolbox = build_toolbox(&self.mounts, &prepared, &self.conv_id, cx);
         let ledger_root = prepared.ledger_root();
         aim_transcript(&mut self.transcript, ledger_root.as_deref());
         // A saved node whose turns are not in its state resumes from the file,
@@ -1282,7 +1282,7 @@ fn active_handle(active: &mut Option<RunId>, cx: &SilkCx<'_>) -> Option<RunHandl
 /// that is not a directory any more) leaves the mounts and says so on the status
 /// line rather than failing the run: a graph saved on one machine and opened on
 /// another should still answer, with no file tools.
-fn build_toolbox(mounts: &[Arc<dyn Tool>], prepared: &Prepared, cx: &SilkCx<'_>) -> ToolBox {
+fn build_toolbox(mounts: &[Arc<dyn Tool>], prepared: &Prepared, conv_id: &str, cx: &SilkCx<'_>) -> ToolBox {
     let mut boxed =
         toolbox_for(cx.runtime_arc(), &prepared.selection, &prepared.roots, &prepared.permissions);
     if let (Some(runtime), Some(recipe)) = (cx.runtime_arc(), prepared.knowledge.as_ref()) {
@@ -1290,10 +1290,40 @@ fn build_toolbox(mounts: &[Arc<dyn Tool>], prepared: &Prepared, cx: &SilkCx<'_>)
             boxed.add(tool);
         }
     }
+    if let Some(runtime) = cx.runtime_arc() {
+        for tool in code_tools(runtime, &prepared.selection, &prepared.roots, Some(conv_id)) {
+            boxed.add(tool);
+        }
+    }
     for tool in mounts {
         boxed.add(tool.clone());
     }
     boxed
+}
+
+/// The `code` tools (OKFGRAPH plan §8.2) a toolset ticks, over the runtime's
+/// `craie.*` client and acting on the working sandbox root (`roots[0]`).
+///
+/// Nothing without a root or without a `code_*` tick: CodeRadar needs a
+/// project, and an agent only gets the code tools its toolbox selected.
+/// *session* is the conversation id the mutations carry as `session_id`.
+pub fn code_tools(
+    runtime: &SilkRuntime,
+    selection: &[String],
+    roots: &[String],
+    session: Option<&str>,
+) -> Vec<Arc<dyn Tool>> {
+    let Some(root) = roots.first().map(|root| root.trim()).filter(|root| !root.is_empty()) else {
+        return Vec::new();
+    };
+    if !selection.iter().any(|name| silk_tools::code::is_code_tool(name)) {
+        return Vec::new();
+    }
+    let mut env = silk_tools::CodeEnv::new(root);
+    if let Some(session) = session {
+        env = env.with_session(session);
+    }
+    silk_tools::code_tools_selected(runtime.craie.clone(), env, selection)
 }
 
 /// The Brocart-backed tools a knowledge recipe names, mounted on a run's
@@ -2323,6 +2353,31 @@ mod tests {
         let read_tools = knowledge_tools(&runtime, &read_recipe);
         assert_eq!(read_tools[0].floor(), silk_core::Floor::ReadOnly, "search stays ReadOnly at read floor");
         assert_eq!(read_tools[1].floor(), silk_core::Floor::Mutating, "ingest stays Mutating at read floor");
+    }
+
+    /// OKFGRAPH plan §8.2: a toolbox's `code_*` ticks mount exactly those
+    /// tools over the runtime's `craie` client, acting on the working root.
+    #[test]
+    fn the_code_tools_a_toolbox_ticks_are_mounted_from_the_runtimes_craie_client() {
+        let state = tempfile::tempdir().unwrap();
+        let config = silk_runtime::RuntimeConfig::at(state.path().join("silk")).environment_only();
+        let runtime = SilkRuntime::builder().config(config).build().expect("a runtime");
+        let selection: Vec<String> =
+            ["read_file", "code_search", "code_plan_rename", "code_rename"].map(String::from).to_vec();
+        let roots = vec![state.path().to_string_lossy().into_owned()];
+
+        let tools = code_tools(&runtime, &selection, &roots, Some("conv-1"));
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name()).collect();
+        assert_eq!(names, ["code_search", "code_plan_rename", "code_rename"], "only the ticked code tools");
+        let floor = |name: &str| tools.iter().find(|tool| tool.name() == name).unwrap().floor();
+        assert_eq!(floor("code_plan_rename"), silk_core::Floor::ReadOnly, "a dry run asks nobody");
+        assert_eq!(floor("code_rename"), silk_core::Floor::Mutating, "an apply asks for approval");
+
+        assert!(code_tools(&runtime, &selection, &[], None).is_empty(), "no root, no project");
+        assert!(
+            code_tools(&runtime, &["read_file".to_string()], &roots, None).is_empty(),
+            "no code tick, no code tools"
+        );
     }
 
     #[test]

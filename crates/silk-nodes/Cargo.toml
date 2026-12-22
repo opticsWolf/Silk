@@ -42,6 +42,10 @@ silk-acp.workspace = true
 # `Arc<Sandbox>` that names those directories (§9.3, D16). A crate
 # `silk-runtime` already depends on, so this adds nothing to the lock either.
 silk-sandbox.workspace = true
+# OKFGRAPH plan §8.2: `silk.agent` and the Orchestrator mount the `code_*` tools
+# a toolbox ticks, over the runtime's `craie.*` client (`silk_tools::code`). A
+# crate `silk-runtime` already depends on, so this adds nothing to the lock.
+silk-tools.workspace = true
 serde_json.workspace = true
 # §15.1's dynamic shapes: `SilkShape` is the JSON-hop form of
 # `weave_core::node::Shape`, so the two types map one for one (`PortShape` is a

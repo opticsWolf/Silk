@@ -126,6 +126,14 @@ pub struct RuntimeConfig {
     pub ledger_daemon: silk_okf::DaemonOptions,
     /// How the runtime finds and starts the `opticswolf/brocart` plugin.
     pub brocart: silk_okf::BrocartConfig,
+    /// How a standalone runtime finds and starts `craie serve` for the `code`
+    /// toolbox (OKFGRAPH plan §8.2). Inside Weave the runtime goes over the
+    /// control channel instead and this is not read.
+    pub craie: silk_tools::CraieConfig,
+    /// Whether every [`SilkRuntime::toolbox`] carries the `code` tools (ACP,
+    /// CLI). Off by default: a graph's agent ticks the `code_*` tools it wants
+    /// in its toolbox instead, and a front end opts in here.
+    pub code_tools: bool,
 }
 
 impl Default for RuntimeConfig {
@@ -149,6 +157,8 @@ impl RuntimeConfig {
             limits: Limits::default(),
             ledger_daemon: silk_okf::DaemonOptions::default(),
             brocart: silk_okf::BrocartConfig::default(),
+            craie: silk_tools::CraieConfig::default(),
+            code_tools: false,
             root,
         }
     }
@@ -176,6 +186,19 @@ impl RuntimeConfig {
     /// isolated binary/discovery directory, or a shorter start bound).
     pub fn with_brocart(mut self, config: silk_okf::BrocartConfig) -> Self {
         self.brocart = config;
+        self
+    }
+
+    /// How a standalone runtime finds and starts `craie serve` (an explicit
+    /// binary, a test's plugin root).
+    pub fn with_craie(mut self, config: silk_tools::CraieConfig) -> Self {
+        self.craie = config;
+        self
+    }
+
+    /// Put the `code` tools in every toolbox this runtime builds.
+    pub fn with_code_tools(mut self, on: bool) -> Self {
+        self.code_tools = on;
         self
     }
 

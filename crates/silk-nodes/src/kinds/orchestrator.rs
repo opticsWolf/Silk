@@ -594,6 +594,10 @@ async fn run_child(
             boxed.add(tool);
         }
     }
+    // A child's code mutations name its own run (`ctx.run_id`) as their session.
+    for tool in agent::code_tools(runtime, &selection, &roots, None) {
+        boxed.add(tool);
+    }
     // The cycle guard, in the roster: a child never receives itself, and a child
     // at depth-1 mounts no delegation tools at all.
     let below: Vec<WorkerSpec> = workers.iter().filter(|spec| spec.name != worker_name).cloned().collect();

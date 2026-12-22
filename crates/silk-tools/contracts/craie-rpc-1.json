@@ -1,0 +1,1357 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "contract": "craie-rpc",
+  "version": "1.0",
+  "namespace": "craie",
+  "coderadar": "0.19",
+  "transports": {
+    "weave-node": "craie --weave-node: weave-node 2.0 service child; {\"op\":\"rpc\"} / {\"op\":\"rpc_cancel\"} frames, replies {\"op\":\"rpc_result\"}.",
+    "serve": "craie serve --root <repo>: JSON-RPC 2.0, one JSON object per line on stdin/stdout; cancel with the $/cancelRequest notification {\"id\": k}; long calls send craie.progress notifications {\"id\", \"done\", \"message\"}."
+  },
+  "access": {
+    "read": "Runs concurrently with every other call on the project.",
+    "write": "Serialized per project with other writes and reindexes; never blocks reads.",
+    "reindex": "Serialized like write, on a worker; reports progress and returns as soon as it is cancelled.",
+    "meta": "Touches no project."
+  },
+  "errors": {
+    "-32601": "Unknown method.",
+    "-32602": "Invalid params, or CodeRadar's InvalidRequest (data.kind).",
+    "-32603": "Internal error.",
+    "-32000": "Any other CodeRadar error; data.kind names it (EngineError, RuntimeError, MissingDependency, ...).",
+    "-32800": "The call was cancelled."
+  },
+  "methods": [
+    {
+      "name": "craie.search",
+      "api": "coderadar::api::Project::search",
+      "access": "read",
+      "summary": "Keyword search over symbols; mode semantic or hybrid ranks with embroider's HTTP embeddings.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "query": {
+            "type": "string",
+            "default": ""
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "top_k": {
+            "type": "integer",
+            "default": 10
+          },
+          "mode": {
+            "type": "string",
+            "default": "keyword"
+          }
+        },
+        "required": [
+          "root",
+          "query"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.search_similar",
+      "api": "coderadar::api::Project::search_similar",
+      "access": "read",
+      "summary": "Semantic (embedding) search by text or vector.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            ],
+            "default": ""
+          },
+          "top_k": {
+            "type": "integer",
+            "default": 10
+          }
+        },
+        "required": [
+          "root",
+          "query"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.search_hybrid",
+      "api": "coderadar::api::Project::search_hybrid",
+      "access": "read",
+      "summary": "Hybrid keyword and vector search.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            ],
+            "default": ""
+          },
+          "top_k": {
+            "type": "integer",
+            "default": 10
+          },
+          "query_text": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "root",
+          "query"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.explore",
+      "api": "coderadar::api::Project::explore",
+      "access": "read",
+      "summary": "Explore the code graph around symbols or a question.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "query": {
+            "type": "string",
+            "default": ""
+          },
+          "symbols": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "direction": {
+            "type": "string",
+            "default": "both"
+          },
+          "max_files": {
+            "type": "integer",
+            "default": 8
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.node",
+      "api": "coderadar::api::Project::node",
+      "access": "read",
+      "summary": "Full details for one entity.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "entity_id": {
+            "type": "string",
+            "default": ""
+          },
+          "include_neighbors": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "root",
+          "entity_id"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.resolve",
+      "api": "coderadar::api::Project::resolve",
+      "access": "read",
+      "summary": "Resolve a name against indexed entities.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "name": {
+            "type": "string",
+            "default": ""
+          },
+          "limit": {
+            "type": "integer",
+            "default": 5
+          }
+        },
+        "required": [
+          "root",
+          "name"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.query",
+      "api": "coderadar::api::Project::query",
+      "access": "read",
+      "summary": "Run a structured CodeRadar query.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "query": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "root",
+          "query"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.module_children",
+      "api": "coderadar::api::Project::module_children",
+      "access": "read",
+      "summary": "Children of a module.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "module_id": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "root",
+          "module_id"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.callers",
+      "api": "coderadar::api::Project::callers",
+      "access": "read",
+      "summary": "Direct callers of an entity.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "entity_id": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "root",
+          "entity_id"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.callees",
+      "api": "coderadar::api::Project::callees",
+      "access": "read",
+      "summary": "Direct callees of an entity.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "entity_id": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "root",
+          "entity_id"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.affected",
+      "api": "coderadar::api::Project::affected",
+      "access": "read",
+      "summary": "Blast radius of an entity (transitive callers).",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "entity_id": {
+            "type": "string",
+            "default": ""
+          },
+          "max_depth": {
+            "type": "integer",
+            "default": 5
+          }
+        },
+        "required": [
+          "root",
+          "entity_id"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.traverse",
+      "api": "coderadar::api::Project::traverse",
+      "access": "read",
+      "summary": "Breadth-first traversal over call/import edges.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "entity_id": {
+            "type": "string",
+            "default": ""
+          },
+          "direction": {
+            "type": "string",
+            "default": "both"
+          },
+          "edge_kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "max_depth": {
+            "type": "integer",
+            "default": 3
+          }
+        },
+        "required": [
+          "root",
+          "entity_id"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.diagnose",
+      "api": "coderadar::api::Project::diagnose",
+      "access": "read",
+      "summary": "Unresolved calls and ambiguous bases.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "unresolved": {
+            "type": "boolean",
+            "default": true
+          },
+          "low_confidence": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.smells",
+      "api": "coderadar::api::Project::get_smells",
+      "access": "read",
+      "summary": "Code smell findings.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "entity_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "rule_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "strictness": {
+            "type": "string",
+            "default": "normal"
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.dead_code",
+      "api": "coderadar::api::Project::dead_code",
+      "access": "read",
+      "summary": "Dead-code findings.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "min_confidence": {
+            "type": "number",
+            "default": 0.6
+          },
+          "include_test_reachable": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_findings": {
+            "type": "integer",
+            "default": 100
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.clones",
+      "api": "coderadar::api::Project::find_clones",
+      "access": "read",
+      "summary": "Clone groups.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "min_lines": {
+            "type": "integer",
+            "default": 10
+          },
+          "min_similarity": {
+            "type": "number",
+            "default": 0.8
+          },
+          "max_groups": {
+            "type": "integer",
+            "default": 100
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.scaffolding",
+      "api": "coderadar::api::Project::find_scaffolding",
+      "access": "read",
+      "summary": "Scaffolding debt (and optional secrets).",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "include_secrets": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_findings": {
+            "type": "integer",
+            "default": 100
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.cycles",
+      "api": "coderadar::api::Project::cycles",
+      "access": "read",
+      "summary": "Call-edge strongly connected components (file, function or type level).",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "level": {
+            "type": "string",
+            "default": "file"
+          },
+          "min_size": {
+            "type": "integer",
+            "default": 2
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.coupling",
+      "api": "coderadar::api::Project::coupling",
+      "access": "read",
+      "summary": "Function hubs and per-type coupling.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "min_fanout": {
+            "type": "integer",
+            "default": 12
+          },
+          "min_complexity": {
+            "type": "integer",
+            "default": 8
+          },
+          "types": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.annotations",
+      "api": "coderadar::api::Project::annotations_on",
+      "access": "read",
+      "summary": "Annotations on a target concept.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "target": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "root",
+          "target"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.comments",
+      "api": "coderadar::api::Project::comments_on",
+      "access": "read",
+      "summary": "Comments on a target concept.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "target": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "root",
+          "target"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.annotation_history",
+      "api": "coderadar::api::Project::annotation_history",
+      "access": "read",
+      "summary": "Version history of one annotation.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "id": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "root",
+          "id"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.comment_history",
+      "api": "coderadar::api::Project::comment_history",
+      "access": "read",
+      "summary": "Version history of one comment.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "id": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "root",
+          "id"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.open_items",
+      "api": "coderadar::api::Project::open_items",
+      "access": "read",
+      "summary": "Unchecked annotation and comment task items.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.history",
+      "api": "core_indexer::api::history_of_git",
+      "access": "read",
+      "summary": "The Git content history of one file under the root.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "file": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "root",
+          "file"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.blame",
+      "api": "core_indexer::api::git_blame",
+      "access": "read",
+      "summary": "Git blame rows ({line, count, author, commit}) for one file under the root.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "file": {
+            "type": "string",
+            "default": ""
+          }
+        },
+        "required": [
+          "root",
+          "file"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.as_of",
+      "api": "coderadar::api::Project::as_of",
+      "access": "read",
+      "summary": "Entity lookup as of a point in history.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "timestamp": {
+            "type": "string",
+            "default": ""
+          },
+          "query": {
+            "type": "string",
+            "default": ""
+          },
+          "symbols": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "branch": {
+            "type": "string",
+            "default": "main"
+          },
+          "strict": {
+            "type": "boolean",
+            "default": false
+          },
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "valid": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.changes_between",
+      "api": "coderadar::api::Project::changes_between",
+      "access": "read",
+      "summary": "Changes between two timestamps.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "t1": {
+            "type": "string",
+            "default": ""
+          },
+          "t2": {
+            "type": "string",
+            "default": ""
+          },
+          "scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "branch": {
+            "type": "string",
+            "default": "main"
+          },
+          "valid": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "root",
+          "t1",
+          "t2"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.status",
+      "api": "coderadar::api::Project::status",
+      "access": "read",
+      "summary": "Index and store status for the project.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.reindex",
+      "api": "coderadar::api::Project::reindex",
+      "access": "reindex",
+      "summary": "Rebuild or refresh the index; reports progress and honours cancellation.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "with_embeddings": {
+            "type": "boolean",
+            "default": false
+          },
+          "full": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.compute_embeddings",
+      "api": "coderadar::api::Project::compute_embeddings",
+      "access": "reindex",
+      "summary": "Compute and store embeddings (over embroider's HTTP lane when configured).",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "model_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "recompute": {
+            "type": "boolean",
+            "default": false
+          },
+          "batch_size": {
+            "type": "integer",
+            "default": 32
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.replace_body",
+      "api": "coderadar::api::Project::replace_body",
+      "access": "write",
+      "summary": "Replace one function or method body (plan, or apply with dry_run false).",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "entity_id": {
+            "type": "string",
+            "default": ""
+          },
+          "new_body": {
+            "type": "string",
+            "default": ""
+          },
+          "expected_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "root",
+          "entity_id",
+          "new_body"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.update_signature",
+      "api": "coderadar::api::Project::update_signature",
+      "access": "write",
+      "summary": "Update one function or method signature (plan or apply).",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "entity_id": {
+            "type": "string",
+            "default": ""
+          },
+          "new_signature": {
+            "type": "string",
+            "default": ""
+          },
+          "inject_defaults": {
+            "type": "boolean",
+            "default": false
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "root",
+          "entity_id",
+          "new_signature"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.rename",
+      "api": "coderadar::api::Project::rename",
+      "access": "write",
+      "summary": "Rename one entity (plan or apply).",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "entity_id": {
+            "type": "string",
+            "default": ""
+          },
+          "new_name": {
+            "type": "string",
+            "default": ""
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "root",
+          "entity_id",
+          "new_name"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.create_entity",
+      "api": "coderadar::api::Project::create_entity",
+      "access": "write",
+      "summary": "Create a new entity in a file (plan or apply).",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "file_path": {
+            "type": "string",
+            "default": ""
+          },
+          "language": {
+            "type": "string",
+            "default": ""
+          },
+          "kind": {
+            "type": "string",
+            "default": ""
+          },
+          "name": {
+            "type": "string",
+            "default": ""
+          },
+          "body": {
+            "type": "string",
+            "default": ""
+          },
+          "decorators": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "anchor": {
+            "type": "string",
+            "default": "end"
+          },
+          "signature": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "root",
+          "file_path",
+          "language",
+          "kind",
+          "name",
+          "body"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.update_file",
+      "api": "coderadar::api::Project::update_file",
+      "access": "write",
+      "summary": "Sync one file into the graph, or drop it when absent.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "file_path": {
+            "type": "string",
+            "default": ""
+          },
+          "content": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "root",
+          "file_path"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.ping",
+      "api": "craie",
+      "access": "meta",
+      "summary": "Liveness check.",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.methods",
+      "api": "craie",
+      "access": "meta",
+      "summary": "The craie-rpc-1 contract: every method with its parameter schema.",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.projects",
+      "api": "craie",
+      "access": "meta",
+      "summary": "The projects this process holds, with users and idle time.",
+      "params": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    }
+  ]
+}
