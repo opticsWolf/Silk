@@ -772,6 +772,10 @@ impl GraphSeam {
                 params.insert(key.into(), value.clone());
             }
         }
+        let detail = str_of(args, "detail");
+        if !detail.trim().is_empty() {
+            params.insert("detail".into(), json!(detail.trim()));
+        }
         self.api("graph.kinds", J::Object(params))
     }
 
@@ -1394,8 +1398,8 @@ pub fn graph_tools(whitelist: Whitelist, slot: &GraphSlot) -> Vec<Arc<dyn Tool>>
         tool(
             OP_FIND,
             described(
-                "Search the node kinds this Weave can build: compact index rows (kind, name, class, subclass, summary, ports, execution, dynamic, availability). Use it to find a kind by purpose before describe_kind.",
-                "Find a kind.\n- query matches the kind id, name, summary, description, tags, aliases and port names/types; an omitted or empty query matches all.\n- class filters by class (case-insensitive); only restricts to exact kind ids.\n- limit and offset page the rows; total says how many matched.\n- Rows are compact: no controls or examples. Call describe_kind for the full declaration and preview_kind for a dynamic kind's ports and controls.\n- availability must be \"available\" to place a kind; an unavailable row says why (load its plugin set first).",
+                "Search the node kinds this Weave can build: compact index rows by default (kind, name, class, subclass, summary, ports, execution, dynamic, availability), or full declarations without examples when detail=\"full\". Use it to find a kind by purpose before describe_kind.",
+                "Find a kind.\n- query matches the kind id, name, summary, description, tags, aliases and port names/types; an omitted or empty query matches all.\n- class filters by class (case-insensitive); only restricts to exact kind ids.\n- limit and offset page the rows; total says how many matched.\n- detail defaults to \"index\" (compact rows, no controls or examples); pass \"full\" for full declarations without examples, or call describe_kind for one kind including examples and preview_kind for a dynamic kind's ports and controls.\n- find_kinds searches all kinds Weave can build and is not narrowed by the placement whitelist; use list_placeable_nodes to see only whitelisted kinds you may place (place_node still enforces the whitelist).\n- availability must be \"available\" to place a kind; an unavailable row says why (load its plugin set first).",
             ),
             object(
                 &[
@@ -1404,6 +1408,7 @@ pub fn graph_tools(whitelist: Whitelist, slot: &GraphSlot) -> Vec<Arc<dyn Tool>>
                     ("only", strings("Only these exact kind ids.")),
                     ("limit", json!({"type": "integer", "minimum": 0, "description": "Maximum number of rows to return."})),
                     ("offset", json!({"type": "integer", "minimum": 0, "description": "Number of rows to skip before returning."})),
+                    ("detail", json!({"type": "string", "enum": ["index", "full"], "default": "index", "description": "Row shape: \"index\" (compact rows, default) or \"full\" (declarations without examples)."})),
                 ],
                 &[],
             ),

@@ -474,6 +474,32 @@ async fn declaration_tools_read_the_compact_index_describe_and_preview() {
     let sent = log.lock().unwrap().iter().rev().find(|(m, _)| m == "graph.kinds").unwrap().1.clone();
     assert_eq!(sent, json!({"limit": 5, "offset": 2}), "query is optional; limit/offset pass through");
 
+    let find_schema = by(graph::OP_FIND).parameters();
+    assert_eq!(find_schema["properties"]["detail"]["enum"], json!(["index", "full"]));
+    let full = call(graph::OP_FIND, json!({"query": "choice", "detail": "full"})).await;
+    assert_eq!(full["ok"], true, "{full}");
+    let sent = log.lock().unwrap().iter().rev().find(|(m, _)| m == "graph.kinds").unwrap().1.clone();
+    assert_eq!(sent, json!({"query": "choice", "detail": "full"}), "detail passes through to graph.kinds");
+
+    let index = call(graph::OP_FIND, json!({"detail": "index"})).await;
+    assert_eq!(index["ok"], true, "{index}");
+    let sent = log.lock().unwrap().iter().rev().find(|(m, _)| m == "graph.kinds").unwrap().1.clone();
+    assert_eq!(sent, json!({"detail": "index"}));
+
+    // find_kinds is discovery across all Weave kinds, not narrowed by the placement whitelist.
+    let empty_whitelist_find =
+        graph_tools(Whitelist::default(), &slot).into_iter().find(|t| t.name() == graph::OP_FIND).unwrap();
+    let discovered: J = serde_json::from_str(
+        &empty_whitelist_find
+            .call(json!({"query": "choice"}).as_object().cloned().unwrap(), &ctx())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(discovered["ok"], true, "{discovered}");
+    let sent = log.lock().unwrap().iter().rev().find(|(m, _)| m == "graph.kinds").unwrap().1.clone();
+    assert_eq!(sent, json!({"query": "choice"}), "whitelist does not inject only into find_kinds");
+
     let described = call(graph::OP_DESCRIBE_KIND, json!({"kind": "ChoiceNode"})).await;
     assert_eq!(described["ok"], true, "{described}");
     assert_eq!(described["result"]["ports"]["outputs"][0]["type"], "float");
