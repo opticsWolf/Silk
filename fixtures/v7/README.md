@@ -40,7 +40,11 @@ newline):
 | `prompt_agent_chat.weave` | `silk.endpoint` → `silk.model` → `silk.agent`; `silk.prompt`'s `chat` (exec) → the agent's `run`; the agent's `events` → `silk.chat_display` and `silk.hook_monitor` |
 | `toolbox_role_agent.weave` | `silk.toolchain` + `silk.mcp_server` → `silk.toolbox` → `silk.toolset` → `silk.role` → `silk.agent`; `silk.task` → `silk.plan_viewer` |
 | `orchestrator_workers.weave` | `silk.model_endpoint` + `silk.opencode_zen` → `silk.model_fallback` → `silk.worker` → `silk.worker` → `silk.orchestrator`; `silk.prompt` → the orchestrator; its `events` → `silk.chat_display` and `silk.task_hub` |
-| `classifier_kg_pipeline.weave` | `silk.classifier_loader` + `silk.jev_loader` → `silk.ensemble`; the loader → `silk.classifier`; `silk.onnx_loader` (role `embedding`) + `silk.reranker_loader` → `silk.knowledge_graph`; `silk.converter_settings` → `silk.document_converter` |
+| `classifier_pipeline.weave` | `silk.classifier_loader` + `silk.jev_loader` → `silk.ensemble`; the loader → `silk.classifier`; `silk.onnx_loader` (role `embedding`) and `silk.reranker_loader` stand ready for a Brocart graph; `silk.converter_settings` → `silk.document_converter` |
+
+The knowledge-graph node kinds (`silk.knowledge_graph`, `silk.okf_ingest`,
+`silk.okf_query`) moved to the `opticswolf/brocart` plugin, so no fixture here
+places one; Weave's own fixture uses `brocart.knowledge_graph` instead.
 
 ## Two places the declarations, not the sketch, decide
 
@@ -56,7 +60,7 @@ Both are visible in the files, and both are why `tests/v7_fixtures.rs` checks th
 * **`silk_classifier` is not `classifier_model`.** `silk.ensemble`'s `classifier`
   output and `silk.classifier`'s `classifier` output are `silk_classifier`; the
   only declared inlet of that type is `silk.agent`'s `classifier`. So
-  `classifier_kg_pipeline.weave` stops at the chain: both loaders feed the
+  `classifier_pipeline.weave` stops at the chain: both loaders feed the
   ensemble's `classifier_a`/`classifier_b`, the decision loader feeds
   `silk.classifier`'s `classifier_model`, and the `silk_classifier` outputs are
   what an agent consumes in a graph that has one.

@@ -1,8 +1,15 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! M-S10 Wave 2's gate: the three knowledge-graph kinds, the persistent memory
-//! and the sandboxed WASM tool loader, driven the way a canvas drives them.
+//! M-S10 Wave 2's gate, trimmed for M4b: the knowledge tools, the persistent
+//! memory and the sandboxed WASM tool loader, driven the way a canvas drives
+//! them.
+//!
+//! The three knowledge-graph node kinds (`silk.knowledge_graph`,
+//! `silk.okf_ingest`, `silk.okf_query`) moved to the `opticswolf/brocart`
+//! plugin (§10.8, D12). `silk.okf_tools` stays in Silk and emits the same
+//! `silk_toolset` descriptor; its tools call Brocart over `brocart.*` JSON-RPC,
+//! which `silk-okf`'s gated `brocart_live` test covers end to end.
 //!
 //! What is provable without a process is proved here: every declaration keeps
 //! `weave-declaration-2`, every port a node emits is a value its own type accepts,
@@ -12,12 +19,8 @@
 //!
 //! The live halves are covered by their units' own decisions:
 //!
-//! * a knowledge graph is a process (`okf serve`), and a fake owner for the ops
-//!   surface does not exist: `silk-okf`'s scripted owner is `#[cfg(test)]` inside
-//!   that crate, and its `fake-okf-serve` binary answers `/health` and the lease
-//!   routes only. So what is gated here is the dry run (a context with no
-//!   runtime) and every refusal that is decided *before* a daemon is asked, which
-//!   is the set a canvas can produce;
+//! * a knowledge graph is a process (Brocart), so what is gated here is the dry
+//!   run (a context with no runtime) and the descriptor a toolbox accepts;
 //! * a `.wasm` component would have to be compiled for `wasm32-wasip2` in a test
 //!   run, so what is gated here is the pin gauntlet Standing Rule 4 requires: a
 //!   missing file, a non-component, a mismatched `expected_sha256`, an unpinned
@@ -32,12 +35,9 @@ use serde_json::{json, Value};
 use silk_nodes::contract::violations;
 use silk_nodes::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use silk_nodes::kinds::memory::{MemoryKernel, DEFAULT_NAMESPACE, RECALL_LIMIT, TOOLS};
-use silk_nodes::kinds::okf_ingest::{
-    looks_like_a_path, sources_of, split_list, title_of, OkfIngestKernel, Source, DRY_RUN, NO_GRAPH,
-};
-use silk_nodes::kinds::okf_query::{ask_params, context_text, dry_run_status, mode_of, MAX_CONTEXT_CHARS};
 use silk_nodes::kinds::okf_tools::{
-    floor_of as tools_floor, offered, raise_for_ingest, OkfToolsKernel, TOOL_INGEST, TOOL_READ, TOOL_SEARCH,
+    floor_of as tools_floor, offered, raise_for_ingest, OkfToolsKernel, NO_GRAPH, TOOL_INGEST, TOOL_READ,
+    TOOL_SEARCH,
 };
 use silk_nodes::kinds::tool_loader::{
     floor_of as loader_floor, loaded_status, ToolLoaderKernel, EXEC, NEEDS_RUNTIME, NO_COMPONENT,
@@ -47,9 +47,8 @@ use silk_nodes::sinks::RecordingSink;
 use silk_nodes::{catalog, kind};
 use silk_runtime::{RuntimeConfig, SilkRuntime};
 
-/// The five kinds this gate is about, in the order the registry lists them.
-const KINDS: [&str; 5] =
-    ["silk.okf_ingest", "silk.okf_query", "silk.okf_tools", "silk.memory", "silk.tool_loader"];
+/// The three kinds this gate is about, in the order the registry lists them.
+const KINDS: [&str; 3] = ["silk.okf_tools", "silk.memory", "silk.tool_loader"];
 
 /// A Silk runtime on a temporary root: its own pin store, its own grants, no
 /// `~/.weave/silk` and no network.
@@ -95,7 +94,7 @@ fn workspace() -> tempfile::TempDir {
 }
 
 // ---------------------------------------------------------------------------
-// The contract, for all five
+// The contract, for all three
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -119,7 +118,10 @@ fn every_kind_this_gate_covers_keeps_the_declaration_contract() {
     for id in KINDS {
         assert!(registered.contains(&id), "{id} is declared but not in the registry");
     }
-    assert_eq!(registered.len(), 53, "§15.1's 38 kinds + M8 vram_manager + 14 M-S10 kinds");
+    assert_eq!(registered.len(), 50, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds");
+    for moved in ["silk.knowledge_graph", "silk.okf_ingest", "silk.okf_query"] {
+        assert!(kind(moved).is_none(), "{moved} moved to opticswolf/brocart");
+    }
 }
 
 #[test]
@@ -159,9 +161,7 @@ fn every_kernels_own_declaration_is_the_one_the_registry_publishes() {
     // `SilkKernel::declaration` is an associated function, so each kind states
     // its own here: what a node reports about itself has to be the file the
     // catalogue ships, or a canvas and a saved graph disagree about the ports.
-    let declared: [(&str, Value); 5] = [
-        ("silk.okf_ingest", OkfIngestKernel::declaration()),
-        ("silk.okf_query", silk_nodes::kinds::okf_query::OkfQueryKernel::declaration()),
+    let declared: [(&str, Value); 3] = [
         ("silk.okf_tools", OkfToolsKernel::declaration()),
         ("silk.memory", MemoryKernel::declaration()),
         ("silk.tool_loader", ToolLoaderKernel::declaration()),
@@ -192,217 +192,6 @@ fn a_node_just_dropped_on_a_canvas_answers_instead_of_failing() {
         assert!(!sink.frames().is_empty(), "{id} showed nothing at all");
         assert!(!outputs.is_empty(), "{id} produced nothing at all");
     }
-}
-
-// ---------------------------------------------------------------------------
-// silk.okf_ingest
-// ---------------------------------------------------------------------------
-
-#[test]
-fn an_ingest_with_no_graph_ingests_nothing_and_says_which_wire_to_make() {
-    let (outcome, sink) = detached(&mut OkfIngestKernel, PortValues::new());
-    let outputs = outcome.expect("a missing graph is not a failure");
-    assert_eq!(outputs.get("ingested_count"), Some(&json!(0)));
-    assert_eq!(outputs.get("knowledge_graph"), Some(&Value::Null));
-    let report = outputs.get("job_report").expect("a report");
-    assert_eq!(report["mode"], DRY_RUN);
-    assert_eq!(report["sources"], json!([]));
-    assert_eq!(report["note"], NO_GRAPH);
-    assert_eq!(shown(&sink, "status"), NO_GRAPH);
-}
-
-#[test]
-fn an_ingest_with_no_runtime_writes_nothing_and_reports_every_source() {
-    let folder = workspace();
-    let note = folder.path().join("note.md");
-    std::fs::write(&note, "# a note\n\nsomething worth keeping\n").expect("a note");
-    let inputs = PortValues::new()
-        .with("knowledge_graph", json!({"db_path": "knowledge/db.db"}))
-        .with(
-            "sources",
-            json!([note.to_string_lossy(), "C:/nowhere/gone.md", "this sentence is prose, and stays prose",]),
-        )
-        .with("tags", "alpha, beta");
-
-    let (outcome, sink) = detached(&mut OkfIngestKernel, inputs);
-    let outputs = outcome.expect("a dry run is not a failure");
-    assert_eq!(outputs.get("ingested_count"), Some(&json!(0)), "nothing was written");
-    let report = outputs.get("job_report").expect("a report");
-    assert_eq!(report["mode"], DRY_RUN);
-    assert_eq!(report["tags"], json!(["alpha", "beta"]));
-    let rows = report["sources"].as_array().expect("rows");
-    assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0]["kind"], "file");
-    assert_eq!(rows[0]["would"], "import");
-    assert_eq!(rows[1]["kind"], "missing");
-    assert_eq!(rows[1]["ok"], json!(false), "a file that is not there is never remembered");
-    assert_eq!(rows[2]["kind"], "text");
-    assert_eq!(rows[2]["would"], "ingest");
-    assert_eq!(rows[2]["title"], "this sentence is prose, and stays prose");
-    let status = shown(&sink, "status");
-    assert!(status.starts_with("dry run: 3 source(s) ready"), "{status}");
-    // The handle passes through, so the graph can be queried downstream.
-    assert_eq!(outputs.get("knowledge_graph"), Some(&json!({"db_path": "knowledge/db.db"})));
-}
-
-#[test]
-fn a_batch_with_nothing_in_it_starts_nothing() {
-    // A graph is a process: a node with no sources must not launch one to write
-    // nothing to. It answers with an empty report and says so.
-    let inputs = PortValues::new()
-        .with("knowledge_graph", json!({"db_path": "knowledge/db.db"}))
-        .with("sources", json!([]));
-    let (outcome, sink) = detached(&mut OkfIngestKernel, inputs);
-    let outputs = outcome.expect("an empty batch is not a failure");
-    assert_eq!(outputs.get("ingested_count"), Some(&json!(0)));
-    let report = outputs.get("job_report").expect("a report");
-    assert_eq!(report["sources"], json!([]));
-    assert_eq!(report["db_path"], "knowledge/db.db");
-    let status = shown(&sink, "status");
-    assert!(status.starts_with("dry run: 0 source(s) ready"), "{status}");
-}
-
-#[test]
-fn a_wire_that_is_not_a_graph_is_refused_by_name_before_anything_is_asked() {
-    // `okf_graph` needs a `db_path`: an empty one is not a graph.
-    let inputs = PortValues::new().with("knowledge_graph", json!({"lane": "a"}));
-    let error = detached(&mut OkfIngestKernel, inputs).0.expect_err("a refused wire");
-    assert!(error.message.contains("'knowledge_graph' is not a knowledge graph"), "{}", error.message);
-    assert!(error.message.contains("db_path"), "{}", error.message);
-}
-
-#[test]
-fn a_source_is_read_as_a_path_only_when_it_is_spelt_like_one() {
-    assert!(looks_like_a_path("notes/2026-05-01.md"));
-    assert!(looks_like_a_path("C:\\work\\note.md"));
-    assert!(looks_like_a_path("report.pdf"));
-    assert!(!looks_like_a_path("remember this, please"));
-    assert!(!looks_like_a_path("a sentence.\nand a second line, which is prose"));
-    assert!(!looks_like_a_path(""));
-
-    let folder = workspace();
-    let note = folder.path().join("kept.md");
-    std::fs::write(&note, "kept\n").expect("a note");
-    let sources = sources_of(Some(&json!([
-        note.to_string_lossy(),
-        "gone.md",
-        {"text": "a fact", "title": "Fact one", "tags": ["x", "y"]},
-    ])))
-    .expect("three sources");
-    assert_eq!(sources.len(), 3);
-    assert!(matches!(&sources[0], Source::File(path) if path.ends_with("kept.md")));
-    assert!(matches!(&sources[1], Source::Missing { path, .. } if path == "gone.md"));
-    match &sources[2] {
-        Source::Text { text, title, tags } => {
-            assert_eq!(text, "a fact");
-            assert_eq!(title, "Fact one");
-            assert_eq!(tags, &vec!["x".to_string(), "y".to_string()]);
-        }
-        other => panic!("{other:?}"),
-    }
-    // A shape nobody can ingest names the index that carried it.
-    let error = sources_of(Some(&json!(["ok.md", 42]))).expect_err("a number is not a source");
-    assert!(error.message.contains("sources[1]"), "{}", error.message);
-}
-
-#[test]
-fn a_title_is_the_first_line_cut_to_something_a_tree_can_draw() {
-    assert_eq!(title_of("# Heading\n\nbody"), "# Heading");
-    assert_eq!(title_of("\n\nthe second line\n"), "the second line");
-    assert_eq!(title_of("   "), "Untitled");
-    assert_eq!(title_of(&"x".repeat(200)).chars().count(), 80);
-    assert_eq!(split_list(" a, b ,, c "), vec!["a", "b", "c"]);
-    assert!(split_list("").is_empty());
-}
-
-// ---------------------------------------------------------------------------
-// silk.okf_query
-// ---------------------------------------------------------------------------
-
-#[test]
-fn a_query_with_no_graph_returns_nothing_and_says_which_wire_to_make() {
-    let inputs = PortValues::new().with("query", "what did we decide");
-    let (outcome, sink) = detached(&mut silk_nodes::kinds::okf_query::OkfQueryKernel, inputs);
-    let outputs = outcome.expect("a missing graph is not a failure");
-    assert_eq!(outputs.get("results"), Some(&json!([])));
-    assert_eq!(outputs.get("context_text"), Some(&json!("")));
-    assert_eq!(outputs.get("count"), Some(&json!(0)));
-    assert_eq!(shown(&sink, "status"), NO_GRAPH);
-}
-
-#[test]
-fn a_mode_is_one_of_the_four_and_a_typo_names_itself() {
-    let inputs = PortValues::new().with("mode", "vector");
-    assert_eq!(mode_of(&inputs).unwrap(), "vector");
-    assert_eq!(mode_of(&PortValues::new()).unwrap(), "hybrid");
-    let error = mode_of(&PortValues::new().with("mode", "semantic")).expect_err("a typo");
-    assert!(error.message.contains("hybrid, vector, keyword, graph"), "{}", error.message);
-}
-
-#[test]
-fn each_mode_asks_a_different_question() {
-    // Hybrid overrides nothing: the graph's own fused answer is the default.
-    let hybrid = ask_params("why", "hybrid", 8);
-    assert_eq!(hybrid.get("query"), Some(&json!("why")));
-    assert_eq!(hybrid.get("limit"), Some(&json!(8)));
-    assert!(hybrid.get("target").is_none(), "hybrid names no arm, so the graph decides");
-    assert!(hybrid.get("rank").is_none());
-
-    let vector = ask_params("why", "vector", 3);
-    assert_eq!(vector.get("target"), Some(&json!("chunks")));
-    assert_eq!(vector.get("rank"), Some(&json!("none")));
-
-    let keyword = ask_params("why", "keyword", 3);
-    assert_eq!(keyword.get("target"), Some(&json!("concepts")));
-    assert_eq!(keyword.get("rank"), Some(&json!("none")));
-
-    let graph = ask_params("why", "graph", 3);
-    assert_eq!(graph.get("target"), Some(&json!("chunks")));
-    assert!(graph.get("rank").is_none(), "a walk still wants the graph's own order");
-}
-
-#[test]
-fn a_context_block_is_prose_without_scores_and_stops_at_its_bound() {
-    let results = vec![
-        json!({"title": "Alpha", "chunk_text": "one", "relevance_score": 0.9}),
-        json!({"title": "Alpha", "chunk_text": "one"}),
-        json!({"title": "Beta", "description": "two"}),
-        json!({"concept_id": "concept:gamma"}),
-    ];
-    let text = context_text(&results);
-    assert_eq!(text, "- Alpha: one\n- Beta: two\n- concept:gamma");
-    assert!(!text.contains("0.9"), "a score in the context is a number a model reasons about");
-
-    // A long tail is dropped on a line boundary rather than cut mid-word.
-    let long: Vec<Value> =
-        (0..200).map(|n| json!({"title": format!("hit {n}"), "chunk_text": "x".repeat(50)})).collect();
-    let bounded = context_text(&long);
-    assert!(bounded.len() <= MAX_CONTEXT_CHARS + 64, "{}", bounded.len());
-    assert!(!bounded.ends_with('x') || bounded.ends_with(&"x".repeat(50)), "cut mid-line");
-    assert!(bounded.starts_with("- hit 0: "), "{bounded}");
-}
-
-#[test]
-fn a_dry_run_says_what_would_have_been_asked() {
-    assert_eq!(
-        dry_run_status("why", "hybrid", "knowledge/db.db"),
-        "dry run: 'why' would be asked in hybrid, nothing read · knowledge/db.db"
-    );
-    assert_eq!(
-        dry_run_status("", "graph", "db"),
-        "dry run: '(newest)' would be asked in graph, nothing read · db"
-    );
-}
-
-#[test]
-fn a_query_with_a_graph_but_no_runtime_still_answers_nothing() {
-    let inputs =
-        PortValues::new().with("knowledge_graph", json!({"db_path": "knowledge/db.db"})).with("query", "why");
-    let (outcome, sink) = detached(&mut silk_nodes::kinds::okf_query::OkfQueryKernel, inputs);
-    let outputs = outcome.expect("a dry run is not a failure");
-    assert_eq!(outputs.get("count"), Some(&json!(0)));
-    let status = shown(&sink, "status");
-    assert!(status.starts_with("dry run: 'why' would be asked in hybrid"), "{status}");
 }
 
 // ---------------------------------------------------------------------------
@@ -457,6 +246,15 @@ fn a_toolset_with_no_graph_is_no_toolset() {
     assert_eq!(outputs.get("toolset"), Some(&Value::Null));
     assert_eq!(outputs.get("tools"), Some(&json!([])));
     assert_eq!(shown(&sink, "status"), NO_GRAPH);
+}
+
+#[test]
+fn a_wire_that_is_not_a_graph_is_refused_by_name_before_anything_is_asked() {
+    // `okf_graph` needs a `db_path`: an empty one is not a graph.
+    let inputs = PortValues::new().with("knowledge_graph", json!({"lane": "a"}));
+    let error = detached(&mut OkfToolsKernel, inputs).0.expect_err("a refused wire");
+    assert!(error.message.contains("'knowledge_graph' is not a knowledge graph"), "{}", error.message);
+    assert!(error.message.contains("db_path"), "{}", error.message);
 }
 
 // ---------------------------------------------------------------------------

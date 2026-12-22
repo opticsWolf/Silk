@@ -27,8 +27,8 @@ silk-runtime.workspace = true
 silk-core.workspace = true
 silk-ledger.workspace = true
 silk-mcp.workspace = true
-# §12's lane seam: the Knowledge Graph hands `OkfDaemonManager::ensure_with` a
-# `LaneConfig`, and the ONNX roles read okfgraph's model registry through
+# §12's lane seam: `silk.okf_tools` calls the `opticswolf/brocart` plugin through
+# `silk_okf::Brocart`, and the ONNX roles read okfgraph's model registry through
 # `silk_okf::models` instead of copying its tables. A crate `silk-runtime`
 # already depends on, so this adds nothing to the lock (§15.1).
 silk-okf.workspace = true

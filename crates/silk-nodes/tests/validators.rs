@@ -281,7 +281,7 @@ fn okf_graph() {
     passes("okf_graph", json!({"db_path": "/w/graph", "space": "default", "lane": "local"}));
     let message = refusal("okf_graph", json!({"space": "default"}));
     assert!(message.contains("needs \"db_path\""), "{message}");
-    assert!(message.contains("wire a Silk Knowledge Graph node"), "{message}");
+    assert!(message.contains("wire a brocart.knowledge_graph node"), "{message}");
 }
 
 #[test]

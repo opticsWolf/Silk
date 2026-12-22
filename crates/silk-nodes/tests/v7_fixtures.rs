@@ -33,7 +33,7 @@ use silk_nodes::{control_violations, declaration, is_legacy_v6_class, kind, Kind
 /// Named rather than discovered, so deleting one is a failure and not a smaller
 /// suite: the four are the four graphs the plan's §18 pass ships.
 const FIXTURES: &[&str] = &[
-    "classifier_kg_pipeline.weave",
+    "classifier_pipeline.weave",
     "orchestrator_workers.weave",
     "prompt_agent_chat.weave",
     "toolbox_role_agent.weave",

@@ -291,76 +291,6 @@
       }
     },
     {
-      "id": "a4000000-0000-4000-8000-000000000007",
-      "class": "silk.knowledge_graph",
-      "document": {
-        "uid": "a4000000-0000-4000-8000-000000000007",
-        "class": "silk.knowledge_graph",
-        "title": "Knowledge Graph",
-        "state": "NORMAL",
-        "recorded": true,
-        "meta": {
-          "pos": [
-            380.0,
-            360.0
-          ],
-          "size": null,
-          "minimized": false,
-          "color": null
-        },
-        "inputs": [
-          [
-            "roots",
-            "dirpath_list"
-          ],
-          [
-            "embedder",
-            "embedder_model"
-          ],
-          [
-            "onnx_embedder",
-            "onnx_embedder"
-          ],
-          [
-            "reranker",
-            "reranker_model"
-          ],
-          [
-            "image_model",
-            "image_model"
-          ],
-          [
-            "db_path",
-            "filepath"
-          ],
-          [
-            "bundle_root",
-            "dirpath"
-          ],
-          [
-            "embed_source",
-            "string"
-          ],
-          [
-            "embedding_dim",
-            "string"
-          ]
-        ],
-        "outputs": [
-          [
-            "knowledge",
-            "okf_graph"
-          ]
-        ],
-        "params": {
-          "db_path": "D:/docs/.silk/knowledge.db",
-          "bundle_root": "D:/docs/.silk/okf",
-          "embed_source": "onnx",
-          "embedding_dim": "512"
-        }
-      }
-    },
-    {
       "id": "a4000000-0000-4000-8000-000000000008",
       "class": "silk.converter_settings",
       "document": {
@@ -508,20 +438,6 @@
       "source_port_name": "model_obj",
       "target_node_id": "a4000000-0000-4000-8000-000000000004",
       "target_port_name": "classifier_model",
-      "type": "NodeTrace"
-    },
-    {
-      "source_node_id": "a4000000-0000-4000-8000-000000000005",
-      "source_port_name": "model_obj",
-      "target_node_id": "a4000000-0000-4000-8000-000000000007",
-      "target_port_name": "embedder",
-      "type": "NodeTrace"
-    },
-    {
-      "source_node_id": "a4000000-0000-4000-8000-000000000006",
-      "source_port_name": "reranker",
-      "target_node_id": "a4000000-0000-4000-8000-000000000007",
-      "target_port_name": "reranker",
       "type": "NodeTrace"
     },
     {

@@ -9,10 +9,12 @@
 //! * [`KINDS`] — every v7 kind, in §15.1's row order. `weave-silk` registers
 //!   each row with Weave's `Catalog`, `silk-cli` lists them, and one [`KindEntry`]
 //!   holds a kind's declaration text and its constructor.
-//! * [`LEGACY_V6_CLASSES`] — the 40 V6 Silk class names and the `silk.*` kind
-//!   that replaces each. A v6 `.weave` file names one of these, and Weave's Silk
+//! * [`LEGACY_V6_CLASSES`] — the 40 V6 Silk class names and the kind that
+//!   replaces each. A v6 `.weave` file names one of these, and Weave's Silk
 //!   version guard refuses it by name ([`is_legacy_v6_class`]) saying what to
-//!   make instead ([`legacy_v6_replacement`]).
+//!   make instead ([`legacy_v6_replacement`]). One replacement is a Brocart kind
+//!   (`brocart.knowledge_graph`): the knowledge-graph node kinds moved to the
+//!   `opticswolf/brocart` plugin (§10.8, D12).
 //!
 //! ## Why the two are separate
 //!
@@ -95,7 +97,6 @@ pub const KINDS: &[KindEntry] = &[
     crate::kinds::jev_loader::ENTRY,
     crate::kinds::classifier::ENTRY,
     crate::kinds::ensemble::ENTRY,
-    crate::kinds::knowledge_graph::ENTRY,
     crate::kinds::mcp_server::ENTRY,
     crate::kinds::mcp_aggregator::ENTRY,
     crate::kinds::document_nodes::DOCUMENT_ENTRY,
@@ -105,12 +106,11 @@ pub const KINDS: &[KindEntry] = &[
     // §20's VRAM manager is the one kind no V6 class replaces: M8 is new work,
     // so it sits after §15.1's rows rather than inside them.
     crate::kinds::vram_manager::ENTRY,
-    // §20's M-S10 group: the three knowledge-graph kinds, the persistent memory,
+    // §20's M-S10 group: the knowledge tools, the persistent memory,
     // the WASM tool loader, the eight multi-agent topologies and model router,
     // and the external ACP worker. They are new work like the VRAM manager, so
     // they follow §15.1's rows rather than being threaded through them.
-    crate::kinds::okf_ingest::ENTRY,
-    crate::kinds::okf_query::ENTRY,
+    // The knowledge-graph node kinds moved to `opticswolf/brocart` (§10.8, D12).
     crate::kinds::okf_tools::ENTRY,
     crate::kinds::memory::ENTRY,
     crate::kinds::tool_loader::ENTRY,
@@ -167,7 +167,7 @@ pub const LEGACY_V6_CLASSES: &[LegacyV6Class] = &[
     LegacyV6Class { class: "JevLoaderNode", replacement: "silk.jev_loader" },
     LegacyV6Class { class: "SilkClassifierNode", replacement: "silk.classifier" },
     LegacyV6Class { class: "SilkEnsembleNode", replacement: "silk.ensemble" },
-    LegacyV6Class { class: "SilkKnowledgeGraphNode", replacement: "silk.knowledge_graph" },
+    LegacyV6Class { class: "SilkKnowledgeGraphNode", replacement: "brocart.knowledge_graph" },
     LegacyV6Class { class: "SilkMCPServerNode", replacement: "silk.mcp_server" },
     LegacyV6Class { class: "SilkMCPAggregatorNode", replacement: "silk.mcp_aggregator" },
     LegacyV6Class { class: "SilkDocumentConverterNode", replacement: "silk.document_converter" },
@@ -205,12 +205,13 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn the_catalog_is_fifty_three_kinds_in_plan_order() {
+    fn the_catalog_is_fifty_kinds_in_plan_order() {
         let kinds = catalog();
         // §15.1's 38 rows, plus §20's 15 new kinds: M8's VRAM manager and
         // M-S10's 14 kinds (five knowledge/memory/tool-loader, eight
-        // topologies/router, and the external ACP worker).
-        assert_eq!(kinds.len(), 53, "§15.1's 38 kinds + M8 vram_manager + 14 M-S10 kinds");
+        // topologies/router, and the external ACP worker), minus the three
+        // knowledge-graph kinds that moved to `opticswolf/brocart`.
+        assert_eq!(kinds.len(), 50, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds");
         for entry in kinds {
             assert!(entry.id.starts_with("silk."), "{}: not a Silk kind id", entry.id);
             assert_eq!(declaration::kind(&entry.declaration()), Some(entry.id));
@@ -253,10 +254,10 @@ mod tests {
     }
 
     #[test]
-    fn every_legacy_class_names_a_registered_kind() {
+    fn every_legacy_class_names_a_registered_kind_or_a_brocart_kind() {
         for legacy in LEGACY_V6_CLASSES {
             assert!(
-                kind(legacy.replacement).is_some(),
+                kind(legacy.replacement).is_some() || legacy.replacement.starts_with("brocart."),
                 "{}: replacement {} is not a registered kind",
                 legacy.class,
                 legacy.replacement
@@ -266,15 +267,17 @@ mod tests {
 
     #[test]
     fn the_legacy_table_follows_the_catalogs_order() {
-        // The non-alias rows are the 38 kinds in §15.1 order: the two
-        // deprecated ONNX classes share `silk.onnx_loader` and sit beside it. A
-        // kind that replaces no V6 class — §20's `silk.vram_manager` — has no
-        // row here, and is left out of the comparison rather than added to the
-        // table.
+        // The non-alias rows are the 37 kinds in §15.1 order: the two
+        // deprecated ONNX classes share `silk.onnx_loader` and sit beside it,
+        // and `SilkKnowledgeGraphNode`'s replacement is Brocart's kind rather
+        // than a registered `silk.*` one. A kind that replaces no V6 class —
+        // §20's `silk.vram_manager` — has no row here, and is left out of the
+        // comparison rather than added to the table.
         let mut seen = BTreeSet::new();
         let rows: Vec<&str> = LEGACY_V6_CLASSES
             .iter()
             .map(|legacy| legacy.replacement)
+            .filter(|replacement| replacement.starts_with("silk."))
             .filter(|replacement| seen.insert(*replacement))
             .collect();
         let kinds: Vec<&str> = catalog()
@@ -293,6 +296,7 @@ mod tests {
         assert_eq!(legacy_v6_replacement("SilkTaskNode"), Some("silk.task"));
         assert_eq!(legacy_v6_replacement("SilkOnnxEmbedderNode"), Some("silk.onnx_loader"));
         assert_eq!(legacy_v6_replacement("SilkOnnxRerankerNode"), Some("silk.onnx_loader"));
+        assert_eq!(legacy_v6_replacement("SilkKnowledgeGraphNode"), Some("brocart.knowledge_graph"));
     }
 
     #[test]

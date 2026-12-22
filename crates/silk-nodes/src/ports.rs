@@ -556,7 +556,7 @@ fn okf_graph(value: &Value) -> Result<(), String> {
         return Err(not_a_map("okf_graph", value));
     };
     if !truthy_field(map, "db_path") {
-        return Err("needs \"db_path\" (the database it serves); wire a Silk Knowledge Graph node".into());
+        return Err("needs \"db_path\" (the database it serves); wire a brocart.knowledge_graph node".into());
     }
     Ok(())
 }
