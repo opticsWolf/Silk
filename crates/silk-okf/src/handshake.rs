@@ -23,22 +23,10 @@ use crate::binary::{self, OkfBinary, SessionServer};
 use crate::daemon::DaemonOptions;
 use crate::discovery::{DiscoveryRecord, LockedRefusal, LOCKED_EXIT};
 use crate::error::{Error, Result};
-use crate::lanes::LaneConfig;
 use crate::log_tail::{open_stderr, rotate_if_due, rotation_lock_path, stderr_path, RotationLock, Tail};
-use crate::paths;
 
 /// How long the start loop looks for the record.
 const POLL: Duration = Duration::from_millis(50);
-
-/// What kind of server a start is choosing (M1b).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Role {
-    /// A knowledge graph: `okf serve`, full mode, unchanged.
-    Graph,
-    /// The workspace session database: `canette`, or `okf serve --mode
-    /// session` when no `canette` is found.
-    Session,
-}
 
 /// An owner that answers for a database, ready to be leased.
 pub(crate) struct Found {
@@ -73,39 +61,19 @@ pub(crate) struct StartHandshake {
 }
 
 impl StartHandshake {
-    /// Resolve and probe the binary, and write the lane's settings: everything
-    /// a start needs before anything is spawned.
-    pub(crate) async fn prepare(
-        db: &Path,
-        lane: Option<&LaneConfig>,
-        options: &DaemonOptions,
-        role: Role,
-    ) -> Result<StartHandshake> {
-        let (exe, session_server) = match role {
-            Role::Graph => {
-                let exe = match &options.exe {
-                    Some(path) => path.clone(),
-                    None => binary::find_okf()?,
-                };
-                (exe, None)
-            }
-            Role::Session => {
-                let server = binary::find_session_server(options.canette.as_deref(), options.exe.as_deref())?;
-                let exe = server.path().to_path_buf();
-                (exe, Some(server))
-            }
-        };
+    /// Resolve and probe the session server: everything a start needs before
+    /// anything is spawned.
+    pub(crate) async fn prepare(db: &Path, options: &DaemonOptions) -> Result<StartHandshake> {
+        let server = binary::find_session_server(options.canette.as_deref(), options.exe.as_deref())?;
+        let exe = server.path().to_path_buf();
         let probed = binary::probe(&exe).await?;
         // The chosen server is a fact about this start; write it down so a
         // person (or a CI log) can see whether canette or the okf fallback
         // served the session database.
-        if let Some(server) = &session_server {
-            eprintln!("Silk: session database {} uses {}", db.display(), server.describe());
-        }
-        let args = match &session_server {
-            Some(SessionServer::Canette(_)) => session_args(db, options, true),
-            Some(SessionServer::Okf(_)) => session_args(db, options, false),
-            None => serve_args(db, lane, options)?,
+        eprintln!("Silk: session database {} uses {}", db.display(), server.describe());
+        let args = match &server {
+            SessionServer::Canette(_) => session_args(db, options, true),
+            SessionServer::Okf(_) => session_args(db, options, false),
         };
         Ok(StartHandshake {
             db: db.to_path_buf(),
@@ -316,38 +284,23 @@ async fn connect_url(db: &Path, url: &str) -> Result<OkfClient> {
     })
 }
 
-/// `okf serve`'s arguments for `db` on `lane` (okfgraph's defaults when none
-/// is named), with the lane's settings file written first when it decides
-/// anything.
-fn serve_args(db: &Path, lane: Option<&LaneConfig>, options: &DaemonOptions) -> Result<Vec<String>> {
-    let unwired;
-    let lane = match lane {
-        Some(lane) => lane,
-        None => {
-            unwired = LaneConfig::unwired();
-            &unwired
-        }
-    };
-    // A lane that decides nothing needs no file: `okf serve` then runs on
-    // its own defaults, which is exactly lane A.
-    let settings = if lane.settings().is_empty() {
-        None
-    } else {
-        let path = paths::settings_path(db);
-        lane.write_settings(&path)?;
-        Some(path)
-    };
-    Ok(lane.serve_args(db, settings.as_deref(), options.idle_exit, options.log.as_deref()))
-}
-
 /// The session database's server arguments (M1b).
 ///
 /// `canette` defaults to session mode and takes no `--log-file` flag; the
 /// fallback `okf` serves the same session ops only when told `--mode session`.
 fn session_args(db: &Path, options: &DaemonOptions, canette: bool) -> Vec<String> {
-    let lane = LaneConfig::unwired();
-    let log = if canette { None } else { options.log.as_deref() };
-    let mut args = lane.serve_args(db, None, options.idle_exit, log);
+    let mut args = vec!["--db-path".to_string(), db.to_string_lossy().into_owned()];
+    if !canette {
+        if let Some(log) = options.log.as_deref() {
+            args.push("--log-file".into());
+            args.push(log.to_string_lossy().into_owned());
+        }
+    }
+    args.push("serve".into());
+    args.push("--port".into());
+    args.push("0".into());
+    args.push("--idle-exit".into());
+    args.push(options.idle_exit.as_secs().max(1).to_string());
     if !canette {
         args.push("--mode".into());
         args.push("session".into());

@@ -6,14 +6,14 @@
 //! Every op is one `POST /ops/<op>` with a param struct from
 //! `okfgraph::meta::contract` and a typed output, so a renamed or retyped field
 //! is a compile error here rather than a silent `null` at run time. The list is
-//! §12.4's, plus `pin_info` and `lanes` — the two the node shows beside its lane
-//! row (§12.3) — and nothing else: an op Silk does not use is not a method,
-//! which keeps this surface honest about what a graph is asked to do.
+//! §12.4's, plus `pin_info` and `lanes` — the two a knowledge-graph view shows
+//! beside its lane row (§12.3) — and nothing else: an op Silk does not use is
+//! not a method, which keeps this surface honest about what a graph is asked
+//! to do. Silk's agent tools reach Brocart through [`crate::Brocart`]'s
+//! `brocart.*` RPC methods; these typed wrappers serve the session database.
 //!
 //! A refusal comes back as [`crate::error::Error::Okf`] with okf's `code`,
-//! `fields` and `remedy`; a pin refusal becomes
-//! [`crate::error::Error::SpaceRefused`] instead, because the node turns that
-//! one into an offer (see [`crate::lanes::Refusal`]).
+//! `fields` and `remedy`.
 
 use okfgraph::client::OkfClient;
 use okfgraph::meta::contract::Health;
@@ -39,7 +39,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
-use crate::lanes::{LaneConfig, Refusal};
 
 /// One served graph, as the ops Silk calls.
 ///
@@ -672,20 +671,7 @@ impl Ops {
         self.call(params).await
     }
 
-    /// The refusal a lane change would meet, if the graph's pins disagree with
-    /// `lane` (§12.3), without calling an op.
-    pub async fn lane_refusal(&self, lane: &LaneConfig) -> Result<Option<Refusal>> {
-        let health = self.health().await?;
-        Ok(lane.check_pins(&health).err().and_then(|err| err.refusal()))
-    }
-
-    /// `/health.pins` as one line per lane, for a status field.
-    pub async fn describe_pins(&self) -> Result<String> {
-        let health = self.health().await?;
-        Ok(crate::lanes::describe_pins(health.pins.as_ref()))
-    }
-
-    /// One lane's pins, for the node's lane row.
+    /// One lane's pins, for a status field.
     pub async fn embed_pin(&self) -> Result<Option<LanePin>> {
         let health = self.health().await?;
         Ok(health.pins.map(|pins| pins.embed))

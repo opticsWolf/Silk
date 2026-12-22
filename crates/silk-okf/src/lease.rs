@@ -312,9 +312,8 @@ mod tests {
     #[tokio::test]
     async fn dropping_the_last_keeper_gives_the_lease_back() {
         // G17: the renewer held a strong `Arc<Keeper>`, so `Drop` could never
-        // run and a daemon dropped without `release()` -- an attach whose
-        // `check_pins` refused it, the old daemon `ensure_with` replaces --
-        // renewed its lease for ever and never reached `--idle-exit`.
+        // run and a daemon dropped without `release()` renewed its lease for
+        // ever and never reached `--idle-exit`.
         let dir = tempfile::TempDir::new().unwrap();
         let db = dir.path().join("okfgraph.db");
         let mut state = State::for_db(&db);

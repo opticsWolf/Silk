@@ -1,22 +1,13 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Which `okf` or `canette` to run, and whether it is the release Silk links
-//! (§12.2, OKF-10, M1b).
+//! Which `canette` or `okf` to run for the session database, and whether it is
+//! the release Silk links (§12.2, OKF-10, M1b).
 //!
-//! For a knowledge graph Silk starts `okf serve` as a sidecar; the binary is
-//! not a library Silk builds. Three places are looked in, in this order:
-//!
-//! 1. `SILK_OKF`, a path a person chose (a node's own binary, a test, a
-//!    checkout built by hand);
-//! 2. `~/.weave/silk/bin/okf/okf[.exe]`, where Weave's installer
-//!    (`weave-dev sidecar install okf`) puts it with its libraries, then a
-//!    binary dropped straight into `~/.weave/silk/bin/okf[.exe]`;
-//! 3. `PATH`.
-//!
-//! For the workspace session database (`<workspace>/.silk/session.okf`) Silk
-//! prefers the lean session-only server **`canette`** (M1b), looked up next to
-//! `okf`:
+//! Knowledge graphs are served by the `opticswolf/brocart` plugin
+//! ([`crate::brocart`]), not from this lookup. For the workspace session
+//! database (`<workspace>/.silk/session.okf`) Silk prefers the lean
+//! session-only server **`canette`** (M1b), looked up next to `okf`:
 //!
 //! 1. an explicit configured path (`DaemonOptions::canette`), then
 //!    `SILK_CANETTE`;
@@ -25,8 +16,17 @@
 //! 3. `PATH`.
 //!
 //! When no `canette` is found it falls back to `okf serve --mode session`
-//! using the same `okf` lookup above. Neither is retried: a server that cannot
+//! using the `okf` lookup below. Neither is retried: a server that cannot
 //! start is the D4 refusal.
+//!
+//! The `okf` fallback binary is not a library Silk builds. Three places are
+//! looked in, in this order:
+//!
+//! 1. `SILK_OKF`, a path a person chose (a test, a checkout built by hand);
+//! 2. `~/.weave/silk/bin/okf/okf[.exe]`, where Weave's installer
+//!    (`weave-dev sidecar install okf`) puts it with its libraries, then a
+//!    binary dropped straight into `~/.weave/silk/bin/okf[.exe]`;
+//! 3. `PATH`.
 //!
 //! Then the release is checked: **major.minor must equal the okfgraph this
 //! build links**, because the ops Silk sends are the types in

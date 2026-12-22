@@ -1,6 +1,6 @@
 [package]
 name = "silk-okf"
-description = "Silk's OKFgraph lane: one `okf serve` per graph database, the three lanes A/B/C as a typed settings file, the typed ops, and long ops as jobs with live progress."
+description = "Silk's OKFgraph lane: the Brocart knowledge-graph client, the session database server (`canette` / `okf serve --mode session`), the typed ops, and long ops as jobs with live progress."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,6 +14,8 @@ publish.workspace = true
 silk-sandbox.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The Brocart client speaks loopback HTTP (`/health`, `/graphs/ensure`, `/rpc`).
+reqwest.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "macros", "rt", "process", "fs", "io-util"] }
 okfgraph.workspace = true
 

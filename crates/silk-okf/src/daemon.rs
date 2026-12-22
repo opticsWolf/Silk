@@ -1,23 +1,26 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! `OkfDaemonManager`: one `okf serve` per graph database (§12.2, OKF-6).
+//! `OkfDaemonManager`: the session database's server (M1b).
 //!
-//! LadybugDB locks its file, so a database has exactly one owner and every
-//! client in the machine shares it: the `okf` CLI, `okf-mcp` in an IDE, another
-//! Weave window, and Silk. The manager's job is therefore not "start a server"
-//! but **find the owner and attach to it**, and start one only when nobody has
-//! it:
+//! Knowledge graphs belong to the `opticswolf/brocart` plugin now; this
+//! manager serves only the workspace session database (`<workspace>/.silk/session.okf`)
+//! with `canette` (or `okf serve --mode session` as the fallback). The owner
+//! locks its file, so a database has exactly one owner and every client in the
+//! machine shares it. The manager's job is therefore not "start a server" but
+//! **find the owner and attach to it**, and start one only when nobody has it:
 //!
 //! 1. `ensure(db)` asks `OkfClient::connect(db, 300 ms)`, which reads
 //!    `<db>.serve.json` and believes it only if `/health` answers **for that
 //!    database** — a record left behind by a killed owner is ignored, and a
 //!    reused pid cannot fool it. A live daemon is used whoever started it.
-//! 2. No owner: the manager runs `okf serve --db-path <db> --settings <file>
-//!    serve --port 0 --idle-exit <secs>`. `--port 0` makes the owner pick a
-//!    free port and publish it; the record is written atomically *after* the
-//!    lock is held, so waiting for the file to exist is waiting for readiness.
-//! 3. Another process holding the lock: `okf serve` exits with code 3 and one
+//! 2. No owner: the manager runs the session server — `canette --db-path <db>
+//!    serve --port 0 --idle-exit <secs>`, or `okf serve --db-path <db> serve
+//!    --port 0 --idle-exit <secs> --mode session` as the fallback. `--port 0`
+//!    makes the owner pick a free port and publish it; the record is written
+//!    atomically *after* the lock is held, so waiting for the file to exist is
+//!    waiting for readiness.
+//! 3. Another process holding the lock: the server exits with code 3 and one
 //!    JSON line on stderr naming the holder. The manager connects to the holder
 //!    instead of retrying. An owner Silk started writes its stderr to a file
 //!    beside its record (`<db>.serve.err.log`, see `stderr_path` below) rather than
@@ -30,8 +33,7 @@
 //!    closes.
 //!
 //! The key is the canonical database path ([`crate::paths::canonical`]), so two
-//! nodes naming one graph through different spellings share one daemon, one
-//! lease and one client.
+//! spellings of one session database share one daemon, one lease and one client.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -44,8 +46,7 @@ use okfgraph::meta::contract::{Health, PinReport};
 use crate::binary::OkfBinary;
 use crate::discovery::DiscoveryRecord;
 use crate::error::{Error, Result};
-use crate::handshake::{Found, Role, StartHandshake};
-use crate::lanes::LaneConfig;
+use crate::handshake::{Found, StartHandshake};
 use crate::lease::{Attachments, LeaseKeeper};
 use crate::log_tail::Tail;
 use crate::ops::Ops;
@@ -80,7 +81,8 @@ pub struct DaemonOptions {
     pub start_timeout: Duration,
     /// The name a lease carries.
     pub client: String,
-    /// `okf` to run. `None` resolves per §12.2 on every start.
+    /// `okf` to run as the session fallback. `None` resolves `SILK_OKF`, the
+    /// sidecar folder, then `PATH`.
     pub exe: Option<PathBuf>,
     /// `canette` to run for the workspace session database. `None` resolves
     /// `SILK_CANETTE`, the sidecar folder, then `PATH`, and falls back to
@@ -145,54 +147,24 @@ impl OkfDaemonManager {
         &self.inner.options
     }
 
-    /// The live owner of `db`, started on okfgraph's defaults if there is none.
-    ///
-    /// This is the knowledge-graph path: `okf` is looked up and started in its
-    /// full mode. The session database uses [`ensure_session`](Self::ensure_session).
-    pub async fn ensure(&self, db: &Path) -> Result<Daemon> {
-        self.ensure_role(db, None, Role::Graph).await
-    }
-
     /// The live owner of a **session** database (`<workspace>/.silk/session.okf`,
     /// M1b): `canette` is preferred, with `okf serve --mode session` as the
     /// fallback when no `canette` is found. A live owner is attached to
-    /// whoever started it.
+    /// whoever started it. Knowledge graphs are served by the `opticswolf/brocart`
+    /// plugin ([`crate::Brocart`]), not here.
     pub async fn ensure_session(&self, db: &Path) -> Result<Daemon> {
-        self.ensure_role(db, None, Role::Session).await
-    }
-
-    /// The live owner of `db`, checked against a lane (§12.3).
-    ///
-    /// A daemon that is already up keeps the lane it was started with — another
-    /// window may own it — so `lane` is not applied to it; instead its
-    /// `/health.pins` are compared with the lane, and a disagreement is the
-    /// typed refusal the node turns into *Re-embed*. A daemon this call starts
-    /// is started with `lane`'s settings file.
-    pub async fn ensure_with(&self, db: &Path, lane: Option<&LaneConfig>) -> Result<Daemon> {
-        self.ensure_role(db, lane, Role::Graph).await
-    }
-
-    async fn ensure_role(&self, db: &Path, lane: Option<&LaneConfig>, role: Role) -> Result<Daemon> {
-        if let Some(lane) = lane {
-            // Refuse an impossible lane before a process is started: okfgraph's
-            // own validation, in okf's words.
-            lane.validate()?;
-        }
         let key = paths::canonical(db);
         let slot = self.slot(&key).await;
         let mut gate = slot.gate.lock().await;
         if let Some(existing) = gate.as_ref() {
             if existing.alive().await {
-                if let Some(lane) = lane {
-                    existing.check_pins(lane).await?;
-                }
                 return Ok(existing.clone());
             }
             // The owner went away under us (a person stopped it, a crash):
             // forget it and start again.
             *gate = None;
         }
-        let daemon = self.attach(&key, lane, role).await?;
+        let daemon = self.attach(&key).await?;
         *gate = Some(daemon.clone());
         Ok(daemon)
     }
@@ -242,18 +214,13 @@ impl OkfDaemonManager {
     }
 
     /// Discover a live owner, or start one.
-    async fn attach(&self, db: &Path, lane: Option<&LaneConfig>, role: Role) -> Result<Daemon> {
+    async fn attach(&self, db: &Path) -> Result<Daemon> {
         match self.discover(db).await? {
             Some(daemon) => {
-                if role == Role::Session {
-                    eprintln!("Silk: session database {} uses live owner at {}", db.display(), daemon.url());
-                }
-                if let Some(lane) = lane {
-                    daemon.check_pins(lane).await?;
-                }
+                eprintln!("Silk: session database {} uses live owner at {}", db.display(), daemon.url());
                 Ok(daemon)
             }
-            None => self.start(db, lane, role).await,
+            None => self.start(db).await,
         }
     }
 
@@ -272,10 +239,10 @@ impl OkfDaemonManager {
         }
     }
 
-    /// Start `okf serve` for `db` and attach to it (§12.2 steps 2-3): the
+    /// Start the session server for `db` and attach to it (§12.2 steps 2-3): the
     /// handshake ([`StartHandshake`]) settles on an owner, the manager leases it.
-    async fn start(&self, db: &Path, lane: Option<&LaneConfig>, role: Role) -> Result<Daemon> {
-        let handshake = StartHandshake::prepare(db, lane, &self.inner.options, role).await?;
+    async fn start(&self, db: &Path) -> Result<Daemon> {
+        let handshake = StartHandshake::prepare(db, &self.inner.options).await?;
         let (found, tail) = handshake.run().await?;
         self.attach_record(db, found, &tail).await
     }
@@ -363,12 +330,6 @@ impl Daemon {
     /// `/health.pins`, the graph's space beside the engine's (OKF-8).
     pub async fn pins(&self) -> Result<Option<PinReport>> {
         Ok(self.health().await?.pins)
-    }
-
-    /// Refuse `lane` when the graph is pinned to another space (§12.3).
-    pub async fn check_pins(&self, lane: &LaneConfig) -> Result<()> {
-        let health = self.health().await?;
-        lane.check_pins(&health)
     }
 
     /// Whether the owner still answers for this database.
@@ -542,7 +503,7 @@ mod tests {
         .unwrap();
 
         let manager = OkfDaemonManager::with_options(options());
-        let daemon = manager.ensure(&db).await.unwrap();
+        let daemon = manager.ensure_session(&db).await.unwrap();
         assert!(!daemon.owned(), "someone else's owner is used, not replaced");
         assert_eq!(daemon.url(), owner.url());
         assert!(daemon.lease_id().is_some(), "attaching takes a lease (§12.2)");
@@ -582,7 +543,7 @@ mod tests {
         owner.add_other_lease();
 
         let manager = OkfDaemonManager::with_options(options());
-        let daemon = manager.ensure(&db).await.unwrap();
+        let daemon = manager.ensure_session(&db).await.unwrap();
         assert!(daemon.alive().await);
 
         let stops = manager.shutdown().await;
@@ -649,69 +610,13 @@ mod tests {
         )
         .unwrap();
         let manager = OkfDaemonManager::with_options(options());
-        let err = manager.ensure(&db).await.unwrap_err();
+        let err = manager.ensure_session(&db).await.unwrap_err();
         assert_eq!(err.code(), Some("CONTRACT_MISMATCH"), "{err}");
         assert!(err.fix().contains("op contract major"));
     }
 
     #[tokio::test]
-    async fn a_lane_whose_pins_disagree_is_refused_before_it_is_used() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let db = db_in(dir.path());
-        let mut state = State::for_db(&db);
-        state.pins_mismatch = true;
-        let owner = FakeOwner::start(state);
-        std::fs::write(
-            paths::record_path(&db),
-            serde_json::json!({
-                "format": 1, "url": owner.url(), "pid": 1, "db_path": db.display().to_string(),
-                "started_at": 1, "contract": "okf-ops/1",
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let manager = OkfDaemonManager::with_options(options());
-        let lane = LaneConfig::gguf("http://127.0.0.1:1/v1", "/m/jina.gguf");
-        let err = manager.ensure_with(&db, Some(&lane)).await.unwrap_err();
-        let refusal = err.refusal().expect("a pin disagreement is a lane refusal");
-        assert_eq!(refusal.db_pin.as_deref(), Some("embroider/gemma@fp32:512"));
-        assert!(refusal.fix.contains("re-embed into"));
-    }
-
-    #[tokio::test]
-    async fn a_refused_attach_gives_the_lease_back() {
-        // G17's real path: `ensure_with` attaches to a live owner (taking a
-        // lease), `check_pins` refuses the lane, and the `Daemon` -- the lease
-        // with it -- is dropped without `release()`. The owner must see the
-        // lease go, or it renews a lease nobody holds and never idles out.
-        let dir = tempfile::TempDir::new().unwrap();
-        let db = db_in(dir.path());
-        let mut state = State::for_db(&db);
-        state.pins_mismatch = true;
-        let owner = FakeOwner::start(state);
-        std::fs::write(
-            paths::record_path(&db),
-            serde_json::json!({
-                "format": 1, "url": owner.url(), "pid": 1, "db_path": db.display().to_string(),
-                "started_at": 1, "contract": "okf-ops/1",
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let manager = OkfDaemonManager::with_options(options());
-        let lane = LaneConfig::gguf("http://127.0.0.1:1/v1", "/m/jina.gguf");
-        assert!(manager.ensure_with(&db, Some(&lane)).await.is_err());
-        assert_eq!(owner.renewals(), 0, "the refusal is before the first renewal");
-
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while owner.leases() > 0 && std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_eq!(owner.leases(), 0, "a dropped Daemon gives its lease back");
-    }
-
-    #[tokio::test]
-    async fn two_asks_for_one_graph_reach_one_daemon() {
+    async fn two_asks_for_one_database_reach_one_daemon() {
         let dir = tempfile::TempDir::new().unwrap();
         let db = db_in(dir.path());
         let owner = FakeOwner::start(State::for_db(&db));
@@ -725,7 +630,7 @@ mod tests {
         )
         .unwrap();
         let manager = OkfDaemonManager::with_options(options());
-        let (left, right) = tokio::join!(manager.ensure(&db), manager.ensure(&db));
+        let (left, right) = tokio::join!(manager.ensure_session(&db), manager.ensure_session(&db));
         let (left, right) = (left.unwrap(), right.unwrap());
         assert_eq!(left.url(), right.url());
         assert_eq!(left.lease_id(), right.lease_id(), "one graph, one lease");

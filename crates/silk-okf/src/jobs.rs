@@ -8,9 +8,9 @@
 //! open for them: it submits the op as a **job**
 //! (`POST /jobs/<op>`), then reads `GET /jobs/<id>/events` — Server-Sent
 //! Events, `progress` on each change and one final `done`, `failed` or
-//! `cancelled`. That is what the Knowledge Graph node's progress bar reads,
-//! without polling, and `POST /jobs/<id>/cancel` stops a `reembed` or an
-//! `import_files` at its next batch boundary:
+//! `cancelled`. That is what the knowledge-graph view reads, without polling,
+//! and `POST /jobs/<id>/cancel` stops a `reembed` or an `import_files` at its
+//! next batch boundary:
 //!
 //! * one job at a time: a second job, or a write op while one runs, answers
 //!   `JOB_IN_PROGRESS` with `fields.job`; reads keep working;
@@ -365,7 +365,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pin_refusal_from_an_op_arrives_as_a_lane_refusal() {
+    async fn a_pin_refusal_from_an_op_keeps_okfs_remedy() {
         let dir = tempfile::TempDir::new().unwrap();
         let db = dir.path().join("okfgraph.db");
         let owner = FakeOwner::start(State::for_db(&db));
@@ -378,12 +378,9 @@ mod tests {
         let ops = ops_at(owner.url());
         let params = SearchParams { query: "x".into(), ..SearchParams::default() };
         let err = ops.search(&params).await.unwrap_err();
-        let refusal = err.refusal().expect("a pin refusal is typed");
-        assert_eq!(refusal.db_pin.as_deref(), Some("a@512"));
-        assert!(refusal.fix.contains("with okf reembed"));
-        // The lane check reads the same pins without calling an op (this owner
-        // reports none, so nothing is refused).
-        assert!(ops.lane_refusal(&crate::lanes::LaneConfig::unwired()).await.unwrap().is_none());
+        assert_eq!(err.code(), Some("SPACE_PIN_MISMATCH"));
+        assert_eq!(err.category(), Some(okfgraph::error::ErrorCategory::SpaceMismatch));
+        assert!(err.fix().contains("with okf reembed"));
     }
 
     #[tokio::test]

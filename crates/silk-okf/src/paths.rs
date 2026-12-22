@@ -1,65 +1,32 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Where a graph keeps its files (SILK_RUST_PLAN §12.2, Python `okf_graph.py`'s
-//! path helpers).
+//! Where a server keeps its rendezvous files beside a database
+//! (SILK_RUST_PLAN §12.2, OKF-6/OKF-7).
 //!
-//! One database per project, and everything about it beside itself:
+//! One server per database, and everything about it beside itself:
 //!
 //! ```text
-//! <root>/.okfgraph/okfgraph.db                  the graph (LadybugDB, exclusive lock)
-//! <root>/.okfgraph/okfgraph.db.serve.json       the live owner's rendezvous record
-//! <root>/.okfgraph/okfgraph.db.serve.token      its bearer token (OKF-7)
-//! <root>/.okfgraph/okfgraph.db.serve.settings.json  the lane Silk asked for (§12.3)
-//! <root>/.okfgraph/bundle/                      the markdown bundle
+//! <db>                  the database (owned by the session server or Brocart)
+//! <db>.serve.json       the live owner's rendezvous record
+//! <db>.serve.token      its bearer token (OKF-7)
 //! ```
 //!
-//! A path is *canonicalised* before it becomes a manager key: two nodes naming
-//! the same database through different spellings (a relative path, a symlink)
-//! must find the same daemon, because a second `okf serve` on the same file
-//! meets LadybugDB's lock rather than a second graph.
+//! Knowledge-graph layout (`<root>/.okfgraph/...`) belongs to Brocart now;
+//! this crate only keys the session database and reads a live owner's record.
+//! A path is *canonicalised* before it becomes a manager key: two spellings of
+//! one database (a relative path, a symlink) must find the same owner, because
+//! a second server on the same file meets LadybugDB's lock rather than a second
+//! graph.
 
 use std::path::{Path, PathBuf};
-
-/// The folder, directly under a root, that holds a project's graph.
-///
-/// OKFgraph's own name for it, so `okf` run by hand in the project finds the
-/// same database Silk serves.
-pub const GRAPH_DIR: &str = okfgraph::settings::GRAPH_HOME;
-
-/// OKFgraph's default database name inside [`GRAPH_DIR`].
-pub const DB_NAME: &str = "okfgraph.db";
-
-/// The bundle directory a graph gets when nothing else is configured.
-pub const BUNDLE_DIR: &str = "bundle";
-
-/// `<root>/.okfgraph/okfgraph.db`: where a graph for `root` goes.
-pub fn default_db_path(root: &Path) -> PathBuf {
-    root.join(GRAPH_DIR).join(DB_NAME)
-}
-
-/// `<graph>/.okfgraph/bundle` for the graph at `db` (Python's
-/// `default_bundle_root`).
-///
-/// The project is the database's folder, or the one above it when the database
-/// already sits in `.okfgraph` — either way the bundles land beside the
-/// database, inside `.okfgraph`.
-pub fn default_bundle_root(db: &Path) -> PathBuf {
-    let parent = db.parent().unwrap_or_else(|| Path::new("."));
-    let graph_dir = if parent.file_name().is_some_and(|name| name == GRAPH_DIR) {
-        parent.to_path_buf()
-    } else {
-        parent.join(GRAPH_DIR)
-    };
-    graph_dir.join(BUNDLE_DIR)
-}
 
 /// The path as the kernel spells it, with a file that does not exist yet
 /// resolved through its parent.
 ///
 /// This is the manager's key (§12.2: "key = the canonical
 /// `.okfgraph/okfgraph.db` path"), so `./g/okfgraph.db` and
-/// `C:\...\g\okfgraph.db` reach one daemon, not two.
+/// `C:\...\g\okfgraph.db` reach one server, not two.
 pub fn canonical(db: &Path) -> PathBuf {
     let resolved = std::fs::canonicalize(db).ok().or_else(|| {
         let parent = db.parent()?;
@@ -106,12 +73,6 @@ pub fn token_path(db: &Path) -> PathBuf {
     beside(db, ".serve.token")
 }
 
-/// `<db>.serve.settings.json`: the lane settings Silk last started this graph
-/// with (§12.3).
-pub fn settings_path(db: &Path) -> PathBuf {
-    beside(db, ".serve.settings.json")
-}
-
 fn beside(db: &Path, suffix: &str) -> PathBuf {
     let name = db.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     db.with_file_name(format!("{name}{suffix}"))
@@ -122,25 +83,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_project_graph_sits_in_the_graph_folder() {
-        let root = Path::new("/work/project");
-        let db = default_db_path(root);
-        assert_eq!(db, Path::new("/work/project/.okfgraph/okfgraph.db"));
-        assert_eq!(default_bundle_root(&db), Path::new("/work/project/.okfgraph/bundle"));
-    }
-
-    #[test]
-    fn a_graph_outside_the_folder_still_bundles_beside_itself() {
-        let bundle = default_bundle_root(Path::new("/work/project/graphs/x.db"));
-        assert_eq!(bundle, Path::new("/work/project/graphs/.okfgraph/bundle"));
-    }
-
-    #[test]
     fn the_rendezvous_files_are_named_after_the_database() {
         let db = Path::new("/work/g/okfgraph.db");
         assert_eq!(record_path(db), Path::new("/work/g/okfgraph.db.serve.json"));
         assert_eq!(token_path(db), Path::new("/work/g/okfgraph.db.serve.token"));
-        assert_eq!(settings_path(db), Path::new("/work/g/okfgraph.db.serve.settings.json"));
     }
 
     /// OKFgraph owns the record's name; Silk must not drift from it, or a

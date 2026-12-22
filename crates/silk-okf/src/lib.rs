@@ -8,57 +8,61 @@
 //! (SILK_RUST_PLAN §12, M-S8). What this crate adds is the part okfgraph
 //! deliberately does not do from inside a GUI:
 //!
-//! * [`OkfDaemonManager`] — **one server per database** (§12.2). A knowledge
-//!   graph gets `okf serve`; the workspace session database prefers the lean
-//!   `canette` server and falls back to `okf serve --mode session` (M1b). It
-//!   discovers a live owner (the CLI's, an IDE's, another window's) or starts
-//!   one, waits for the record that means "ready", connects to the holder when
-//!   the database is locked, and holds a lease so the daemon knows a Silk window
-//!   needs it. It never kills a daemon: `--idle-exit` ends Silk's own, and
-//!   someone else's keeps running.
-//! * [`LaneConfig`] — §12.3's three lanes as one typed settings file. Lane A is
-//!   the daemon's own model, lane B is a shared `embroider` plugin host, lane C is a
-//!   GGUF behind `llama-server`. Validation is okfgraph's own, and a lane change
-//!   on a pinned graph is a typed [`Refusal`] carrying okf's fix text.
+//! * [`OkfDaemonManager`] — the session database's server (`canette`, with
+//!   `okf serve --mode session` as the fallback when no `canette` is found;
+//!   M1b). It discovers a live owner (the CLI's, an IDE's, another window's) or
+//!   starts one, waits for the record that means "ready", connects to the holder
+//!   when the database is locked, and holds a lease so the daemon knows a Silk
+//!   window needs it. It never kills a daemon: `--idle-exit` ends Silk's own,
+//!   and someone else's keeps running. Knowledge graphs are not served here:
+//!   they belong to the `opticswolf/brocart` plugin ([`Brocart`]).
+//! * [`Brocart`] — the client half of the Brocart knowledge-graph plugin
+//!   (§10.8, D12): find a running Brocart through its discovery record or start
+//!   the installed binary, `/graphs/ensure` a graph, and call its `brocart.*`
+//!   JSON-RPC methods. Silk owns no graph store.
 //! * [`Ops`] — §12.4's ops, typed, one `POST /ops/<op>` each, plus [`jobs`] for
 //!   the long ones: submit, live Server-Sent Events, cancel.
-//! * [`Daemon`] — one attached graph: its URL, its record, its `/health`, its
+//! * [`Daemon`] — one attached server: its URL, its record, its `/health`, its
 //!   pins, its lease.
 //!
 //! ## What links in-process
 //!
 //! Only `okfgraph` with `features = ["client"]` (R4, §12.1): the async
 //! `OkfClient`, discovery, the settings schema, the model registry and the typed
-//! op contract. **No LadybugDB, no ONNX Runtime, no SQLite** — the graph, the
-//! embeddings and the producers all live in the `okf serve` process, which is
-//! why `weave-gpui.exe` can link this crate. Two checks hold that line:
-//! `cargo tree -p silk-okf -e normal` and `cargo xtask pins`.
+//! op contract. **No LadybugDB, no ONNX Runtime, no SQLite** — the session
+//! database, the knowledge graphs and the embeddings all live in their own
+//! processes (the session server and Brocart's per-graph `okf serve`-equivalent
+//! owners), which is why `weave-gpui.exe` can link this crate. Two checks hold
+//! that line: `cargo tree -p silk-okf -e normal` and `cargo xtask pins`.
 //!
 //! ## Three rules, in one place
 //!
-//! * **One owner per database.** LadybugDB locks the file; a second `okf serve`
+//! * **One owner per database.** LadybugDB locks the file; a second server
 //!   exits with code 3 and names the holder, and Silk connects to that holder.
 //!   Everything is keyed by the canonical database path ([`paths::canonical`]).
-//! * **Nothing is killed.** A lease plus `--idle-exit` is the whole lifecycle
-//!   (§OKF-6). Silk's teardown releases its lease and says what it left running
-//!   ([`Stop`]).
+//! * **Session daemons are never killed.** A lease plus `--idle-exit` is the
+//!   whole lifecycle (§OKF-6). Silk's teardown releases its lease and says what
+//!   it left running ([`Stop`]). A Brocart that Silk started itself is stopped
+//!   by its client ([`Brocart::shutdown`]); one Silk joined is left alone.
 //! * **Errors carry the fix.** okfgraph's `remedy` is forwarded verbatim, and
 //!   Silk's own failures each name the thing to change ([`Error::fix`]).
 //!
 //! ## Not this crate's job
 //!
 //! The Knowledge Graph node, its form and its *Re-embed* button live in
-//! `silk-nodes`/`silk-gpui` (M-S9). The `embroider` plugin is the lane B host,
-//! built to OKF-8's external API document. This crate is the seam between them:
-//! it says how to serve a graph or the session database, it does not draw one.
+//! Brocart (the `brocart.*` kinds); Silk keeps its agent tools and calls the
+//! plugin over RPC. The `embroider` plugin is the lane B host, built to OKF-8's
+//! external API document. This crate is the seam between them: it says how to
+//! serve the session database, attach to Brocart, and call typed ops; it does
+//! not draw a graph and owns no graph store.
 
 pub mod binary;
+pub mod brocart;
 pub mod daemon;
 pub mod discovery;
 pub mod error;
 mod handshake;
 pub mod jobs;
-pub mod lanes;
 pub mod lease;
 mod log_tail;
 pub mod ops;
@@ -68,12 +72,12 @@ pub mod paths;
 mod fake;
 
 pub use binary::{find_canette, find_okf, find_session_server, OkfBinary, OkfVersion, SessionServer};
+pub use brocart::{Brocart, BrocartConfig, GraphOptions as BrocartGraphOptions};
 pub use daemon::{Daemon, DaemonOptions, DaemonStatus, OkfDaemonManager, Stop};
 pub use discovery::{DiscoveryRecord, LockedRefusal};
 pub use error::{Error, Result};
 pub use handshake::pid_alive;
 pub use jobs::Watch;
-pub use lanes::{Counter, External, Identity, Lane, LaneConfig, Refusal};
 pub use lease::LeaseKeeper;
 pub use ops::Ops;
 
@@ -89,7 +93,7 @@ pub use okfgraph::meta::ops::CONTRACT;
 ///
 /// Re-exported so a Silk crate reads one table instead of copying okfgraph's,
 /// without taking `okfgraph` as a dependency of its own: `silk-nodes`' ONNX
-/// roles and the Knowledge Graph both ask `silk_okf::models`.
+/// roles ask `silk_okf::models`.
 pub use okfgraph::meta::models;
 
 /// The okfgraph release this crate links; an `okf` binary must match its

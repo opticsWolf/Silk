@@ -8625,6 +8625,7 @@ version = "0.6.0"
 dependencies = [
  "libc",
  "okfgraph",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "silk-sandbox",

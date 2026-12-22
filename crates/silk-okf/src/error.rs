@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use okfgraph::error::{ErrorCategory, OkfError};
 
+use crate::brocart::{BINARY, ENV, PACKAGE, PLUGIN_ID};
 use crate::discovery::LockedRefusal;
-use crate::lanes::Refusal;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -30,6 +30,14 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub enum Error {
     /// No `okf` in any of the three places §12.2 looks.
     NoBinary { looked: Vec<PathBuf> },
+    /// No `opticswolf/brocart` plugin binary in any place the client looks.
+    BrocartMissing { looked: Vec<PathBuf> },
+    /// The Brocart binary was found but would not start or announce itself.
+    BrocartStart { exe: String, detail: String },
+    /// Brocart answered a route with an HTTP refusal or could not be reached.
+    BrocartUnavailable { detail: String },
+    /// Brocart answered a `brocart.*` RPC with a JSON-RPC error object.
+    BrocartRpc { method: String, code: i64, message: String },
     /// The binary is there but would not say which release it is.
     VersionUnreadable { path: PathBuf, detail: String },
     /// Another okfgraph release than the one linked in: its ops are not the
@@ -43,8 +51,6 @@ pub enum Error {
     BadRecord { path: PathBuf, detail: String },
     /// Another process owns the database and nothing answered on its record.
     Locked { db: PathBuf, refusal: Box<LockedRefusal> },
-    /// The lane Silk asked for disagrees with the space the graph holds.
-    SpaceRefused(Box<Refusal>),
     /// A session-mode server refused an op it does not serve (`FEATURE_DISABLED`
     /// with `fields.mode = "session"`). This is always a Silk bug — a
     /// non-session op was sent to the session database's server — never
@@ -67,29 +73,19 @@ impl Error {
         match self {
             Error::Okf(err) => Some(err.category()),
             Error::SessionModeRefused { .. } => Some(ErrorCategory::FeatureDisabled),
-            Error::SpaceRefused(_) => Some(ErrorCategory::SpaceMismatch),
             Error::Locked { .. } => Some(ErrorCategory::Locked),
-            Error::NoBinary { .. } | Error::VersionUnreadable { .. } | Error::VersionMismatch { .. } => {
-                Some(ErrorCategory::Unavailable)
-            }
-            Error::ServeFailed { .. } | Error::StartTimeout { .. } | Error::BadRecord { .. } => {
-                Some(ErrorCategory::Unavailable)
-            }
+            Error::NoBinary { .. }
+            | Error::BrocartMissing { .. }
+            | Error::VersionUnreadable { .. }
+            | Error::VersionMismatch { .. } => Some(ErrorCategory::Unavailable),
+            Error::ServeFailed { .. }
+            | Error::StartTimeout { .. }
+            | Error::BadRecord { .. }
+            | Error::BrocartStart { .. }
+            | Error::BrocartUnavailable { .. }
+            | Error::BrocartRpc { .. } => Some(ErrorCategory::Unavailable),
             Error::Decode { .. } => Some(ErrorCategory::Unavailable),
             Error::Io { .. } => Some(ErrorCategory::Io),
-        }
-    }
-
-    /// The lane-change refusal, when that is what this is (§12.3).
-    ///
-    /// A `space_mismatch` is the one failure the Knowledge Graph node turns
-    /// into an offer — *Re-embed* — rather than a red field, so it is typed
-    /// separately from every other refusal.
-    pub fn refusal(&self) -> Option<Refusal> {
-        match self {
-            Error::SpaceRefused(refusal) => Some(refusal.as_ref().clone()),
-            Error::Okf(err) => Refusal::from_error(err),
-            _ => None,
         }
     }
 
@@ -104,12 +100,26 @@ impl Error {
                  and Silk sent {} to it; report it with that op name",
                 op.as_deref().map(|name| format!("`{name}`")).unwrap_or_else(|| "a non-session op".into())
             ),
-            Error::SpaceRefused(refusal) => refusal.fix.clone(),
             Error::NoBinary { looked } => format!(
                 "install okf or canette (okfgraph's release binaries), or set SILK_OKF / SILK_CANETTE to its \
                  path; looked in {}",
                 looked.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
             ),
+            Error::BrocartMissing { looked } => format!(
+                "install the {PLUGIN_ID} plugin (package {PACKAGE}, binary {BINARY}) under \
+                 ~/.weave/plugins/opticswolf/brocart/bin/, put {BINARY} on PATH, or set {ENV}; looked in {}",
+                looked.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
+            ),
+            Error::BrocartStart { exe, detail } => format!(
+                "run `{exe} --listen 127.0.0.1:0` by hand to see why the {PLUGIN_ID} plugin will not start: \
+                 {detail}"
+            ),
+            Error::BrocartUnavailable { detail } => format!(
+                "check that the running {PLUGIN_ID} plugin answers /health, or restart it: {detail}"
+            ),
+            Error::BrocartRpc { method, message, .. } => {
+                format!("{PLUGIN_ID} refused `{method}`: {message}")
+            }
             Error::VersionUnreadable { path, .. } => format!(
                 "run `{} --version` by hand; a binary that cannot say what it is cannot be trusted with a graph",
                 path.display()
@@ -155,7 +165,6 @@ impl Error {
         match self {
             Error::Okf(err) => Some(err.code.as_str()),
             Error::SessionModeRefused { .. } => Some("FEATURE_DISABLED"),
-            Error::SpaceRefused(refusal) => Some(refusal.code.as_str()),
             _ => None,
         }
     }
@@ -175,6 +184,16 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::NoBinary { .. } => write!(f, "no okf binary (or canette) found"),
+            Error::BrocartMissing { .. } => write!(f, "no {PLUGIN_ID} plugin binary found"),
+            Error::BrocartStart { exe, detail } => {
+                write!(f, "the {PLUGIN_ID} plugin at {exe} would not start: {detail}")
+            }
+            Error::BrocartUnavailable { detail } => {
+                write!(f, "the {PLUGIN_ID} plugin is unavailable: {detail}")
+            }
+            Error::BrocartRpc { method, code, message } => {
+                write!(f, "{PLUGIN_ID} refused `{method}` ({code}): {message}")
+            }
             Error::VersionUnreadable { path, detail } => {
                 write!(f, "{} would not say which release it is: {detail}", path.display())
             }
@@ -198,7 +217,6 @@ impl std::fmt::Display for Error {
                 write!(f, "{} is not an okf discovery record: {detail}", path.display())
             }
             Error::Locked { db, .. } => write!(f, "{} is owned by another process", db.display()),
-            Error::SpaceRefused(refusal) => write!(f, "{}: {}", refusal.code, refusal.fix),
             Error::SessionModeRefused { op, source } => {
                 write!(f, "the session server refused non-session ")?;
                 match op {
@@ -237,13 +255,7 @@ impl From<OkfError> for Error {
         {
             return Error::SessionModeRefused { op: err.op.clone(), source: Box::new(err) };
         }
-        // A pin refusal keeps its own type: the node needs the two pins and the
-        // fix, and `Error::refusal` would otherwise re-derive them at every
-        // call site.
-        match Refusal::from_error(&err) {
-            Some(refusal) => Error::SpaceRefused(Box::new(refusal)),
-            None => Error::Okf(Box::new(err)),
-        }
+        Error::Okf(Box::new(err))
     }
 }
 
@@ -258,41 +270,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn refused(code: &str) -> OkfError {
-        OkfError::new(code, "the graph is pinned to another space")
-            .field("lane", json!("embed"))
-            .field("db_pin", json!("embroider/google/embeddinggemma-2@fp32:512"))
-            .field("engine_pin", json!("gguf/jina-v5-text-nano-f16+p2514fb:768"))
-            .remedy(
-                "switch back to embroider/google/embeddinggemma-2@fp32:512 or re-embed into \
-                     gguf/jina-v5-text-nano-f16+p2514fb:768 with okf reembed",
-            )
-    }
-
     #[test]
-    fn a_pin_mismatch_becomes_a_typed_lane_refusal_with_okfs_own_fix() {
-        let err: Error = refused("SPACE_PIN_MISMATCH").into();
-        assert_eq!(err.category(), Some(ErrorCategory::SpaceMismatch));
-        let refusal = err.refusal().expect("a space mismatch is a lane refusal");
-        assert_eq!(refusal.lane, "embed");
-        assert_eq!(refusal.db_pin.as_deref(), Some("embroider/google/embeddinggemma-2@fp32:512"));
-        assert_eq!(refusal.engine_pin.as_deref(), Some("gguf/jina-v5-text-nano-f16+p2514fb:768"));
-        // The fix is okfgraph's sentence, verbatim: the node shows it and the
-        // model reads it, so paraphrasing it would be a behaviour change.
-        assert!(refusal.fix.starts_with("switch back to embroider/"));
-        assert!(err.to_string().contains("SPACE_PIN_MISMATCH"));
-        assert_eq!(err.code(), Some("SPACE_PIN_MISMATCH"));
-        assert!(!err.is_locked());
-    }
-
-    #[test]
-    fn a_busy_write_keeps_okfs_remedy_and_is_not_a_pin_refusal() {
+    fn a_busy_write_keeps_okfs_remedy() {
         let busy = OkfError::new("JOB_IN_PROGRESS", "a reembed is running")
             .field("job", json!("6749a1b20001"))
             .remedy("wait for job 6749a1b20001, or cancel it");
         let err: Error = busy.into();
         assert_eq!(err.category(), Some(ErrorCategory::Busy));
-        assert!(err.refusal().is_none());
         assert_eq!(err.fix(), "wait for job 6749a1b20001, or cancel it");
         assert_eq!(err.code(), Some("JOB_IN_PROGRESS"));
     }
@@ -323,7 +307,6 @@ mod tests {
         assert!(err.to_string().contains("`search`"), "{err}");
         assert!(err.to_string().contains("Silk bug"), "{err}");
         assert!(err.fix().contains("not a retry"), "{}", err.fix());
-        assert!(err.refusal().is_none());
         assert!(!err.is_locked());
 
         // A build-feature FEATURE_DISABLED is still okfgraph's own refusal.
@@ -342,8 +325,13 @@ mod tests {
         assert!(err.to_string().contains("no okf binary"));
         assert!(err.fix().contains("SILK_OKF"));
         assert!(err.fix().contains("/usr/bin/okf"));
-        assert!(err.refusal().is_none());
         assert!(err.code().is_none());
+
+        let missing = Error::BrocartMissing { looked: vec![PathBuf::from("/opt/brocart")] };
+        assert_eq!(missing.category(), Some(ErrorCategory::Unavailable));
+        assert!(missing.to_string().contains(PLUGIN_ID));
+        assert!(missing.fix().contains(ENV));
+        assert!(missing.fix().contains("/opt/brocart"));
 
         let mismatch = Error::VersionMismatch {
             path: PathBuf::from("/usr/bin/okf"),

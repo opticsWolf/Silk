@@ -16,8 +16,9 @@ agents into a Weave canvas:
 - **Node kinds** — one declaration, one kernel and one port validator per kind,
   handed to Weave as JSON
 - **Runtime** — model pools, the `embroider` and `bobine-plugin` Weave plugin
-  hosts, the OKFgraph daemon, MCP sessions, ledgers and the tool loader, built
-  once per process and looked up by id
+  hosts, the Brocart knowledge-graph client, the session OKFgraph server, MCP
+  sessions, ledgers and the tool loader, built once per process and looked up
+  by id
 
 There is no Python package, plugin manifest or Python CI any more. The last
 commit that carried one is tag **`v0.1-python-archive`**; its architecture,
@@ -36,7 +37,7 @@ crates/
   silk-tools        the Tier 1 tools: files, search, plan, context, toolchain, wasm
   silk-acp          Silk as an ACP agent, and an ACP client for external agents
   silk-models       model pools, llama-server, endpoints, classifier, ensemble
-  silk-okf          the OKFgraph lane: one `okf serve` per graph, `canette` / `okf serve --mode session` for the session database
+  silk-okf          the OKFgraph lane: the Brocart knowledge-graph client, and `canette` / `okf serve --mode session` for the session database
   silk-mcp          MCP servers as Tier 3 tools, one live session per server
   silk-runtime      one `Arc<SilkRuntime>` per process; every manager built once
   silk-nodes        the node kinds: declaration, kernel and port validator
@@ -95,14 +96,39 @@ HTTP to them.
   `BOBINE_PLUGIN_TOKEN` (bobine also reads `SILK_ONNX_TOKEN` as a fallback);
   embroider reads `SILK_ONNX_TOKEN`.
 
+## Knowledge graphs (`brocart`)
+
+Knowledge-graph node kinds live in the `opticswolf/brocart` plugin (package
+`brocart-plugin`, binary `brocart`, RPC namespace `brocart.*`), not in Silk.
+Silk keeps `silk.okf_tools` and calls Brocart over loopback HTTP:
+
+- **Lookup order:** an explicit `BrocartConfig::exe`, then `SILK_BROCART`,
+  then the installed plugin directory
+  `~/.weave/plugins/opticswolf/brocart/bin/brocart[.exe]` (or directly in
+  `.../brocart/`), then `PATH`.
+- **Joining:** Silk reads plugin-common's discovery record
+  (`<state_dir>/brocart.json`, `WEAVE_PLUGINS_STATE_DIR` overrides the
+  directory, with the platform state-directory fallbacks) and trusts it only
+  when its pid is alive and `GET /health` answers. Otherwise it starts the
+  binary with `--listen 127.0.0.1:0 --idle-exit <secs>` and reads its one-line
+  `{url, pid}` announcement.
+- **Calls:** every graph operation first calls `POST /graphs/ensure` with
+  `db_path` (and optional `bundle_root`, `model_id`, `embedding_dim`), then
+  `POST /rpc` with `brocart.search`, `brocart.read`, `brocart.ingest`,
+  `brocart.import`, `brocart.traverse`, `brocart.reembed`, `brocart.pin_info`
+  or `brocart.op`.
+- **Manifest:** Silk has no `weave-plugin.toml`; when one is added it needs
+  `requires = ["opticswolf/brocart >=0.1, <0.2"]` and `calls = ["brocart"]`.
+
 ## Session database server
 
 Each workspace's session database (`<workspace>/.silk/session.okf`) is served
 by OKFgraph's session server. Silk prefers the lean session-only binary
 **`canette`** (OKFgraph 0.21's M1b server: the session ops only, no ONNX
 Runtime or image codecs) and falls back to **`okf serve --mode session`** when
-no `canette` is found. Knowledge graphs still use `okf serve` in full mode,
-unchanged.
+no `canette` is found. Knowledge graphs are served by the `opticswolf/brocart`
+plugin instead; Silk keeps `silk.okf_tools` and calls Brocart over `brocart.*`
+JSON-RPC (`silk-okf`'s `Brocart` client).
 
 Lookup order (M1b):
 
