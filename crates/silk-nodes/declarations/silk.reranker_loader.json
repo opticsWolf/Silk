@@ -8,6 +8,7 @@
     "name": "Reranker Loader",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Describes a local GGUF reranker model for second-stage retrieval.",
     "description": "A GGUF reranker (bge-reranker, Qwen3-Reranker) served on /v1/rerank for the Knowledge Graph; loaded on first use.",
     "tags": [
       "silk",
@@ -16,24 +17,37 @@
       "gguf",
       "knowledge"
     ],
+    "aliases": [
+      "reranker loader",
+      "reranker",
+      "cross encoder",
+      "rerank model"
+    ],
     "icon": "list-numbers",
     "title": "Reranker Loader",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ],
+    "gpu": true,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
         "name": "model_path",
         "type": "filepath",
-        "description": ""
+        "description": "Path to the local GGUF reranker model file."
       }
     ],
     "outputs": [
       {
         "name": "reranker",
         "type": "reranker_model",
-        "description": ""
+        "description": "Reranker model handle naming the pool and pair context limit."
       }
     ]
   },
@@ -49,7 +63,8 @@
       "filters": [
         "GGUF Models (*.gguf)",
         "All Files (*)"
-      ]
+      ],
+      "description": "Path to the local GGUF reranker model file."
     },
     {
       "kind": "choice",
@@ -61,13 +76,16 @@
       "options": [
         {
           "label": "CPU",
-          "value": "cpu"
+          "value": "cpu",
+          "doc": "Run the reranker on the CPU."
         },
         {
           "label": "GPU",
-          "value": "gpu"
+          "value": "gpu",
+          "doc": "Offload the reranker to the GPU."
         }
-      ]
+      ],
+      "description": "Where the model runs: CPU or GPU."
     },
     {
       "kind": "int",
@@ -79,7 +97,8 @@
       "minimum": 256,
       "maximum": 32768,
       "step": 1,
-      "suffix": ""
+      "suffix": "",
+      "description": "Pair context limit in tokens for query plus candidate."
     },
     {
       "kind": "int",
@@ -91,7 +110,8 @@
       "minimum": -1,
       "maximum": 128,
       "step": 1,
-      "suffix": ""
+      "suffix": "",
+      "description": "CPU threads for inference; -1 lets llama.cpp choose."
     },
     {
       "kind": "bool",
@@ -100,7 +120,8 @@
       "datatype": "bool",
       "persisted": true,
       "default": true,
-      "text": ""
+      "text": "",
+      "description": "Memory-map the model file instead of loading it fully into RAM."
     },
     {
       "kind": "display",
@@ -108,22 +129,19 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Select a reranker model."
+      "default": "Select a reranker model.",
+      "description": "Status of the reranker model file and device."
     },
     {
       "kind": "action",
       "name": "btn_unload",
       "label": "Unload",
       "role": "ACTION",
-      "text": "Unload Reranker"
+      "text": "Unload Reranker",
+      "description": "Unload the reranker pool; its handle starts the server again on next use.",
+      "effect": "unload"
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.reranker_loader",
   "state": {
     "api": 2

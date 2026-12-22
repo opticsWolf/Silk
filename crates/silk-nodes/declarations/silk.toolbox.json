@@ -8,6 +8,7 @@
     "name": "Silk ToolBox",
     "class": "Silk AI",
     "subclass": "Agents",
+    "summary": "Builds an agent toolbox from sandbox roots, toolchains, MCP and tool selection.",
     "description": "Registry of all agent tools; sandbox roots (wired) as hard ceiling, toolchain packs, per-tool selection and detail preview.",
     "tags": [
       "silk",
@@ -15,6 +16,12 @@
       "tools",
       "sandbox",
       "llm"
+    ],
+    "aliases": [
+      "toolbox",
+      "tool box",
+      "tool registry",
+      "agent tools"
     ],
     "icon": "grid-dots",
     "title": "Silk ToolBox",
@@ -26,44 +33,44 @@
       {
         "name": "sandbox_roots",
         "type": "dirpath_list",
-        "description": ""
+        "description": "Sandbox roots forming the hard ceiling for file tools."
       },
       {
         "name": "toolchains",
         "type": "toolchains",
-        "description": ""
+        "description": "External toolchains configured by Toolchain nodes."
       },
       {
         "name": "mcp",
         "type": "mcp_servers",
-        "description": ""
+        "description": "MCP server bundle attached to the toolbox."
       },
       {
         "name": "plan",
         "type": "silk_plan",
-        "description": ""
+        "description": "Plan reference shared with the task tools."
       },
       {
         "name": "embedding_model",
         "type": "model_handle",
-        "description": ""
+        "description": "Embedding model handle used by knowledge tools."
       },
       {
         "name": "knowledge",
         "type": "okf_graph",
-        "description": ""
+        "description": "Knowledge graph handle used by the knowledge tools."
       }
     ],
     "outputs": [
       {
         "name": "toolbox",
         "type": "silk_toolbox",
-        "description": ""
+        "description": "Toolbox description and build recipe for derived toolsets."
       },
       {
         "name": "root_paths",
         "type": "dirpath_list",
-        "description": ""
+        "description": "Sandbox roots copied so downstream nodes can wire them directly."
       }
     ]
   },
@@ -71,7 +78,7 @@
     {
       "kind": "int",
       "name": "max_read_kib",
-      "description": "",
+      "description": "Maximum number of kilobytes one file read tool may return.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -93,7 +100,7 @@
     {
       "kind": "choice",
       "name": "knowledge_level",
-      "description": "",
+      "description": "Knowledge graph access this toolbox grants: read, write or curate.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -101,15 +108,18 @@
       "options": [
         {
           "label": "read",
-          "value": "read"
+          "value": "read",
+          "doc": "Knowledge tools may only read the graph."
         },
         {
           "label": "write",
-          "value": "write"
+          "value": "write",
+          "doc": "Knowledge tools may read and ingest into the graph."
         },
         {
           "label": "curate",
-          "value": "curate"
+          "value": "curate",
+          "doc": "Knowledge tools may curate, supersede and delete graph concepts."
         }
       ]
     },
@@ -127,7 +137,7 @@
     {
       "kind": "choice",
       "name": "context_ingest_before",
-      "description": "",
+      "description": "When compaction asks to ingest context: off, ask or require.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -135,15 +145,18 @@
       "options": [
         {
           "label": "off",
-          "value": "off"
+          "value": "off",
+          "doc": "Never prompt to ingest context before compaction."
         },
         {
           "label": "ask",
-          "value": "ask"
+          "value": "ask",
+          "doc": "Ask before ingesting context during compaction."
         },
         {
           "label": "require",
-          "value": "require"
+          "value": "require",
+          "doc": "Require context ingestion to succeed before compaction."
         }
       ]
     },
@@ -174,7 +187,7 @@
     {
       "kind": "choice",
       "name": "category_filter",
-      "description": "",
+      "description": "Restrict the tool tree to one category or all categories.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -182,43 +195,53 @@
       "options": [
         {
           "label": "All categories",
-          "value": "all_categories"
+          "value": "all_categories",
+          "doc": "Include tools from every category."
         },
         {
           "label": "context",
-          "value": "context"
+          "value": "context",
+          "doc": "Context and plan management tools."
         },
         {
           "label": "file",
-          "value": "file"
+          "value": "file",
+          "doc": "File reading and search tools."
         },
         {
           "label": "graph",
-          "value": "graph"
+          "value": "graph",
+          "doc": "Graph inspection and editing tools."
         },
         {
           "label": "knowledge",
-          "value": "knowledge"
+          "value": "knowledge",
+          "doc": "Knowledge graph tools."
         },
         {
           "label": "node-dev",
-          "value": "node_dev"
+          "value": "node_dev",
+          "doc": "Node authoring and hotspot tooling."
         },
         {
           "label": "planning",
-          "value": "planning"
+          "value": "planning",
+          "doc": "Task and plan tools."
         },
         {
           "label": "plugins",
-          "value": "plugins"
+          "value": "plugins",
+          "doc": "Plugin and extension tools."
         },
         {
           "label": "search",
-          "value": "search"
+          "value": "search",
+          "doc": "Search tools across files and web."
         },
         {
           "label": "web",
-          "value": "web"
+          "value": "web",
+          "doc": "Web search and fetch tools."
         }
       ]
     },
@@ -260,19 +283,13 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "",
+      "description": "Sandbox roots, selected tools and recipe summary.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
       "default": "No toolbox built yet."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.toolbox",
   "state": {
     "api": 8

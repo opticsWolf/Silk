@@ -8,6 +8,7 @@
     "name": "Excel Converter",
     "class": "Silk AI",
     "subclass": "Documents",
+    "summary": "Converts a spreadsheet workbook to Markdown tables, CSV per sheet and JSON.",
     "description": "Reads a workbook (xlsx, xls, xlsb, ods) with bobine: Markdown tables, sheet names, a CSV per sheet and the cell JSON.",
     "tags": [
       "silk",
@@ -16,39 +17,56 @@
       "csv",
       "markdown"
     ],
+    "aliases": [
+      "excel converter",
+      "xlsx to markdown",
+      "spreadsheet converter",
+      "workbook reader"
+    ],
     "icon": "table",
     "title": "Excel Converter",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ],
+    "writes": [
+      "fs"
+    ],
+    "gpu": true,
+    "deterministic": false,
+    "cost": "expensive"
+  },
   "ports": {
     "inputs": [
       {
         "name": "source",
         "type": "filepath",
-        "description": ""
+        "description": "Path to the xlsx, xls, xlsb or ods workbook to read."
       }
     ],
     "outputs": [
       {
         "name": "markdown",
         "type": "string",
-        "description": ""
+        "description": "Workbook content rendered as Markdown tables."
       },
       {
         "name": "sheets",
         "type": "list",
-        "description": ""
+        "description": "Names of the workbook's non-empty sheets."
       },
       {
         "name": "csv_by_sheet",
         "type": "dict",
-        "description": ""
+        "description": "Map of sheet name to the CSV file written for it."
       },
       {
         "name": "json",
         "type": "string",
-        "description": ""
+        "description": "Cell dump of the workbook as JSON text."
       }
     ]
   },
@@ -65,7 +83,8 @@
         "Workbooks (*.xlsx *.xlsm *.xls *.xlsb *.ods)",
         "All Files (*)"
       ],
-      "history": 10
+      "history": 10,
+      "description": "Path to the xlsx, xls, xlsb or ods workbook to read."
     },
     {
       "kind": "display",
@@ -73,15 +92,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Pick a file."
+      "default": "Pick a file.",
+      "description": "Workbook read status and sheet summary."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.excel_converter",
   "state": {
     "api": 2

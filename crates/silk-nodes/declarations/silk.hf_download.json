@@ -8,6 +8,7 @@
     "name": "HF Download",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Searches Hugging Face and downloads models or files with resume.",
     "description": "Searches HuggingFace, downloads repos or single files with resume, progress and cancel. Targets the hub cache (visible to the HF Cache node) or any folder. Stdlib only; the token never leaves huggingface.co.",
     "tags": [
       "silk",
@@ -15,49 +16,66 @@
       "download",
       "models"
     ],
+    "aliases": [
+      "hf download",
+      "huggingface download",
+      "model download",
+      "hub download"
+    ],
     "icon": "cloud-download",
     "title": "HF Download",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ],
+    "writes": [
+      "fs"
+    ],
+    "net": true,
+    "deterministic": false,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
         "name": "repo",
         "type": "string",
-        "description": ""
+        "description": "Repository reference such as org/name or org/name:file@rev."
       },
       {
         "name": "revision",
         "type": "string",
-        "description": ""
+        "description": "Branch, tag or commit to fetch; empty means main."
       },
       {
         "name": "file",
         "type": "string",
-        "description": ""
+        "description": "Single file to download; empty uses the control's selection."
       },
       {
         "name": "target",
         "type": "string",
-        "description": ""
+        "description": "Download destination: hub cache or a custom folder."
       },
       {
         "name": "target_folder",
         "type": "dirpath",
-        "description": ""
+        "description": "Folder used when the target is custom."
       }
     ],
     "outputs": [
       {
         "name": "file_path",
         "type": "filepath",
-        "description": ""
+        "description": "Path of the downloaded file, or null when nothing downloaded."
       },
       {
         "name": "download_info",
         "type": "dict",
-        "description": ""
+        "description": "Repository, revision, files, target and byte count of the transfer."
       }
     ]
   },
@@ -65,7 +83,7 @@
     {
       "kind": "text",
       "name": "search",
-      "description": "",
+      "description": "Text query used to search Hugging Face repositories.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -75,7 +93,7 @@
     {
       "kind": "choice",
       "name": "sort",
-      "description": "",
+      "description": "Order search results by downloads, likes or recent update.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -83,22 +101,25 @@
       "options": [
         {
           "label": "Most downloaded",
-          "value": "downloads"
+          "value": "downloads",
+          "doc": "Order search results by download count descending."
         },
         {
           "label": "Most liked",
-          "value": "likes"
+          "value": "likes",
+          "doc": "Order search results by like count descending."
         },
         {
           "label": "Recently updated",
-          "value": "last_modified"
+          "value": "last_modified",
+          "doc": "Order search results by most recent update."
         }
       ]
     },
     {
       "kind": "choice",
       "name": "kind",
-      "description": "",
+      "description": "Filter search results to any file, safetensors or GGUF.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -106,15 +127,18 @@
       "options": [
         {
           "label": "Any file",
-          "value": "any"
+          "value": "any",
+          "doc": "Include any file type in search results."
         },
         {
           "label": "safetensors",
-          "value": "safetensors"
+          "value": "safetensors",
+          "doc": "Show repositories that provide safetensors weights."
         },
         {
           "label": "GGUF",
-          "value": "gguf"
+          "value": "gguf",
+          "doc": "Show repositories that provide GGUF weights."
         }
       ]
     },
@@ -125,12 +149,13 @@
       "datatype": "string",
       "persisted": false,
       "default": "",
-      "options": []
+      "options": [],
+      "description": "Repository selected from the search results."
     },
     {
       "kind": "text",
       "name": "repo",
-      "description": "",
+      "description": "Repository reference such as org/name or org/name:file@rev.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -140,7 +165,7 @@
     {
       "kind": "choice",
       "name": "revision",
-      "description": "",
+      "description": "Branch, tag or commit to fetch; empty means main.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -150,7 +175,7 @@
     {
       "kind": "text",
       "name": "file_filter",
-      "description": "",
+      "description": "Text filter applied to the file list of the selected repository.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -160,7 +185,7 @@
     {
       "kind": "choice",
       "name": "file",
-      "description": "",
+      "description": "File selected from the repository to download.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -170,7 +195,7 @@
     {
       "kind": "text",
       "name": "credential",
-      "description": "",
+      "description": "Name of the environment variable or secret holding the Hugging Face token.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -180,7 +205,7 @@
     {
       "kind": "choice",
       "name": "target",
-      "description": "",
+      "description": "Where downloads land: the hub cache or a custom folder.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -188,11 +213,13 @@
       "options": [
         {
           "label": "Hub cache",
-          "value": "hub"
+          "value": "hub",
+          "doc": "Download into the standard Hugging Face hub cache layout."
         },
         {
           "label": "Custom folder",
-          "value": "custom"
+          "value": "custom",
+          "doc": "Download into the target_folder chosen below."
         }
       ]
     },
@@ -204,12 +231,13 @@
       "persisted": true,
       "default": "",
       "mode": "folder",
-      "history": 10
+      "history": 10,
+      "description": "Folder used when the target is custom."
     },
     {
       "kind": "bool",
       "name": "download_all",
-      "description": "",
+      "description": "Download every weight file in the repository instead of the selected file.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -219,7 +247,7 @@
     {
       "kind": "bool",
       "name": "include_config",
-      "description": "",
+      "description": "Also download config, tokenizer and other small support files.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -229,7 +257,7 @@
     {
       "kind": "progress",
       "name": "progress",
-      "description": "",
+      "description": "Download progress for the current file or transfer.",
       "role": "DISPLAY",
       "datatype": "float",
       "persisted": false,
@@ -240,52 +268,56 @@
       "name": "btn_search",
       "label": "Search",
       "role": "ACTION",
-      "text": "Search"
+      "text": "Search",
+      "description": "Search Hugging Face for repositories matching the query.",
+      "effect": "search"
     },
     {
       "kind": "action",
       "name": "btn_open",
       "label": "Open repo",
       "role": "ACTION",
-      "text": "Open repo"
+      "text": "Open repo",
+      "description": "Open the selected repository's file list.",
+      "effect": "open"
     },
     {
       "kind": "action",
       "name": "btn_download",
       "label": "Download",
       "role": "ACTION",
-      "text": "Download"
+      "text": "Download",
+      "description": "Download the selected repository or file into the chosen target.",
+      "effect": "download"
     },
     {
       "kind": "action",
       "name": "btn_resume",
       "label": "Resume",
       "role": "ACTION",
-      "text": "Resume"
+      "text": "Resume",
+      "description": "Resume an interrupted download of the selected files.",
+      "effect": "resume"
     },
     {
       "kind": "action",
       "name": "btn_cancel",
       "label": "Cancel",
       "role": "ACTION",
-      "text": "Cancel"
+      "text": "Cancel",
+      "description": "Cancel the active search or download.",
+      "effect": "cancel"
     },
     {
       "kind": "display",
       "name": "status",
-      "description": "",
+      "description": "Search results or transfer progress from Hugging Face.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
       "default": "Pick a repo to download."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.hf_download",
   "state": {
     "api": 4

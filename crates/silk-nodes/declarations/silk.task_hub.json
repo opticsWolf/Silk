@@ -8,6 +8,7 @@
     "name": "Task Hub",
     "class": "Silk AI",
     "subclass": "Display",
+    "summary": "Displays plans under the graph's roots as lanes with claimed tasks.",
     "description": "Shows every plan under the graph's sandbox roots as lanes, with the agent that claimed each task, and counts agents waiting on a decision.",
     "tags": [
       "silk",
@@ -18,11 +19,22 @@
       "monitor",
       "display"
     ],
+    "aliases": [
+      "task hub",
+      "plan board",
+      "kanban",
+      "task monitor"
+    ],
     "icon": "table",
     "title": "Task Hub",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ]
+  },
   "ports": {
     "inputs": [
       {
@@ -62,7 +74,8 @@
       "datatype": "string",
       "persisted": false,
       "default": "",
-      "format": "markdown"
+      "format": "markdown",
+      "description": "Markdown board of every plan found under the roots, grouped by lane."
     },
     {
       "kind": "display",
@@ -70,22 +83,19 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "No plans scanned yet."
+      "default": "No plans scanned yet.",
+      "description": "Counts of plans, tasks and agents waiting on a decision."
     },
     {
       "kind": "action",
       "name": "btn_rescan",
       "label": "Rescan",
       "role": "ACTION",
-      "text": "Rescan"
+      "text": "Rescan",
+      "description": "Scan the session databases under the roots again.",
+      "effect": "refresh"
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.task_hub",
   "state": {
     "api": 2

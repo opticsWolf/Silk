@@ -8,6 +8,7 @@
     "name": "Silk Plan",
     "class": "Silk AI",
     "subclass": "Agents",
+    "summary": "Names the agent plan and root other graph nodes should share.",
     "description": "Names the plan agents work on \u2014 the plan file and its id \u2014 so the store never has to guess which plan a root means.",
     "tags": [
       "silk",
@@ -16,39 +17,50 @@
       "plan",
       "llm"
     ],
+    "aliases": [
+      "silk plan",
+      "plan ref",
+      "task plan",
+      "plan pointer"
+    ],
     "icon": "list-numbers",
     "title": "Silk Plan",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ]
+  },
   "ports": {
     "inputs": [
       {
         "name": "root",
         "type": "string",
-        "description": ""
+        "description": "Workspace root containing the plan and session database."
       },
       {
         "name": "root_paths",
         "type": "dirpath_list",
-        "description": ""
+        "description": "Folder list whose first root is used when root is empty."
       },
       {
         "name": "plan_choice",
         "type": "string",
-        "description": ""
+        "description": "Existing plan label or choice token; new_plan starts a new plan."
       },
       {
         "name": "plan_name",
         "type": "string",
-        "description": ""
+        "description": "Name for a new plan; empty uses the default label."
       }
     ],
     "outputs": [
       {
         "name": "plan",
         "type": "silk_plan",
-        "description": ""
+        "description": "Plan reference naming root, file, plan id and label."
       }
     ]
   },
@@ -63,13 +75,16 @@
       "options": [
         {
           "label": "(new plan)",
-          "value": "new_plan"
+          "value": "new_plan",
+          "doc": "Start a new plan file under the root."
         },
         {
           "label": "(newest under root)",
-          "value": "newest_under_root"
+          "value": "newest_under_root",
+          "doc": "Use the newest existing plan under the root."
         }
-      ]
+      ],
+      "description": "Existing plan to use, or new_plan to start a fresh plan."
     },
     {
       "kind": "text",
@@ -78,7 +93,8 @@
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "refactor-parser  (names a new plan file)"
+      "placeholder": "refactor-parser  (names a new plan file)",
+      "description": "Name for a new plan file; empty uses the default label."
     },
     {
       "kind": "display",
@@ -86,15 +102,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Connect a root to name a plan."
+      "default": "Connect a root to name a plan.",
+      "description": "Chosen plan label, goal and open-task count."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.task",
   "state": {
     "api": 2

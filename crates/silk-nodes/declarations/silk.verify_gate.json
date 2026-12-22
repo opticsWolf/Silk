@@ -8,6 +8,7 @@
     "name": "Verify Gate",
     "class": "Silk AI",
     "subclass": "Topology",
+    "summary": "Checks a candidate against criteria and retries with a model judge.",
     "description": "Checks a candidate against a criteria prompt and retries with the critique it got: a model judges and revises, or a deterministic rule (non-empty, pattern, JSON) decides for nothing. The verdict, the candidate as it ended up and the attempts it took all come out.",
     "tags": [
       "silk",
@@ -16,11 +17,22 @@
       "retry",
       "topology"
     ],
+    "aliases": [
+      "verify gate",
+      "validator",
+      "judge gate",
+      "retry check"
+    ],
     "icon": "check",
     "title": "Verify Gate",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "net": true,
+    "deterministic": false,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
@@ -79,19 +91,23 @@
       "options": [
         {
           "label": "Not empty",
-          "value": "non_empty"
+          "value": "non_empty",
+          "doc": "Pass when the candidate is not blank; costs nothing and needs no model."
         },
         {
           "label": "Contains a pattern",
-          "value": "contains"
+          "value": "contains",
+          "doc": "Pass when the candidate contains the pattern; costs nothing and needs no model."
         },
         {
           "label": "Valid JSON",
-          "value": "json"
+          "value": "json",
+          "doc": "Pass when the candidate parses as JSON; costs nothing and needs no model."
         },
         {
           "label": "Judge model + retries",
-          "value": "model"
+          "value": "model",
+          "doc": "Ask the wired judge model to check and revise the candidate."
         }
       ]
     },
@@ -134,15 +150,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014"
+      "default": "\u2014",
+      "description": "Verdict, attempts and any judge feedback."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.verify_gate",
   "state": {
     "api": 2

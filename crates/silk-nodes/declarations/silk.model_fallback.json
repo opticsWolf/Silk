@@ -8,6 +8,7 @@
     "name": "Model Fallback",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Chains a fallback model behind a primary model handle.",
     "description": "Puts one model behind another: when the primary fails for good, the run continues on the fallback instead of ending.",
     "tags": [
       "silk",
@@ -19,6 +20,12 @@
       "model",
       "inference"
     ],
+    "aliases": [
+      "model fallback",
+      "failover model",
+      "backup model",
+      "fallback"
+    ],
     "icon": "lifebuoy",
     "title": "Model Fallback",
     "version": 1
@@ -29,19 +36,19 @@
       {
         "name": "primary",
         "type": "model_handle",
-        "description": ""
+        "description": "Model tried first; its handle is used while it answers."
       },
       {
         "name": "fallback",
         "type": "model_handle",
-        "description": ""
+        "description": "Model used when the primary fails for good."
       }
     ],
     "outputs": [
       {
         "name": "model_obj",
         "type": "model_handle",
-        "description": ""
+        "description": "Chained model handle that falls back from primary to backup."
       }
     ]
   },
@@ -49,7 +56,7 @@
     {
       "kind": "display",
       "name": "chain",
-      "description": "",
+      "description": "Ordered chain of model names from primary through fallbacks.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -58,7 +65,7 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "",
+      "description": "Latest status of the fallback chain.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -66,11 +73,8 @@
     }
   ],
   "structure": {
-    "keys": [],
     "dynamic": true
   },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.model_fallback",
   "state": {
     "api": 2

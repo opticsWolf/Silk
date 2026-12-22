@@ -8,6 +8,7 @@
     "name": "Knowledge Tools",
     "class": "Silk AI",
     "subclass": "Knowledge",
+    "summary": "Builds a toolset for searching, reading and ingesting the knowledge graph.",
     "description": "Gives an agent the knowledge graph's own tools: search, read and (only if a person allows it) ingest. The three toggles decide what the toolset carries, the approval floor decides what a call costs, and the emitted toolset is what a Silk toolbox or agent accepts on its toolset wire.",
     "tags": [
       "silk",
@@ -15,6 +16,12 @@
       "okfgraph",
       "tools",
       "agent"
+    ],
+    "aliases": [
+      "knowledge tools",
+      "okf tools",
+      "graph tools",
+      "kg tools"
     ],
     "icon": "tools",
     "title": "Knowledge Tools",
@@ -98,11 +105,13 @@
       "options": [
         {
           "label": "Read (a call changes nothing)",
-          "value": "read"
+          "value": "read",
+          "doc": "Every call changes nothing and needs no write approval."
         },
         {
           "label": "Write (a call may change the graph)",
-          "value": "write"
+          "value": "write",
+          "doc": "Every call may change the graph and costs write approval."
         }
       ],
       "description": "What every call through this toolset costs. Ingest cannot be offered below write: the floor is raised to it rather than a write being let through at read."
@@ -113,15 +122,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014"
+      "default": "\u2014",
+      "description": "Offered knowledge tools, database and effective approval floor."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.okf_tools",
   "state": {
     "api": 2

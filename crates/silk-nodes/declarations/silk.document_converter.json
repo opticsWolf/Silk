@@ -8,6 +8,7 @@
     "name": "Document Converter",
     "class": "Silk AI",
     "subclass": "Documents",
+    "summary": "Converts PDF, Office, JATS or text files to Markdown with bobine.",
     "description": "Converts a PDF, Office, JATS or text file -- or a folder of them -- to Markdown with bobine, with page progress and Cancel.",
     "tags": [
       "silk",
@@ -16,54 +17,71 @@
       "markdown",
       "convert"
     ],
+    "aliases": [
+      "document converter",
+      "pdf to markdown",
+      "docx to markdown",
+      "bobine convert"
+    ],
     "icon": "markdown",
     "title": "Document Converter",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ],
+    "writes": [
+      "fs"
+    ],
+    "gpu": true,
+    "deterministic": false,
+    "cost": "expensive"
+  },
   "ports": {
     "inputs": [
       {
         "name": "settings",
         "type": "bobine_settings",
-        "description": ""
+        "description": "Converter settings built by Converter Settings."
       },
       {
         "name": "source",
         "type": "filepath",
-        "description": ""
+        "description": "One file to convert; ignored when a folder is set."
       },
       {
         "name": "folder",
         "type": "dirpath",
-        "description": ""
+        "description": "Folder of documents to convert when no single source is set."
       },
       {
         "name": "out_dir",
         "type": "dirpath",
-        "description": ""
+        "description": "Folder where converted Markdown and related files are written."
       }
     ],
     "outputs": [
       {
         "name": "markdown",
         "type": "string",
-        "description": ""
+        "description": "Markdown for the converted file, or all converted files joined."
       },
       {
         "name": "md_path",
         "type": "filepath",
-        "description": ""
+        "description": "Path of the first Markdown file written by the converter host."
       },
       {
         "name": "output_dir",
         "type": "dirpath",
-        "description": ""
+        "description": "Folder the converter wrote its output into."
       },
       {
         "name": "report",
         "type": "dict",
-        "description": ""
+        "description": "Per-file conversion report with pages, images and failures."
       }
     ]
   },
@@ -80,7 +98,8 @@
         "Documents (*.pdf *.docx *.doc *.xlsx *.xls *.pptx *.ppt *.xml *.nxml *.txt *.md *.html)",
         "All Files (*)"
       ],
-      "history": 10
+      "history": 10,
+      "description": "One PDF, Office, JATS or text file to convert."
     },
     {
       "kind": "path",
@@ -90,7 +109,8 @@
       "persisted": true,
       "default": "",
       "mode": "folder",
-      "history": 10
+      "history": 10,
+      "description": "Folder of documents to convert when no single source is selected."
     },
     {
       "kind": "bool",
@@ -99,7 +119,8 @@
       "datatype": "bool",
       "persisted": true,
       "default": false,
-      "text": "Include subfolders"
+      "text": "Include subfolders",
+      "description": "Include subfolders when converting a folder."
     },
     {
       "kind": "path",
@@ -109,7 +130,8 @@
       "persisted": true,
       "default": "",
       "mode": "folder",
-      "history": 10
+      "history": 10,
+      "description": "Folder where converted Markdown and related files are written."
     },
     {
       "kind": "progress",
@@ -117,21 +139,26 @@
       "role": "DISPLAY",
       "datatype": "float",
       "persisted": false,
-      "default": null
+      "default": null,
+      "description": "Conversion progress across the selected files."
     },
     {
       "kind": "action",
       "name": "btn_run",
       "label": "Convert",
       "role": "ACTION",
-      "text": "Convert"
+      "text": "Convert",
+      "description": "Convert the selected file or folder to Markdown.",
+      "effect": "run"
     },
     {
       "kind": "action",
       "name": "btn_cancel",
       "label": "Cancel",
       "role": "ACTION",
-      "text": "Cancel"
+      "text": "Cancel",
+      "description": "Explain that the converter host owns the work and there is nothing in this node to cancel.",
+      "effect": "cancel"
     },
     {
       "kind": "display",
@@ -139,15 +166,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Pick a file or folder."
+      "default": "Pick a file or folder.",
+      "description": "Conversion progress, file counts and errors."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.document_converter",
   "state": {
     "api": 2

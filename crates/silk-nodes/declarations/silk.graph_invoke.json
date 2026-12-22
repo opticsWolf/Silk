@@ -8,6 +8,7 @@
     "name": "Graph Invoke",
     "class": "Silk AI",
     "subclass": "Topology",
+    "summary": "Runs another .weave graph as a step and returns its outputs.",
     "description": "Runs another `.weave` graph as one step of this one: the target's path and an inputs map go in, its outputs and a status come out. Inside a running Weave it dispatches through the control API; on its own it says so and hands the request back instead of pretending it ran.",
     "tags": [
       "silk",
@@ -16,11 +17,28 @@
       "invoke",
       "topology"
     ],
+    "aliases": [
+      "graph invoke",
+      "subgraph",
+      "call graph",
+      "nested graph"
+    ],
     "icon": "graph",
     "title": "Graph Invoke",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs",
+      "control-api"
+    ],
+    "writes": [
+      "fs"
+    ],
+    "deterministic": false,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
@@ -86,15 +104,10 @@
       "datatype": "str",
       "persisted": false,
       "multiline": true,
-      "default": "\u2014"
+      "default": "\u2014",
+      "description": "Whether the target graph was dispatched, standalone, refused or unsupported."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.graph_invoke",
   "state": {
     "api": 2

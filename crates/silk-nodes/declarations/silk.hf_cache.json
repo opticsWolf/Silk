@@ -8,6 +8,7 @@
     "name": "HF Cache",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Scans the local Hugging Face cache and emits a weight file path.",
     "description": "Lists models already in the local HuggingFace cache, filters them by search, and emits the chosen weight file's path -- straight into a loader's model path. Local reads only, never downloads.",
     "tags": [
       "silk",
@@ -15,44 +16,55 @@
       "cache",
       "models"
     ],
+    "aliases": [
+      "hf cache",
+      "huggingface cache",
+      "model cache",
+      "local models"
+    ],
     "icon": "database",
     "title": "HF Cache",
     "version": 2
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ]
+  },
   "ports": {
     "inputs": [
       {
         "name": "cache_path",
         "type": "dirpath",
-        "description": ""
+        "description": "Hugging Face cache folder; empty uses the default cache location."
       },
       {
         "name": "model",
         "type": "string",
-        "description": ""
+        "description": "Model repository to select from the scanned cache."
       },
       {
         "name": "file",
         "type": "string",
-        "description": ""
+        "description": "Weight file inside the selected repository to emit."
       }
     ],
     "outputs": [
       {
         "name": "model_path",
         "type": "filepath",
-        "description": ""
+        "description": "Full path to the chosen weight file for a loader."
       },
       {
         "name": "cache_dir",
         "type": "dirpath",
-        "description": ""
+        "description": "Absolute path of the cache folder that was scanned."
       },
       {
         "name": "file_info",
         "type": "dict",
-        "description": ""
+        "description": "Selected file's revision, size and repository metadata."
       }
     ]
   },
@@ -65,19 +77,22 @@
       "persisted": true,
       "default": "",
       "mode": "folder",
-      "history": 10
+      "history": 10,
+      "description": "Hugging Face cache folder; empty uses the default cache location."
     },
     {
       "kind": "action",
       "name": "btn_rescan",
       "label": "Rescan",
       "role": "ACTION",
-      "text": "Rescan"
+      "text": "Rescan",
+      "description": "Rescan the local Hugging Face cache and refresh the listed models.",
+      "effect": "refresh"
     },
     {
       "kind": "text",
       "name": "search",
-      "description": "",
+      "description": "Filter the listed cache repositories by name.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -87,7 +102,7 @@
     {
       "kind": "choice",
       "name": "model",
-      "description": "",
+      "description": "Model repository to select from the scanned cache.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -95,122 +110,150 @@
       "options": [
         {
           "label": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
-          "value": "cross_encoder_mmarco_mminilmv2_l12_h384_v1"
+          "value": "cross_encoder_mmarco_mminilmv2_l12_h384_v1",
+          "doc": "Local cache repository cross-encoder/mmarco-mMiniLMv2-L12-H384-v1; select it to emit its weight file path."
         },
         {
           "label": "cross-encoder/ms-marco-MiniLM-L-6-v2",
-          "value": "cross_encoder_ms_marco_minilm_l_6_v2"
+          "value": "cross_encoder_ms_marco_minilm_l_6_v2",
+          "doc": "Local cache repository cross-encoder/ms-marco-MiniLM-L-6-v2; select it to emit its weight file path."
         },
         {
           "label": "google/embeddinggemma-2",
-          "value": "google_embeddinggemma_2"
+          "value": "google_embeddinggemma_2",
+          "doc": "Local cache repository google/embeddinggemma-2; select it to emit its weight file path."
         },
         {
           "label": "jinaai/jina-embeddings-v5-omni-nano-retrieval",
-          "value": "jinaai_jina_embeddings_v5_omni_nano_retrieval"
+          "value": "jinaai_jina_embeddings_v5_omni_nano_retrieval",
+          "doc": "Local cache repository jinaai/jina-embeddings-v5-omni-nano-retrieval; select it to emit its weight file path."
         },
         {
           "label": "jinaai/jina-embeddings-v5-omni-small-retrieval",
-          "value": "jinaai_jina_embeddings_v5_omni_small_retrieval"
+          "value": "jinaai_jina_embeddings_v5_omni_small_retrieval",
+          "doc": "Local cache repository jinaai/jina-embeddings-v5-omni-small-retrieval; select it to emit its weight file path."
         },
         {
           "label": "jinaai/jina-embeddings-v5-text-nano-retrieval",
-          "value": "jinaai_jina_embeddings_v5_text_nano_retrieval"
+          "value": "jinaai_jina_embeddings_v5_text_nano_retrieval",
+          "doc": "Local cache repository jinaai/jina-embeddings-v5-text-nano-retrieval; select it to emit its weight file path."
         },
         {
           "label": "kensho/POTATR-v1.1-Pub",
-          "value": "kensho_potatr_v1_1_pub"
+          "value": "kensho_potatr_v1_1_pub",
+          "doc": "Local cache repository kensho/POTATR-v1.1-Pub; select it to emit its weight file path."
         },
         {
           "label": "knowledgator/gliclass-small-v1.0",
-          "value": "knowledgator_gliclass_small_v1_0"
+          "value": "knowledgator_gliclass_small_v1_0",
+          "doc": "Local cache repository knowledgator/gliclass-small-v1.0; select it to emit its weight file path."
         },
         {
           "label": "knowledgator/gliclass-v4-edge",
-          "value": "knowledgator_gliclass_v4_edge"
+          "value": "knowledgator_gliclass_v4_edge",
+          "doc": "Local cache repository knowledgator/gliclass-v4-edge; select it to emit its weight file path."
         },
         {
           "label": "OleehyO/TexTeller",
-          "value": "oleehyo_texteller"
+          "value": "oleehyo_texteller",
+          "doc": "Local cache repository OleehyO/TexTeller; select it to emit its weight file path."
         },
         {
           "label": "opticsWolf/mmarco-mMiniLMv2-L12-H384-v1-q8-onnx",
-          "value": "opticswolf_mmarco_mminilmv2_l12_h384_v1_q8_onnx"
+          "value": "opticswolf_mmarco_mminilmv2_l12_h384_v1_q8_onnx",
+          "doc": "Local cache repository opticsWolf/mmarco-mMiniLMv2-L12-H384-v1-q8-onnx; select it to emit its weight file path."
         },
         {
           "label": "opticsWolf/ms-marco-MiniLM-L-6-v2-q8-onnx",
-          "value": "opticswolf_ms_marco_minilm_l_6_v2_q8_onnx"
+          "value": "opticswolf_ms_marco_minilm_l_6_v2_q8_onnx",
+          "doc": "Local cache repository opticsWolf/ms-marco-MiniLM-L-6-v2-q8-onnx; select it to emit its weight file path."
         },
         {
           "label": "opticsWolf/potatr-onnx",
-          "value": "opticswolf_potatr_onnx"
+          "value": "opticswolf_potatr_onnx",
+          "doc": "Local cache repository opticsWolf/potatr-onnx; select it to emit its weight file path."
         },
         {
           "label": "opticsWolf/pp-doclayout-plus-l-onnx",
-          "value": "opticswolf_pp_doclayout_plus_l_onnx"
+          "value": "opticswolf_pp_doclayout_plus_l_onnx",
+          "doc": "Local cache repository opticsWolf/pp-doclayout-plus-l-onnx; select it to emit its weight file path."
         },
         {
           "label": "opticsWolf/rapidocr-ppocrv5-onnx",
-          "value": "opticswolf_rapidocr_ppocrv5_onnx"
+          "value": "opticswolf_rapidocr_ppocrv5_onnx",
+          "doc": "Local cache repository opticsWolf/rapidocr-ppocrv5-onnx; select it to emit its weight file path."
         },
         {
           "label": "opticsWolf/slanet-plus-onnx",
-          "value": "opticswolf_slanet_plus_onnx"
+          "value": "opticswolf_slanet_plus_onnx",
+          "doc": "Local cache repository opticsWolf/slanet-plus-onnx; select it to emit its weight file path."
         },
         {
           "label": "opticsWolf/texteller3-onnx",
-          "value": "opticswolf_texteller3_onnx"
+          "value": "opticswolf_texteller3_onnx",
+          "doc": "Local cache repository opticsWolf/texteller3-onnx; select it to emit its weight file path."
         },
         {
           "label": "PaddlePaddle/PP-DocLayout_plus-L_onnx",
-          "value": "paddlepaddle_pp_doclayout_plus_l_onnx"
+          "value": "paddlepaddle_pp_doclayout_plus_l_onnx",
+          "doc": "Local cache repository PaddlePaddle/PP-DocLayout_plus-L_onnx; select it to emit its weight file path."
         },
         {
           "label": "PaddlePaddle/PP-DocLayoutV2_onnx",
-          "value": "paddlepaddle_pp_doclayoutv2_onnx"
+          "value": "paddlepaddle_pp_doclayoutv2_onnx",
+          "doc": "Local cache repository PaddlePaddle/PP-DocLayoutV2_onnx; select it to emit its weight file path."
         },
         {
           "label": "PaddlePaddle/PP-OCRv5_mobile_det_onnx",
-          "value": "paddlepaddle_pp_ocrv5_mobile_det_onnx"
+          "value": "paddlepaddle_pp_ocrv5_mobile_det_onnx",
+          "doc": "Local cache repository PaddlePaddle/PP-OCRv5_mobile_det_onnx; select it to emit its weight file path."
         },
         {
           "label": "PaddlePaddle/PP-OCRv5_mobile_rec_onnx",
-          "value": "paddlepaddle_pp_ocrv5_mobile_rec_onnx"
+          "value": "paddlepaddle_pp_ocrv5_mobile_rec_onnx",
+          "doc": "Local cache repository PaddlePaddle/PP-OCRv5_mobile_rec_onnx; select it to emit its weight file path."
         },
         {
           "label": "PaddlePaddle/PP-OCRv5_server_det_onnx",
-          "value": "paddlepaddle_pp_ocrv5_server_det_onnx"
+          "value": "paddlepaddle_pp_ocrv5_server_det_onnx",
+          "doc": "Local cache repository PaddlePaddle/PP-OCRv5_server_det_onnx; select it to emit its weight file path."
         },
         {
           "label": "PaddlePaddle/PP-OCRv5_server_rec_onnx",
-          "value": "paddlepaddle_pp_ocrv5_server_rec_onnx"
+          "value": "paddlepaddle_pp_ocrv5_server_rec_onnx",
+          "doc": "Local cache repository PaddlePaddle/PP-OCRv5_server_rec_onnx; select it to emit its weight file path."
         },
         {
           "label": "Qwen/Qwen3.5-2B-Base",
-          "value": "qwen_qwen3_5_2b_base"
+          "value": "qwen_qwen3_5_2b_base",
+          "doc": "Local cache repository Qwen/Qwen3.5-2B-Base; select it to emit its weight file path."
         },
         {
           "label": "shawnw3i/Qwen3-Reranker-0.6B-seq-cls-ONNX",
-          "value": "shawnw3i_qwen3_reranker_0_6b_seq_cls_onnx"
+          "value": "shawnw3i_qwen3_reranker_0_6b_seq_cls_onnx",
+          "doc": "Local cache repository shawnw3i/Qwen3-Reranker-0.6B-seq-cls-ONNX; select it to emit its weight file path."
         },
         {
           "label": "StrandsAgents/strands-decider-2B-qwen3.5-v1-2610",
-          "value": "strandsagents_strands_decider_2b_qwen3_5_v1_2610"
+          "value": "strandsagents_strands_decider_2b_qwen3_5_v1_2610",
+          "doc": "Local cache repository StrandsAgents/strands-decider-2B-qwen3.5-v1-2610; select it to emit its weight file path."
         },
         {
           "label": "twmht/PP-OCRv5_server_rec_onnx",
-          "value": "twmht_pp_ocrv5_server_rec_onnx"
+          "value": "twmht_pp_ocrv5_server_rec_onnx",
+          "doc": "Local cache repository twmht/PP-OCRv5_server_rec_onnx; select it to emit its weight file path."
         },
         {
           "label": "wybxc/DocLayout-YOLO-DocStructBench-onnx",
-          "value": "wybxc_doclayout_yolo_docstructbench_onnx"
+          "value": "wybxc_doclayout_yolo_docstructbench_onnx",
+          "doc": "Local cache repository wybxc/DocLayout-YOLO-DocStructBench-onnx; select it to emit its weight file path."
         }
       ]
     },
     {
       "kind": "choice",
       "name": "file",
-      "description": "",
+      "description": "Weight file inside the selected repository to emit.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -218,26 +261,21 @@
       "options": [
         {
           "label": "model.safetensors",
-          "value": "model_safetensors"
+          "value": "model_safetensors",
+          "doc": "The model.safetensors weight file in the selected snapshot."
         }
       ]
     },
     {
       "kind": "display",
       "name": "status",
-      "description": "",
+      "description": "Cache scan result and the selected repository and file.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
       "default": "28 repos, 36 weight files (default). Picked cross-encoder/mmarco-mMiniLMv2-L12-H384-v1 > model.safetensors."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.hf_cache",
   "state": {
     "api": 3

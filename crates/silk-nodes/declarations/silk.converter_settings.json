@@ -8,6 +8,7 @@
     "name": "Converter Settings",
     "class": "Silk AI",
     "subclass": "Documents",
+    "summary": "Builds bobine's shared document converter settings.",
     "description": "bobine's options for the document converters: PDF route, device, precision, tables, images. Check reports the model cache.",
     "tags": [
       "silk",
@@ -15,6 +16,12 @@
       "pdf",
       "markdown",
       "settings"
+    ],
+    "aliases": [
+      "converter settings",
+      "pdf settings",
+      "bobine settings",
+      "ocr settings"
     ],
     "icon": "tool",
     "title": "Converter Settings",
@@ -26,39 +33,39 @@
       {
         "name": "routing",
         "type": "string",
-        "description": ""
+        "description": "PDF routing mode: never, surgical, auto or always."
       },
       {
         "name": "device",
         "type": "string",
-        "description": ""
+        "description": "Device policy for bobine's conversion models."
       },
       {
         "name": "precision",
         "type": "string",
-        "description": ""
+        "description": "Model precision for bobine's conversion models."
       },
       {
         "name": "table_backend",
         "type": "string",
-        "description": ""
+        "description": "Table detection backend used by bobine."
       },
       {
         "name": "image_mode",
         "type": "string",
-        "description": ""
+        "description": "How extracted images are referenced: link or embed."
       },
       {
         "name": "cache_dir",
         "type": "dirpath",
-        "description": ""
+        "description": "Folder for bobine's downloaded model cache."
       }
     ],
     "outputs": [
       {
         "name": "settings",
         "type": "bobine_settings",
-        "description": ""
+        "description": "Shared bobine settings map for the document converters."
       }
     ]
   },
@@ -73,21 +80,26 @@
       "options": [
         {
           "label": "never",
-          "value": "never"
+          "value": "never",
+          "doc": "Never run layout or OCR routing; use only the text layer."
         },
         {
           "label": "surgical",
-          "value": "surgical"
+          "value": "surgical",
+          "doc": "Run formula OCR only where a formula needs it."
         },
         {
           "label": "auto",
-          "value": "auto"
+          "value": "auto",
+          "doc": "Choose layout and OCR routing automatically per page."
         },
         {
           "label": "always",
-          "value": "always"
+          "value": "always",
+          "doc": "Run layout and OCR routing on every page."
         }
-      ]
+      ],
+      "description": "How PDF pages are routed through text extraction, layout and OCR."
     },
     {
       "kind": "choice",
@@ -99,17 +111,21 @@
       "options": [
         {
           "label": "auto",
-          "value": "auto"
+          "value": "auto",
+          "doc": "Let the converter host choose CPU or GPU automatically."
         },
         {
           "label": "cpu",
-          "value": "cpu"
+          "value": "cpu",
+          "doc": "Run conversion models on the CPU."
         },
         {
           "label": "cuda",
-          "value": "cuda"
+          "value": "cuda",
+          "doc": "Run conversion models on CUDA GPU."
         }
-      ]
+      ],
+      "description": "Device policy bobine uses to run its conversion models."
     },
     {
       "kind": "choice",
@@ -121,21 +137,26 @@
       "options": [
         {
           "label": "auto",
-          "value": "auto"
+          "value": "auto",
+          "doc": "Let bobine choose the model precision."
         },
         {
           "label": "fp32",
-          "value": "fp32"
+          "value": "fp32",
+          "doc": "Run conversion models in full 32-bit float precision."
         },
         {
           "label": "fp16",
-          "value": "fp16"
+          "value": "fp16",
+          "doc": "Run conversion models in 16-bit float precision."
         },
         {
           "label": "int8",
-          "value": "int8"
+          "value": "int8",
+          "doc": "Run quantized 8-bit integer conversion models."
         }
-      ]
+      ],
+      "description": "Numeric precision bobine uses for its conversion models."
     },
     {
       "kind": "choice",
@@ -147,17 +168,21 @@
       "options": [
         {
           "label": "slanet",
-          "value": "slanet"
+          "value": "slanet",
+          "doc": "Detect tables with the SLANet model."
         },
         {
           "label": "potatr",
-          "value": "potatr"
+          "value": "potatr",
+          "doc": "Detect tables with the POTATR model."
         },
         {
           "label": "auto",
-          "value": "auto"
+          "value": "auto",
+          "doc": "Let bobine choose the table detection backend."
         }
-      ]
+      ],
+      "description": "Model backend used to detect tables in documents."
     },
     {
       "kind": "choice",
@@ -169,13 +194,16 @@
       "options": [
         {
           "label": "link",
-          "value": "link"
+          "value": "link",
+          "doc": "Reference extracted images by path in the Markdown."
         },
         {
           "label": "embed",
-          "value": "embed"
+          "value": "embed",
+          "doc": "Embed extracted images directly in the Markdown output."
         }
-      ]
+      ],
+      "description": "Whether extracted images are linked from disk or embedded in Markdown."
     },
     {
       "kind": "bool",
@@ -184,7 +212,8 @@
       "datatype": "bool",
       "persisted": true,
       "default": true,
-      "text": "Extract images"
+      "text": "Extract images",
+      "description": "Extract images from converted documents."
     },
     {
       "kind": "bool",
@@ -193,7 +222,8 @@
       "datatype": "bool",
       "persisted": true,
       "default": true,
-      "text": "Detect headings"
+      "text": "Detect headings",
+      "description": "Detect headings while converting documents."
     },
     {
       "kind": "int",
@@ -205,7 +235,8 @@
       "minimum": 72,
       "maximum": 600,
       "step": 50,
-      "suffix": ""
+      "suffix": "",
+      "description": "Render resolution for formula OCR passes, in dots per inch."
     },
     {
       "kind": "int",
@@ -217,7 +248,8 @@
       "minimum": 72,
       "maximum": 600,
       "step": 50,
-      "suffix": ""
+      "suffix": "",
+      "description": "Render resolution for page layout passes, in dots per inch."
     },
     {
       "kind": "text",
@@ -226,7 +258,8 @@
       "datatype": "str",
       "persisted": true,
       "default": "en",
-      "placeholder": ""
+      "placeholder": "",
+      "description": "OCR language code passed to bobine, such as en or deu."
     },
     {
       "kind": "path",
@@ -236,14 +269,17 @@
       "persisted": true,
       "default": "",
       "mode": "folder",
-      "history": 10
+      "history": 10,
+      "description": "Folder where bobine stores its downloaded conversion models."
     },
     {
       "kind": "action",
       "name": "btn_check",
       "label": "Check models",
       "role": "ACTION",
-      "text": "Check models"
+      "text": "Check models",
+      "description": "Ask the converter host which bobine models are warm and cached.",
+      "effect": "check"
     },
     {
       "kind": "display",
@@ -251,15 +287,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": ""
+      "default": "",
+      "description": "Summary of the configured converter settings or model check."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.converter_settings",
   "state": {
     "api": 3

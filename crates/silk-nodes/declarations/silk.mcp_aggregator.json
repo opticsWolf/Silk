@@ -8,6 +8,7 @@
     "name": "Silk MCP Aggregator",
     "class": "Silk AI",
     "subclass": "Agents",
+    "summary": "Merges MCP servers onto one wire and records tool exclusions.",
     "description": "Combines several MCP servers onto one wire and enables or disables individual servers and tools.",
     "tags": [
       "silk",
@@ -15,6 +16,12 @@
       "tools",
       "mcp",
       "llm"
+    ],
+    "aliases": [
+      "mcp aggregator",
+      "mcp combine",
+      "mcp servers",
+      "tool servers"
     ],
     "icon": "arrows-join",
     "title": "Silk MCP Aggregator",
@@ -26,14 +33,14 @@
       {
         "name": "mcp_in",
         "type": "mcp_servers",
-        "description": ""
+        "description": "MCP server bundle to merge and filter."
       }
     ],
     "outputs": [
       {
         "name": "mcp",
         "type": "mcp_servers",
-        "description": ""
+        "description": "Merged MCP bundle with disabled servers and tools recorded."
       }
     ]
   },
@@ -60,19 +67,13 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "",
+      "description": "Latest status of the merged MCP server bundle.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
       "default": "No MCP servers connected."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.mcp_aggregator",
   "state": {
     "api": 2

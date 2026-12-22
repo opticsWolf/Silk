@@ -8,6 +8,7 @@
     "name": "Toolchain",
     "class": "Silk AI",
     "subclass": "Agents",
+    "summary": "Configures and probes external toolchains for agent tools.",
     "description": "Configures external toolchains (python venvs, ruff, mypy, radon, maturin, cargo) for agent tools; checkable list, chainable.",
     "tags": [
       "silk",
@@ -18,24 +19,38 @@
       "cargo",
       "build"
     ],
+    "aliases": [
+      "toolchain",
+      "venv",
+      "compiler",
+      "tool runner"
+    ],
     "icon": "braces",
     "title": "Toolchain",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs",
+      "subprocess"
+    ],
+    "deterministic": false,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
         "name": "toolchains",
         "type": "toolchains",
-        "description": ""
+        "description": "Existing toolchain list to append this node's entries to."
       }
     ],
     "outputs": [
       {
         "name": "toolchains",
         "type": "toolchains",
-        "description": ""
+        "description": "Accumulated probed toolchains for a ToolBox node."
       }
     ]
   },
@@ -43,7 +58,7 @@
     {
       "kind": "choice",
       "name": "kind",
-      "description": "",
+      "description": "Toolchain type to configure: python, ruff, mypy, radon, maturin, cargo or weave_lint.",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -51,31 +66,38 @@
       "options": [
         {
           "label": "cargo",
-          "value": "cargo"
+          "value": "cargo",
+          "doc": "The Cargo Rust build tool."
         },
         {
           "label": "maturin",
-          "value": "maturin"
+          "value": "maturin",
+          "doc": "The Maturin Rust/Python build tool."
         },
         {
           "label": "mypy",
-          "value": "mypy"
+          "value": "mypy",
+          "doc": "The mypy Python type checker."
         },
         {
           "label": "python",
-          "value": "python"
+          "value": "python",
+          "doc": "A Python interpreter or virtual environment."
         },
         {
           "label": "radon",
-          "value": "radon"
+          "value": "radon",
+          "doc": "The Radon Python complexity analyzer."
         },
         {
           "label": "ruff",
-          "value": "ruff"
+          "value": "ruff",
+          "doc": "The Ruff Python linter and formatter."
         },
         {
           "label": "weave_lint",
-          "value": "weave_lint"
+          "value": "weave_lint",
+          "doc": "The Weave declaration node linter."
         }
       ]
     },
@@ -102,19 +124,13 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "",
+      "description": "Probed executable versions or errors for each entry.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
       "default": "No toolchains configured."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.toolchain",
   "state": {
     "api": 2

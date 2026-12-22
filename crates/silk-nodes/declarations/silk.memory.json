@@ -8,6 +8,7 @@
     "name": "Memory",
     "class": "Silk AI",
     "subclass": "Memory",
+    "summary": "Stores durable agent memories in a namespace file and emits memory tools.",
     "description": "Durable memory for an agent: what a run learns is written to one append-only file under the namespace it was given, and read back on the next run, on another node, or in another process. It also emits the three memory tools a toolbox or agent can offer, so a model can write and search its own memory.",
     "tags": [
       "silk",
@@ -16,11 +17,25 @@
       "persistent",
       "tools"
     ],
+    "aliases": [
+      "memory",
+      "agent memory",
+      "remember",
+      "persistent memory"
+    ],
     "icon": "brain",
     "title": "Memory",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ],
+    "writes": [
+      "fs"
+    ]
+  },
   "ports": {
     "inputs": [
       {
@@ -97,15 +112,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014"
+      "default": "\u2014",
+      "description": "How many entries were read or written for this namespace."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.memory",
   "state": {
     "api": 2

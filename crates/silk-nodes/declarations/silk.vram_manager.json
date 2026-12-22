@@ -8,6 +8,7 @@
     "name": "VRAM Manager",
     "class": "Silk AI",
     "subclass": "Memory",
+    "summary": "Reports sidecar VRAM usage and enforces pin, demote or evict policies.",
     "description": "Shows what every Silk sidecar holds in VRAM (pid, device, estimated MiB) and puts one decision on it: pin it on the GPU, demote it to the CPU, or mark it evictable and enforce a ceiling. Wire a loader's handle in to decide about that pool, or leave the inputs empty to read the whole machine.",
     "tags": [
       "silk",
@@ -17,11 +18,22 @@
       "budget",
       "monitor"
     ],
+    "aliases": [
+      "vram manager",
+      "gpu memory",
+      "vram budget",
+      "memory manager"
+    ],
     "icon": "memory",
     "title": "VRAM Manager",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "gpu": true,
+    "deterministic": false,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
@@ -88,19 +100,23 @@
       "options": [
         {
           "label": "Observe only",
-          "value": "observe"
+          "value": "observe",
+          "doc": "Only report VRAM usage; every loader keeps its own placement."
         },
         {
           "label": "Pin on the GPU",
-          "value": "pin_gpu"
+          "value": "pin_gpu",
+          "doc": "Ask wired targets to stay pinned on the GPU."
         },
         {
           "label": "Demote to the CPU",
-          "value": "demote_cpu"
+          "value": "demote_cpu",
+          "doc": "Demote wired targets from GPU to CPU."
         },
         {
           "label": "Evictable (largest idle first)",
-          "value": "evict_lru"
+          "value": "evict_lru",
+          "doc": "Mark wired targets evictable, largest idle first, to hold the budget."
         }
       ]
     },
@@ -120,7 +136,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014"
+      "default": "\u2014",
+      "description": "VRAM budget, policy mode and current total usage summary."
     },
     {
       "kind": "display",
@@ -129,29 +146,28 @@
       "datatype": "str",
       "persisted": false,
       "multiline": true,
-      "default": "\u2014"
+      "default": "\u2014",
+      "description": "One line per sidecar with device, estimated MiB, pid and state."
     },
     {
       "kind": "action",
       "name": "btn_enforce",
       "label": "Enforce now",
       "role": "ACTION",
-      "text": "Enforce now"
+      "text": "Enforce now",
+      "description": "Apply the current budget and policy now, demoting or evicting sidecars as needed.",
+      "effect": "enforce"
     },
     {
       "kind": "action",
       "name": "btn_refresh",
       "label": "Refresh",
       "role": "ACTION",
-      "text": "Refresh"
+      "text": "Refresh",
+      "description": "Refresh the VRAM report from the runtime.",
+      "effect": "refresh"
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.vram_manager",
   "state": {
     "api": 2

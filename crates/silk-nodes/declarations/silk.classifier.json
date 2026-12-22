@@ -8,6 +8,7 @@
     "name": "Silk Classifier",
     "class": "Silk AI",
     "subclass": "Agents",
+    "summary": "Describes a typed classifier for triage, hooks and the classify tool.",
     "description": "Typed classifier for approval triage, completion checks, classifier hooks and the classify tool. A wired classifier model (Jev Loader, Classifier Loader), a local judge model, or unwired: you decide.",
     "tags": [
       "jev",
@@ -15,6 +16,12 @@
       "triage",
       "judge",
       "silk"
+    ],
+    "aliases": [
+      "classifier",
+      "triage classifier",
+      "decision classifier",
+      "judge"
     ],
     "icon": "a-b",
     "title": "Silk Classifier",
@@ -26,24 +33,24 @@
       {
         "name": "classifier_model",
         "type": "classifier_model",
-        "description": ""
+        "description": "A wired classifier model handle; asked before the local judge model."
       },
       {
         "name": "judge_model",
         "type": "model_handle",
-        "description": ""
+        "description": "Fallback LLM judge used when no classifier model answers."
       }
     ],
     "outputs": [
       {
         "name": "classifier",
         "type": "silk_classifier",
-        "description": ""
+        "description": "Classifier description for downstream agents, hooks and tools."
       },
       {
         "name": "stats",
         "type": "dict",
-        "description": ""
+        "description": "Counter snapshot for this classifier description, all counts at zero."
       }
     ]
   },
@@ -60,7 +67,7 @@
     {
       "kind": "choice",
       "name": "mode",
-      "description": "",
+      "description": "Triage mode: off decides everything by person, shadow records only, live may skip triage questions.",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -68,22 +75,25 @@
       "options": [
         {
           "label": "Off - you decide everything",
-          "value": "off"
+          "value": "off",
+          "doc": "You decide everything; the classifier scores nothing."
         },
         {
           "label": "Shadow - score and record, never skip",
-          "value": "shadow"
+          "value": "shadow",
+          "doc": "Score and record classifications but never skip a person."
         },
         {
           "label": "Live - may skip triage-level questions",
-          "value": "live"
+          "value": "live",
+          "doc": "May skip triage-level questions when the classifier is confident."
         }
       ]
     },
     {
       "kind": "bool",
       "name": "egress_allowed",
-      "description": "",
+      "description": "Allow redacted state to leave the machine for hosted classifiers.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -93,7 +103,7 @@
     {
       "kind": "int",
       "name": "tool_calls_per_run",
-      "description": "",
+      "description": "Tool-call threshold counted per run before triage asks a person.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -113,12 +123,6 @@
       "default": {}
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.classifier",
   "state": {
     "api": 6

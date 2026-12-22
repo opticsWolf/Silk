@@ -8,6 +8,7 @@
     "name": "Jev Loader",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Connects a hosted Jev decision model through an endpoint.",
     "description": "A hosted decision model (Jev) on a wired Endpoint: same typed questions, same answers as a local Classifier Loader; metered, with egress.",
     "tags": [
       "silk",
@@ -17,29 +18,43 @@
       "triage",
       "hosted"
     ],
+    "aliases": [
+      "jev loader",
+      "hosted classifier",
+      "jev",
+      "hosted decision model"
+    ],
     "icon": "gavel",
     "title": "Jev Loader",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "secrets"
+    ],
+    "net": true,
+    "deterministic": false,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
         "name": "endpoint",
         "type": "endpoint",
-        "description": ""
+        "description": "Endpoint handle naming the hosted Jev service and credential."
       },
       {
         "name": "model",
         "type": "string",
-        "description": ""
+        "description": "Pinned Jev model id; floating latest ids are refused."
       }
     ],
     "outputs": [
       {
         "name": "model_obj",
         "type": "classifier_model",
-        "description": ""
+        "description": "Hosted classifier model handle for the Jev endpoint."
       }
     ]
   },
@@ -51,7 +66,8 @@
       "datatype": "string",
       "persisted": true,
       "default": "jev/jev-1.13.0",
-      "placeholder": ""
+      "placeholder": "",
+      "description": "Pinned Jev model id; blank or latest-suffixed ids are refused."
     },
     {
       "kind": "display",
@@ -59,15 +75,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Not configured."
+      "default": "Not configured.",
+      "description": "Hosted Jev model readiness and credential resolution."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.jev_loader",
   "state": {
     "api": 3

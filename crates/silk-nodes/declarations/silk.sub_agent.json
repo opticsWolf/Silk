@@ -8,6 +8,7 @@
     "name": "Sub-Agent",
     "class": "Silk AI",
     "subclass": "Agents",
+    "summary": "Runs one tool-using agent turn in a resumable named session.",
     "description": "Runs one agent turn on a wired model and keeps the conversation under a session id, so wiring that session back in continues where the last turn left off instead of starting from scratch.",
     "tags": [
       "silk",
@@ -17,11 +18,22 @@
       "continuable",
       "topology"
     ],
+    "aliases": [
+      "sub-agent",
+      "subagent",
+      "session agent",
+      "agent turn"
+    ],
     "icon": "agent",
     "title": "Sub-Agent",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "net": true,
+    "deterministic": false,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
@@ -117,7 +129,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014"
+      "default": "\u2014",
+      "description": "Latest turn status or error for this session."
     },
     {
       "kind": "display",
@@ -126,15 +139,10 @@
       "datatype": "str",
       "persisted": false,
       "multiline": true,
-      "default": "\u2014"
+      "default": "\u2014",
+      "description": "Readable transcript of the turns kept for this sub-agent session."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.sub_agent",
   "state": {
     "api": 2

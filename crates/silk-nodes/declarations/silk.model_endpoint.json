@@ -8,6 +8,7 @@
     "name": "Model Endpoint",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Configures one remote OpenAI-compatible model endpoint as a model handle.",
     "description": "Uses a remote OpenAI-compatible model (OpenRouter, LM Studio, vLLM, a LiteLLM proxy) wherever the GGUF Loader would go. Remembers the URL, key name, model and context per provider.",
     "tags": [
       "silk",
@@ -21,54 +22,63 @@
       "remote",
       "inference"
     ],
+    "aliases": [
+      "model endpoint",
+      "remote model",
+      "openai endpoint",
+      "openrouter model"
+    ],
     "icon": "plug",
     "title": "Model Endpoint",
     "version": 2
   },
   "execution": "native",
+  "effects": {
+    "net": true
+  },
   "ports": {
     "inputs": [
       {
         "name": "provider",
         "type": "string",
-        "description": ""
+        "description": "Provider preset key, or custom for any OpenAI-compatible URL."
       },
       {
         "name": "base_url",
         "type": "string",
-        "description": ""
+        "description": "Base URL of the OpenAI-compatible service."
       },
       {
         "name": "credential",
         "type": "string",
-        "description": ""
+        "description": "Name of the secret or environment variable holding the API key."
       },
       {
         "name": "model",
         "type": "string",
-        "description": ""
+        "description": "Model id served by the endpoint."
       },
       {
         "name": "context_max",
         "type": "int",
-        "description": ""
+        "description": "Upper bound for the context window in tokens; 0 means no ceiling."
       },
       {
         "name": "context_length",
         "type": "int",
-        "description": ""
+        "description": "Context window to use; 0 leaves it unknown."
       },
       {
         "name": "supports_tools",
         "type": "bool",
-        "description": ""
+        "description": "Whether the model accepts native tool calling."
       }
     ],
     "outputs": [
       {
         "name": "model_obj",
         "type": "model_handle",
-        "description": ""
+        "description": "Model handle pointing at the configured remote endpoint."
       }
     ]
   },
@@ -76,7 +86,7 @@
     {
       "kind": "choice",
       "name": "provider",
-      "description": "",
+      "description": "Provider preset for the endpoint, or custom for any OpenAI-compatible URL.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -84,46 +94,55 @@
       "options": [
         {
           "label": "Custom (any OpenAI-compatible URL)",
-          "value": "custom"
+          "value": "custom",
+          "doc": "Any OpenAI-compatible server reached through a typed base URL."
         },
         {
           "label": "LM Studio",
-          "value": "lmstudio"
+          "value": "lmstudio",
+          "doc": "Local LM Studio server."
         },
         {
           "label": "llama.cpp server",
-          "value": "llamacpp"
+          "value": "llamacpp",
+          "doc": "Local llama.cpp server."
         },
         {
           "label": "Ollama",
-          "value": "ollama"
+          "value": "ollama",
+          "doc": "Local Ollama server."
         },
         {
           "label": "vLLM",
-          "value": "vllm"
+          "value": "vllm",
+          "doc": "A vLLM OpenAI-compatible server."
         },
         {
           "label": "LiteLLM proxy",
-          "value": "litellm"
+          "value": "litellm",
+          "doc": "A LiteLLM proxy."
         },
         {
           "label": "OpenRouter",
-          "value": "openrouter"
+          "value": "openrouter",
+          "doc": "OpenRouter hosted models."
         },
         {
           "label": "OpenCode Zen",
-          "value": "opencode"
+          "value": "opencode",
+          "doc": "OpenCode Zen provider endpoint."
         },
         {
           "label": "OpenCode Go",
-          "value": "opencode_go"
+          "value": "opencode_go",
+          "doc": "OpenCode Go subscription provider endpoint."
         }
       ]
     },
     {
       "kind": "text",
       "name": "base_url",
-      "description": "",
+      "description": "Base URL of the OpenAI-compatible service.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -133,7 +152,7 @@
     {
       "kind": "text",
       "name": "credential",
-      "description": "",
+      "description": "Name of the environment variable or secret holding the API key, never its value.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -143,7 +162,7 @@
     {
       "kind": "choice",
       "name": "model",
-      "description": "",
+      "description": "Model id served by the endpoint.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -153,7 +172,7 @@
     {
       "kind": "int",
       "name": "context_max",
-      "description": "",
+      "description": "Upper bound for the context window in tokens; 0 means no ceiling.",
       "role": "BIDIRECTIONAL",
       "datatype": "int",
       "persisted": true,
@@ -172,12 +191,13 @@
       "default": 0,
       "minimum": 0,
       "maximum": 262144,
-      "step": 1024
+      "step": 1024,
+      "description": "Context window to use; clamped to context_max."
     },
     {
       "kind": "display",
       "name": "context_label",
-      "description": "",
+      "description": "Selected context window against the model's ceiling.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -186,7 +206,7 @@
     {
       "kind": "bool",
       "name": "supports_tools",
-      "description": "",
+      "description": "Whether the model accepts native tool calling.",
       "role": "BIDIRECTIONAL",
       "datatype": "bool",
       "persisted": true,
@@ -196,7 +216,7 @@
     {
       "kind": "display",
       "name": "models_status",
-      "description": "",
+      "description": "Model picker status; this node does not probe /models.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -205,19 +225,13 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "",
+      "description": "Endpoint, selected model, context window and key note.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
       "default": "Anything that serves /v1/chat/completions -- a hosted gateway, a colleague's box, your own proxy."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.model_endpoint",
   "state": {
     "api": 3

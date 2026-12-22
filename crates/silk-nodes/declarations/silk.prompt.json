@@ -8,6 +8,7 @@
     "name": "Silk Prompt",
     "class": "Silk AI",
     "subclass": "Agents",
+    "summary": "Chat input box that sends, stops and resets an agent over one exec wire.",
     "description": "Chat input for an agent: wire `chat` to the agent's `run`. Enter sends the message; Stop and New chat travel on the same wire.",
     "tags": [
       "silk",
@@ -16,6 +17,12 @@
       "chat",
       "input",
       "llm"
+    ],
+    "aliases": [
+      "prompt",
+      "chat input",
+      "chat box",
+      "user input"
     ],
     "icon": "message",
     "title": "Silk Prompt",
@@ -46,7 +53,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "Send",
-      "description": "Send what is in the box. Wire `chat` to the agent's `run`: the message travels with the pulse, and one sent while the agent is busy is queued for the next run."
+      "description": "Send what is in the box. Wire chat to the agent's run: the message travels with the pulse, and one sent while the agent is busy is queued for the next run.",
+      "effect": "send"
     },
     {
       "kind": "action",
@@ -56,7 +64,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "Stop",
-      "description": "Stop after the agent's current action; press again within eight seconds to cut the action now."
+      "description": "Stop after the agent's current action; press again within eight seconds to cut the action now.",
+      "effect": "stop"
     },
     {
       "kind": "action",
@@ -66,15 +75,10 @@
       "datatype": "str",
       "persisted": false,
       "default": "New",
-      "description": "New chat: the agent forgets the conversation. The plan, the knowledge graph and always-allow grants are kept."
+      "description": "New chat: the agent forgets the conversation. The plan, the knowledge graph and always-allow grants are kept.",
+      "effect": "new_chat"
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.prompt",
   "state": {
     "api": 3

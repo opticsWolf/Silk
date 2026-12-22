@@ -8,12 +8,19 @@
     "name": "Chat Log Display",
     "class": "Silk AI",
     "subclass": "Display",
+    "summary": "Renders a running markdown log of an agent's chat turns.",
     "description": "Accumulates and renders a running markdown chat log.",
     "tags": [
       "markdown",
       "chat",
       "display",
       "log"
+    ],
+    "aliases": [
+      "chat log",
+      "chat display",
+      "chat history",
+      "transcript view"
     ],
     "icon": "markdown",
     "title": "Chat Log Display",
@@ -38,22 +45,19 @@
       "datatype": "string",
       "persisted": false,
       "default": "",
-      "format": "markdown"
+      "format": "markdown",
+      "description": "Running markdown chat log assembled from chat turn events."
     },
     {
       "kind": "action",
       "name": "btn_clear",
       "label": "Clear",
       "role": "ACTION",
-      "text": "Clear Chat Log"
+      "text": "Clear Chat Log",
+      "description": "Clear the chat log and start a fresh thread.",
+      "effect": "clear"
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.chat_display",
   "state": {
     "api": 2

@@ -8,6 +8,7 @@
     "name": "Model Router",
     "class": "Silk AI",
     "subclass": "Models",
+    "summary": "Routes each prompt to the best model in a wired pool by strategy.",
     "description": "Picks one model out of the pool a person wired \u2014 by window, by length, by keyword, by price or in turn \u2014 and says which one it picked, so one downstream agent can serve a cheap prompt with a fast model and a hard one with a reasoning model without a second graph.",
     "tags": [
       "silk",
@@ -16,11 +17,20 @@
       "routing",
       "strategy"
     ],
+    "aliases": [
+      "model router",
+      "router",
+      "model routing",
+      "route model"
+    ],
     "icon": "route",
     "title": "Model Router",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "deterministic": false
+  },
   "ports": {
     "inputs": [
       {
@@ -74,23 +84,28 @@
       "options": [
         {
           "label": "Rule: the window that fits",
-          "value": "rule"
+          "value": "rule",
+          "doc": "Pick the first model whose known context window fits the prompt."
         },
         {
           "label": "Length: short or long",
-          "value": "length"
+          "value": "length",
+          "doc": "Pick the fast model for short prompts and reasoning for long ones."
         },
         {
           "label": "Keyword: hard prompts go to reasoning",
-          "value": "keyword"
+          "value": "keyword",
+          "doc": "Send prompts with configured keywords to the reasoning model."
         },
         {
           "label": "Cost cap: the cheapest that fits",
-          "value": "cost_cap"
+          "value": "cost_cap",
+          "doc": "Pick the cheapest quoted model that fits the cost cap."
         },
         {
           "label": "Round robin",
-          "value": "round_robin"
+          "value": "round_robin",
+          "doc": "Rotate through the wired pool one evaluation at a time."
         }
       ]
     },
@@ -135,15 +150,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014"
+      "default": "\u2014",
+      "description": "Selected route and model for the last prompt."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.model_router",
   "state": {
     "api": 2

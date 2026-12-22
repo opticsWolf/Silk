@@ -8,6 +8,7 @@
     "name": "Classifier Loader",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Loads a local Laya-style decision GGUF model via llama.cpp.",
     "description": "Loads a Laya-style decision model via llama.cpp and answers typed questions (choice/score/noul). CPU-first; remembers per-model settings.",
     "tags": [
       "silk",
@@ -19,29 +20,42 @@
       "triage",
       "gguf"
     ],
+    "aliases": [
+      "classifier loader",
+      "decision model",
+      "laya",
+      "systemone gguf"
+    ],
     "icon": "scale",
     "title": "Classifier Loader",
     "version": 2
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ],
+    "gpu": true,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
         "name": "model_path",
         "type": "filepath",
-        "description": ""
+        "description": "Path to the local GGUF decision model file."
       }
     ],
     "outputs": [
       {
         "name": "model_obj",
         "type": "classifier_model",
-        "description": ""
+        "description": "Classifier model handle naming the decision pool and its settings."
       },
       {
         "name": "pool_info",
         "type": "dict",
-        "description": ""
+        "description": "Pool snapshot before first use, including its id and model file."
       }
     ]
   },
@@ -57,7 +71,8 @@
       "filters": [
         "GGUF Models (*.gguf)",
         "All Files (*)"
-      ]
+      ],
+      "description": "Path to the local GGUF decision model file."
     },
     {
       "kind": "choice",
@@ -69,13 +84,16 @@
       "options": [
         {
           "label": "CPU",
-          "value": "cpu"
+          "value": "cpu",
+          "doc": "Run the decision model on the CPU."
         },
         {
           "label": "GPU",
-          "value": "gpu"
+          "value": "gpu",
+          "doc": "Offload the decision model to the GPU."
         }
-      ]
+      ],
+      "description": "Where the model runs: CPU or GPU."
     },
     {
       "kind": "int",
@@ -87,7 +105,8 @@
       "minimum": 256,
       "maximum": 131072,
       "step": 1,
-      "suffix": ""
+      "suffix": "",
+      "description": "Context window in tokens for the classifier server."
     },
     {
       "kind": "int",
@@ -99,7 +118,8 @@
       "minimum": -1,
       "maximum": 128,
       "step": 1,
-      "suffix": ""
+      "suffix": "",
+      "description": "CPU threads for inference; -1 lets llama.cpp choose."
     },
     {
       "kind": "int",
@@ -111,7 +131,8 @@
       "minimum": 1,
       "maximum": 8192,
       "step": 1,
-      "suffix": ""
+      "suffix": "",
+      "description": "Prompt batch size in tokens."
     },
     {
       "kind": "bool",
@@ -120,7 +141,8 @@
       "datatype": "bool",
       "persisted": true,
       "default": true,
-      "text": ""
+      "text": "",
+      "description": "Memory-map the model file instead of loading it fully into RAM."
     },
     {
       "kind": "display",
@@ -128,22 +150,19 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Select a decision model."
+      "default": "Select a decision model.",
+      "description": "Status of the classifier model file and device."
     },
     {
       "kind": "action",
       "name": "btn_load",
       "label": "Unload",
       "role": "ACTION",
-      "text": "Unload Classifier"
+      "text": "Unload Classifier",
+      "description": "Unload the classifier pool; its handle starts the server again on next use.",
+      "effect": "unload"
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.classifier_loader",
   "state": {
     "api": 4

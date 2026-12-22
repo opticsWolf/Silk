@@ -8,6 +8,7 @@
     "name": "Silk Role",
     "class": "Silk AI",
     "subclass": "Agents",
+    "summary": "Defines a persona and hard tool selection for an agent.",
     "description": "Persona instructions and a hard-enforced tool selection, downselected from the connected toolset.",
     "tags": [
       "silk",
@@ -15,6 +16,12 @@
       "role",
       "persona",
       "llm"
+    ],
+    "aliases": [
+      "role",
+      "persona",
+      "agent role",
+      "system prompt"
     ],
     "icon": "text-recognition",
     "title": "Silk Role",
@@ -26,29 +33,29 @@
       {
         "name": "toolset",
         "type": "silk_toolset",
-        "description": ""
+        "description": "Toolset the role narrows; the role may only remove tools."
       },
       {
         "name": "instructions",
         "type": "string",
-        "description": ""
+        "description": "Persona instructions for this role; non-text input is ignored."
       },
       {
         "name": "permissions",
         "type": "file_permissions",
-        "description": ""
+        "description": "File permissions grant carried by the role."
       }
     ],
     "outputs": [
       {
         "name": "role",
         "type": "silk_role",
-        "description": ""
+        "description": "Role description with instructions, selector, hooks and grants."
       },
       {
         "name": "permissions",
         "type": "file_permissions",
-        "description": ""
+        "description": "The file permissions grant accepted for this role."
       }
     ]
   },
@@ -65,7 +72,7 @@
     {
       "kind": "text",
       "name": "role_id",
-      "description": "",
+      "description": "Identifier for this role, shown in statuses and saved with the role.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -85,7 +92,7 @@
     {
       "kind": "int",
       "name": "max_rounds",
-      "description": "",
+      "description": "Maximum agent loop rounds a run may take under this role.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -107,7 +114,7 @@
     {
       "kind": "choice",
       "name": "category_filter",
-      "description": "",
+      "description": "Restrict the offered tool tree to one tool category or all categories.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -115,14 +122,15 @@
       "options": [
         {
           "label": "All categories",
-          "value": "all_categories"
+          "value": "all_categories",
+          "doc": "Offer tools from every category."
         }
       ]
     },
     {
       "kind": "bool",
       "name": "allow_all",
-      "description": "",
+      "description": "Allow every tool the wired toolset offers.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -132,7 +140,7 @@
     {
       "kind": "choice",
       "name": "max_risk",
-      "description": "",
+      "description": "Highest tool risk level this role may select.",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -140,19 +148,23 @@
       "options": [
         {
           "label": "(no ceiling)",
-          "value": "no_ceiling"
+          "value": "no_ceiling",
+          "doc": "Do not cap the risk level of selected tools."
         },
         {
           "label": "low",
-          "value": "low"
+          "value": "low",
+          "doc": "Allow only low-risk tools."
         },
         {
           "label": "medium",
-          "value": "medium"
+          "value": "medium",
+          "doc": "Allow low and medium-risk tools."
         },
         {
           "label": "high",
-          "value": "high"
+          "value": "high",
+          "doc": "Allow tools up to high risk."
         }
       ]
     },
@@ -167,12 +179,6 @@
       "checkable": true
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.role",
   "state": {
     "api": 4

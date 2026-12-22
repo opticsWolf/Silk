@@ -8,6 +8,7 @@
     "name": "OpenCode Zen",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Selects an OpenCode Zen model from the cached catalogue.",
     "description": "OpenCode Zen's curated models, picked from a cached list with their context windows filled in.",
     "tags": [
       "silk",
@@ -17,39 +18,53 @@
       "remote",
       "inference"
     ],
+    "aliases": [
+      "opencode zen",
+      "opencode-zen",
+      "oc zen",
+      "opencode model"
+    ],
     "icon": "sparkles",
     "title": "OpenCode Zen",
     "version": 2
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ],
+    "net": true,
+    "deterministic": false,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
         "name": "model",
         "type": "string",
-        "description": ""
+        "description": "OpenCode Zen model id or catalog token to run."
       },
       {
         "name": "context_length",
         "type": "int",
-        "description": ""
+        "description": "Context window to use; clamped to the model's ceiling."
       },
       {
         "name": "credential",
         "type": "string",
-        "description": ""
+        "description": "Name of the secret holding the OpenCode API key."
       },
       {
         "name": "supports_tools",
         "type": "bool",
-        "description": ""
+        "description": "Whether the model accepts native tool calling."
       }
     ],
     "outputs": [
       {
         "name": "model_obj",
         "type": "model_handle",
-        "description": ""
+        "description": "Model handle for the selected OpenCode Zen model."
       }
     ]
   },
@@ -57,7 +72,7 @@
     {
       "kind": "choice",
       "name": "model",
-      "description": "",
+      "description": "OpenCode Zen model id or catalog token to run.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -65,151 +80,188 @@
       "options": [
         {
           "label": "beam-free",
-          "value": "beam_free"
+          "value": "beam_free",
+          "doc": "OpenCode Zen model beam-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "big-pickle",
-          "value": "big_pickle"
+          "value": "big_pickle",
+          "doc": "OpenCode Zen model big-pickle; context window comes from the cached catalogue."
         },
         {
           "label": "claude-haiku-5-5",
-          "value": "claude_haiku_5_5"
+          "value": "claude_haiku_5_5",
+          "doc": "OpenCode Zen model claude-haiku-5-5; context window comes from the cached catalogue."
         },
         {
           "label": "claude-opus-5-5",
-          "value": "claude_opus_5_5"
+          "value": "claude_opus_5_5",
+          "doc": "OpenCode Zen model claude-opus-5-5; context window comes from the cached catalogue."
         },
         {
           "label": "claude-sonnet-5-5",
-          "value": "claude_sonnet_5_5"
+          "value": "claude_sonnet_5_5",
+          "doc": "OpenCode Zen model claude-sonnet-5-5; context window comes from the cached catalogue."
         },
         {
           "label": "crouton-alpha-free",
-          "value": "crouton_alpha_free"
+          "value": "crouton_alpha_free",
+          "doc": "OpenCode Zen model crouton-alpha-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "deepseek-v4-pro",
-          "value": "deepseek_v4_pro"
+          "value": "deepseek_v4_pro",
+          "doc": "OpenCode Zen model deepseek-v4-pro; context window comes from the cached catalogue."
         },
         {
           "label": "deepseek-v4.1-flash",
-          "value": "deepseek_v4_1_flash"
+          "value": "deepseek_v4_1_flash",
+          "doc": "OpenCode Zen model deepseek-v4.1-flash; context window comes from the cached catalogue."
         },
         {
           "label": "deepseek-v4.1-flash-free",
-          "value": "deepseek_v4_1_flash_free"
+          "value": "deepseek_v4_1_flash_free",
+          "doc": "OpenCode Zen model deepseek-v4.1-flash-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "flint-40b-free",
-          "value": "flint_40b_free"
+          "value": "flint_40b_free",
+          "doc": "OpenCode Zen model flint-40b-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "gemini-3.8-flash",
-          "value": "gemini_3_8_flash"
+          "value": "gemini_3_8_flash",
+          "doc": "OpenCode Zen model gemini-3.8-flash; context window comes from the cached catalogue."
         },
         {
           "label": "gemini-4-argon",
-          "value": "gemini_4_argon"
+          "value": "gemini_4_argon",
+          "doc": "OpenCode Zen model gemini-4-argon; context window comes from the cached catalogue."
         },
         {
           "label": "glm-5.3",
-          "value": "glm_5_3"
+          "value": "glm_5_3",
+          "doc": "OpenCode Zen model glm-5.3; context window comes from the cached catalogue."
         },
         {
           "label": "glm-5.3-flash",
-          "value": "glm_5_3_flash"
+          "value": "glm_5_3_flash",
+          "doc": "OpenCode Zen model glm-5.3-flash; context window comes from the cached catalogue."
         },
         {
           "label": "glm-5.3-flash-free",
-          "value": "glm_5_3_flash_free"
+          "value": "glm_5_3_flash_free",
+          "doc": "OpenCode Zen model glm-5.3-flash-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "gpt-5.3-codex",
-          "value": "gpt_5_3_codex"
+          "value": "gpt_5_3_codex",
+          "doc": "OpenCode Zen model gpt-5.3-codex; context window comes from the cached catalogue."
         },
         {
           "label": "gpt-5.3-codex-spark",
-          "value": "gpt_5_3_codex_spark"
+          "value": "gpt_5_3_codex_spark",
+          "doc": "OpenCode Zen model gpt-5.3-codex-spark; context window comes from the cached catalogue."
         },
         {
           "label": "gpt-5.5",
-          "value": "gpt_5_5"
+          "value": "gpt_5_5",
+          "doc": "OpenCode Zen model gpt-5.5; context window comes from the cached catalogue."
         },
         {
           "label": "gpt-6-astra",
-          "value": "gpt_6_astra"
+          "value": "gpt_6_astra",
+          "doc": "OpenCode Zen model gpt-6-astra; context window comes from the cached catalogue."
         },
         {
           "label": "gpt-6-luna",
-          "value": "gpt_6_luna"
+          "value": "gpt_6_luna",
+          "doc": "OpenCode Zen model gpt-6-luna; context window comes from the cached catalogue."
         },
         {
           "label": "gpt-6-sol",
-          "value": "gpt_6_sol"
+          "value": "gpt_6_sol",
+          "doc": "OpenCode Zen model gpt-6-sol; context window comes from the cached catalogue."
         },
         {
           "label": "gpt-6.1-sol",
-          "value": "gpt_6_1_sol"
+          "value": "gpt_6_1_sol",
+          "doc": "OpenCode Zen model gpt-6.1-sol; context window comes from the cached catalogue."
         },
         {
           "label": "grok-4.7",
-          "value": "grok_4_7"
+          "value": "grok_4_7",
+          "doc": "OpenCode Zen model grok-4.7; context window comes from the cached catalogue."
         },
         {
           "label": "grok-build-0.1",
-          "value": "grok_build_0_1"
+          "value": "grok_build_0_1",
+          "doc": "OpenCode Zen model grok-build-0.1; context window comes from the cached catalogue."
         },
         {
           "label": "kimi-k2.7-code",
-          "value": "kimi_k2_7_code"
+          "value": "kimi_k2_7_code",
+          "doc": "OpenCode Zen model kimi-k2.7-code; context window comes from the cached catalogue."
         },
         {
           "label": "kimi-k3",
-          "value": "kimi_k3"
+          "value": "kimi_k3",
+          "doc": "OpenCode Zen model kimi-k3; context window comes from the cached catalogue."
         },
         {
           "label": "mimo-v2.6-flash-free",
-          "value": "mimo_v2_6_flash_free"
+          "value": "mimo_v2_6_flash_free",
+          "doc": "OpenCode Zen model mimo-v2.6-flash-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "minimax-m3",
-          "value": "minimax_m3"
+          "value": "minimax_m3",
+          "doc": "OpenCode Zen model minimax-m3; context window comes from the cached catalogue."
         },
         {
           "label": "mistral-large-4",
-          "value": "mistral_large_4"
+          "value": "mistral_large_4",
+          "doc": "OpenCode Zen model mistral-large-4; context window comes from the cached catalogue."
         },
         {
           "label": "muse-spark-1.3",
-          "value": "muse_spark_1_3"
+          "value": "muse_spark_1_3",
+          "doc": "OpenCode Zen model muse-spark-1.3; context window comes from the cached catalogue."
         },
         {
           "label": "muse-wonder-1.0",
-          "value": "muse_wonder_1_0"
+          "value": "muse_wonder_1_0",
+          "doc": "OpenCode Zen model muse-wonder-1.0; context window comes from the cached catalogue."
         },
         {
           "label": "nemotron-3.5-lightning-free",
-          "value": "nemotron_3_5_lightning_free"
+          "value": "nemotron_3_5_lightning_free",
+          "doc": "OpenCode Zen model nemotron-3.5-lightning-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "nemotron-3.5-super-vl-free",
-          "value": "nemotron_3_5_super_vl_free"
+          "value": "nemotron_3_5_super_vl_free",
+          "doc": "OpenCode Zen model nemotron-3.5-super-vl-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "pulse-alpha-free",
-          "value": "pulse_alpha_free"
+          "value": "pulse_alpha_free",
+          "doc": "OpenCode Zen model pulse-alpha-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "qwen3.6-plus",
-          "value": "qwen3_6_plus"
+          "value": "qwen3_6_plus",
+          "doc": "OpenCode Zen model qwen3.6-plus; context window comes from the cached catalogue."
         },
         {
           "label": "qwen3.8-flash",
-          "value": "qwen3_8_flash"
+          "value": "qwen3_8_flash",
+          "doc": "OpenCode Zen model qwen3.8-flash; context window comes from the cached catalogue."
         },
         {
           "label": "qwen3.8-max",
-          "value": "qwen3_8_max"
+          "value": "qwen3_8_max",
+          "doc": "OpenCode Zen model qwen3.8-max; context window comes from the cached catalogue."
         }
       ]
     },
@@ -222,12 +274,13 @@
       "default": 0,
       "minimum": 0,
       "maximum": 262144,
-      "step": 1024
+      "step": 1024,
+      "description": "Context window to use; clamped to the model's ceiling."
     },
     {
       "kind": "display",
       "name": "context_label",
-      "description": "",
+      "description": "Selected context window against the model's ceiling.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -236,7 +289,7 @@
     {
       "kind": "text",
       "name": "credential",
-      "description": "",
+      "description": "Name of the environment variable or secret holding the OpenCode API key.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -246,7 +299,7 @@
     {
       "kind": "bool",
       "name": "supports_tools",
-      "description": "",
+      "description": "Whether the model accepts native tool calling.",
       "role": "BIDIRECTIONAL",
       "datatype": "bool",
       "persisted": true,
@@ -256,7 +309,7 @@
     {
       "kind": "display",
       "name": "catalog_status",
-      "description": "",
+      "description": "Age and source of the cached OpenCode Zen model catalog.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -265,19 +318,13 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "",
+      "description": "Selected OpenCode Zen model, window and catalog note.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
       "default": "Not connected."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.opencode_zen",
   "state": {
     "api": 3

@@ -8,6 +8,7 @@
     "name": "Silk MCP Server",
     "class": "Silk AI",
     "subclass": "Agents",
+    "summary": "Opens one shared MCP server session for downstream agents.",
     "description": "Connects to one MCP server and shares the live session with every downstream agent \u2014 one handshake per server, not per agent.",
     "tags": [
       "silk",
@@ -16,11 +17,27 @@
       "mcp",
       "llm"
     ],
+    "aliases": [
+      "mcp server",
+      "mcp connection",
+      "model context protocol",
+      "mcp client"
+    ],
     "icon": "tool",
     "title": "Silk MCP Server",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs",
+      "secrets",
+      "subprocess"
+    ],
+    "net": true,
+    "deterministic": false,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
@@ -75,7 +92,8 @@
       "datatype": "string",
       "persisted": true,
       "default": "mcp",
-      "placeholder": ""
+      "placeholder": "",
+      "description": "Stable name for this MCP server in the bundle and session supervisor."
     },
     {
       "kind": "choice",
@@ -87,17 +105,21 @@
       "options": [
         {
           "label": "stdio",
-          "value": "stdio"
+          "value": "stdio",
+          "doc": "Launch the server as a child process and speak MCP over stdio."
         },
         {
           "label": "http",
-          "value": "http"
+          "value": "http",
+          "doc": "Connect to an MCP server over streamable HTTP."
         },
         {
           "label": "sse",
-          "value": "sse"
+          "value": "sse",
+          "doc": "Connect to an MCP server over server-sent events."
         }
-      ]
+      ],
+      "description": "How to reach the server: stdio, http or sse."
     },
     {
       "kind": "text",
@@ -106,7 +128,8 @@
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "python  (stdio only)"
+      "placeholder": "python  (stdio only)",
+      "description": "Executable to launch for a stdio MCP server."
     },
     {
       "kind": "text",
@@ -115,7 +138,8 @@
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "-m my_server --flag"
+      "placeholder": "-m my_server --flag",
+      "description": "Whitespace-separated arguments for a stdio MCP server."
     },
     {
       "kind": "text",
@@ -124,7 +148,8 @@
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "http://localhost:8000/mcp"
+      "placeholder": "http://localhost:8000/mcp",
+      "description": "Endpoint URL for an http or sse MCP server."
     },
     {
       "kind": "text",
@@ -133,7 +158,8 @@
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "MY_SERVER_TOKEN (a name, never a value)"
+      "placeholder": "MY_SERVER_TOKEN (a name, never a value)",
+      "description": "Name of the secret holding the server token, never its value."
     },
     {
       "kind": "display",
@@ -141,15 +167,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Not connected."
+      "default": "Not connected.",
+      "description": "Connection state of the MCP server session."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.mcp_server",
   "state": {
     "api": 2

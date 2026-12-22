@@ -8,12 +8,19 @@
     "name": "Classifier Ensemble",
     "class": "Silk AI",
     "subclass": "Agents",
+    "summary": "Combines up to three classifiers into one verdict with consensus, cascade or first-answer policy.",
     "description": "Asks up to three wired classifier models as one verdict -- first answer wins, consensus of everybody, or cascade that stops when confident -- with a judge fallback when none answered. Combined answers need their own bands row to skip.",
     "tags": [
       "silk",
       "classifier",
       "ensemble",
       "triage",
+      "consensus",
+      "cascade"
+    ],
+    "aliases": [
+      "classifier ensemble",
+      "ensemble classifier",
       "consensus",
       "cascade"
     ],
@@ -27,54 +34,54 @@
       {
         "name": "classifier_a",
         "type": "classifier_model",
-        "description": ""
+        "description": "First classifier member of the ensemble."
       },
       {
         "name": "classifier_b",
         "type": "classifier_model",
-        "description": ""
+        "description": "Optional second classifier member."
       },
       {
         "name": "classifier_c",
         "type": "classifier_model",
-        "description": ""
+        "description": "Optional third classifier member."
       },
       {
         "name": "judge_model",
         "type": "model_handle",
-        "description": ""
+        "description": "Fallback LLM judge used when no member answers."
       },
       {
         "name": "policy",
         "type": "string",
-        "description": ""
+        "description": "Combining policy: first answer, consensus or cascade."
       },
       {
         "name": "agreement",
         "type": "float",
-        "description": ""
+        "description": "Fraction of members that must agree for a consensus verdict."
       },
       {
         "name": "mode",
         "type": "string",
-        "description": ""
+        "description": "Triage mode: off, shadow or live."
       },
       {
         "name": "tool_calls_per_run",
         "type": "int",
-        "description": ""
+        "description": "Maximum tool calls counted per run before triage asks a person."
       }
     ],
     "outputs": [
       {
         "name": "classifier",
         "type": "silk_classifier",
-        "description": ""
+        "description": "Classifier description representing the ensemble."
       },
       {
         "name": "stats",
         "type": "dict",
-        "description": ""
+        "description": "Counter snapshot for the ensemble, all counts at zero."
       }
     ]
   },
@@ -98,17 +105,21 @@
       "options": [
         {
           "label": "First answer wins (backups)",
-          "value": "first"
+          "value": "first",
+          "doc": "Use the first member that answers; remaining members act as backups."
         },
         {
           "label": "Consensus - combine everybody",
-          "value": "consensus"
+          "value": "consensus",
+          "doc": "Combine all members and require the configured agreement fraction."
         },
         {
           "label": "Cascade - stop when confident",
-          "value": "cascade"
+          "value": "cascade",
+          "doc": "Ask members in order and stop as soon as confidence is reached."
         }
-      ]
+      ],
+      "description": "How members combine: first answer wins, consensus of everybody or cascade until confident."
     },
     {
       "kind": "float",
@@ -121,7 +132,8 @@
       "maximum": 1.0,
       "step": 0.05,
       "decimals": 2,
-      "suffix": ""
+      "suffix": "",
+      "description": "Fraction of members that must agree before a consensus verdict counts."
     },
     {
       "kind": "choice",
@@ -133,17 +145,21 @@
       "options": [
         {
           "label": "Off - you decide everything",
-          "value": "off"
+          "value": "off",
+          "doc": "You decide everything; the ensemble scores nothing."
         },
         {
           "label": "Shadow - score and record, never skip",
-          "value": "shadow"
+          "value": "shadow",
+          "doc": "Score and record but never skip a person."
         },
         {
           "label": "Live - may skip triage-level questions",
-          "value": "live"
+          "value": "live",
+          "doc": "May skip triage-level questions when the ensemble is confident."
         }
-      ]
+      ],
+      "description": "Triage mode: off decides everything by person, shadow records only, live may skip triage questions."
     },
     {
       "kind": "int",
@@ -155,7 +171,8 @@
       "minimum": 0,
       "maximum": 1000,
       "step": 1,
-      "suffix": ""
+      "suffix": "",
+      "description": "Tool-call threshold counted per run before triage asks a person."
     },
     {
       "kind": "x-silk.bands",
@@ -172,15 +189,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "No members wired."
+      "default": "No members wired.",
+      "description": "Latest status of the ensemble configuration."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.ensemble",
   "state": {
     "api": 3

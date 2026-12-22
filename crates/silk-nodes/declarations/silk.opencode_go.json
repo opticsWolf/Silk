@@ -8,6 +8,7 @@
     "name": "OpenCode Go",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Selects an OpenCode Go subscription model from the cached catalogue.",
     "description": "OpenCode Go's subscription models, picked from a cached list with their context windows filled in.",
     "tags": [
       "silk",
@@ -17,39 +18,53 @@
       "remote",
       "inference"
     ],
+    "aliases": [
+      "opencode go",
+      "opencode-go",
+      "oc go",
+      "subscription model"
+    ],
     "icon": "bolt",
     "title": "OpenCode Go",
     "version": 2
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ],
+    "net": true,
+    "deterministic": false,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
         "name": "model",
         "type": "string",
-        "description": ""
+        "description": "OpenCode Go model id or catalog token to run."
       },
       {
         "name": "context_length",
         "type": "int",
-        "description": ""
+        "description": "Context window to use; clamped to the model's ceiling."
       },
       {
         "name": "credential",
         "type": "string",
-        "description": ""
+        "description": "Name of the secret holding the OpenCode API key."
       },
       {
         "name": "supports_tools",
         "type": "bool",
-        "description": ""
+        "description": "Whether the model accepts native tool calling."
       }
     ],
     "outputs": [
       {
         "name": "model_obj",
         "type": "model_handle",
-        "description": ""
+        "description": "Model handle for the selected OpenCode Go model."
       }
     ]
   },
@@ -57,7 +72,7 @@
     {
       "kind": "choice",
       "name": "model",
-      "description": "",
+      "description": "OpenCode Go model id or catalog token to run.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -65,151 +80,188 @@
       "options": [
         {
           "label": "beam-free",
-          "value": "beam_free"
+          "value": "beam_free",
+          "doc": "OpenCode Go model beam-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "cat-jam-free",
-          "value": "cat_jam_free"
+          "value": "cat_jam_free",
+          "doc": "OpenCode Go model cat-jam-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "claude-haiku-5-5",
-          "value": "claude_haiku_5_5"
+          "value": "claude_haiku_5_5",
+          "doc": "OpenCode Go model claude-haiku-5-5; context window comes from the cached catalogue."
         },
         {
           "label": "deepseek-v4-pro",
-          "value": "deepseek_v4_pro"
+          "value": "deepseek_v4_pro",
+          "doc": "OpenCode Go model deepseek-v4-pro; context window comes from the cached catalogue."
         },
         {
           "label": "deepseek-v4.1-flash",
-          "value": "deepseek_v4_1_flash"
+          "value": "deepseek_v4_1_flash",
+          "doc": "OpenCode Go model deepseek-v4.1-flash; context window comes from the cached catalogue."
         },
         {
           "label": "gemini-4-argon",
-          "value": "gemini_4_argon"
+          "value": "gemini_4_argon",
+          "doc": "OpenCode Go model gemini-4-argon; context window comes from the cached catalogue."
         },
         {
           "label": "gemini-4-argon-contributor",
-          "value": "gemini_4_argon_contributor"
+          "value": "gemini_4_argon_contributor",
+          "doc": "OpenCode Go model gemini-4-argon-contributor; context window comes from the cached catalogue."
         },
         {
           "label": "glm-5.2",
-          "value": "glm_5_2"
+          "value": "glm_5_2",
+          "doc": "OpenCode Go model glm-5.2; context window comes from the cached catalogue."
         },
         {
           "label": "glm-5.3",
-          "value": "glm_5_3"
+          "value": "glm_5_3",
+          "doc": "OpenCode Go model glm-5.3; context window comes from the cached catalogue."
         },
         {
           "label": "glm-5.3-flash",
-          "value": "glm_5_3_flash"
+          "value": "glm_5_3_flash",
+          "doc": "OpenCode Go model glm-5.3-flash; context window comes from the cached catalogue."
         },
         {
           "label": "gpt-5.6-luna",
-          "value": "gpt_5_6_luna"
+          "value": "gpt_5_6_luna",
+          "doc": "OpenCode Go model gpt-5.6-luna; context window comes from the cached catalogue."
         },
         {
           "label": "gpt-6-luna",
-          "value": "gpt_6_luna"
+          "value": "gpt_6_luna",
+          "doc": "OpenCode Go model gpt-6-luna; context window comes from the cached catalogue."
         },
         {
           "label": "grok-4.7",
-          "value": "grok_4_7"
+          "value": "grok_4_7",
+          "doc": "OpenCode Go model grok-4.7; context window comes from the cached catalogue."
         },
         {
           "label": "hy3",
-          "value": "hy3"
+          "value": "hy3",
+          "doc": "OpenCode Go model hy3; context window comes from the cached catalogue."
         },
         {
           "label": "hy4-preview",
-          "value": "hy4_preview"
+          "value": "hy4_preview",
+          "doc": "OpenCode Go model hy4-preview; context window comes from the cached catalogue."
         },
         {
           "label": "iceman-contributor-free",
-          "value": "iceman_contributor_free"
+          "value": "iceman_contributor_free",
+          "doc": "OpenCode Go model iceman-contributor-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "kimi-k2.7-code",
-          "value": "kimi_k2_7_code"
+          "value": "kimi_k2_7_code",
+          "doc": "OpenCode Go model kimi-k2.7-code; context window comes from the cached catalogue."
         },
         {
           "label": "kimi-k3",
-          "value": "kimi_k3"
+          "value": "kimi_k3",
+          "doc": "OpenCode Go model kimi-k3; context window comes from the cached catalogue."
         },
         {
           "label": "kimi-k3.1-pro",
-          "value": "kimi_k3_1_pro"
+          "value": "kimi_k3_1_pro",
+          "doc": "OpenCode Go model kimi-k3.1-pro; context window comes from the cached catalogue."
         },
         {
           "label": "longcat-2.0",
-          "value": "longcat_2_0"
+          "value": "longcat_2_0",
+          "doc": "OpenCode Go model longcat-2.0; context window comes from the cached catalogue."
         },
         {
           "label": "longcat-2.5-preview-free",
-          "value": "longcat_2_5_preview_free"
+          "value": "longcat_2_5_preview_free",
+          "doc": "OpenCode Go model longcat-2.5-preview-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "mimo-v2.5",
-          "value": "mimo_v2_5"
+          "value": "mimo_v2_5",
+          "doc": "OpenCode Go model mimo-v2.5; context window comes from the cached catalogue."
         },
         {
           "label": "mimo-v2.5-pro",
-          "value": "mimo_v2_5_pro"
+          "value": "mimo_v2_5_pro",
+          "doc": "OpenCode Go model mimo-v2.5-pro; context window comes from the cached catalogue."
         },
         {
           "label": "mimo-v2.6-flash",
-          "value": "mimo_v2_6_flash"
+          "value": "mimo_v2_6_flash",
+          "doc": "OpenCode Go model mimo-v2.6-flash; context window comes from the cached catalogue."
         },
         {
           "label": "mimo-v2.6-pro",
-          "value": "mimo_v2_6_pro"
+          "value": "mimo_v2_6_pro",
+          "doc": "OpenCode Go model mimo-v2.6-pro; context window comes from the cached catalogue."
         },
         {
           "label": "minimax-m2.7",
-          "value": "minimax_m2_7"
+          "value": "minimax_m2_7",
+          "doc": "OpenCode Go model minimax-m2.7; context window comes from the cached catalogue."
         },
         {
           "label": "minimax-m3",
-          "value": "minimax_m3"
+          "value": "minimax_m3",
+          "doc": "OpenCode Go model minimax-m3; context window comes from the cached catalogue."
         },
         {
           "label": "minimax-m3.1-flash",
-          "value": "minimax_m3_1_flash"
+          "value": "minimax_m3_1_flash",
+          "doc": "OpenCode Go model minimax-m3.1-flash; context window comes from the cached catalogue."
         },
         {
           "label": "minimax-m3.1-flash-free",
-          "value": "minimax_m3_1_flash_free"
+          "value": "minimax_m3_1_flash_free",
+          "doc": "OpenCode Go model minimax-m3.1-flash-free (free tier); context window comes from the cached catalogue."
         },
         {
           "label": "muse-spark-1.2-contributor",
-          "value": "muse_spark_1_2_contributor"
+          "value": "muse_spark_1_2_contributor",
+          "doc": "OpenCode Go model muse-spark-1.2-contributor; context window comes from the cached catalogue."
         },
         {
           "label": "muse-spark-1.3-contributor",
-          "value": "muse_spark_1_3_contributor"
+          "value": "muse_spark_1_3_contributor",
+          "doc": "OpenCode Go model muse-spark-1.3-contributor; context window comes from the cached catalogue."
         },
         {
           "label": "qwen3.7-plus",
-          "value": "qwen3_7_plus"
+          "value": "qwen3_7_plus",
+          "doc": "OpenCode Go model qwen3.7-plus; context window comes from the cached catalogue."
         },
         {
           "label": "qwen3.8-flash",
-          "value": "qwen3_8_flash"
+          "value": "qwen3_8_flash",
+          "doc": "OpenCode Go model qwen3.8-flash; context window comes from the cached catalogue."
         },
         {
           "label": "qwen3.8-max",
-          "value": "qwen3_8_max"
+          "value": "qwen3_8_max",
+          "doc": "OpenCode Go model qwen3.8-max; context window comes from the cached catalogue."
         },
         {
           "label": "space-bunny",
-          "value": "space_bunny"
+          "value": "space_bunny",
+          "doc": "OpenCode Go model space-bunny; context window comes from the cached catalogue."
         },
         {
           "label": "step-5-preview",
-          "value": "step_5_preview"
+          "value": "step_5_preview",
+          "doc": "OpenCode Go model step-5-preview; context window comes from the cached catalogue."
         },
         {
           "label": "step-5-preview-free",
-          "value": "step_5_preview_free"
+          "value": "step_5_preview_free",
+          "doc": "OpenCode Go model step-5-preview-free (free tier); context window comes from the cached catalogue."
         }
       ]
     },
@@ -222,12 +274,13 @@
       "default": 0,
       "minimum": 0,
       "maximum": 262144,
-      "step": 1024
+      "step": 1024,
+      "description": "Context window to use; clamped to the model's ceiling."
     },
     {
       "kind": "display",
       "name": "context_label",
-      "description": "",
+      "description": "Selected context window against the model's ceiling.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -236,7 +289,7 @@
     {
       "kind": "text",
       "name": "credential",
-      "description": "",
+      "description": "Name of the environment variable or secret holding the OpenCode API key.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -246,7 +299,7 @@
     {
       "kind": "bool",
       "name": "supports_tools",
-      "description": "",
+      "description": "Whether the model accepts native tool calling.",
       "role": "BIDIRECTIONAL",
       "datatype": "bool",
       "persisted": true,
@@ -256,7 +309,7 @@
     {
       "kind": "display",
       "name": "catalog_status",
-      "description": "",
+      "description": "Age and source of the cached OpenCode Go model catalog.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -265,19 +318,13 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "",
+      "description": "Selected OpenCode Go model, window and catalog note.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
       "default": "Not connected."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.opencode_go",
   "state": {
     "api": 3

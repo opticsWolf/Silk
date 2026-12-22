@@ -8,6 +8,7 @@
     "name": "Embedder Loader",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Describes a local GGUF embedding model for vector search.",
     "description": "An embedding model via llama.cpp, loaded when a downstream node first uses it. CPU-first; remembers per-model settings.",
     "tags": [
       "silk",
@@ -16,29 +17,42 @@
       "gguf",
       "pool"
     ],
+    "aliases": [
+      "embedder loader",
+      "embedding model",
+      "embedder",
+      "gguf embedder"
+    ],
     "icon": "vector",
     "title": "Embedder Loader",
     "version": 2
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ],
+    "gpu": true,
+    "cost": "moderate"
+  },
   "ports": {
     "inputs": [
       {
         "name": "model_path",
         "type": "filepath",
-        "description": ""
+        "description": "Path to the local GGUF embedding model file."
       }
     ],
     "outputs": [
       {
         "name": "model_obj",
         "type": "embedder_model",
-        "description": ""
+        "description": "Embedder model handle naming the embedding pool and settings."
       },
       {
         "name": "pool_info",
         "type": "dict",
-        "description": ""
+        "description": "Pool snapshot before first use, including its id and model file."
       }
     ]
   },
@@ -54,7 +68,8 @@
       "filters": [
         "GGUF Models (*.gguf)",
         "All Files (*)"
-      ]
+      ],
+      "description": "Path to the local GGUF embedding model file."
     },
     {
       "kind": "choice",
@@ -66,13 +81,16 @@
       "options": [
         {
           "label": "CPU",
-          "value": "cpu"
+          "value": "cpu",
+          "doc": "Run the embedding model on the CPU, preserving VRAM for chat models."
         },
         {
           "label": "GPU",
-          "value": "gpu"
+          "value": "gpu",
+          "doc": "Offload the embedding model to the GPU."
         }
-      ]
+      ],
+      "description": "Where the model runs: CPU or GPU."
     },
     {
       "kind": "choice",
@@ -84,13 +102,16 @@
       "options": [
         {
           "label": "auto",
-          "value": "auto"
+          "value": "auto",
+          "doc": "Use the model family's own query and document prefixes."
         },
         {
           "label": "none",
-          "value": "none"
+          "value": "none",
+          "doc": "Embed text as-is with no query or document prefix."
         }
-      ]
+      ],
+      "description": "Query and document prefix handling: auto uses the model family's table, none adds no prefixes."
     },
     {
       "kind": "int",
@@ -102,7 +123,8 @@
       "minimum": 256,
       "maximum": 131072,
       "step": 1,
-      "suffix": ""
+      "suffix": "",
+      "description": "Context window in tokens for the embedding server."
     },
     {
       "kind": "int",
@@ -114,7 +136,8 @@
       "minimum": -1,
       "maximum": 128,
       "step": 1,
-      "suffix": ""
+      "suffix": "",
+      "description": "CPU threads for inference; -1 lets llama.cpp choose."
     },
     {
       "kind": "int",
@@ -126,7 +149,8 @@
       "minimum": 1,
       "maximum": 8192,
       "step": 1,
-      "suffix": ""
+      "suffix": "",
+      "description": "Prompt batch size in tokens."
     },
     {
       "kind": "bool",
@@ -135,7 +159,8 @@
       "datatype": "bool",
       "persisted": true,
       "default": true,
-      "text": ""
+      "text": "",
+      "description": "Memory-map the model file instead of loading it fully into RAM."
     },
     {
       "kind": "display",
@@ -143,22 +168,19 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Select an embedding model."
+      "default": "Select an embedding model.",
+      "description": "Status of the embedder model file and device."
     },
     {
       "kind": "action",
       "name": "btn_load",
       "label": "Unload",
       "role": "ACTION",
-      "text": "Unload Embedder"
+      "text": "Unload Embedder",
+      "description": "Unload the embedder pool; its handle starts the server again on next use.",
+      "effect": "unload"
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.embedder_loader",
   "state": {
     "api": 3

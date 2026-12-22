@@ -8,6 +8,7 @@
     "name": "Map",
     "class": "Silk AI",
     "subclass": "Topology",
+    "summary": "Fans a list out over one model concurrently and keeps input order.",
     "description": "Fans a list out over one model: every item is rendered into the prompt template and answered concurrently, bounded by a concurrency limit, and the answers come back in the order the items went in even though they were computed out of order.",
     "tags": [
       "silk",
@@ -16,11 +17,22 @@
       "concurrency",
       "topology"
     ],
+    "aliases": [
+      "map",
+      "fan out",
+      "batch prompts",
+      "parallel map"
+    ],
     "icon": "list",
     "title": "Map",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "net": true,
+    "deterministic": false,
+    "cost": "expensive"
+  },
   "ports": {
     "inputs": [
       {
@@ -88,15 +100,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014"
+      "default": "\u2014",
+      "description": "Concurrent map progress or summary."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.map",
   "state": {
     "api": 2

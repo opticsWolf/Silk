@@ -8,6 +8,7 @@
     "name": "GGUF Loader",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Loads a GGUF model into a llama.cpp KV pool on CPU or GPU.",
     "description": "Loads GGUF models via llama.cpp into an isolated KV pool.",
     "tags": [
       "llama",
@@ -16,44 +17,58 @@
       "inference",
       "pool"
     ],
+    "aliases": [
+      "gguf loader",
+      "llama loader",
+      "gguf model",
+      "local llm"
+    ],
     "icon": "package",
     "title": "GGUF Loader",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ],
+    "gpu": true,
+    "deterministic": false,
+    "cost": "expensive"
+  },
   "ports": {
     "inputs": [
       {
         "name": "model_path",
         "type": "filepath",
-        "description": ""
+        "description": "Path to the local GGUF model file to load."
       },
       {
         "name": "prompt_cache",
         "type": "filepath",
-        "description": ""
+        "description": "Optional file path for the prompt cache."
       },
       {
         "name": "inference_settings",
         "type": "dict",
-        "description": ""
+        "description": "Generation parameters from an Inference Settings node."
       },
       {
         "name": "mmproj_path",
         "type": "filepath",
-        "description": ""
+        "description": "Multimodal projector file path when vision is enabled."
       }
     ],
     "outputs": [
       {
         "name": "model_obj",
         "type": "model_handle",
-        "description": ""
+        "description": "Model handle for the loaded GGUF pool."
       },
       {
         "name": "pool_info",
         "type": "dict",
-        "description": ""
+        "description": "Live pool status including slots, context and placement."
       }
     ]
   },
@@ -69,12 +84,13 @@
       "filters": [
         "GGUF Models (*.gguf)",
         "All Files (*)"
-      ]
+      ],
+      "description": "Path to the local GGUF model file to load."
     },
     {
       "kind": "choice",
       "name": "mode",
-      "description": "",
+      "description": "Show only the basic load rows or all advanced llama.cpp options.",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -82,11 +98,13 @@
       "options": [
         {
           "label": "Simple",
-          "value": "simple"
+          "value": "simple",
+          "doc": "Show only the basic model, context, GPU and pool controls."
         },
         {
           "label": "Advanced",
-          "value": "advanced"
+          "value": "advanced",
+          "doc": "Show every advanced llama.cpp option."
         }
       ]
     },
@@ -99,12 +117,13 @@
       "default": 256,
       "minimum": 0,
       "maximum": 256,
-      "step": 1
+      "step": 1,
+      "description": "Slider value for the number of model layers offloaded to the GPU."
     },
     {
       "kind": "int",
       "name": "gpu_layers",
-      "description": "",
+      "description": "Model layers to offload to the GPU; -1 offloads all supported layers.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -123,12 +142,13 @@
       "default": 4096,
       "minimum": 512,
       "maximum": 1048576,
-      "step": 1
+      "step": 1,
+      "description": "Slider value for the context window in tokens."
     },
     {
       "kind": "int",
       "name": "n_ctx",
-      "description": "",
+      "description": "Context window in tokens the llama-server pool is started with.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -141,7 +161,7 @@
     {
       "kind": "int",
       "name": "pool_size",
-      "description": "",
+      "description": "Number of concurrent sequence slots in the KV pool.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -166,7 +186,7 @@
     {
       "kind": "int",
       "name": "n_threads",
-      "description": "",
+      "description": "CPU threads for inference; -1 lets llama.cpp choose.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -179,7 +199,7 @@
     {
       "kind": "int",
       "name": "seed",
-      "description": "",
+      "description": "Sampling seed; -1 uses a random seed.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -192,7 +212,7 @@
     {
       "kind": "int",
       "name": "n_batch",
-      "description": "",
+      "description": "Prompt batch size in tokens.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -205,7 +225,7 @@
     {
       "kind": "bool",
       "name": "embedding",
-      "description": "",
+      "description": "Run the server in embedding mode instead of chat mode.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -215,7 +235,7 @@
     {
       "kind": "bool",
       "name": "enable_mmproj",
-      "description": "",
+      "description": "Enable a multimodal projector for vision input.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -233,12 +253,13 @@
       "filters": [
         "GGUF Projectors (mmproj*.gguf)",
         "All Files (*)"
-      ]
+      ],
+      "description": "Path to the multimodal projector GGUF file."
     },
     {
       "kind": "bool",
       "name": "enable_mtp",
-      "description": "",
+      "description": "Enable multi-token prediction draft tokens.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -248,7 +269,7 @@
     {
       "kind": "int",
       "name": "mtp_draft_tokens",
-      "description": "",
+      "description": "Number of draft tokens to predict per step when MTP is enabled.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -261,7 +282,7 @@
     {
       "kind": "bool",
       "name": "flash_attn",
-      "description": "",
+      "description": "Use flash attention kernels where supported.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -271,7 +292,7 @@
     {
       "kind": "bool",
       "name": "use_mmap",
-      "description": "",
+      "description": "Memory-map the model file instead of loading it fully into RAM.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -281,7 +302,7 @@
     {
       "kind": "choice",
       "name": "type_k",
-      "description": "",
+      "description": "KV cache type for keys.",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -289,26 +310,30 @@
       "options": [
         {
           "label": "f16",
-          "value": "f16"
+          "value": "f16",
+          "doc": "Store the key cache in 16-bit float format."
         },
         {
           "label": "bf16",
-          "value": "bf16"
+          "value": "bf16",
+          "doc": "Store the key cache in bfloat16 format."
         },
         {
           "label": "q8_0",
-          "value": "q8_0"
+          "value": "q8_0",
+          "doc": "Store the key cache in 8-bit quantized format."
         },
         {
           "label": "q4_0",
-          "value": "q4_0"
+          "value": "q4_0",
+          "doc": "Store the key cache in 4-bit quantized format."
         }
       ]
     },
     {
       "kind": "choice",
       "name": "type_v",
-      "description": "",
+      "description": "KV cache type for values.",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -316,19 +341,23 @@
       "options": [
         {
           "label": "f16",
-          "value": "f16"
+          "value": "f16",
+          "doc": "Store the value cache in 16-bit float format."
         },
         {
           "label": "bf16",
-          "value": "bf16"
+          "value": "bf16",
+          "doc": "Store the value cache in bfloat16 format."
         },
         {
           "label": "q8_0",
-          "value": "q8_0"
+          "value": "q8_0",
+          "doc": "Store the value cache in 8-bit quantized format."
         },
         {
           "label": "q4_0",
-          "value": "q4_0"
+          "value": "q4_0",
+          "doc": "Store the value cache in 4-bit quantized format."
         }
       ]
     },
@@ -343,12 +372,13 @@
       "filters": [
         "Cache Files (*.cache)",
         "All Files (*)"
-      ]
+      ],
+      "description": "File used to persist the prompt cache between runs."
     },
     {
       "kind": "bool",
       "name": "prompt_cache_all",
-      "description": "",
+      "description": "Save the prompt cache for all requests, not just the last one.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -358,7 +388,7 @@
     {
       "kind": "bool",
       "name": "prompt_cache_ro",
-      "description": "",
+      "description": "Open an existing prompt cache read-only.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -368,7 +398,7 @@
     {
       "kind": "bool",
       "name": "clear_on_return",
-      "description": "",
+      "description": "Clear the prompt cache when a slot is returned.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -378,7 +408,7 @@
     {
       "kind": "bool",
       "name": "session_affinity",
-      "description": "",
+      "description": "Keep each conversation on the same pool slot.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -388,7 +418,7 @@
     {
       "kind": "int",
       "name": "cram",
-      "description": "",
+      "description": "Maximum crammed tokens per slot; 0 disables cramming.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -401,7 +431,7 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "",
+      "description": "GGUF header summary, VRAM estimate and pool state.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -410,7 +440,7 @@
     {
       "kind": "progress",
       "name": "kv_progress",
-      "description": "",
+      "description": "Progress of KV cache allocation while the pool starts.",
       "role": "DISPLAY",
       "datatype": "int",
       "persisted": false,
@@ -421,15 +451,11 @@
       "name": "btn_load",
       "label": "Load / Eject",
       "role": "ACTION",
-      "text": "Load GGUF Pool"
+      "text": "Load GGUF Pool",
+      "description": "Load the GGUF pool now, or eject the running pool and clear its VRAM.",
+      "effect": "load_or_eject"
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.gguf_loader",
   "state": {
     "api": 6

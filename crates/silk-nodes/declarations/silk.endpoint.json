@@ -8,6 +8,7 @@
     "name": "Endpoint",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Defines a provider, base URL and credential name for model nodes.",
     "description": "A provider (preset, base URL, credential name) forwarded to Model nodes. One Endpoint feeds many Models; switching the provider here re-points them all.",
     "tags": [
       "silk",
@@ -21,34 +22,46 @@
       "ollama",
       "remote"
     ],
+    "aliases": [
+      "endpoint",
+      "provider",
+      "api endpoint",
+      "base url"
+    ],
     "icon": "server",
     "title": "Endpoint",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "secrets"
+    ],
+    "net": true
+  },
   "ports": {
     "inputs": [
       {
         "name": "provider",
         "type": "string",
-        "description": ""
+        "description": "Provider preset key, or custom for any OpenAI-compatible URL."
       },
       {
         "name": "base_url",
         "type": "string",
-        "description": ""
+        "description": "Base URL of the provider; empty reports a missing URL."
       },
       {
         "name": "credential",
         "type": "string",
-        "description": ""
+        "description": "Name of the secret or environment variable holding the API key."
       }
     ],
     "outputs": [
       {
         "name": "endpoint",
         "type": "endpoint",
-        "description": ""
+        "description": "Provider, base URL and credential name for Model nodes."
       }
     ]
   },
@@ -56,7 +69,7 @@
     {
       "kind": "choice",
       "name": "provider",
-      "description": "",
+      "description": "Provider preset for the endpoint, or custom for any OpenAI-compatible URL.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -64,46 +77,55 @@
       "options": [
         {
           "label": "Custom (any OpenAI-compatible URL)",
-          "value": "custom"
+          "value": "custom",
+          "doc": "Any OpenAI-compatible server reached through a typed base URL."
         },
         {
           "label": "LM Studio",
-          "value": "lmstudio"
+          "value": "lmstudio",
+          "doc": "Local LM Studio server."
         },
         {
           "label": "llama.cpp server",
-          "value": "llamacpp"
+          "value": "llamacpp",
+          "doc": "Local llama.cpp server."
         },
         {
           "label": "Ollama",
-          "value": "ollama"
+          "value": "ollama",
+          "doc": "Local Ollama server."
         },
         {
           "label": "vLLM",
-          "value": "vllm"
+          "value": "vllm",
+          "doc": "A vLLM OpenAI-compatible server."
         },
         {
           "label": "LiteLLM proxy",
-          "value": "litellm"
+          "value": "litellm",
+          "doc": "A LiteLLM proxy."
         },
         {
           "label": "OpenRouter",
-          "value": "openrouter"
+          "value": "openrouter",
+          "doc": "OpenRouter hosted models."
         },
         {
           "label": "OpenCode Zen",
-          "value": "opencode"
+          "value": "opencode",
+          "doc": "OpenCode Zen provider endpoint."
         },
         {
           "label": "OpenCode Go",
-          "value": "opencode_go"
+          "value": "opencode_go",
+          "doc": "OpenCode Go subscription provider endpoint."
         }
       ]
     },
     {
       "kind": "text",
       "name": "base_url",
-      "description": "",
+      "description": "Base URL of the provider; empty reports a missing URL.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -113,7 +135,7 @@
     {
       "kind": "text",
       "name": "credential",
-      "description": "",
+      "description": "Name of the environment variable or secret holding the API key, never its value.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -123,19 +145,13 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "",
+      "description": "Provider label, URL and whether the credential name resolves.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
       "default": "Anything that serves /v1/chat/completions -- a hosted gateway, a colleague's box, your own proxy."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.endpoint",
   "state": {
     "api": 2

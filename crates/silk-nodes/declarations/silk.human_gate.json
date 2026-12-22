@@ -8,6 +8,7 @@
     "name": "Human Gate",
     "class": "Silk AI",
     "subclass": "Topology",
+    "summary": "Pauses the graph for a human decision through Silk's inbox.",
     "description": "Stops the graph and asks a person: a real decision is raised in Silk's inbox with the title, the prompt and the payload, and the node waits for the answer. A yes passes the payload on, and every way of not getting one is a no \u2014 a timeout, a stopped run and an unanswered question all read as refused.",
     "tags": [
       "silk",
@@ -17,11 +18,20 @@
       "decision",
       "topology"
     ],
+    "aliases": [
+      "human gate",
+      "approval gate",
+      "human approval",
+      "decision gate"
+    ],
     "icon": "user",
     "title": "Human Gate",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "deterministic": false
+  },
   "ports": {
     "inputs": [
       {
@@ -94,15 +104,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014"
+      "default": "\u2014",
+      "description": "Waiting, approved, denied or timed out state of the gate."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.human_gate",
   "state": {
     "api": 2

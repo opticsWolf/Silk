@@ -8,6 +8,7 @@
     "name": "Pool Monitor",
     "class": "Silk AI",
     "subclass": "Display",
+    "summary": "Shows live GGUF pool usage, slots, capacity and prefix reuse.",
     "description": "Displays GGUF pool usage: active/idle instances, capacity. Wire any agent's 'done' port to 'refresh' for live updates.",
     "tags": [
       "silk",
@@ -15,6 +16,12 @@
       "monitor",
       "status",
       "observability"
+    ],
+    "aliases": [
+      "pool monitor",
+      "gguf monitor",
+      "pool status",
+      "llama pool"
     ],
     "icon": "device-desktop-analytics",
     "title": "Pool Monitor",
@@ -26,19 +33,19 @@
       {
         "name": "model_obj",
         "type": "model_handle",
-        "description": ""
+        "description": "Model handle whose GGUF pool is being observed."
       },
       {
         "name": "refresh",
         "type": "exec",
-        "description": ""
+        "description": "Pulse to re-read the pool status when a run finishes."
       }
     ],
     "outputs": [
       {
         "name": "pool_status",
         "type": "dict",
-        "description": ""
+        "description": "Current pool slots, usage, capacity and prefix reuse."
       }
     ]
   },
@@ -46,7 +53,7 @@
     {
       "kind": "display",
       "name": "display_model",
-      "description": "",
+      "description": "Model and pool id being observed.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -55,7 +62,7 @@
     {
       "kind": "display",
       "name": "display_usage",
-      "description": "",
+      "description": "Active and idle slots plus queue and capacity figures.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -64,7 +71,7 @@
     {
       "kind": "display",
       "name": "display_prefix",
-      "description": "",
+      "description": "Prefix reuse state and percentage or unmeasured marker.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -73,7 +80,7 @@
     {
       "kind": "display",
       "name": "display_affinity",
-      "description": "",
+      "description": "Session affinity and slot assignment status.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -82,7 +89,7 @@
     {
       "kind": "display",
       "name": "display_flags",
-      "description": "",
+      "description": "Current pool flags and placement notes.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -93,15 +100,11 @@
       "name": "btn_refresh",
       "label": "Refresh",
       "role": "ACTION",
-      "text": "Refresh"
+      "text": "Refresh",
+      "description": "Read the pool status again.",
+      "effect": "refresh"
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.pool_monitor",
   "state": {
     "api": 2

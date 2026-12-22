@@ -8,6 +8,7 @@
     "name": "Model",
     "class": "Silk AI",
     "subclass": "Loaders",
+    "summary": "Picks a model on a wired endpoint and emits its handle.",
     "description": "A model on an Endpoint node's provider: dropdown, max spinner and reduce slider, connected through the wired endpoint. The pure model half of the Endpoint/Model split.",
     "tags": [
       "silk",
@@ -17,44 +18,53 @@
       "remote",
       "inference"
     ],
+    "aliases": [
+      "model",
+      "model picker",
+      "choose model",
+      "endpoint model"
+    ],
     "icon": "cloud",
     "title": "Model",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "net": true
+  },
   "ports": {
     "inputs": [
       {
         "name": "endpoint",
         "type": "endpoint",
-        "description": ""
+        "description": "Endpoint handle naming the provider, URL and credential."
       },
       {
         "name": "model",
         "type": "string",
-        "description": ""
+        "description": "Model id to run on the wired endpoint."
       },
       {
         "name": "context_max",
         "type": "int",
-        "description": ""
+        "description": "Upper bound for the context window in tokens; 0 means no ceiling."
       },
       {
         "name": "context_length",
         "type": "int",
-        "description": ""
+        "description": "Context window to use; 0 leaves it unknown."
       },
       {
         "name": "supports_tools",
         "type": "bool",
-        "description": ""
+        "description": "Whether the selected model accepts native tool calling."
       }
     ],
     "outputs": [
       {
         "name": "model_obj",
         "type": "model_handle",
-        "description": ""
+        "description": "Canonical model handle for the endpoint and selected model."
       }
     ]
   },
@@ -72,7 +82,7 @@
     {
       "kind": "int",
       "name": "context_max",
-      "description": "",
+      "description": "Upper bound for the context window in tokens; 0 means no ceiling.",
       "role": "BIDIRECTIONAL",
       "datatype": "int",
       "persisted": true,
@@ -97,7 +107,7 @@
     {
       "kind": "display",
       "name": "context_label",
-      "description": "",
+      "description": "Selected context window against the model's ceiling.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -106,7 +116,7 @@
     {
       "kind": "bool",
       "name": "supports_tools",
-      "description": "",
+      "description": "Whether the model accepts native tool calling.",
       "role": "BIDIRECTIONAL",
       "datatype": "bool",
       "persisted": true,
@@ -116,7 +126,7 @@
     {
       "kind": "display",
       "name": "models_status",
-      "description": "",
+      "description": "Endpoint or model-list status for the picker.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
@@ -125,19 +135,13 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "",
+      "description": "Endpoint, selected model, context window and key note.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
       "default": "Not connected."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.model",
   "state": {
     "api": 2

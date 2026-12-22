@@ -8,6 +8,7 @@
     "name": "JATS Converter",
     "class": "Silk AI",
     "subclass": "Documents",
+    "summary": "Converts a JATS XML article to Markdown with LaTeX math and metadata.",
     "description": "Reads a JATS XML article (PubMed Central, arXiv, publisher XML) with bobine: Markdown with LaTeX math, title, figure/table counts.",
     "tags": [
       "silk",
@@ -16,49 +17,66 @@
       "xml",
       "paper"
     ],
+    "aliases": [
+      "jats converter",
+      "xml article",
+      "pubmed xml",
+      "jats to markdown"
+    ],
     "icon": "article",
     "title": "JATS Converter",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ],
+    "writes": [
+      "fs"
+    ],
+    "gpu": true,
+    "deterministic": false,
+    "cost": "expensive"
+  },
   "ports": {
     "inputs": [
       {
         "name": "source",
         "type": "filepath",
-        "description": ""
+        "description": "Path to the JATS XML article to convert."
       },
       {
         "name": "settings",
         "type": "bobine_settings",
-        "description": ""
+        "description": "Converter settings built by Converter Settings."
       },
       {
         "name": "out_dir",
         "type": "dirpath",
-        "description": ""
+        "description": "Folder where the converted Markdown is written."
       }
     ],
     "outputs": [
       {
         "name": "markdown",
         "type": "string",
-        "description": ""
+        "description": "Article rendered as Markdown with LaTeX math."
       },
       {
         "name": "md_path",
         "type": "filepath",
-        "description": ""
+        "description": "Path of the Markdown file written by the converter host."
       },
       {
         "name": "title",
         "type": "string",
-        "description": ""
+        "description": "Article title from the first level-one heading, or the file stem."
       },
       {
         "name": "info",
         "type": "dict",
-        "description": ""
+        "description": "Page, figure and data-file counts plus the converter description."
       }
     ]
   },
@@ -75,7 +93,8 @@
         "JATS XML (*.xml *.nxml)",
         "All Files (*)"
       ],
-      "history": 10
+      "history": 10,
+      "description": "Path to the JATS XML article to convert."
     },
     {
       "kind": "path",
@@ -85,7 +104,8 @@
       "persisted": true,
       "default": "",
       "mode": "folder",
-      "history": 10
+      "history": 10,
+      "description": "Folder where the converted Markdown is written."
     },
     {
       "kind": "display",
@@ -93,15 +113,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Pick a file."
+      "default": "Pick a file.",
+      "description": "JATS article conversion status and counts."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.jats_converter",
   "state": {
     "api": 2

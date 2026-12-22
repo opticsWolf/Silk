@@ -8,6 +8,7 @@
     "name": "WASM Tool Loader",
     "class": "Silk AI",
     "subclass": "Tools",
+    "summary": "Loads a pinned WASI component as a sandboxed toolset.",
     "description": "Loads one sandboxed WASI Preview 2 component as a set of agent tools. It reads the bytes, checks them against the SHA-256 a person pinned, refuses anything unpinned, missing or changed, and only then binds the weave:fn functions into a toolset. Nothing here runs on load: the functions are named and offered, and each call is what the sandbox allows.",
     "tags": [
       "silk",
@@ -16,11 +17,22 @@
       "sandbox",
       "pin"
     ],
+    "aliases": [
+      "wasm tool loader",
+      "tool loader",
+      "wasm tools",
+      "component loader"
+    ],
     "icon": "package",
     "title": "WASM Tool Loader",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ]
+  },
   "ports": {
     "inputs": [
       {
@@ -78,15 +90,18 @@
       "options": [
         {
           "label": "Read (a call changes nothing)",
-          "value": "read"
+          "value": "read",
+          "doc": "Every call changes nothing and expects no write approval."
         },
         {
           "label": "Write (a call may change files)",
-          "value": "write"
+          "value": "write",
+          "doc": "Every call may change files and costs write approval."
         },
         {
           "label": "Exec (a call runs code)",
-          "value": "exec"
+          "value": "exec",
+          "doc": "Every call runs component code and costs exec approval."
         }
       ],
       "description": "What every call through this toolset costs the run. A component is code, so the floor starts at exec and a person may lower it only on purpose."
@@ -117,15 +132,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014"
+      "default": "\u2014",
+      "description": "Load state, pin verification and offered tools."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.tool_loader",
   "state": {
     "api": 2

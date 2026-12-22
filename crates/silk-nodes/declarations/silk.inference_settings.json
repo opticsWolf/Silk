@@ -8,6 +8,7 @@
     "name": "Inference Settings",
     "class": "Silk AI",
     "subclass": "Configuration",
+    "summary": "Configures sampling and generation parameters for model loaders.",
     "description": "Configures sampling and generation parameters for a model loader. Save and recall configurations as named presets.",
     "tags": [
       "silk",
@@ -15,6 +16,12 @@
       "sampling",
       "settings",
       "gen_params"
+    ],
+    "aliases": [
+      "inference settings",
+      "sampling",
+      "sampling settings",
+      "generation params"
     ],
     "icon": "brackets-contain",
     "title": "Inference Settings",
@@ -27,7 +34,7 @@
       {
         "name": "gen_params",
         "type": "dict",
-        "description": ""
+        "description": "Sampling parameters map for a model loader."
       }
     ]
   },
@@ -44,7 +51,7 @@
     {
       "kind": "float",
       "name": "temperature",
-      "description": "",
+      "description": "Sampling temperature; higher values make output more varied.",
       "role": "INTERNAL",
       "datatype": "float",
       "persisted": true,
@@ -58,7 +65,7 @@
     {
       "kind": "bool",
       "name": "use_max_tokens",
-      "description": "",
+      "description": "Enable the response-length cap below.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -68,7 +75,7 @@
     {
       "kind": "int",
       "name": "max_tokens",
-      "description": "",
+      "description": "Maximum number of tokens to generate when the cap is enabled.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -81,7 +88,7 @@
     {
       "kind": "text",
       "name": "stop_strings",
-      "description": "",
+      "description": "Comma-separated stop strings that end generation.",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -91,7 +98,7 @@
     {
       "kind": "int",
       "name": "top_k",
-      "description": "",
+      "description": "Limit sampling to the k most likely tokens; 0 disables the limit.",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -104,7 +111,7 @@
     {
       "kind": "bool",
       "name": "use_top_p",
-      "description": "",
+      "description": "Enable nucleus sampling with the Top P value below.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -114,7 +121,7 @@
     {
       "kind": "float",
       "name": "top_p",
-      "description": "",
+      "description": "Nucleus sampling probability mass.",
       "role": "INTERNAL",
       "datatype": "float",
       "persisted": true,
@@ -128,7 +135,7 @@
     {
       "kind": "bool",
       "name": "use_min_p",
-      "description": "",
+      "description": "Enable minimum-probability filtering below.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -138,7 +145,7 @@
     {
       "kind": "float",
       "name": "min_p",
-      "description": "",
+      "description": "Minimum token probability relative to the most likely token.",
       "role": "INTERNAL",
       "datatype": "float",
       "persisted": true,
@@ -152,7 +159,7 @@
     {
       "kind": "bool",
       "name": "use_repeat_penalty",
-      "description": "",
+      "description": "Enable the repeat penalty below.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -162,7 +169,7 @@
     {
       "kind": "float",
       "name": "repeat_penalty",
-      "description": "",
+      "description": "Penalty applied to tokens already present in the prompt or output.",
       "role": "INTERNAL",
       "datatype": "float",
       "persisted": true,
@@ -176,7 +183,7 @@
     {
       "kind": "bool",
       "name": "use_presence_penalty",
-      "description": "",
+      "description": "Enable the presence penalty below.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -186,7 +193,7 @@
     {
       "kind": "float",
       "name": "presence_penalty",
-      "description": "",
+      "description": "Penalty for tokens that have appeared at all.",
       "role": "INTERNAL",
       "datatype": "float",
       "persisted": true,
@@ -200,7 +207,7 @@
     {
       "kind": "bool",
       "name": "use_frequency_penalty",
-      "description": "",
+      "description": "Enable the frequency penalty below.",
       "role": "INTERNAL",
       "datatype": "bool",
       "persisted": true,
@@ -210,7 +217,7 @@
     {
       "kind": "float",
       "name": "frequency_penalty",
-      "description": "",
+      "description": "Penalty proportional to how often a token has appeared.",
       "role": "INTERNAL",
       "datatype": "float",
       "persisted": true,
@@ -222,12 +229,6 @@
       "suffix": ""
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.inference_settings",
   "state": {
     "api": 3

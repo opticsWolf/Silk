@@ -8,6 +8,7 @@
     "name": "Hook Monitor",
     "class": "Silk AI",
     "subclass": "Display",
+    "summary": "Logs agent events and counters per event type and tool.",
     "description": "Displays an agent's events stream: rolling event log with per-type and per-tool counters.",
     "tags": [
       "silk",
@@ -16,6 +17,12 @@
       "events",
       "monitor",
       "display"
+    ],
+    "aliases": [
+      "hook monitor",
+      "event monitor",
+      "agent monitor",
+      "event log"
     ],
     "icon": "device-desktop-analytics",
     "title": "Hook Monitor",
@@ -46,7 +53,8 @@
       "datatype": "string",
       "persisted": false,
       "default": "",
-      "format": "markdown"
+      "format": "markdown",
+      "description": "Rolling markdown event log for the connected agent stream."
     },
     {
       "kind": "display",
@@ -54,22 +62,19 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "No events yet."
+      "default": "No events yet.",
+      "description": "Per-event-type and per-tool counters for the logged events."
     },
     {
       "kind": "action",
       "name": "btn_clear",
       "label": "Clear",
       "role": "ACTION",
-      "text": "Clear"
+      "text": "Clear",
+      "description": "Clear the event log and reset the counters.",
+      "effect": "clear"
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.hook_monitor",
   "state": {
     "api": 2

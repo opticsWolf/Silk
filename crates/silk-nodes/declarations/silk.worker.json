@@ -8,6 +8,7 @@
     "name": "Silk Worker",
     "class": "Silk AI",
     "subclass": "Agents",
+    "summary": "Describes a named worker for a Silk Orchestrator roster.",
     "description": "Describes a named worker (model + toolset + role) for a Silk Orchestrator to delegate to. Does not run on its own: chain these and wire the last one's 'workers' output into an Orchestrator.",
     "tags": [
       "silk",
@@ -15,6 +16,12 @@
       "orchestration",
       "worker",
       "llm"
+    ],
+    "aliases": [
+      "worker",
+      "worker spec",
+      "agent worker",
+      "orchestrator worker"
     ],
     "icon": "robot",
     "title": "Silk Worker",
@@ -70,7 +77,8 @@
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "e.g. researcher"
+      "placeholder": "e.g. researcher",
+      "description": "Name the Orchestrator uses when delegating to this worker."
     },
     {
       "kind": "markdown",
@@ -79,7 +87,8 @@
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "Describe this worker's speciality (Markdown)..."
+      "placeholder": "Describe this worker's speciality (Markdown)...",
+      "description": "What this worker is good at; shown to the Orchestrator in its roster."
     },
     {
       "kind": "text",
@@ -88,7 +97,8 @@
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "empty = only the orchestrator's cap, e.g. requests=5"
+      "placeholder": "empty = only the orchestrator's cap, e.g. requests=5",
+      "description": "Optional per-worker budget such as requests=5; empty uses only the orchestrator cap."
     },
     {
       "kind": "display",
@@ -96,15 +106,10 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "No model connected."
+      "default": "No model connected.",
+      "description": "Why this worker was accepted or rejected into the roster."
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.worker",
   "state": {
     "api": 2

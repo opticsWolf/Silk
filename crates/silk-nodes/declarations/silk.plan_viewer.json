@@ -8,6 +8,7 @@
     "name": "Plan Viewer",
     "class": "Silk AI",
     "subclass": "Display",
+    "summary": "Displays an agent plan and emits it as JSON, Markdown and HTML.",
     "description": "Displays the agent's task plan (goal, task tree, course corrections) and emits it as json / markdown / html for a Write node.",
     "tags": [
       "silk",
@@ -17,11 +18,22 @@
       "viewer",
       "display"
     ],
+    "aliases": [
+      "plan viewer",
+      "task viewer",
+      "plan display",
+      "task plan"
+    ],
     "icon": "list-numbers",
     "title": "Plan Viewer",
     "version": 1
   },
   "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ]
+  },
   "ports": {
     "inputs": [
       {
@@ -71,22 +83,19 @@
       "datatype": "string",
       "persisted": false,
       "default": "",
-      "format": "markdown"
+      "format": "markdown",
+      "description": "Rendered plan with goal, task tree and course corrections."
     },
     {
       "kind": "action",
       "name": "btn_refresh",
       "label": "Refresh",
       "role": "ACTION",
-      "text": "Refresh"
+      "text": "Refresh",
+      "description": "Re-read the plan from the store and refresh the view.",
+      "effect": "refresh"
     }
   ],
-  "structure": {
-    "keys": [],
-    "dynamic": false
-  },
-  "capabilities": [],
-  "examples": [],
   "native_kernel": "silk.plan_viewer",
   "state": {
     "api": 2
