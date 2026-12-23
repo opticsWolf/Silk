@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banner-dark.svg">
+  <img alt="Silk" src="assets/brand/banner-light.svg" width="100%">
+</picture>
+
 # Silk
 
 A local-first agentic runtime for the [Weave](https://github.com/opticsWolf/Weave)
