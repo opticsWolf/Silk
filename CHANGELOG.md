@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.1 (2026-12-23)
+
+### Fixed
+
+- Boxed `silk_okf::Error::BrocartRpc`'s `data` payload to stay under Clippy's
+  `result_large_err` threshold on Linux CI.
+- Allowed the `opticsWolf/Weave` git source in `deny.toml` and added an
+  `xtask pins` check for unlisted git sources.
+
+### Added
+
+- GitHub Actions release workflow (`.github/workflows/release.yml`) building
+  and publishing `silk-weave-plugin` zip archives and `SHA256SUMS` for
+  Windows, Linux and macOS.
+
 ## 0.7.0 (2026-12-22)
 
 ### Added

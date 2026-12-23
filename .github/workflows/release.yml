@@ -1,0 +1,306 @@
+# Release workflow for Silk's Weave service plugin (`opticswolf/silk`).
+#
+# Triggered by `v*` release tags (e.g. `v0.7.1`) or `workflow_dispatch`.
+# Builds `silk-weave-plugin` on Windows, Linux and macOS, packages per-platform
+# zip archives matching Weave's plugin installer layout, smoke-tests the
+# unpacked archive, hashes every archive, prints the matching
+# `packaging/plugins.json` entry in the job summary, and creates or updates the
+# GitHub Release.
+
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.7.1)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Skip creating or updating the GitHub release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: resolve tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Resolve tag and version
+        id: tag
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$REF_NAME"
+          fi
+          case "$tag" in
+            v*) version="${tag#v}" ;;
+            *) echo "unexpected tag: $tag" >&2; exit 1 ;;
+          esac
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$'; then
+            echo "tag does not carry a semver version: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.platform }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x86_64
+          - os: ubuntu-latest
+            platform: linux-x86_64
+          - os: macos-latest
+            platform: macos-aarch64
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+      - name: Check manifest version
+        shell: bash
+        run: |
+          set -euo pipefail
+          py=""
+          for candidate in python3 python; do
+            if command -v "$candidate" >/dev/null 2>&1 && "$candidate" --version >/dev/null 2>&1; then
+              py="$candidate"
+              break
+            fi
+          done
+          if [ -z "$py" ]; then echo "python is required to validate the manifest" >&2; exit 1; fi
+          "$py" -c '
+          import os, sys, tomllib
+          manifest = "plugin/weave-plugin.toml"
+          expected = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          with open(manifest, "rb") as handle:
+              data = tomllib.load(handle)
+          plugin = data.get("plugin")
+          actual = plugin.get("version") if isinstance(plugin, dict) else None
+          if actual != expected:
+              sys.stderr.write(f"{manifest} declares [plugin].version {actual!r}, expected {expected!r} (tag {tag})\n")
+              sys.exit(1)
+          '
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+      - name: cargo build --release
+        run: cargo build --release -p silk-weave-plugin
+      - name: Stage plugin set
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="dist/silk-${TAG}-${{ matrix.platform }}"
+          rm -rf "$stage"
+          mkdir -p "$stage/bin" "$stage/LICENSES"
+          ext=""
+          if [ "${{ matrix.platform }}" = "windows-x86_64" ]; then ext=".exe"; fi
+          cp "target/release/silk-weave-plugin${ext}" "$stage/bin/silk-weave-plugin${ext}"
+          if [ "${{ matrix.platform }}" != "windows-x86_64" ]; then
+            chmod 755 "$stage/bin/silk-weave-plugin${ext}"
+          fi
+          cp plugin/weave-plugin.toml "$stage/weave-plugin.toml"
+          if [ -n "$ext" ]; then
+            sed -i 's|path = "bin/silk-weave-plugin"|path = "bin/silk-weave-plugin.exe"|' "$stage/weave-plugin.toml"
+          fi
+          cp LICENSE "$stage/LICENSE"
+          cp -r LICENSES/. "$stage/LICENSES/"
+      - name: Create archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="dist/silk-${TAG}-${{ matrix.platform }}.zip"
+          stage="dist/silk-${TAG}-${{ matrix.platform }}"
+          rm -f "$archive"
+          if [ "${{ matrix.platform }}" = "windows-x86_64" ]; then
+            seven_zip() {
+              if command -v 7z >/dev/null 2>&1; then 7z "$@"; else "/c/Program Files/7-Zip/7z.exe" "$@"; fi
+            }
+            (cd "$stage" && seven_zip a -tzip "../$(basename "$archive")" . >/dev/null)
+          else
+            (cd "$stage" && zip -X -r "../$(basename "$archive")" weave-plugin.toml bin LICENSE LICENSES >/dev/null)
+          fi
+          ls -l "$archive"
+      - name: Smoke test archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="dist/silk-${TAG}-${{ matrix.platform }}.zip"
+          smoke="dist/smoke-${{ matrix.platform }}"
+          rm -rf "$smoke"
+          mkdir -p "$smoke"
+          if [ "${{ matrix.platform }}" = "windows-x86_64" ]; then
+            seven_zip() {
+              if command -v 7z >/dev/null 2>&1; then 7z "$@"; else "/c/Program Files/7-Zip/7z.exe" "$@"; fi
+            }
+            seven_zip x -y "-o$smoke" "$archive" >/dev/null
+            ext=".exe"
+          else
+            unzip -q "$archive" -d "$smoke"
+            ext=""
+          fi
+          test -f "$smoke/weave-plugin.toml"
+          test -f "$smoke/bin/silk-weave-plugin${ext}"
+          "$smoke/bin/silk-weave-plugin${ext}" </dev/null >/dev/null
+          echo "silk-weave-plugin smoke test passed (clean EOF exit)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.platform }}
+          path: dist/silk-${{ needs.prepare.outputs.tag }}-${{ matrix.platform }}.zip
+          if-no-files-found: error
+
+  publish:
+    name: hash and release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Compute SHA-256 digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -l
+          archives=(
+            "silk-${TAG}-windows-x86_64.zip"
+            "silk-${TAG}-linux-x86_64.zip"
+            "silk-${TAG}-macos-aarch64.zip"
+          )
+          : > SHA256SUMS
+          for archive in "${archives[@]}"; do
+            test -f "$archive"
+            hash="$(sha256sum "$archive" | awk '{print $1}')"
+            if ! printf '%s' "$hash" | grep -Eq '^[0-9a-f]{64}$'; then
+              echo "invalid sha256 for $archive: $hash" >&2
+              exit 1
+            fi
+            printf '%s  %s\n' "$hash" "$archive" > "${archive}.sha256"
+            printf '%s  %s\n' "$hash" "$archive" >> SHA256SUMS
+          done
+          cat SHA256SUMS
+      - name: Print packaging/plugins.json entry
+        shell: bash
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          entry="$(python3 -c '
+          import json, os
+
+          repo = os.environ["REPO"]
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+
+          hashes = {}
+          with open("dist/SHA256SUMS", encoding="utf-8") as handle:
+              for line in handle:
+                  line = line.strip()
+                  if not line:
+                      continue
+                  digest, name = line.split(None, 1)
+                  hashes[name.strip()] = digest
+
+          entry = {
+              "id": "opticswolf/silk",
+              "version": version,
+              "weave": ">=0.3,<0.4",
+              "contracts": {
+                  "weave-node": "2.0",
+                  "weave-agent-ui": "1",
+              },
+              "requires": {
+                  "opticswolf/craie": ">=0.1,<0.2",
+                  "opticswolf/embroider": ">=0.2,<0.3",
+                  "opticswolf/bobine": ">=0.2,<0.3",
+                  "opticswolf/brocart": ">=0.1,<0.2",
+              },
+              "platforms": {},
+          }
+          for platform, name in [
+              ("windows-x86_64", f"silk-{tag}-windows-x86_64.zip"),
+              ("linux-x86_64", f"silk-{tag}-linux-x86_64.zip"),
+              ("macos-aarch64", f"silk-{tag}-macos-aarch64.zip"),
+          ]:
+              entry["platforms"][platform] = {
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
+                  "sha256": hashes[name],
+              }
+          print(json.dumps(entry, indent=2))
+          ')"
+          printf '%s\n' "$entry"
+          {
+            echo "### packaging/plugins.json entry for \`${TAG}\`"
+            echo
+            echo '```json'
+            printf '%s\n' "$entry"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Create or update GitHub release
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run == false }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd dist
+          assets=(
+            "silk-${TAG}-windows-x86_64.zip"
+            "silk-${TAG}-linux-x86_64.zip"
+            "silk-${TAG}-macos-aarch64.zip"
+            "silk-${TAG}-windows-x86_64.zip.sha256"
+            "silk-${TAG}-linux-x86_64.zip.sha256"
+            "silk-${TAG}-macos-aarch64.zip.sha256"
+            "SHA256SUMS"
+          )
+          for asset in "${assets[@]}"; do test -f "$asset"; done
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" --verify-tag --title "$TAG" --notes "Release $TAG"
+          fi
