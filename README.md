@@ -5,6 +5,13 @@
 
 # Silk
 
+[![Version](https://img.shields.io/github/v/tag/opticsWolf/Silk?sort=semver&label=version&labelColor=1A1330&color=6F8DF0)](CHANGELOG.md)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-B78BF2?labelColor=1A1330)](LICENSE)
+[![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-E27AAE?labelColor=1A1330&logo=rust&logoColor=white)](#build-and-test)
+[![Plugin for Weave 0.3](https://img.shields.io/badge/plugin%20for-Weave%200.3-EE3F7F?labelColor=1A1330)](https://github.com/opticsWolf/Weave)
+[![CI](https://img.shields.io/github/actions/workflow/status/opticsWolf/Silk/rust.yml?branch=main&label=ci&labelColor=1A1330)](https://github.com/opticsWolf/Silk/actions/workflows/rust.yml)
+[![Website](https://img.shields.io/badge/website-Silk-A57BE8?labelColor=1A1330)](https://opticswolf.github.io/Silk/)
+
 A local-first agentic runtime for the [Weave](https://github.com/opticsWolf/Weave)
 visual workflow framework — exposed as Weave nodes.
 
