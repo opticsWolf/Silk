@@ -196,6 +196,10 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -230,8 +234,12 @@ jobs:
         run: |
           set -euo pipefail
           entry="$(python3 -c '
-          import json, os
+          import json, os, tomllib
 
+          # Weave refuses a set whose pairing and manifest name different
+          # ranges, so the entry takes them from the manifest.
+          with open("plugin/weave-plugin.toml", "rb") as handle:
+              plugin = tomllib.load(handle)["plugin"]
           repo = os.environ["REPO"]
           tag = os.environ["TAG"]
           version = os.environ["VERSION"]
@@ -248,16 +256,14 @@ jobs:
           entry = {
               "id": "opticswolf/silk",
               "version": version,
-              "weave": ">=0.3,<0.4",
+              "weave": plugin["weave"].replace(" ", ""),
               "contracts": {
                   "weave-node": "2.0",
                   "weave-agent-ui": "1",
               },
               "requires": {
-                  "opticswolf/craie": ">=0.1,<0.2",
-                  "opticswolf/embroider": ">=0.2,<0.3",
-                  "opticswolf/bobine": ">=0.2,<0.3",
-                  "opticswolf/brocart": ">=0.1,<0.2",
+                  name: versions.replace(" ", "")
+                  for name, versions in (line.split(None, 1) for line in plugin["requires"])
               },
               "platforms": {},
           }
