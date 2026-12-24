@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.hf_download",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "HF Download",
     "class": "Silk AI",
@@ -38,6 +38,10 @@
     "deterministic": false,
     "cost": "moderate"
   },
+  "capabilities": [
+    "fs",
+    "net"
+  ],
   "ports": {
     "inputs": [
       {
@@ -143,14 +147,14 @@
       ]
     },
     {
-      "kind": "choice",
+      "kind": "display",
       "name": "results",
-      "role": "INTERNAL",
-      "datatype": "string",
+      "role": "DISPLAY",
+      "datatype": "str",
       "persisted": false,
+      "multiline": true,
       "default": "",
-      "options": [],
-      "description": "Repository selected from the search results."
+      "description": "Repositories the last search found; type one's id into repo to download it."
     },
     {
       "kind": "text",
@@ -163,14 +167,14 @@
       "placeholder": "org/name"
     },
     {
-      "kind": "choice",
+      "kind": "text",
       "name": "revision",
       "description": "Branch, tag or commit to fetch; empty means main.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
-      "default": null,
-      "options": []
+      "default": "",
+      "placeholder": "main"
     },
     {
       "kind": "text",
@@ -183,14 +187,14 @@
       "placeholder": "filter files\u2026"
     },
     {
-      "kind": "choice",
+      "kind": "text",
       "name": "file",
-      "description": "File selected from the repository to download.",
+      "description": "File in the repository to download; empty picks the biggest weight file.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
-      "default": null,
-      "options": []
+      "default": "",
+      "placeholder": "biggest weight file"
     },
     {
       "kind": "text",
@@ -270,7 +274,8 @@
       "role": "ACTION",
       "text": "Search",
       "description": "Search Hugging Face for repositories matching the query.",
-      "effect": "search"
+      "effect": "search",
+      "on_click": "btn_search"
     },
     {
       "kind": "action",
@@ -279,7 +284,8 @@
       "role": "ACTION",
       "text": "Open repo",
       "description": "Open the selected repository's file list.",
-      "effect": "open"
+      "effect": "open",
+      "on_click": "btn_open"
     },
     {
       "kind": "action",
@@ -288,7 +294,8 @@
       "role": "ACTION",
       "text": "Download",
       "description": "Download the selected repository or file into the chosen target.",
-      "effect": "download"
+      "effect": "download",
+      "on_click": "btn_download"
     },
     {
       "kind": "action",
@@ -297,7 +304,8 @@
       "role": "ACTION",
       "text": "Resume",
       "description": "Resume an interrupted download of the selected files.",
-      "effect": "resume"
+      "effect": "resume",
+      "on_click": "btn_resume"
     },
     {
       "kind": "action",
@@ -306,7 +314,8 @@
       "role": "ACTION",
       "text": "Cancel",
       "description": "Cancel the active search or download.",
-      "effect": "cancel"
+      "effect": "cancel",
+      "on_click": "btn_cancel"
     },
     {
       "kind": "display",
@@ -318,7 +327,6 @@
       "default": "Pick a repo to download."
     }
   ],
-  "native_kernel": "silk.hf_download",
   "state": {
     "api": 4
   }

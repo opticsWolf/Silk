@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.chat_display",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Chat Log Display",
     "class": "Silk AI",
@@ -55,10 +55,10 @@
       "role": "ACTION",
       "text": "Clear Chat Log",
       "description": "Clear the chat log and start a fresh thread.",
-      "effect": "clear"
+      "effect": "clear",
+      "on_click": "btn_clear"
     }
   ],
-  "native_kernel": "silk.chat_display",
   "state": {
     "api": 2
   }

@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.pool_monitor",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Pool Monitor",
     "class": "Silk AI",
@@ -102,10 +102,10 @@
       "role": "ACTION",
       "text": "Refresh",
       "description": "Read the pool status again.",
-      "effect": "refresh"
+      "effect": "refresh",
+      "on_click": "btn_refresh"
     }
   ],
-  "native_kernel": "silk.pool_monitor",
   "state": {
     "api": 2
   }

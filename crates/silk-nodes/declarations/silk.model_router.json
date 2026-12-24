@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.model_router",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Model Router",
     "class": "Silk AI",
@@ -154,7 +154,6 @@
       "description": "Selected route and model for the last prompt."
     }
   ],
-  "native_kernel": "silk.model_router",
   "state": {
     "api": 2
   }

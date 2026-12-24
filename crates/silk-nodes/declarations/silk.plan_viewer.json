@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.plan_viewer",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Plan Viewer",
     "class": "Silk AI",
@@ -34,6 +34,9 @@
       "fs"
     ]
   },
+  "capabilities": [
+    "fs"
+  ],
   "ports": {
     "inputs": [
       {
@@ -93,10 +96,10 @@
       "role": "ACTION",
       "text": "Refresh",
       "description": "Re-read the plan from the store and refresh the view.",
-      "effect": "refresh"
+      "effect": "refresh",
+      "on_click": "btn_refresh"
     }
   ],
-  "native_kernel": "silk.plan_viewer",
   "state": {
     "api": 2
   }

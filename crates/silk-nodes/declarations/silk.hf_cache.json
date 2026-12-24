@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.hf_cache",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "HF Cache",
     "class": "Silk AI",
@@ -32,6 +32,9 @@
       "fs"
     ]
   },
+  "capabilities": [
+    "fs"
+  ],
   "ports": {
     "inputs": [
       {
@@ -87,7 +90,8 @@
       "role": "ACTION",
       "text": "Rescan",
       "description": "Rescan the local Hugging Face cache and refresh the listed models.",
-      "effect": "refresh"
+      "effect": "refresh",
+      "on_click": "btn_rescan"
     },
     {
       "kind": "text",
@@ -276,7 +280,6 @@
       "default": "28 repos, 36 weight files (default). Picked cross-encoder/mmarco-mMiniLMv2-L12-H384-v1 > model.safetensors."
     }
   ],
-  "native_kernel": "silk.hf_cache",
   "state": {
     "api": 3
   }

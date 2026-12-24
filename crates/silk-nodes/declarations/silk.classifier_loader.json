@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.classifier_loader",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Classifier Loader",
     "class": "Silk AI",
@@ -38,6 +38,10 @@
     "gpu": true,
     "cost": "moderate"
   },
+  "capabilities": [
+    "fs",
+    "gpu"
+  ],
   "ports": {
     "inputs": [
       {
@@ -160,10 +164,10 @@
       "role": "ACTION",
       "text": "Unload Classifier",
       "description": "Unload the classifier pool; its handle starts the server again on next use.",
-      "effect": "unload"
+      "effect": "unload",
+      "on_click": "btn_load"
     }
   ],
-  "native_kernel": "silk.classifier_loader",
   "state": {
     "api": 4
   }

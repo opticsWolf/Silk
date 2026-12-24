@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.jats_converter",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "JATS Converter",
     "class": "Silk AI",
@@ -39,6 +39,10 @@
     "deterministic": false,
     "cost": "expensive"
   },
+  "capabilities": [
+    "fs",
+    "gpu"
+  ],
   "ports": {
     "inputs": [
       {
@@ -117,7 +121,6 @@
       "description": "JATS article conversion status and counts."
     }
   ],
-  "native_kernel": "silk.jats_converter",
   "state": {
     "api": 2
   }

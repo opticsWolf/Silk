@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.onnx_loader",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "ONNX Loader",
     "class": "Silk AI",
@@ -39,6 +39,10 @@
     "gpu": true,
     "cost": "moderate"
   },
+  "capabilities": [
+    "fs",
+    "gpu"
+  ],
   "ports": {
     "inputs": [
       {
@@ -318,10 +322,10 @@
       "role": "ACTION",
       "text": "Unload Model",
       "description": "Release the ONNX sidecar lease; the model reloads on next use.",
-      "effect": "unload"
+      "effect": "unload",
+      "on_click": "btn_unload"
     }
   ],
-  "native_kernel": "silk.onnx_loader",
   "state": {
     "api": 2
   }

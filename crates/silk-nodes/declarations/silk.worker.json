@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.worker",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Silk Worker",
     "class": "Silk AI",
@@ -110,7 +110,6 @@
       "description": "Why this worker was accepted or rejected into the roster."
     }
   ],
-  "native_kernel": "silk.worker",
   "state": {
     "api": 2
   }

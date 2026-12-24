@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.memory",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Memory",
     "class": "Silk AI",
@@ -36,6 +36,9 @@
       "fs"
     ]
   },
+  "capabilities": [
+    "fs"
+  ],
   "ports": {
     "inputs": [
       {
@@ -71,7 +74,7 @@
     {
       "kind": "path",
       "name": "db_path",
-      "role": "BIDIRECTIONAL",
+      "role": "INTERNAL",
       "datatype": "filepath",
       "persisted": true,
       "default": "",
@@ -116,7 +119,6 @@
       "description": "How many entries were read or written for this namespace."
     }
   ],
-  "native_kernel": "silk.memory",
   "state": {
     "api": 2
   }

@@ -105,11 +105,10 @@ fn every_kind_this_gate_covers_keeps_the_declaration_contract() {
         let problems = violations(&declaration);
         assert!(problems.is_empty(), "{id}: {problems:#?}");
         assert_eq!(declaration["kind"], id);
-        assert_eq!(declaration["native_kernel"], id);
         assert_eq!(declaration["format"], "weave-declaration-2");
         assert_eq!(declaration["execution"], "native");
         assert_eq!(declaration["language"], "rust");
-        assert_eq!(declaration["provider"], "native");
+        assert_eq!(declaration["provider"], "process");
         assert!(declaration["meta"].get("supersedes").is_none(), "{id} aliases a V6 class");
         assert!(declaration["state"]["api"].as_i64().is_some_and(|api| api >= 1), "{id}");
         assert!(!declaration["meta"]["description"].as_str().unwrap_or_default().is_empty(), "{id}");

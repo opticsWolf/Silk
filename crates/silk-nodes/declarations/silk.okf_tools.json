@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.okf_tools",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Knowledge Tools",
     "class": "Silk AI",
@@ -53,7 +53,7 @@
     {
       "kind": "path",
       "name": "db_path",
-      "role": "BIDIRECTIONAL",
+      "role": "INTERNAL",
       "datatype": "filepath",
       "persisted": true,
       "default": "",
@@ -126,7 +126,6 @@
       "description": "Offered knowledge tools, database and effective approval floor."
     }
   ],
-  "native_kernel": "silk.okf_tools",
   "state": {
     "api": 2
   }

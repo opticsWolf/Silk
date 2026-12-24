@@ -48,6 +48,12 @@ fn the_plugin_table_names_silk_its_namespace_and_what_it_needs() {
     assert!(capabilities["subprocess"].as_bool().unwrap());
     assert!(!strings(&capabilities["fs"]).is_empty());
     assert!(!strings(&capabilities["net"]).is_empty());
+    // Weave refuses a set whose kinds ask for more than the set does (WL319).
+    for declaration in silk_weave::kinds::declarations() {
+        for name in declaration["capabilities"].as_array().into_iter().flatten().filter_map(|c| c.as_str()) {
+            assert!(capabilities.get(name).is_some(), "{} asks for {name}", declaration["kind"]);
+        }
+    }
 }
 
 #[test]

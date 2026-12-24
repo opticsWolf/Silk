@@ -49,8 +49,9 @@ The worked example is `silk.task` (§15.1 row 10): read `src/kinds/task.rs` and
 `declarations/silk.task.json` before starting.
 
 1. **The declaration**: `declarations/<kind>.json`, with `"format":
-   "weave-declaration-2"`, `"kind": "silk.<name>"`, `"module": "silk-nodes"`,
-   `"language": "rust"`, `"provider": "native"`, `"native_kernel": "silk.<name>"`,
+   "weave-declaration-2"`, `"kind": "silk.<name>"`, `"module": "silk"`,
+   `"language": "rust"`, `"provider": "process"`, `"capabilities"` covering every
+   entry in `"effects"`, an `"on_click"` on every action,
    nested `"ports": {"inputs": [...], "outputs": [...]}` with each port's `"type"`,
    and `"state": {"api": <old node_state_api + 1>}`. **Not** `signature`: that is the hash
    of Weave's own canonical state shape (`Declaration::signature()`, weave-lint's

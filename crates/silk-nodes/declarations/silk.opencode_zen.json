@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.opencode_zen",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "OpenCode Zen",
     "class": "Silk AI",
@@ -37,6 +37,10 @@
     "deterministic": false,
     "cost": "moderate"
   },
+  "capabilities": [
+    "fs",
+    "net"
+  ],
   "ports": {
     "inputs": [
       {
@@ -325,7 +329,6 @@
       "default": "Not connected."
     }
   ],
-  "native_kernel": "silk.opencode_zen",
   "state": {
     "api": 3
   }

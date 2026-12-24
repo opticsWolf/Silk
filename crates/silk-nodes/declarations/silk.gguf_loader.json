@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.gguf_loader",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "GGUF Loader",
     "class": "Silk AI",
@@ -36,6 +36,10 @@
     "deterministic": false,
     "cost": "expensive"
   },
+  "capabilities": [
+    "fs",
+    "gpu"
+  ],
   "ports": {
     "inputs": [
       {
@@ -453,10 +457,10 @@
       "role": "ACTION",
       "text": "Load GGUF Pool",
       "description": "Load the GGUF pool now, or eject the running pool and clear its VRAM.",
-      "effect": "load_or_eject"
+      "effect": "load_or_eject",
+      "on_click": "btn_load"
     }
   ],
-  "native_kernel": "silk.gguf_loader",
   "state": {
     "api": 6
   }

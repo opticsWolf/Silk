@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.toolchain",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Toolchain",
     "class": "Silk AI",
@@ -38,6 +38,10 @@
     "deterministic": false,
     "cost": "moderate"
   },
+  "capabilities": [
+    "fs",
+    "subprocess"
+  ],
   "ports": {
     "inputs": [
       {
@@ -131,7 +135,6 @@
       "default": "No toolchains configured."
     }
   ],
-  "native_kernel": "silk.toolchain",
   "state": {
     "api": 2
   }

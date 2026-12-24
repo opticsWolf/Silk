@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.toolbox",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Silk ToolBox",
     "class": "Silk AI",
@@ -290,7 +290,6 @@
       "default": "No toolbox built yet."
     }
   ],
-  "native_kernel": "silk.toolbox",
   "state": {
     "api": 8
   }

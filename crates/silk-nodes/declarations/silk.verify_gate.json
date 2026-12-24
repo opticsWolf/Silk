@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.verify_gate",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Verify Gate",
     "class": "Silk AI",
@@ -33,6 +33,9 @@
     "deterministic": false,
     "cost": "moderate"
   },
+  "capabilities": [
+    "net"
+  ],
   "ports": {
     "inputs": [
       {
@@ -154,7 +157,6 @@
       "description": "Verdict, attempts and any judge feedback."
     }
   ],
-  "native_kernel": "silk.verify_gate",
   "state": {
     "api": 2
   }

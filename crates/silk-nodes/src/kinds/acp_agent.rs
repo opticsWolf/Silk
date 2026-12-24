@@ -373,7 +373,6 @@ mod tests {
     fn the_declaration_is_the_kinds_own() {
         let declaration = parse_declaration(DECLARATION);
         assert_eq!(declaration["kind"], "silk.acp_agent");
-        assert_eq!(declaration["native_kernel"], "silk.acp_agent");
         assert_eq!(declaration["ports"]["outputs"][0]["name"], "response");
         assert_eq!(declaration["ports"]["outputs"][1]["name"], "session_id");
         assert_eq!(declaration["ports"]["outputs"][2]["type"], "events", "the turn's stream events");

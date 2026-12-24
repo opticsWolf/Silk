@@ -17,11 +17,12 @@
 //! the same id are one conversation, which is exactly how a graph continues a
 //! sub-agent's work in a second branch.
 //!
-//! * **the id comes from the graph, and goes back to it.** `session_id` is a
-//!   persisted control and an output port: what a person typed is continued,
-//!   and what the node made (`session-N`) is what they wire into the next node.
-//!   A wired `session` port wins over the control, so one saved sub-agent can
-//!   serve every branch of a fan-out with a different conversation.
+//! * **the id comes from the graph, and goes back to it.** `session` is an
+//!   input with a persisted control behind it, and `session_id` is an output:
+//!   what a person typed is continued, and what the node made (`session-N`) is
+//!   what they wire into the next node. A wired `session` replaces the typed
+//!   one, so one saved sub-agent can serve every branch of a fan-out with a
+//!   different conversation.
 //! * **resume is a restore, not a replay of the node.** Before the prompt is
 //!   sent, the turns the session holds are appended to a *fresh* engine: a
 //!   second evaluation reads the same prefix the first one ended with, which is
@@ -79,7 +80,7 @@ pub const MODEL_PORT: &str = "model_obj";
 pub const ROLE_PORT: &str = "role";
 /// The tools it may name.
 pub const TOOLSET_PORT: &str = "toolset";
-/// The session to continue, when one is wired.
+/// The session to continue: wired, or typed into the control behind the port.
 pub const SESSION_PORT: &str = "session";
 
 /// The answer.
@@ -89,8 +90,9 @@ pub const SESSION_ID_PORT: &str = "session_id";
 /// Every turn the session holds.
 pub const TRANSCRIPT_PORT: &str = "transcript";
 
-/// The session id a person typed.
-pub const SESSION_CONTROL: &str = "session_id";
+/// What the typed session was called up to 0.7.1, when the control shared its
+/// name with the `session_id` output: still read, so an older graph continues.
+pub const LEGACY_SESSION_CONTROL: &str = "session_id";
 /// Standing instructions.
 pub const SYSTEM_CONTROL: &str = "system_prompt";
 /// Model requests one turn may make.
@@ -281,14 +283,15 @@ impl SubAgentKernel {
         self
     }
 
-    /// The session this turn belongs to: the wired one, else the control, else
-    /// a new id.
+    /// The session this turn belongs to: the `session` value (wired or typed),
+    /// else the one an older graph saved, else a new id.
     fn session(&self, inputs: &PortValues) -> Result<String, NodeError> {
-        let wired = inputs.text(SESSION_PORT)?;
-        if !wired.is_empty() {
-            return Ok(wired);
+        let given = inputs.text(SESSION_PORT)?;
+        let given = given.trim();
+        if !given.is_empty() {
+            return Ok(given.to_string());
         }
-        let configured = controls::text(inputs, SESSION_CONTROL, "")?;
+        let configured = controls::text(inputs, LEGACY_SESSION_CONTROL, "")?;
         let configured = configured.trim();
         if configured.is_empty() {
             Ok(new_session_id())

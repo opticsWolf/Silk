@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.debate",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Debate",
     "class": "Silk AI",
@@ -34,6 +34,9 @@
     "deterministic": false,
     "cost": "expensive"
   },
+  "capabilities": [
+    "net"
+  ],
   "ports": {
     "inputs": [
       {
@@ -104,7 +107,6 @@
       "description": "Latest status of the debate rounds and judge."
     }
   ],
-  "native_kernel": "silk.debate",
   "state": {
     "api": 2
   }

@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.vram_manager",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "VRAM Manager",
     "class": "Silk AI",
@@ -34,6 +34,9 @@
     "deterministic": false,
     "cost": "moderate"
   },
+  "capabilities": [
+    "gpu"
+  ],
   "ports": {
     "inputs": [
       {
@@ -156,7 +159,8 @@
       "role": "ACTION",
       "text": "Enforce now",
       "description": "Apply the current budget and policy now, demoting or evicting sidecars as needed.",
-      "effect": "enforce"
+      "effect": "enforce",
+      "on_click": "btn_enforce"
     },
     {
       "kind": "action",
@@ -165,10 +169,10 @@
       "role": "ACTION",
       "text": "Refresh",
       "description": "Refresh the VRAM report from the runtime.",
-      "effect": "refresh"
+      "effect": "refresh",
+      "on_click": "btn_refresh"
     }
   ],
-  "native_kernel": "silk.vram_manager",
   "state": {
     "api": 2
   }

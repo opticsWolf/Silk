@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.task_hub",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Task Hub",
     "class": "Silk AI",
@@ -35,6 +35,9 @@
       "fs"
     ]
   },
+  "capabilities": [
+    "fs"
+  ],
   "ports": {
     "inputs": [
       {
@@ -93,10 +96,10 @@
       "role": "ACTION",
       "text": "Rescan",
       "description": "Scan the session databases under the roots again.",
-      "effect": "refresh"
+      "effect": "refresh",
+      "on_click": "btn_rescan"
     }
   ],
-  "native_kernel": "silk.task_hub",
   "state": {
     "api": 2
   }

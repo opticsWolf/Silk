@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.inference_settings",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Inference Settings",
     "class": "Silk AI",
@@ -229,7 +229,6 @@
       "suffix": ""
     }
   ],
-  "native_kernel": "silk.inference_settings",
   "state": {
     "api": 3
   }

@@ -6,10 +6,9 @@
 //! `silk-nodes` owns the kinds: each [`silk_nodes::KindEntry`] carries its
 //! `weave-declaration-2` text and a constructor. This module is the adapter:
 //!
-//! * a declaration is served as `silk-nodes` wrote it, with `provider =
-//!   "process"`, `module = "silk"` and its `state.signature` computed by
-//!   [`weave_node::finalize_declaration`], so the host checks the same shape it
-//!   will receive values for;
+//! * a declaration is served as `silk-nodes` wrote it, with its
+//!   `state.signature` computed by [`weave_node::finalize_declaration`], so the
+//!   host checks the same shape it will receive values for;
 //! * an agent kind (one with a `decision` display) gains the weave-agent-ui
 //!   `transcript` output, which carries [`TranscriptDelta`] stream frames
 //!   (plan §9.3) — text as it streams, and one entry per tool call and result;
@@ -57,12 +56,6 @@ pub fn is_agent_kind(kind: &str) -> bool {
 /// *entry*'s declaration as this plugin serves it.
 pub fn declaration(entry: &KindEntry) -> J {
     let mut decl = entry.declaration();
-    if let Some(object) = decl.as_object_mut() {
-        object.insert("provider".into(), json!("process"));
-        object.insert("module".into(), json!(MODULE));
-        // A process kind has no in-host kernel to name.
-        object.remove("native_kernel");
-    }
     if is_agent_declaration(&decl) {
         if let Some(outputs) = decl.pointer_mut("/ports/outputs").and_then(J::as_array_mut) {
             if !outputs.iter().any(|p| p.get("name").and_then(J::as_str) == Some(TRANSCRIPT_PORT)) {

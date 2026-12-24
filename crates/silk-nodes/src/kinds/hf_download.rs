@@ -184,9 +184,11 @@ descriptor_node! {
             if !query.is_empty() {
                 let hits = search(cx, &query)?;
                 cx.display("status", json!(hits_text(&query, &hits)));
+                let ids: Vec<&str> = hits.iter().map(|hit| hit.id.as_str()).collect();
+                cx.display("results", json!(ids.join("\n")));
                 return Ok(empty(info));
             }
-            cx.display("status", json!("Enter a repo id (org/name) or pick a search hit."));
+            cx.display("status", json!("Enter a repo id (org/name), or search and copy a result's id here."));
             return Ok(empty(info));
         }
         let mut reference = match parse_ref(&repo_id) {
@@ -670,7 +672,7 @@ mod tests {
         assert!(info["repo"].is_null());
         assert_eq!(info["files"], json!([]));
         assert_eq!(info["bytes"], json!(0));
-        assert_eq!(shown, vec!["Enter a repo id (org/name) or pick a search hit."]);
+        assert_eq!(shown, vec!["Enter a repo id (org/name), or search and copy a result's id here."]);
     }
 
     #[test]
@@ -843,7 +845,7 @@ mod tests {
         // A blank Search row is Python's own line, not a request.
         let (result, shown) = compute(PortValues::new().with("search", "  "));
         assert!(result.is_ok());
-        assert_eq!(shown, vec!["Enter a repo id (org/name) or pick a search hit."]);
+        assert_eq!(shown, vec!["Enter a repo id (org/name), or search and copy a result's id here."]);
     }
 
     #[test]

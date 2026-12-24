@@ -82,10 +82,74 @@ fn every_registered_kind_declares_itself_against_the_file_it_ships() {
         let parsed: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(declaration::kind(&parsed), Some(entry.id));
         assert_eq!(parsed["format"], "weave-declaration-2");
-        assert_eq!(parsed["native_kernel"], entry.id);
+        assert!(parsed.get("native_kernel").is_none(), "{}: Silk runs in its own process", entry.id);
         assert_eq!(parsed["language"], "rust");
-        assert_eq!(parsed["provider"], "native");
+        assert_eq!(parsed["provider"], "process");
+        assert_eq!(parsed["module"], "silk");
     }
+}
+
+/// What Weave refuses a plugin set over, for every kind (weave-lint's WL111,
+/// WL122, WL124, WL125, WL140 and WL181). One finding refuses the whole set, so
+/// this is what keeps Silk loadable; CI also runs weave-lint itself over the
+/// declarations the plugin serves.
+#[test]
+fn weave_accepts_every_declaration_from_a_plugin_process() {
+    let names = |rows: &Value| -> BTreeSet<String> {
+        rows.as_array().into_iter().flatten().filter_map(|r| r["name"].as_str()).map(str::to_string).collect()
+    };
+    let mut problems = Vec::new();
+    for entry in catalog() {
+        let d = entry.declaration();
+        let id = entry.id;
+        let (inputs, outputs) = (names(&d["ports"]["inputs"]), names(&d["ports"]["outputs"]));
+        let controls = names(&d["controls"]);
+        for control in d["controls"].as_array().into_iter().flatten() {
+            let Some(name) = control["name"].as_str() else { continue };
+            let kind = control["kind"].as_str().unwrap_or_default();
+            if outputs.contains(name) {
+                problems.push(format!("{id}.{name}: a control named like an output"));
+            }
+            if kind == "choice" && control["options"].as_array().is_none_or(Vec::is_empty) {
+                problems.push(format!("{id}.{name}: a choice with no options"));
+            }
+            if kind == "action" && control["on_click"].as_str().unwrap_or_default().is_empty() {
+                problems.push(format!("{id}.{name}: an action with no on_click"));
+            }
+            let role = match kind {
+                "action" => "ACTION",
+                "display" | "progress" => "DISPLAY",
+                _ if kind.starts_with("x-") => continue,
+                _ if inputs.contains(name) => "BIDIRECTIONAL",
+                _ => "INTERNAL",
+            };
+            if control["role"] != role {
+                problems.push(format!("{id}.{name}: {} should be {role}", control["role"]));
+            }
+        }
+        let keys = d["structure"]["keys"].as_array().cloned().unwrap_or_default();
+        if (d["structure"]["dynamic"] == true) == keys.is_empty() {
+            problems.push(format!("{id}: structure.dynamic and structure.keys go together"));
+        }
+        for key in keys.iter().filter_map(Value::as_str) {
+            if !inputs.contains(key) && !controls.contains(key) {
+                problems.push(format!("{id}: structure key {key} is no input or control"));
+            }
+        }
+        let asked: BTreeSet<&str> =
+            d["capabilities"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let effects = &d["effects"];
+        let touched = ["reads", "writes"]
+            .into_iter()
+            .flat_map(|key| effects[key].as_array().into_iter().flatten().filter_map(Value::as_str))
+            .chain(["net", "gpu"].into_iter().filter(|flag| effects[*flag] == true));
+        for effect in touched {
+            if !asked.contains(effect) {
+                problems.push(format!("{id}: effect {effect} is not in capabilities"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "Weave would refuse Silk: {problems:#?}");
 }
 
 #[test]

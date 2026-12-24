@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.graph_invoke",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Graph Invoke",
     "class": "Silk AI",
@@ -31,7 +31,7 @@
   "effects": {
     "reads": [
       "fs",
-      "control-api"
+      "control"
     ],
     "writes": [
       "fs"
@@ -39,6 +39,10 @@
     "deterministic": false,
     "cost": "moderate"
   },
+  "capabilities": [
+    "fs",
+    "control"
+  ],
   "ports": {
     "inputs": [
       {
@@ -108,7 +112,6 @@
       "description": "Whether the target graph was dispatched, standalone, refused or unsupported."
     }
   ],
-  "native_kernel": "silk.graph_invoke",
   "state": {
     "api": 2
   }

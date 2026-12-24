@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.classifier",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Silk Classifier",
     "class": "Silk AI",
@@ -123,7 +123,6 @@
       "default": {}
     }
   ],
-  "native_kernel": "silk.classifier",
   "state": {
     "api": 6
   }

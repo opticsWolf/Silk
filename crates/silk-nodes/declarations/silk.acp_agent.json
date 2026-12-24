@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.acp_agent",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Silk ACP Agent",
     "class": "Silk AI",
@@ -42,6 +42,12 @@
     "deterministic": false,
     "cost": "expensive"
   },
+  "capabilities": [
+    "fs",
+    "net",
+    "secrets",
+    "subprocess"
+  ],
   "ports": {
     "inputs": [
       {
@@ -169,7 +175,6 @@
       "description": "Latest status line from the external ACP agent connection."
     }
   ],
-  "native_kernel": "silk.acp_agent",
   "state": {
     "api": 2
   }

@@ -31,12 +31,15 @@ requires = [
 # Agents read and write the workspaces a person grants them (each tool call
 # still passes Silk's sandbox and decisions), Silk keeps its state under
 # ~/.weave/silk, model endpoints are anywhere on the network, and the runtime
-# starts `llama-server`, MCP servers and toolchains. The control channel edits
+# starts `llama-server` (on the GPU), MCP servers and toolchains. API keys are
+# read by the names a person types into a node. The control channel edits
 # the graph an orchestrator builds and develops nodes (`node_dev`).
 [capabilities]
 fs = ["*"]
 net = ["*"]
+secrets = ["*"]
 threads = true
+gpu = true
 subprocess = true
 control = ["read", "edit", "node_dev"]
 

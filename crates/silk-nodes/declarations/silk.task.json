@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.task",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Silk Plan",
     "class": "Silk AI",
@@ -33,6 +33,9 @@
       "fs"
     ]
   },
+  "capabilities": [
+    "fs"
+  ],
   "ports": {
     "inputs": [
       {
@@ -106,7 +109,6 @@
       "description": "Chosen plan label, goal and open-task count."
     }
   ],
-  "native_kernel": "silk.task",
   "state": {
     "api": 2
   }

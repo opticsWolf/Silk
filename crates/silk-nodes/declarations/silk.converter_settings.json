@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.converter_settings",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Converter Settings",
     "class": "Silk AI",
@@ -279,7 +279,8 @@
       "role": "ACTION",
       "text": "Check models",
       "description": "Ask the converter host which bobine models are warm and cached.",
-      "effect": "check"
+      "effect": "check",
+      "on_click": "btn_check"
     },
     {
       "kind": "display",
@@ -291,7 +292,6 @@
       "description": "Summary of the configured converter settings or model check."
     }
   ],
-  "native_kernel": "silk.converter_settings",
   "state": {
     "api": 3
   }

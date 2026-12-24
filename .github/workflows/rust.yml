@@ -28,6 +28,39 @@ env:
   OKFGRAPH_REF: v0.21.1
 
 jobs:
+  # What a person's Weave does with Silk: it lints every declaration the plugin
+  # serves and refuses the whole set on one error. A job of its own, because it
+  # needs all of Weave to build `weave-lint`, and `main` rather than WEAVE_REF,
+  # because that is the Weave people run. The linter is a tool here, not a
+  # dependency of any Silk crate.
+  declarations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch Weave
+        uses: actions/checkout@v4
+        with:
+          repository: opticsWolf/Weave
+          ref: main
+          token: ${{ secrets.WEAVE_READ_TOKEN || github.token }}
+          path: weave-src
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            weave-src
+
+      - name: Declarations the plugin serves
+        run: cargo run -q -p silk-weave --example declarations > "$RUNNER_TEMP/silk.json"
+
+      - name: weave-lint
+        working-directory: weave-src
+        run: cargo run -q -p weave-lint -- --plugin silk "$RUNNER_TEMP/silk.json"
+
   rust:
     runs-on: ubuntu-latest
     steps:

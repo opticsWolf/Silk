@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.sub_agent",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Sub-Agent",
     "class": "Silk AI",
@@ -34,6 +34,9 @@
     "deterministic": false,
     "cost": "moderate"
   },
+  "capabilities": [
+    "net"
+  ],
   "ports": {
     "inputs": [
       {
@@ -83,8 +86,8 @@
   "controls": [
     {
       "kind": "text",
-      "name": "session_id",
-      "role": "INTERNAL",
+      "name": "session",
+      "role": "BIDIRECTIONAL",
       "datatype": "str",
       "persisted": true,
       "default": "",
@@ -143,7 +146,6 @@
       "description": "Readable transcript of the turns kept for this sub-agent session."
     }
   ],
-  "native_kernel": "silk.sub_agent",
   "state": {
     "api": 2
   }

@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.model_endpoint",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Model Endpoint",
     "class": "Silk AI",
@@ -36,6 +36,9 @@
   "effects": {
     "net": true
   },
+  "capabilities": [
+    "net"
+  ],
   "ports": {
     "inputs": [
       {
@@ -160,14 +163,14 @@
       "placeholder": "OPENROUTER_API_KEY (a name, never a value)"
     },
     {
-      "kind": "choice",
+      "kind": "text",
       "name": "model",
-      "description": "Model id served by the endpoint.",
+      "description": "Model id served by the endpoint, as the service spells it.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
-      "default": null,
-      "options": []
+      "default": "",
+      "placeholder": "openai/gpt-4o"
     },
     {
       "kind": "int",
@@ -232,7 +235,6 @@
       "default": "Anything that serves /v1/chat/completions -- a hosted gateway, a colleague's box, your own proxy."
     }
   ],
-  "native_kernel": "silk.model_endpoint",
   "state": {
     "api": 3
   }

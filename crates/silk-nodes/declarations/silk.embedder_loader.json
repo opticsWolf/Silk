@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.embedder_loader",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Embedder Loader",
     "class": "Silk AI",
@@ -35,6 +35,10 @@
     "gpu": true,
     "cost": "moderate"
   },
+  "capabilities": [
+    "fs",
+    "gpu"
+  ],
   "ports": {
     "inputs": [
       {
@@ -178,10 +182,10 @@
       "role": "ACTION",
       "text": "Unload Embedder",
       "description": "Unload the embedder pool; its handle starts the server again on next use.",
-      "effect": "unload"
+      "effect": "unload",
+      "on_click": "btn_load"
     }
   ],
-  "native_kernel": "silk.embedder_loader",
   "state": {
     "api": 3
   }

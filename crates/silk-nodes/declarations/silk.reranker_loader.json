@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.reranker_loader",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Reranker Loader",
     "class": "Silk AI",
@@ -35,6 +35,10 @@
     "gpu": true,
     "cost": "moderate"
   },
+  "capabilities": [
+    "fs",
+    "gpu"
+  ],
   "ports": {
     "inputs": [
       {
@@ -139,10 +143,10 @@
       "role": "ACTION",
       "text": "Unload Reranker",
       "description": "Unload the reranker pool; its handle starts the server again on next use.",
-      "effect": "unload"
+      "effect": "unload",
+      "on_click": "btn_unload"
     }
   ],
-  "native_kernel": "silk.reranker_loader",
   "state": {
     "api": 2
   }

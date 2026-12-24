@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.role",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Silk Role",
     "class": "Silk AI",
@@ -179,7 +179,6 @@
       "checkable": true
     }
   ],
-  "native_kernel": "silk.role",
   "state": {
     "api": 4
   }

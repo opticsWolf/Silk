@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Weave loads Silk again.** Weave checks every declaration a plugin serves
+  and refuses the whole set on one error; Silk's 50 had 102. They now name
+  their provider and module themselves, list the files, network, secrets, GPU
+  and programs each node uses, and declare which buttons do something.
+- The manifest asks for `secrets` and `gpu`, which the nodes already used, so
+  a person is asked for them before the set loads.
+
+### Added
+
+- CI runs Weave's own `weave-lint` over what the plugin serves
+  (`cargo run -p silk-weave --example declarations`).
+
 ## 0.7.1 (2026-12-23)
 
 ### Fixed

@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.contract_net",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Contract Net",
     "class": "Silk AI",
@@ -33,6 +33,9 @@
     "deterministic": false,
     "cost": "moderate"
   },
+  "capabilities": [
+    "net"
+  ],
   "ports": {
     "inputs": [
       {
@@ -103,7 +106,6 @@
       "description": "Winner, winning score and whether the model or score awarded bids."
     }
   ],
-  "native_kernel": "silk.contract_net",
   "state": {
     "api": 2
   }

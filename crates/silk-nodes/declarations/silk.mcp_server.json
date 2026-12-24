@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.mcp_server",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Silk MCP Server",
     "class": "Silk AI",
@@ -38,6 +38,12 @@
     "deterministic": false,
     "cost": "moderate"
   },
+  "capabilities": [
+    "fs",
+    "net",
+    "secrets",
+    "subprocess"
+  ],
   "ports": {
     "inputs": [
       {
@@ -171,7 +177,6 @@
       "description": "Connection state of the MCP server session."
     }
   ],
-  "native_kernel": "silk.mcp_server",
   "state": {
     "api": 2
   }

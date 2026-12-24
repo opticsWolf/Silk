@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.document_converter",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Document Converter",
     "class": "Silk AI",
@@ -39,6 +39,10 @@
     "deterministic": false,
     "cost": "expensive"
   },
+  "capabilities": [
+    "fs",
+    "gpu"
+  ],
   "ports": {
     "inputs": [
       {
@@ -149,7 +153,8 @@
       "role": "ACTION",
       "text": "Convert",
       "description": "Convert the selected file or folder to Markdown.",
-      "effect": "run"
+      "effect": "run",
+      "on_click": "btn_run"
     },
     {
       "kind": "action",
@@ -158,7 +163,8 @@
       "role": "ACTION",
       "text": "Cancel",
       "description": "Explain that the converter host owns the work and there is nothing in this node to cancel.",
-      "effect": "cancel"
+      "effect": "cancel",
+      "on_click": "btn_cancel"
     },
     {
       "kind": "display",
@@ -170,7 +176,6 @@
       "description": "Conversion progress, file counts and errors."
     }
   ],
-  "native_kernel": "silk.document_converter",
   "state": {
     "api": 2
   }

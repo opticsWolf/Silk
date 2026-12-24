@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.human_gate",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Human Gate",
     "class": "Silk AI",
@@ -108,7 +108,6 @@
       "description": "Waiting, approved, denied or timed out state of the gate."
     }
   ],
-  "native_kernel": "silk.human_gate",
   "state": {
     "api": 2
   }

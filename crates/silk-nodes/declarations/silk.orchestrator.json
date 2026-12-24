@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.orchestrator",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Silk Orchestrator",
     "class": "Silk AI",
@@ -40,6 +40,10 @@
     "deterministic": false,
     "cost": "expensive"
   },
+  "capabilities": [
+    "fs",
+    "net"
+  ],
   "ports": {
     "inputs": [
       {
@@ -136,7 +140,8 @@
       "persisted": false,
       "default": "Run",
       "description": "Start a run; while one is going, stop it after the current action (press again to cut it now). A stop reaches every worker below.",
-      "effect": "run"
+      "effect": "run",
+      "on_click": "btn_run"
     },
     {
       "kind": "action",
@@ -147,7 +152,8 @@
       "persisted": false,
       "default": "Clear",
       "description": "Clear the conversation: the history and the ids start over. The plan, the knowledge graph and always-allow grants are kept.",
-      "effect": "clear"
+      "effect": "clear",
+      "on_click": "btn_clear"
     },
     {
       "kind": "display",
@@ -201,7 +207,6 @@
       "description": "Save full conversation turns in <sandbox_root>/.silk/session.okf when a sandbox root is wired. Created lazily on first write; unwired nodes stay in memory."
     }
   ],
-  "native_kernel": "silk.orchestrator",
   "state": {
     "api": 4
   }

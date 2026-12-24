@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.model_fallback",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Model Fallback",
     "class": "Silk AI",
@@ -54,6 +54,19 @@
   },
   "controls": [
     {
+      "kind": "int",
+      "name": "extra",
+      "label": "More fallbacks",
+      "description": "How many further fallback models this node takes, tried in order after the first two.",
+      "role": "INTERNAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 0,
+      "minimum": 0,
+      "maximum": 8,
+      "step": 1
+    },
+    {
       "kind": "display",
       "name": "chain",
       "description": "Ordered chain of model names from primary through fallbacks.",
@@ -73,9 +86,11 @@
     }
   ],
   "structure": {
-    "dynamic": true
+    "dynamic": true,
+    "keys": [
+      "extra"
+    ]
   },
-  "native_kernel": "silk.model_fallback",
   "state": {
     "api": 2
   }

@@ -1,9 +1,9 @@
 {
   "format": "weave-declaration-2",
   "kind": "silk.model",
-  "module": "silk-nodes",
+  "module": "silk",
   "language": "rust",
-  "provider": "native",
+  "provider": "process",
   "meta": {
     "name": "Model",
     "class": "Silk AI",
@@ -32,6 +32,9 @@
   "effects": {
     "net": true
   },
+  "capabilities": [
+    "net"
+  ],
   "ports": {
     "inputs": [
       {
@@ -142,7 +145,6 @@
       "default": "Not connected."
     }
   ],
-  "native_kernel": "silk.model",
   "state": {
     "api": 2
   }

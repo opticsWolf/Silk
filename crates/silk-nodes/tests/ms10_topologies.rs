@@ -169,11 +169,10 @@ fn every_new_declaration_keeps_the_contract() {
         let problems = violations(&declaration);
         assert!(problems.is_empty(), "{id}: {problems:#?}");
         assert_eq!(declaration["kind"], id);
-        assert_eq!(declaration["native_kernel"], id);
         assert_eq!(declaration["format"], "weave-declaration-2");
-        assert_eq!(declaration["module"], "silk-nodes");
+        assert_eq!(declaration["module"], "silk");
         assert_eq!(declaration["language"], "rust");
-        assert_eq!(declaration["provider"], "native");
+        assert_eq!(declaration["provider"], "process");
         assert_eq!(declaration["state"]["api"], 2);
         assert!(declaration["meta"].get("supersedes").is_none(), "{id}: aliases a V6 class");
         assert!(declaration["meta"]["description"].as_str().unwrap_or_default().len() > 80);
@@ -266,7 +265,7 @@ fn a_sub_agent_continues_the_session_it_is_wired() {
         PortValues::new()
             .with(sub_agent::PROMPT_PORT, "second prompt")
             .with(sub_agent::MODEL_PORT, handle("gguf:a", 8192))
-            .with(sub_agent::SESSION_CONTROL, session.clone()),
+            .with(sub_agent::SESSION_PORT, session.clone()),
     );
     assert_eq!(second.port(sub_agent::SESSION_ID_PORT), json!(session));
     assert_eq!(said(&second.port(sub_agent::RESPONSE_PORT)), "second answer");
@@ -300,7 +299,7 @@ fn a_wired_session_wins_and_reset_forgets_the_conversation() {
     let inputs = PortValues::new()
         .with(sub_agent::PROMPT_PORT, "hello")
         .with(sub_agent::MODEL_PORT, handle("gguf:a", 8192))
-        .with(sub_agent::SESSION_CONTROL, "typed-session")
+        .with(sub_agent::LEGACY_SESSION_CONTROL, "typed-session")
         .with(sub_agent::SESSION_PORT, "wired-session");
     let first = compute_with(&mut kernel, &runtime, inputs.clone());
     assert_eq!(first.port(sub_agent::SESSION_ID_PORT), json!("wired-session"));
@@ -1030,7 +1029,7 @@ fn the_topo_kinds_each_declare_the_ports_and_controls_their_kernel_reads() {
         (
             "silk.sub_agent",
             &[sub_agent::PROMPT_PORT, sub_agent::MODEL_PORT, sub_agent::ROLE_PORT, sub_agent::SESSION_PORT],
-            &[sub_agent::SESSION_CONTROL, sub_agent::SYSTEM_CONTROL, sub_agent::MAX_ROUNDS_CONTROL],
+            &[sub_agent::SESSION_PORT, sub_agent::SYSTEM_CONTROL, sub_agent::MAX_ROUNDS_CONTROL],
         ),
         (
             "silk.graph_invoke",
