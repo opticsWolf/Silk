@@ -239,12 +239,21 @@ pub fn convert_file(
 ///
 /// The host answers a *path* (`md_path`), because a book's Markdown is megabytes
 /// and a JSON body is no place for it; a node publishes the text, because that
-/// is what downstream nodes take. A file that cannot be read is `""`: the
-/// conversion itself succeeded, and failing here would throw away a document
-/// that is on disk.
-pub fn markdown_of(response: &silk_runtime::ConvertResponse) -> String {
-    std::fs::read_to_string(&response.md_path).unwrap_or_default()
+/// is what downstream nodes take. A file that cannot be read is an error that
+/// names it: an empty text would look like an empty document.
+pub fn markdown_of(response: &silk_runtime::ConvertResponse) -> Result<String, NodeError> {
+    read_result(&response.md_path)
 }
+
+/// A file the conversion wrote, or an error that says which one and why.
+fn read_result(path: &Path) -> Result<String, NodeError> {
+    std::fs::read_to_string(path).map_err(|error| {
+        NodeError::new(format!("The file was converted, but {} could not be read: {error}", path.display()))
+    })
+}
+
+/// Sheet names, the CSV of each, and the workbook as JSON.
+pub type Siblings = (Vec<String>, Map<String, Value>, String);
 
 /// A workbook's per-sheet CSVs, as `(sheet names, {name: path}, workbook JSON)`.
 ///
@@ -255,7 +264,7 @@ pub fn markdown_of(response: &silk_runtime::ConvertResponse) -> String {
 /// are the only two places `sheets`/`csv_by_sheet`/`json` can come from: the
 /// host's `/v1/convert` answers a document, and the siblings are the document's
 /// own data files.
-pub fn excel_siblings(response: &silk_runtime::ConvertResponse) -> (Vec<String>, Map<String, Value>, String) {
+pub fn excel_siblings(response: &silk_runtime::ConvertResponse) -> Result<Siblings, NodeError> {
     let mut sheets = Vec::new();
     let mut csv_by_sheet = Map::new();
     let mut json = String::new();
@@ -269,11 +278,11 @@ pub fn excel_siblings(response: &silk_runtime::ConvertResponse) -> (Vec<String>,
                     csv_by_sheet.insert(name, json!(path.display().to_string()));
                 }
             }
-            Some("json") => json = std::fs::read_to_string(path).unwrap_or_default(),
+            Some("json") => json = read_result(path)?,
             _ => {}
         }
     }
-    (sheets, csv_by_sheet, json)
+    Ok((sheets, csv_by_sheet, json))
 }
 
 /// The sheet a sibling CSV is named after: `<stem>.<sheet>.csv`'s middle part,

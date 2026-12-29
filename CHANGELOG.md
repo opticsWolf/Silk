@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Three nodes no longer hide an error.** The document, Excel and JATS
+  converters say which result file they could not read instead of giving an
+  empty text. MCP Server refuses a value on `mcp_in` that is no MCP bundle
+  instead of dropping the servers before it. Plan Viewer refuses a `root` that
+  is not text instead of showing the plan of the root before.
+
 ## 0.7.2 (2026-12-24)
 
 ### Fixed

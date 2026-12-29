@@ -185,12 +185,11 @@ impl SilkKernel for PlanViewerKernel {
     }
 
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        // A root that is not text is not a reason to lose the one we had
-        // (Python logs it and keeps `_root`).
-        if let Ok(root) = inputs.text("root") {
-            if !root.is_empty() {
-                self.root = Some(root);
-            }
+        // A root that is not text is an error, so that no plan of another root is
+        // shown for it; the one we had stays for the next evaluation.
+        let root = inputs.text("root")?;
+        if !root.is_empty() {
+            self.root = Some(root);
         }
         if let Some(reference) = inputs.get("plan_ref").and_then(coerce) {
             self.plan_ref = Some(reference);
@@ -233,7 +232,7 @@ mod tests {
         let mut sink = RecordingSink::new();
         let outputs = {
             let mut cx = SilkCx::detached("uid-plan", &mut sink);
-            kernel.compute(&inputs, &mut cx).expect("a viewer never fails its node")
+            kernel.compute(&inputs, &mut cx).expect("these inputs are readable")
         };
         (outputs, sink.last_display(VIEW).and_then(Value::as_str).unwrap_or("").to_string())
     }
@@ -287,11 +286,15 @@ mod tests {
     }
 
     #[test]
-    fn a_root_that_is_not_text_keeps_the_one_we_had() {
+    fn a_root_that_is_not_text_is_an_error_and_keeps_the_one_we_had() {
         let root = tempfile::tempdir().unwrap();
         let mut kernel = PlanViewerKernel::default();
         let _ = compute(&mut kernel, PortValues::new().with("root", root.path().display().to_string()));
-        let (outputs, view) = compute(&mut kernel, PortValues::new().with("root", json!({"a": 1})));
+        let mut sink = RecordingSink::new();
+        let mut cx = SilkCx::detached("uid-plan", &mut sink);
+        let error = kernel.compute(&PortValues::new().with("root", json!({"a": 1})), &mut cx).unwrap_err();
+        assert!(error.message.contains("'root' needs text"), "{}", error.message);
+        let (outputs, view) = compute(&mut kernel, PortValues::new());
         assert_eq!(outputs.get("plan_json"), Some(&Value::Null));
         assert!(view.contains(plan_store::NO_RUNTIME), "the kept root was still read: {view}");
     }

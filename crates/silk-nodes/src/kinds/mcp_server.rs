@@ -103,11 +103,13 @@ fn text_or(inputs: &PortValues, port: &str, default: &str) -> Result<String, Nod
     Ok(if text.is_empty() { default.to_string() } else { text })
 }
 
-/// The bundle arriving on `mcp_in`, or an empty one.
-fn upstream_of(inputs: &PortValues) -> McpBundle {
+/// The bundle arriving on `mcp_in`, or an empty one when nothing arrives.
+/// Anything else is an error: dropping it would lose the servers before this one.
+fn upstream_of(inputs: &PortValues) -> Result<McpBundle, NodeError> {
     match inputs.get("mcp_in") {
-        Some(value) => serde_json::from_value(value.clone()).unwrap_or_default(),
-        None => McpBundle::default(),
+        None | Some(Value::Null) => Ok(McpBundle::default()),
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|error| NodeError::new(format!("'mcp_in' needs the output of an MCP node: {error}"))),
     }
 }
 
@@ -131,7 +133,7 @@ impl SilkKernel for McpServerKernel {
     }
 
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let upstream = upstream_of(inputs);
+        let upstream = upstream_of(inputs)?;
         let spec = match spec_from(inputs) {
             Ok(spec) => spec,
             Err(error) => {
@@ -273,11 +275,19 @@ mod tests {
         let bundle = upstream_of(&PortValues::new().with(
             "mcp_in",
             json!({"servers": [{"node_uid": "a", "server_id": "first"}], "disabled_tools": ["first__x"]}),
-        ));
+        ))
+        .unwrap();
         assert_eq!(bundle.servers.len(), 1);
         assert_eq!(bundle.disabled_tools.len(), 1);
-        // A value that is not a bundle is no bundle, not a failure.
-        assert_eq!(upstream_of(&PortValues::new().with("mcp_in", json!("nonsense"))), McpBundle::default());
+        assert_eq!(upstream_of(&PortValues::new()).unwrap(), McpBundle::default());
+        assert_eq!(
+            upstream_of(&PortValues::new().with("mcp_in", Value::Null)).unwrap(),
+            McpBundle::default()
+        );
+        // A value that is not a bundle must not empty the wire without a word.
+        let (outcome, _) = compute(PortValues::new().with("mcp_in", json!("nonsense")));
+        let error = outcome.unwrap_err();
+        assert!(error.message.contains("'mcp_in'"), "{}", error.message);
     }
 
     #[test]

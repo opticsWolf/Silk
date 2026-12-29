@@ -103,13 +103,19 @@ impl SilkKernel for DocumentConverterKernel {
         let settings = converters::settings_from(inputs);
         cx.display("status", json!(document_status(&files, &out)));
         let mut done: Vec<(PathBuf, silk_runtime::ConvertResponse)> = Vec::new();
+        let mut texts: Vec<String> = Vec::new();
         let mut failed: Vec<Value> = Vec::new();
         for (index, path) in files.iter().enumerate() {
             // One folder per file, as Python's `out / path.stem`: two documents
             // in one folder must not overwrite each other's `paper.md`.
             let target = out.join(file_path::stem(path));
-            match converters::convert_file(cx, path, &target, &settings) {
-                Ok(response) => done.push((path.clone(), response)),
+            let converted = converters::convert_file(cx, path, &target, &settings)
+                .and_then(|response| Ok((converters::markdown_of(&response)?, response)));
+            match converted {
+                Ok((text, response)) => {
+                    texts.push(text);
+                    done.push((path.clone(), response));
+                }
                 // One bad file in a folder does not end the run; a single file
                 // has nobody to carry on for, so its failure is the node's.
                 Err(error) if files.len() == 1 => return Err(error),
@@ -121,12 +127,11 @@ impl SilkKernel for DocumentConverterKernel {
             cx.progress(percent(index + 1, files.len()), Some(&file_path::file_name(path)));
         }
         let markdown = if files.len() == 1 {
-            done.first().map(|(_, response)| converters::markdown_of(response)).unwrap_or_default()
+            texts.pop().unwrap_or_default()
         } else {
             done.iter()
-                .map(|(path, response)| {
-                    format!("<!-- {} -->\n{}", file_path::file_name(path), converters::markdown_of(response))
-                })
+                .zip(&texts)
+                .map(|((path, _), text)| format!("<!-- {} -->\n{text}", file_path::file_name(path)))
                 .collect::<Vec<String>>()
                 .join("\n\n")
         };
@@ -194,7 +199,8 @@ impl SilkKernel for ExcelConverterKernel {
                 let target = workbook_dir(&path);
                 let response = converters::convert_file(cx, &path, &target, &settings)?;
                 cx.progress(100.0, Some(&file_path::file_name(&path)));
-                let (sheets, csv_by_sheet, json) = converters::excel_siblings(&response);
+                let (sheets, csv_by_sheet, json) = converters::excel_siblings(&response)?;
+                let markdown = converters::markdown_of(&response)?;
                 cx.display(
                     "status",
                     json!(format!(
@@ -206,7 +212,7 @@ impl SilkKernel for ExcelConverterKernel {
                     )),
                 );
                 Ok(Outputs::new()
-                    .with("markdown", converters::markdown_of(&response))
+                    .with("markdown", markdown)
                     .with("sheets", json!(sheets))
                     .with("csv_by_sheet", Value::Object(csv_by_sheet))
                     .with("json", json))
@@ -239,7 +245,7 @@ impl SilkKernel for JatsConverterKernel {
                 let settings = converters::settings_from(inputs);
                 let response = converters::convert_file(cx, &path, &out, &settings)?;
                 cx.progress(100.0, Some(&file_path::file_name(&path)));
-                let markdown = converters::markdown_of(&response);
+                let markdown = converters::markdown_of(&response)?;
                 let title = title_of(&markdown).unwrap_or_else(|| file_path::stem(&path));
                 cx.display(
                     "status",
@@ -465,13 +471,31 @@ mod tests {
             ],
             ..silk_runtime::ConvertResponse::default()
         };
-        let (sheets, by_sheet, json) = converters::excel_siblings(&response);
+        let (sheets, by_sheet, json) = converters::excel_siblings(&response).unwrap();
         assert_eq!(sheets, vec!["Sheet1".to_string(), "Sheet_2".to_string()]);
         assert_eq!(by_sheet["Sheet1"], json!(root.path().join("book.Sheet1.csv").display().to_string()));
         assert_eq!(json, r#"{"sheets": 2}"#, "the dump is read back for the `json` port");
         // A conversion with no siblings answers empty ports rather than failing.
-        let (sheets, by_sheet, json) = converters::excel_siblings(&silk_runtime::ConvertResponse::default());
+        let (sheets, by_sheet, json) =
+            converters::excel_siblings(&silk_runtime::ConvertResponse::default()).unwrap();
         assert!(sheets.is_empty() && by_sheet.is_empty() && json.is_empty());
+    }
+
+    #[test]
+    fn a_result_file_that_cannot_be_read_is_an_error_that_names_it() {
+        let root = tempfile::tempdir().unwrap();
+        let response = silk_runtime::ConvertResponse {
+            md_path: root.path().join("gone.md"),
+            data_files: vec![root.path().join("gone.json")],
+            ..silk_runtime::ConvertResponse::default()
+        };
+        let error = converters::markdown_of(&response).unwrap_err();
+        assert!(error.message.contains("gone.md"), "{}", error.message);
+        let error = converters::excel_siblings(&response).unwrap_err();
+        assert!(error.message.contains("gone.json"), "{}", error.message);
+        // An empty document is a result, not an error.
+        std::fs::write(root.path().join("gone.md"), "").unwrap();
+        assert_eq!(converters::markdown_of(&response).unwrap(), "");
     }
 
     #[test]
