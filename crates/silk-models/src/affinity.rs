@@ -136,7 +136,7 @@ impl SessionAffinity {
             grouped: self.grouped,
             expired: self.expired,
             hold_s: self.hold.as_secs_f64(),
-            grouping_rate: (self.grants > 0).then(|| self.grouped as f64 / self.grants as f64),
+            grouping_rate: (self.grants > 0).then_some(self.grouped as f64 / self.grants as f64),
         }
     }
 

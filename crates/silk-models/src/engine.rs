@@ -286,7 +286,7 @@ impl Run<'_> {
         let elapsed = self.started.elapsed().as_secs_f64();
         self.stats.tokens = Some(self.output_tokens);
         self.stats.input_tokens = Some(self.input_tokens);
-        self.stats.tps = (elapsed > 0.0).then(|| self.output_tokens as f64 / elapsed);
+        self.stats.tps = (elapsed > 0.0).then_some(self.output_tokens as f64 / elapsed);
         self.stats.truncated = truncated && self.stats.error.is_none();
         self.spend.requests += 1;
         self.spend.input_tokens += self.input_tokens;
