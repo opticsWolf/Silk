@@ -639,7 +639,7 @@ async fn serve(cx: &ConnectionTo<Agent>, shared: &Shared, command: Command) {
             let live = Arc::new(Live::new(ask.answers, ask.sink, &ask.session));
             shared.attach(&ask.session, live.clone());
             let request = PromptRequest::new(ask.session.clone(), vec![ContentBlock::from(ask.text)]);
-            let mut sending = Box::pin(cx.send_request(request).block_task());
+            let mut sending = std::pin::pin!(cx.send_request(request).block_task());
             // A cancel that arrived before the request did still answers this
             // turn: the switch is read before the first await, not after it.
             if *cancel.borrow_and_update() {
