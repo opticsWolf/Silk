@@ -92,6 +92,9 @@
       "description": "Where the model runs: CPU or GPU."
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "int",
       "name": "n_ctx",
       "role": "INTERNAL",

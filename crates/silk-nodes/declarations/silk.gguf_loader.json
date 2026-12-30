@@ -78,6 +78,10 @@
   },
   "controls": [
     {
+      "kind": "heading",
+      "text": "Model"
+    },
+    {
       "kind": "path",
       "name": "model_path",
       "role": "BIDIRECTIONAL",
@@ -111,6 +115,10 @@
           "doc": "Show every advanced llama.cpp option."
         }
       ]
+    },
+    {
+      "kind": "heading",
+      "text": "Resources"
     },
     {
       "kind": "int",
@@ -176,6 +184,10 @@
       "suffix": ""
     },
     {
+      "kind": "heading",
+      "text": "Runtime"
+    },
+    {
       "kind": "int",
       "name": "n_threads_slider",
       "description": "Python took the top of this range from the machine's CPU count; a declaration cannot, so it states the ceiling `n_threads` itself holds and `compute` keeps the value inside the file's own limits.",
@@ -225,6 +237,10 @@
       "maximum": 8192,
       "step": 1,
       "suffix": ""
+    },
+    {
+      "kind": "heading",
+      "text": "Features"
     },
     {
       "kind": "bool",
@@ -284,6 +300,10 @@
       "suffix": ""
     },
     {
+      "kind": "heading",
+      "text": "Performance"
+    },
+    {
       "kind": "bool",
       "name": "flash_attn",
       "description": "Use flash attention kernels where supported.",
@@ -302,6 +322,10 @@
       "persisted": true,
       "default": true,
       "text": ""
+    },
+    {
+      "kind": "heading",
+      "text": "KV cache"
     },
     {
       "kind": "choice",
@@ -366,6 +390,10 @@
       ]
     },
     {
+      "kind": "heading",
+      "text": "Prompt cache"
+    },
+    {
       "kind": "path",
       "name": "prompt_cache",
       "role": "BIDIRECTIONAL",
@@ -408,6 +436,10 @@
       "persisted": true,
       "default": true,
       "text": ""
+    },
+    {
+      "kind": "heading",
+      "text": "Slots"
     },
     {
       "kind": "bool",

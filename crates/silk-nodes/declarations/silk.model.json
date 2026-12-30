@@ -117,6 +117,9 @@
       "default": "unknown"
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "bool",
       "name": "supports_tools",
       "description": "Whether the model accepts native tool calling.",

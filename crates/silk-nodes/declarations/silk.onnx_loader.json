@@ -183,6 +183,9 @@
       "description": "ONNX model id; empty uses the role's default model."
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "choice",
       "name": "device",
       "role": "INTERNAL",

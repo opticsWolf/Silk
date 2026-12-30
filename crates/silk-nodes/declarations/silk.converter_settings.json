@@ -71,6 +71,10 @@
   },
   "controls": [
     {
+      "kind": "heading",
+      "text": "Models"
+    },
+    {
       "kind": "choice",
       "name": "routing",
       "role": "BIDIRECTIONAL",
@@ -185,6 +189,10 @@
       "description": "Model backend used to detect tables in documents."
     },
     {
+      "kind": "heading",
+      "text": "Content"
+    },
+    {
       "kind": "choice",
       "name": "image_mode",
       "role": "BIDIRECTIONAL",
@@ -226,6 +234,10 @@
       "description": "Detect headings while converting documents."
     },
     {
+      "kind": "heading",
+      "text": "OCR"
+    },
+    {
       "kind": "int",
       "name": "formula_dpi",
       "role": "INTERNAL",
@@ -260,6 +272,10 @@
       "default": "en",
       "placeholder": "",
       "description": "OCR language code passed to bobine, such as en or deu."
+    },
+    {
+      "kind": "heading",
+      "text": "Cache"
     },
     {
       "kind": "path",

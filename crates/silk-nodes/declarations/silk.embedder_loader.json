@@ -118,6 +118,9 @@
       "description": "Query and document prefix handling: auto uses the model family's table, none adds no prefixes."
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "int",
       "name": "n_ctx",
       "role": "INTERNAL",
