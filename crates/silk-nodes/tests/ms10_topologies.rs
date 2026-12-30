@@ -187,10 +187,14 @@ fn every_new_declaration_keeps_the_contract() {
         assert_eq!(unique.len(), names.len(), "{id}: a port name is used twice");
         let mut controls: Vec<&str> = Vec::new();
         for control in declaration["controls"].as_array().into_iter().flatten() {
+            let kind = control["kind"].as_str().unwrap();
+            if kind == "separator" || kind == "heading" {
+                assert!(control.get("name").is_none(), "{id}: a {kind} row has a name");
+                continue;
+            }
             controls.push(control["name"].as_str().unwrap());
             // A topology adds no button and no Markdown box: `tests/contract.rs`
             // counts both, and a new one there must be a deliberate edit.
-            let kind = control["kind"].as_str().unwrap();
             assert!(kind != "action" && kind != "markdown", "{id}: declares a {kind} control");
             // A display is a value the kernel shows, never something a person set.
             if control["role"] == "DISPLAY" {

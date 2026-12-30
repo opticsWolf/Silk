@@ -102,6 +102,9 @@
       "description": "How long the control call may take before the invocation is reported as unanswered."
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "display",
       "name": "display_status",
       "role": "DISPLAY",

@@ -123,6 +123,9 @@
       "description": "The session's directory. Empty is this process's directory."
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "text",
       "name": "command",
       "role": "BIDIRECTIONAL",

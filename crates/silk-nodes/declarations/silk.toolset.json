@@ -65,6 +65,9 @@
       "default": ""
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "choice",
       "name": "knowledge_level",
       "description": "Knowledge access for this toolset: inherit from the toolbox, read, write or curate.",
@@ -120,6 +123,9 @@
       "persisted": true,
       "default": false,
       "text": ""
+    },
+    {
+      "kind": "separator"
     },
     {
       "kind": "x-silk.tool_tree",

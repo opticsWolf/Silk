@@ -164,6 +164,9 @@
       "description": "Live pending decision or approval question raised during a run."
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "text",
       "name": "budget",
       "role": "BIDIRECTIONAL",

@@ -105,6 +105,9 @@
       "description": "What the model is told before the conversation. A wired role's instructions come first and this follows them."
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "int",
       "name": "max_rounds",
       "role": "INTERNAL",

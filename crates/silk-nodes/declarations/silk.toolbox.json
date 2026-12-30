@@ -76,6 +76,10 @@
   },
   "controls": [
     {
+      "kind": "heading",
+      "text": "Limits"
+    },
+    {
       "kind": "int",
       "name": "max_read_kib",
       "description": "Maximum number of kilobytes one file read tool may return.",
@@ -96,6 +100,9 @@
       "datatype": "list",
       "persisted": true,
       "default": []
+    },
+    {
+      "kind": "separator"
     },
     {
       "kind": "choice",
@@ -183,6 +190,10 @@
         ],
         "configs": {}
       }
+    },
+    {
+      "kind": "heading",
+      "text": "Tools"
     },
     {
       "kind": "choice",

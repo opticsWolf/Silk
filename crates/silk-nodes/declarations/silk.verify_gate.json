@@ -115,6 +115,9 @@
       ]
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "text",
       "name": "pattern",
       "role": "INTERNAL",

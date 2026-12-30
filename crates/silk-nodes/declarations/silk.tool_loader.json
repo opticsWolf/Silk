@@ -84,6 +84,9 @@
       "description": "The .wasm component to load. It must speak weave:fn@1.0, and its file name is what a pin is filed under."
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "choice",
       "name": "approval_floor",
       "role": "INTERNAL",
@@ -128,6 +131,9 @@
       "default": "",
       "placeholder": "the 64 hex digits of the bytes you approved",
       "description": "The digest the file must have, checked before anything is bound. Empty takes the byte count from the runtime's pin store alone; filling it in checks both, and a disagreement refuses the load."
+    },
+    {
+      "kind": "separator"
     },
     {
       "kind": "display",

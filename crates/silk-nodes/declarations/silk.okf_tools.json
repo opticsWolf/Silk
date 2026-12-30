@@ -66,6 +66,10 @@
       "description": "The database the tools act on when no graph is wired."
     },
     {
+      "kind": "heading",
+      "text": "Read tools"
+    },
+    {
       "kind": "bool",
       "name": "allow_search",
       "role": "INTERNAL",
@@ -84,6 +88,10 @@
       "default": true,
       "text": "Read a concept",
       "description": "Offer okf_read: one concept, by id, read-only."
+    },
+    {
+      "kind": "heading",
+      "text": "Write access"
     },
     {
       "kind": "bool",

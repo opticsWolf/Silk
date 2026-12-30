@@ -70,6 +70,9 @@
       "default": ""
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "text",
       "name": "role_id",
       "description": "Identifier for this role, shown in statuses and saved with the role.",
@@ -88,6 +91,10 @@
       "persisted": true,
       "default": "",
       "placeholder": "Role instructions / system prompt (Markdown)..."
+    },
+    {
+      "kind": "heading",
+      "text": "Runtime"
     },
     {
       "kind": "int",
@@ -110,6 +117,10 @@
       "datatype": "dict",
       "persisted": true,
       "default": {}
+    },
+    {
+      "kind": "heading",
+      "text": "Tools"
     },
     {
       "kind": "choice",

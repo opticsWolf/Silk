@@ -128,6 +128,10 @@
       "description": "How to reach the server: stdio, http or sse."
     },
     {
+      "kind": "heading",
+      "text": "Stdio"
+    },
+    {
       "kind": "text",
       "name": "command",
       "role": "BIDIRECTIONAL",
@@ -146,6 +150,10 @@
       "default": "",
       "placeholder": "-m my_server --flag",
       "description": "Whitespace-separated arguments for a stdio MCP server."
+    },
+    {
+      "kind": "heading",
+      "text": "Remote"
     },
     {
       "kind": "text",

@@ -96,6 +96,10 @@
       "description": "V6's PresetBarWidget: the named ensembles `silk_ensembles` stores. A form C kind renders the bar; the value is the selected preset's name."
     },
     {
+      "kind": "heading",
+      "text": "Combining"
+    },
+    {
       "kind": "choice",
       "name": "policy",
       "role": "BIDIRECTIONAL",
@@ -134,6 +138,10 @@
       "decimals": 2,
       "suffix": "",
       "description": "Fraction of members that must agree before a consensus verdict counts."
+    },
+    {
+      "kind": "heading",
+      "text": "Triage"
     },
     {
       "kind": "choice",
