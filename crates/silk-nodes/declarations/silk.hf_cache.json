@@ -94,6 +94,9 @@
       "on_click": "btn_rescan"
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "text",
       "name": "search",
       "description": "Filter the listed cache repositories by name.",

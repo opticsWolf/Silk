@@ -49,6 +49,10 @@
       "default": ""
     },
     {
+      "kind": "heading",
+      "text": "Generation"
+    },
+    {
       "kind": "float",
       "name": "temperature",
       "description": "Sampling temperature; higher values make output more varied.",
@@ -94,6 +98,10 @@
       "persisted": true,
       "default": "",
       "placeholder": "Enter comma-separated stop strings\u2026"
+    },
+    {
+      "kind": "heading",
+      "text": "Sampling"
     },
     {
       "kind": "int",
@@ -155,6 +163,10 @@
       "step": 0.01,
       "decimals": 2,
       "suffix": ""
+    },
+    {
+      "kind": "heading",
+      "text": "Penalties"
     },
     {
       "kind": "bool",

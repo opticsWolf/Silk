@@ -69,6 +69,9 @@
       "default": "\u2014"
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "display",
       "name": "display_prefix",
       "description": "Prefix reuse state and percentage or unmeasured marker.",

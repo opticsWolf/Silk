@@ -291,6 +291,9 @@
       "default": "1M (max)"
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "text",
       "name": "credential",
       "description": "Name of the environment variable or secret holding the OpenCode API key.",

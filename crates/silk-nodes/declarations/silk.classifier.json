@@ -91,6 +91,9 @@
       ]
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "bool",
       "name": "egress_allowed",
       "description": "Allow redacted state to leave the machine for hosted classifiers.",

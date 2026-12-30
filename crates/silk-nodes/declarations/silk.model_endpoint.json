@@ -163,6 +163,9 @@
       "placeholder": "OPENROUTER_API_KEY (a name, never a value)"
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "text",
       "name": "model",
       "description": "Model id served by the endpoint, as the service spells it.",
@@ -205,6 +208,9 @@
       "datatype": "str",
       "persisted": false,
       "default": "unknown"
+    },
+    {
+      "kind": "separator"
     },
     {
       "kind": "bool",

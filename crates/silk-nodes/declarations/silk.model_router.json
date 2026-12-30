@@ -110,6 +110,9 @@
       ]
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "int",
       "name": "long_prompt_chars",
       "role": "INTERNAL",

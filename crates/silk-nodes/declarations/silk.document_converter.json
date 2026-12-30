@@ -138,6 +138,9 @@
       "description": "Folder where converted Markdown and related files are written."
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "progress",
       "name": "progress",
       "role": "DISPLAY",

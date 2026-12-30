@@ -134,6 +134,9 @@
       "description": "Off: only the Enforce button moves anything. On: every evaluation that is over budget demotes and evicts what a person marked."
     },
     {
+      "kind": "separator"
+    },
+    {
       "kind": "display",
       "name": "display_summary",
       "role": "DISPLAY",

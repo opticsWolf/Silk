@@ -85,6 +85,10 @@
   },
   "controls": [
     {
+      "kind": "heading",
+      "text": "Search"
+    },
+    {
       "kind": "text",
       "name": "search",
       "description": "Text query used to search Hugging Face repositories.",
@@ -157,6 +161,10 @@
       "description": "Repositories the last search found; type one's id into repo to download it."
     },
     {
+      "kind": "heading",
+      "text": "Repository"
+    },
+    {
       "kind": "text",
       "name": "repo",
       "description": "Repository reference such as org/name or org/name:file@rev.",
@@ -195,6 +203,10 @@
       "persisted": true,
       "default": "",
       "placeholder": "biggest weight file"
+    },
+    {
+      "kind": "heading",
+      "text": "Download"
     },
     {
       "kind": "text",

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- **Longer nodes are grouped.** 31 of the 50 nodes have separator lines or
+  headings between their settings, in the node and in its panels: "Model",
+  "Resources" and "KV cache" in the GGUF loader, for example. Saved graphs open
+  as before.
+
 ### Fixed
 
 - **Three nodes no longer hide an error.** The document, Excel and JATS
