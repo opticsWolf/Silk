@@ -127,7 +127,7 @@
       "name": "toolchain_entries",
       "label": "Toolchains",
       "label_above": true,
-      "description": "The toolchains to look for on this computer, found on the PATH.",
+      "description": "The toolchains to look for on this computer, found on the PATH. The pencil beside a toolchain says what agents may do with it.",
       "role": "INTERNAL",
       "datatype": "list",
       "persisted": true,
@@ -135,43 +135,237 @@
       "options": [
         {
           "label": "cargo",
-          "value": "cargo"
+          "value": "cargo",
+          "doc": "The Cargo Rust build tool.",
+          "settings": [
+            {
+              "kind": "bool",
+              "name": "cargo_check",
+              "text": "cargo_check",
+              "description": "Type-check the project.",
+              "datatype": "bool",
+              "default": true
+            },
+            {
+              "kind": "bool",
+              "name": "cargo_build",
+              "text": "cargo_build",
+              "description": "Compile the project.",
+              "datatype": "bool",
+              "default": true
+            },
+            {
+              "kind": "bool",
+              "name": "cargo_test",
+              "text": "cargo_test",
+              "description": "Run the tests. Tests are programs: they can do anything the agent's code does.",
+              "datatype": "bool",
+              "default": true
+            },
+            {
+              "kind": "bool",
+              "name": "cargo_clippy",
+              "text": "cargo_clippy",
+              "description": "Look for common mistakes.",
+              "datatype": "bool",
+              "default": true
+            },
+            {
+              "kind": "bool",
+              "name": "cargo_fmt",
+              "text": "cargo_fmt",
+              "description": "Format the code.",
+              "datatype": "bool",
+              "default": true
+            }
+          ]
         },
         {
           "label": "git",
-          "value": "git"
+          "value": "git",
+          "doc": "Git, for fetching and pushing branches.",
+          "settings": [
+            {
+              "kind": "bool",
+              "name": "git_fetch",
+              "text": "git_fetch",
+              "description": "Fetch from a remote.",
+              "datatype": "bool",
+              "default": true
+            },
+            {
+              "kind": "bool",
+              "name": "git_push",
+              "text": "git_push",
+              "description": "Push one branch. You are asked every time. It never forces, deletes or pushes tags.",
+              "datatype": "bool",
+              "default": true
+            },
+            {
+              "kind": "list",
+              "name": "remotes",
+              "label": "Allowed remotes",
+              "description": "Names or addresses, one per line. Empty: every remote.",
+              "datatype": "list",
+              "default": [
+                "origin"
+              ],
+              "placeholder": "origin"
+            },
+            {
+              "kind": "list",
+              "name": "push_branches",
+              "label": "Branches it may push",
+              "description": "One per line; * stands for any text. Empty: every branch that is not protected.",
+              "datatype": "list",
+              "default": [],
+              "placeholder": "agent/*"
+            },
+            {
+              "kind": "list",
+              "name": "protected_branches",
+              "label": "Protected branches",
+              "description": "Never pushed. One per line; * stands for any text.",
+              "datatype": "list",
+              "default": [
+                "main",
+                "master"
+              ],
+              "placeholder": "release/*"
+            }
+          ]
         },
         {
           "label": "maturin",
-          "value": "maturin"
+          "value": "maturin",
+          "doc": "The Maturin Rust/Python build tool.",
+          "settings": [
+            {
+              "kind": "bool",
+              "name": "maturin_develop",
+              "text": "maturin_develop",
+              "description": "Build the crate into the current Python environment.",
+              "datatype": "bool",
+              "default": true
+            },
+            {
+              "kind": "bool",
+              "name": "maturin_build",
+              "text": "maturin_build",
+              "description": "Build wheels.",
+              "datatype": "bool",
+              "default": true
+            }
+          ]
         },
         {
           "label": "mypy",
-          "value": "mypy"
+          "value": "mypy",
+          "doc": "The mypy Python type checker.",
+          "settings": [
+            {
+              "kind": "bool",
+              "name": "mypy_check",
+              "text": "mypy_check",
+              "description": "Type-check Python files.",
+              "datatype": "bool",
+              "default": true
+            }
+          ]
         },
         {
           "label": "python",
-          "value": "python"
+          "value": "python",
+          "doc": "A Python interpreter or virtual environment. Its code can do anything you can, also start git past the limits set for git. You are asked before every run.",
+          "settings": [
+            {
+              "kind": "bool",
+              "name": "run_python",
+              "text": "run_python",
+              "description": "Run a piece of Python code. You see the code and are asked every time.",
+              "datatype": "bool",
+              "default": true
+            }
+          ]
         },
         {
           "label": "radon",
-          "value": "radon"
+          "value": "radon",
+          "doc": "The Radon Python complexity analyzer.",
+          "settings": [
+            {
+              "kind": "bool",
+              "name": "radon_cc",
+              "text": "radon_cc",
+              "description": "Report how complex the functions are.",
+              "datatype": "bool",
+              "default": true
+            },
+            {
+              "kind": "bool",
+              "name": "radon_mi",
+              "text": "radon_mi",
+              "description": "Report how maintainable the files are.",
+              "datatype": "bool",
+              "default": true
+            }
+          ]
         },
         {
           "label": "ruff",
-          "value": "ruff"
+          "value": "ruff",
+          "doc": "The Ruff Python linter and formatter.",
+          "settings": [
+            {
+              "kind": "bool",
+              "name": "ruff_check",
+              "text": "ruff_check",
+              "description": "Look for mistakes, without changing files.",
+              "datatype": "bool",
+              "default": true
+            },
+            {
+              "kind": "bool",
+              "name": "ruff_format",
+              "text": "ruff_format",
+              "description": "Format Python files.",
+              "datatype": "bool",
+              "default": true
+            }
+          ]
         },
         {
           "label": "weave_lint",
-          "value": "weave_lint"
+          "value": "weave_lint",
+          "doc": "The Weave declaration node linter.",
+          "settings": [
+            {
+              "kind": "bool",
+              "name": "weave_lint_check",
+              "text": "weave_lint_check",
+              "description": "Check Weave nodes and widgets.",
+              "datatype": "bool",
+              "default": true
+            }
+          ]
         }
       ],
-      "checkable": true
+      "checkable": true,
+      "settings_in": "toolchain_settings"
+    },
+    {
+      "kind": "x-weave.settings",
+      "name": "toolchain_settings",
+      "description": "What agents may do with each toolchain, as far as it differs from the defaults.",
+      "role": "INTERNAL",
+      "datatype": "dict",
+      "persisted": true,
+      "default": {}
     },
     {
       "kind": "display",
       "name": "status",
-      "description": "Probed executable versions or errors for each entry.",
+      "description": "Probed versions or errors, and what agents may do with each toolchain.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,

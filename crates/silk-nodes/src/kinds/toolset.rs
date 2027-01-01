@@ -28,8 +28,8 @@
 //! ## `allow_all`
 //!
 //! Python's `allow_all` replaced the ticks with every tool the box offered. Here it
-//! replaces them with the box's `offered` list for the same reason: the tree lists
-//! what the box offered, and "all of them" is that list, not a second catalog.
+//! replaces them with the box's own ticks and its toolchains' tools: "all of them"
+//! is all the box holds, not a second catalog.
 
 use std::collections::BTreeSet;
 
@@ -109,17 +109,16 @@ pub fn inside_ceiling(grant: &Value, roots: &[String]) -> (Value, usize) {
     (Value::Object(out), dropped)
 }
 
-/// The tools a box's own descriptor says it offers, falling back to its ticks.
+/// The tools a box holds: what is ticked in it.
 ///
-/// The fallback is for a descriptor built by an older Silk — or by hand — that
-/// carries a selection but no offered list: the ticks are the only catalog there
-/// is, and refusing everything because a key is missing would empty the tree.
+/// Its `offered` list is every tool that was *ever* ticked. Reading that one
+/// handed a tool on after it had been unticked; it is only the fallback for a
+/// descriptor without ticks, built by hand.
 pub fn available(toolbox: &Value) -> Vec<String> {
-    let offered = toolbox::offered_of(toolbox);
-    if offered.is_empty() {
+    if toolbox.get("selection").is_some_and(Value::is_array) {
         toolbox::selection_of(toolbox)
     } else {
-        offered
+        toolbox::offered_of(toolbox)
     }
 }
 
@@ -140,9 +139,20 @@ pub fn effective_level(wanted: &str, box_level: &str) -> (String, bool) {
 
 /// The tools the selection keeps: what is ticked and offered, sorted
 /// (Python's `sorted((set(checked) & available) - dropped)`).
+///
+/// The tick lists know `run_python` and not `run_python_2`, which is the same
+/// command of a second toolchain: one tick stands for both.
 pub fn selected(checked: &[String], available: &[String]) -> Vec<String> {
-    let available: BTreeSet<&String> = available.iter().collect();
-    let kept: BTreeSet<String> = checked.iter().filter(|name| available.contains(name)).cloned().collect();
+    let checked: BTreeSet<&str> = checked.iter().map(String::as_str).collect();
+    let ticked = |name: &str| {
+        checked.contains(name)
+            || name.rsplit_once('_').is_some_and(|(first, number)| {
+                number.parse::<u32>().is_ok()
+                    && silk_tools::toolchain::is_command(first)
+                    && checked.contains(first)
+            })
+    };
+    let kept: BTreeSet<String> = available.iter().filter(|name| ticked(name)).cloned().collect();
     kept.into_iter().collect()
 }
 
@@ -293,8 +303,8 @@ mod tests {
             "recipe": [{"source": "hooks", "names": ["timing"], "configs": {}}],
             "roots": ["C:/work"],
             "sandbox": {"root_dir": "C:/work", "allowed_paths": ["C:/work"], "max_read_bytes": 524288},
-            "selection": ["read_file", "ripgrep_search"],
-            "offered": ["read_file", "ripgrep_search", "write_file"],
+            "selection": ["read_file", "ripgrep_search", "write_file"],
+            "offered": ["delete_file", "read_file", "ripgrep_search", "write_file"],
             "knowledge": {"level": "write", "wired": false},
         })
     }
@@ -488,10 +498,32 @@ mod tests {
     }
 
     #[test]
-    fn a_box_with_no_offered_list_offers_its_own_ticks() {
+    fn one_tick_stands_for_the_same_command_of_every_toolchain() {
+        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let available = names(&["cargo_test", "run_python", "run_python_2", "tool_2"]);
+        assert_eq!(
+            selected(&names(&["run_python", "tool"]), &available),
+            ["run_python", "run_python_2"],
+            "only a toolchain's command has a second one"
+        );
+    }
+
+    #[test]
+    fn a_tool_unticked_in_the_box_is_not_handed_on() {
         let mut toolbox = boxed();
-        toolbox.as_object_mut().expect("a map").remove("offered");
-        assert_eq!(available(&toolbox), ["read_file", "ripgrep_search"]);
+        // `delete_file` was ticked once; "allow all" must not bring it back.
+        assert_eq!(available(&toolbox), ["read_file", "ripgrep_search", "write_file"]);
+        let (outcome, _) =
+            compute(PortValues::new().with("toolbox", toolbox.clone()).with("allow_all", true));
+        let outputs = outcome.expect("a toolset");
+        assert_eq!(
+            outputs.get("toolset").expect("toolset")["selection"],
+            json!(["read_file", "ripgrep_search", "write_file"])
+        );
+        toolbox["selection"] = json!([]);
+        assert!(available(&toolbox).is_empty(), "nothing ticked is nothing");
+        toolbox.as_object_mut().expect("a map").remove("selection");
+        assert_eq!(available(&toolbox).len(), 4);
         assert_eq!(available(&json!({})), Vec::<String>::new());
     }
 

@@ -327,6 +327,18 @@ pub fn knowledge_recipe(toolset: &Value) -> Option<KnowledgeRecipe> {
     Some(KnowledgeRecipe { db_path, tools, approval_floor })
 }
 
+/// The toolchains a toolbox or a toolset carries.
+pub fn toolchains_of(toolbox: &Value) -> Vec<silk_tools::ToolchainEnv> {
+    recipe_of(toolbox)
+        .iter()
+        .find(|entry| entry["source"].as_str() == Some("toolchains"))
+        .and_then(|entry| entry["toolchains"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(silk_tools::ToolchainEnv::from_value)
+        .collect()
+}
+
 /// The tools a toolbox's own tree reported ticked.
 pub fn selection_of(toolbox: &Value) -> Vec<String> {
     strings(toolbox.get("selection"))
@@ -425,18 +437,39 @@ impl SilkKernel for ToolboxKernel {
         // can honestly do without the catalog the tree lists from.
         self.seen.extend(selection.iter().cloned());
 
+        // A wired toolchain brings its tools along: wiring it is the choice, and
+        // the pencil on the Toolchain node says which of its commands count.
+        // They follow the wire, so they are not remembered as seen.
+        let toolchains: Vec<silk_tools::ToolchainEnv> = inputs
+            .get("toolchains")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(silk_tools::ToolchainEnv::from_value)
+            .collect();
+        let commands = silk_tools::toolchain_tool_names(&toolchains);
+        let ticked = selection.len();
+        let mut selection = selection;
+        selection.extend(commands.iter().cloned());
+        let mut offered = self.seen.clone();
+        offered.extend(commands.iter().cloned());
+
         let spec = ToolboxSpec {
             roots: &roots,
             max_read_kib,
             selection: &selection,
-            offered: &self.seen,
+            offered: &offered,
             hooks: &hooks,
             level: &level,
             ingest_before: &ingest_before,
             workspace: workspace.as_ref(),
         };
         let toolbox = descriptor(inputs, &spec);
-        cx.display("status", json!(status(&selection, &roots, &hooks)));
+        let mut line = status(&selection[..ticked], &roots, &hooks);
+        if !commands.is_empty() {
+            line.push_str(&format!("  ·  from toolchains: {}", commands.join(", ")));
+        }
+        cx.display("status", json!(line));
         Ok(Outputs::new().with("toolbox", toolbox).with("root_paths", json!(roots)))
     }
 
@@ -573,7 +606,16 @@ mod tests {
         assert_eq!(toolbox[RECIPE][2]["names"], json!(["timing", "spill"]));
         assert_eq!(toolbox[RECIPE][2]["configs"]["timing"]["ms"], 5);
         assert_eq!(toolbox["mcp"]["servers"][0]["server_id"], "github");
-        assert_eq!(status, "2 tool(s) ticked  ·  1 sandbox root(s)  ·  1 hook(s)", "spill does not run");
+        assert_eq!(
+            status,
+            "2 tool(s) ticked  ·  1 sandbox root(s)  ·  1 hook(s)  ·  from toolchains: cargo_check, \
+             cargo_build, cargo_test, cargo_clippy, cargo_fmt",
+            "spill does not run"
+        );
+        let offered = offered_of(toolbox);
+        assert!(selection_of(toolbox).contains(&"cargo_test".to_string()), "a wired toolchain needs no tick");
+        assert!(offered.contains(&"cargo_test".to_string()));
+        assert_eq!(toolchains_of(toolbox)[0].id, "cargo");
         ports::validate("silk_toolbox", toolbox).expect("a silk_toolbox");
     }
 

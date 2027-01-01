@@ -414,7 +414,7 @@ impl SilkRuntime {
     /// [`RuntimeConfig::state_paths`], so a state file the config puts outside
     /// the root is as untouchable as one under `~/.weave/silk` (D34). A
     /// sandbox that already protects one of them keeps it.
-    fn protected(&self, sandbox: Arc<Sandbox>) -> Arc<Sandbox> {
+    pub fn protected(&self, sandbox: Arc<Sandbox>) -> Arc<Sandbox> {
         let mut sandbox = sandbox;
         for path in self.config.state_paths() {
             if sandbox.is_protected(&path) {

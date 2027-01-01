@@ -615,6 +615,10 @@ async fn run_child(
     for tool in agent::code_tools(runtime, &selection, &roots, None) {
         boxed.add(tool);
     }
+    let toolchains = spec.toolset.as_ref().map(toolbox::toolchains_of).unwrap_or_default();
+    for tool in agent::toolchain_tools(runtime, &selection, &roots, &Value::Null, &toolchains) {
+        boxed.add(tool);
+    }
     // The cycle guard, in the roster: a child never receives itself, and a child
     // at depth-1 mounts no delegation tools at all.
     let below: Vec<WorkerSpec> = workers.iter().filter(|spec| spec.name != worker_name).cloned().collect();

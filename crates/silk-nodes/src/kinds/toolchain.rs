@@ -81,6 +81,9 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ToolchainKernel)
 }
 
+/// The settings a toolchain's pencil dialog saved, by kind.
+pub const SETTINGS: &str = "toolchain_settings";
+
 /// One probed toolchain: Python's `ToolchainEnv` without the unused `env` map.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Env {
@@ -385,6 +388,20 @@ pub fn probe_all(entries: &[Entry], timeout: Duration) -> Probed {
     probed
 }
 
+/// What agents may do with *env*, in one line.
+pub fn allowed(env: &silk_tools::ToolchainEnv) -> String {
+    let tools = silk_tools::toolchain_tool_names(std::slice::from_ref(env));
+    if tools.is_empty() {
+        return format!("{} for agents: nothing, every command is off", env.id);
+    }
+    let mut limits: Vec<String> = Vec::new();
+    // The push states every limit there is, so the last one says it all.
+    if let Some(limit) = tools.iter().rev().map(|tool| env.rules.limits(tool)).find(|text| !text.is_empty()) {
+        limits.push(limit);
+    }
+    format!("{} for agents: {}. {}", env.id, tools.join(", "), limits.join(" ")).trim_end().to_string()
+}
+
 /// The status line: one line per entry, or the sentence for "nothing yet".
 pub fn status(lines: &[String]) -> String {
     if lines.is_empty() {
@@ -418,8 +435,18 @@ impl SilkKernel for ToolchainKernel {
 
         let probed = probe_all(&wanted(inputs), PROBE_TIMEOUT);
         let mut toolchains = upstream;
-        toolchains.extend(probed.environments.iter().map(Env::value));
-        cx.display("status", json!(status(&probed.lines)));
+        let mut lines = probed.lines;
+        for environment in &probed.environments {
+            let mut value = environment.value();
+            if let Some(own) = inputs.get(SETTINGS).and_then(|all| all.get(&environment.id)) {
+                value["settings"] = own.clone();
+            }
+            if let Some(env) = silk_tools::ToolchainEnv::from_value(&value) {
+                lines.push(allowed(&env));
+            }
+            toolchains.push(value);
+        }
+        cx.display("status", json!(status(&lines)));
         Ok(Outputs::new().with("toolchains", Value::Array(toolchains)))
     }
 }
@@ -648,6 +675,56 @@ mod tests {
         assert_eq!(toolchains[1]["id"], "cargo");
         assert!(toolchains[1]["version"].as_str().expect("a version").to_lowercase().starts_with("cargo"));
         assert!(status.starts_with("cargo ("), "{status}");
+    }
+
+    /// The pencil dialogs switch the commands there are, with the defaults the
+    /// rules have: a dialog that says "main is protected" has to be right.
+    #[test]
+    fn the_dialogs_offer_the_commands_and_their_defaults() {
+        let declaration = ToolchainKernel::declaration();
+        let controls = declaration["controls"].as_array().expect("controls");
+        let tree = controls.iter().find(|control| control["name"] == "toolchain_entries").expect("the list");
+        assert_eq!(tree["settings_in"], SETTINGS);
+        assert!(controls.iter().any(|control| control["name"] == SETTINGS));
+        let options = tree["options"].as_array().expect("options");
+        let ids: Vec<&str> = options.iter().filter_map(|option| option["value"].as_str()).collect();
+        assert_eq!(ids, silk_tools::toolchain::PACKS);
+        for option in options {
+            let id = option["value"].as_str().expect("an id");
+            let settings = option["settings"].as_array().expect("settings");
+            let switches: Vec<&str> = settings
+                .iter()
+                .filter(|setting| setting["kind"] == "bool")
+                .filter_map(|setting| setting["name"].as_str())
+                .collect();
+            let commands: Vec<&str> =
+                silk_tools::toolchain::spec_pack(id).iter().map(|spec| spec.tool_name).collect();
+            assert_eq!(switches, commands, "{id}");
+            let defaults: serde_json::Map<String, Value> = settings
+                .iter()
+                .map(|setting| (setting["name"].as_str().expect("a name").into(), setting["default"].clone()))
+                .collect();
+            assert_eq!(
+                silk_tools::ToolchainRules::from_settings(&Value::Object(defaults)),
+                silk_tools::ToolchainRules::default(),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pencils_settings_travel_with_the_toolchain() {
+        let (outcome, status) = compute(
+            PortValues::new()
+                .with("toolchain_entries", json!([{"kind": "cargo", "executable": env!("CARGO")}]))
+                .with(SETTINGS, json!({"cargo": {"cargo_build": false}, "git": {"git_push": false}})),
+        );
+        let toolchains = outcome.expect("a toolchain").get("toolchains").cloned().expect("toolchains");
+        assert_eq!(toolchains[0]["settings"], json!({"cargo_build": false}), "its own, not git's");
+        assert!(
+            status.contains("cargo for agents: cargo_check, cargo_test, cargo_clippy, cargo_fmt."),
+            "{status}"
+        );
     }
 
     #[test]

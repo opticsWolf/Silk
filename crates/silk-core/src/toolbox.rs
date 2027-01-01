@@ -81,6 +81,12 @@ pub trait Tool: Send + Sync {
     fn always_ask(&self) -> bool {
         false
     }
+    /// Whether the tool's own rules allow a call with *args*. Asked after the
+    /// schema and before a person is: nobody should approve a call that is
+    /// refused anyway.
+    fn check(&self, _args: &Map<String, J>) -> Result<(), String> {
+        Ok(())
+    }
     /// Runs alone, in call order, never beside another call of the batch.
     fn sequential(&self) -> bool {
         false
@@ -103,6 +109,8 @@ pub trait Tool: Send + Sync {
 type Handler =
     Arc<dyn Fn(Map<String, J>, ToolCtx) -> BoxFuture<'static, Result<String, String>> + Send + Sync>;
 
+type Check = Arc<dyn Fn(&Map<String, J>) -> Result<(), String> + Send + Sync>;
+
 /// A tool from a closure.
 #[derive(Clone)]
 pub struct FnTool {
@@ -111,6 +119,7 @@ pub struct FnTool {
     parameters: J,
     floor: Floor,
     always_ask: bool,
+    check: Option<Check>,
     sequential: bool,
     timeout: Option<Duration>,
     handler: Handler,
@@ -128,6 +137,7 @@ impl FnTool {
             parameters,
             floor: Floor::ReadOnly,
             always_ask: false,
+            check: None,
             sequential: false,
             timeout: None,
             handler: Arc::new(move |a, c| f(a, c).boxed()),
@@ -141,6 +151,15 @@ impl FnTool {
 
     pub fn always_ask(mut self) -> Self {
         self.always_ask = true;
+        self
+    }
+
+    /// The rules [`Tool::check`] asks.
+    pub fn check<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&Map<String, J>) -> Result<(), String> + Send + Sync + 'static,
+    {
+        self.check = Some(Arc::new(f));
         self
     }
 
@@ -176,6 +195,9 @@ impl Tool for FnTool {
     fn always_ask(&self) -> bool {
         self.always_ask
     }
+    fn check(&self, args: &Map<String, J>) -> Result<(), String> {
+        self.check.as_ref().map_or(Ok(()), |check| check(args))
+    }
     fn sequential(&self) -> bool {
         self.sequential
     }
@@ -184,6 +206,30 @@ impl Tool for FnTool {
     }
     async fn call(&self, args: Map<String, J>, ctx: &ToolCtx) -> Result<String, String> {
         (self.handler)(args, ctx.clone()).await
+    }
+}
+
+/// The most characters of a program's arguments an approval shows.
+const PROCESS_PREVIEW: usize = 4000;
+
+/// A program's arguments for the person who is asked: one `name: value` each,
+/// text as it is, with its own line breaks.
+fn process_preview(args: &Map<String, J>) -> String {
+    let text = args
+        .iter()
+        .map(|(name, value)| match value {
+            J::String(text) if text.contains('\n') => format!("{name}:\n{text}"),
+            J::String(text) => format!("{name}: {text}"),
+            other => format!("{name}: {other}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    match text.char_indices().nth(PROCESS_PREVIEW) {
+        Some((end, _)) => {
+            let left = text[end..].chars().count();
+            format!("{}\n… and {left} more characters that are not shown", &text[..end])
+        }
+        None => text,
     }
 }
 
@@ -748,6 +794,18 @@ impl ToolBox {
             r.error_message = Some(format!("Invalid arguments for '{name}'."));
             return Prepared::Done(r);
         }
+        if let Err(reason) = tool.check(&call.tool_args) {
+            ctx.hook(
+                HookEvent::ToolDenied,
+                kw! {"tool_name" => name, "call_id" => call.call_id, "reason" => reason},
+            );
+            return Prepared::Done(failed(
+                &call,
+                &format!("The call to '{name}' is not allowed: {reason}."),
+                Some("not_allowed"),
+                Some("The tool's description states its limits."),
+            ));
+        }
         let floor = tool.floor();
         let load = floor == Floor::Load;
         let always_ask = tool.always_ask();
@@ -795,6 +853,9 @@ impl ToolBox {
     async fn ask(&self, call: &ToolCall, floor: Floor, ctx: &BatchCtx) -> Decision {
         let preview = match floor {
             Floor::ReadOnly | Floor::External => J::Object(call.tool_args.clone()).to_string(),
+            // What a program is started with is the whole question: a snippet
+            // of Python has to be read before it is allowed.
+            Floor::Process => process_preview(&call.tool_args),
             // A write's arguments carry the bytes; the asker needs the keys.
             _ => format!("{{{}}}", call.tool_args.keys().cloned().collect::<Vec<_>>().join(", ")),
         };
@@ -1041,5 +1102,19 @@ impl BuildRecipe {
             toolbox = toolbox.restricted(set);
         }
         Ok(Built { toolbox, instructions, hooks })
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn a_programs_arguments_are_readable_and_bounded() {
+        let args = |value: J| value.as_object().cloned().unwrap();
+        let code = args(json!({"code": "import os\nprint(1)", "timeout": 5}));
+        assert_eq!(process_preview(&code), "code:\nimport os\nprint(1)\ntimeout: 5");
+        let long = process_preview(&args(json!({"code": "ä".repeat(PROCESS_PREVIEW)})));
+        assert!(long.ends_with("… and 6 more characters that are not shown"), "{}", &long[long.len() - 60..]);
     }
 }

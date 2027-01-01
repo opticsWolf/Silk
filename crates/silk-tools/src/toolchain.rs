@@ -27,6 +27,7 @@ use silk_core::{Floor, FnTool, RunControl, StopLevel, Tool};
 use silk_sandbox::process::{self, ChildSpec, SpawnPolicy};
 use silk_sandbox::{Access, PathLocks, Sandbox};
 
+use crate::toolchain_rules::ToolchainRules;
 use crate::util::Args;
 
 /// A resolved, probed executable.
@@ -38,9 +39,28 @@ pub struct ToolchainEnv {
     pub label: String,
     /// Extra variables the Toolchain node configured; handed over as is.
     pub env: Vec<(String, String)>,
+    /// What the Toolchain node lets agents do with it.
+    pub rules: ToolchainRules,
 }
 
 impl ToolchainEnv {
+    /// One entry of a `toolchains` wire, or nothing when it names no program.
+    pub fn from_value(value: &J) -> Option<ToolchainEnv> {
+        let text = |name: &str| value.get(name).and_then(J::as_str).unwrap_or_default().trim().to_string();
+        let (id, executable) = (text("id"), text("executable"));
+        if id.is_empty() || executable.is_empty() {
+            return None;
+        }
+        Some(ToolchainEnv {
+            id,
+            executable: executable.into(),
+            version: text("version"),
+            label: text("label"),
+            env: Vec::new(),
+            rules: ToolchainRules::from_settings(value.get("settings").unwrap_or(&J::Null)),
+        })
+    }
+
     pub fn describe(&self) -> String {
         let label = if self.label.is_empty() { &self.id } else { &self.label };
         let version = if self.version.is_empty() { "version unknown" } else { &self.version };
@@ -123,7 +143,7 @@ pub async fn probe(kind: &str, executable: Option<&str>) -> Result<ToolchainEnv,
     }
     let text = if out.stdout.trim().is_empty() { &out.stderr } else { &out.stdout };
     let version = text.trim().lines().next().unwrap_or_default().to_string();
-    Ok(ToolchainEnv { id: kind.into(), executable: exe, version, label: kind.into(), env: vec![] })
+    Ok(ToolchainEnv { id: kind.into(), executable: exe, version, label: kind.into(), ..Default::default() })
 }
 
 /// The type of a model-controllable parameter.
@@ -202,12 +222,21 @@ fn spec(
     }
 }
 
+/// The ids of the built-in packs.
+pub const PACKS: &[&str] = &["cargo", "git", "maturin", "mypy", "python", "radon", "ruff", "weave_lint"];
+
+/// Whether *name* is a command of one of the built-in packs.
+pub fn is_command(name: &str) -> bool {
+    PACKS.iter().any(|id| spec_pack(id).iter().any(|spec| spec.tool_name == name))
+}
+
 /// The built-in packs, by toolchain id (Python `SPEC_PACKS`).
 pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
     use ParamType::*;
     let check = |d| p("check", Bool, json!(false), Some("--check"), d);
     match id {
-        "python" => vec![spec(
+        // Any code at all, so an answer covers one snippet and no other.
+        "python" => vec![CommandSpec { always_ask: true, ..spec(
             "run_python",
             "python",
             "Execute a Python code snippet with the configured interpreter (isolated mode, cwd = sandbox root). Use print() to produce output. The code runs as a real process — request this tool only when computation or library access is genuinely needed.",
@@ -215,7 +244,7 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
             vec![ParamSpec { required: true, ..p("code", Str, J::Null, None, "Python source code to execute.") }],
             60.0,
             true,
-        )],
+        ) }],
         "ruff" => vec![
             spec("ruff_check", "ruff", "Lint Python files with ruff (no fixes applied).", &["check", "--no-fix", "--output-format=concise"], vec![path_param()], 120.0, false),
             spec("ruff_format", "ruff", "Format Python files with ruff. With check=true only reports what would change.", &["format"], vec![path_param(), check("Only check, do not rewrite files.")], 120.0, true),
@@ -460,7 +489,7 @@ fn check_cargo_value(param: &str, value: &str) -> Result<(), String> {
 }
 
 /// A git remote argument is a name or URL, never an option-like value.
-fn check_git_remote(value: &str) -> Result<(), String> {
+pub(crate) fn check_git_remote(value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err("invalid remote value '': give a remote name or URL".to_string());
     }
@@ -475,7 +504,7 @@ fn check_git_remote(value: &str) -> Result<(), String> {
 
 /// A branch name that cannot become an option or a refspec, and follows Git's
 /// basic ref-name rules. Push always writes `refs/heads/<branch>` on both sides.
-fn check_git_branch(value: &str) -> Result<(), String> {
+pub(crate) fn check_git_branch(value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err("invalid branch name '': the branch name is empty".to_string());
     }
@@ -724,11 +753,15 @@ fn schema(spec: &CommandSpec) -> J {
     json!({"type": "object", "properties": props, "required": required})
 }
 
-/// One tool per spec of every toolchain given; a second toolchain of a
-/// kind gets `_2`, `_3`, … after its tools' names.
-pub fn toolchain_tools(sb: Arc<Sandbox>, envs: &[ToolchainEnv], taken: &[String]) -> Vec<Arc<dyn Tool>> {
+/// The commands the toolchains offer under the names their tools get: every
+/// command its toolchain's rules leave on. A second toolchain of a kind gets
+/// `_2`, `_3`, … after its tools' names.
+fn named_specs<'a>(
+    envs: &'a [ToolchainEnv],
+    taken: &[String],
+) -> Vec<(String, CommandSpec, &'a ToolchainEnv)> {
     let mut names: Vec<String> = taken.to_vec();
-    let mut tools = Vec::new();
+    let mut out = Vec::new();
     for env in envs {
         for spec in spec_pack(&env.id) {
             let mut name = spec.tool_name.to_string();
@@ -739,12 +772,37 @@ pub fn toolchain_tools(sb: Arc<Sandbox>, envs: &[ToolchainEnv], taken: &[String]
                 }
                 name = format!("{name}_{i}");
             }
+            // The name is taken by a command that is off too, so a second
+            // toolchain's tool does not change its name with that switch.
             names.push(name.clone());
-            let description = format!("{} [{}]", spec.description, env.describe());
+            if env.rules.allows(spec.tool_name) {
+                out.push((name, spec, env));
+            }
+        }
+    }
+    out
+}
+
+/// The names of the tools [`toolchain_tools`] makes for *envs*, in order.
+pub fn toolchain_tool_names(envs: &[ToolchainEnv]) -> Vec<String> {
+    named_specs(envs, &[]).into_iter().map(|(name, _, _)| name).collect()
+}
+
+/// One tool per command the toolchains offer.
+pub fn toolchain_tools(sb: Arc<Sandbox>, envs: &[ToolchainEnv], taken: &[String]) -> Vec<Arc<dyn Tool>> {
+    named_specs(envs, taken)
+        .into_iter()
+        .map(|(name, spec, env)| {
+            let limits = env.rules.limits(spec.tool_name);
+            let space = if limits.is_empty() { "" } else { " " };
+            let description = format!("{}{space}{limits} [{}]", spec.description, env.describe());
+            let (rules, command) = (env.rules.clone(), spec.tool_name);
             let (sb, env, spec2) = (sb.clone(), env.clone(), spec.clone());
             let tool = FnTool::new(&name, &description, schema(&spec), move |a: Args, ctx| {
                 let (sb, env, spec) = (sb.clone(), env.clone(), spec2.clone());
                 async move {
+                    // Checked again here, for a caller without a ToolBox.
+                    env.rules.check(spec.tool_name, &a)?;
                     let argv = build_argv(&spec, &a, &sb)?;
                     let mut child =
                         ChildSpec::new(&env.executable, argv, sb.root()).with_policy(SpawnPolicy::FailClosed);
@@ -773,11 +831,11 @@ pub fn toolchain_tools(sb: Arc<Sandbox>, envs: &[ToolchainEnv], taken: &[String]
                 }
             })
             .floor(spec.floor)
+            .check(move |args| rules.check(command, args))
             .sequential()
             .timeout(Duration::from_secs_f64(spec.timeout_s + 10.0));
             let tool = if spec.always_ask { tool.always_ask() } else { tool };
-            tools.push(tool.arc());
-        }
-    }
-    tools
+            tool.arc()
+        })
+        .collect()
 }

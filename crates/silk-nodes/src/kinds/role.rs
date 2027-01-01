@@ -192,14 +192,7 @@ impl SilkKernel for RoleKernel {
         let ignored = ignored_hooks(&hooks);
         let hooks = role_hooks(&hooks);
 
-        let available: BTreeSet<String> = available.into_iter().collect();
-        let checked = toolbox::names(inputs, "checked_tools");
-        let allow: Vec<String> = checked
-            .into_iter()
-            .filter(|name| available.contains(name))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let allow = super::toolset::selected(&toolbox::names(inputs, "checked_tools"), &available);
         let max_risk = controls::text_trimmed(inputs, "max_risk", "")?;
         let max_risk = if max_risk == "no_ceiling" || !RISKS.contains(&max_risk.as_str()) {
             String::new()

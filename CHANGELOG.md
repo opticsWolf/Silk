@@ -15,6 +15,17 @@
     until you tick it.
 - A pencil beside a hook opens its settings. This needs a Weave with settings
   for the entries of a tick list.
+- **Toolchains reach the agents.** The tools of a Toolchain node that is wired
+  into a ToolBox (Cargo, Git, Python, Ruff, mypy, Radon, Maturin, the Weave
+  linter) are now handed to its agents and workers. Until now they were probed
+  and then left out. A ToolSet and a Role can tick them one by one, under
+  *Toolchains*.
+- **You decide what agents may do with a toolchain.** The pencil beside a
+  toolchain switches each of its commands on or off. For Git it also sets the
+  allowed remotes (`origin`), the branches that may be pushed, and the protected
+  ones (`main` and `master`), which are never pushed. An agent is not shown a
+  command that is off, reads the limits in the tool's description, and is
+  refused past them before you are asked.
 - **Cargo tools choose what to build.** `cargo_check`, `cargo_build`,
   `cargo_test` and `cargo_clippy` take `package` (or `workspace`), `features`,
   `all_features`, `no_default_features`, `locked` and `target_dir`;
@@ -56,6 +67,13 @@
   many programs open.
 - The list shows only the hooks that run. A saved graph that names another one
   still loads, and the name is ignored.
+- **The question about a program shows what it is given.** Before, it named the
+  arguments only. Python code is shown and asked about every time.
+
+### Fixed
+
+- A tool you untick in a ToolBox is no longer handed on by a ToolSet that takes
+  every tool of the ToolBox.
 
 ## 0.7.4 (2027-01-01)
 

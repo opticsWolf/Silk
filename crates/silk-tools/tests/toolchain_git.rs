@@ -17,7 +17,7 @@ use silk_core::{
 };
 use silk_sandbox::Sandbox;
 use silk_tools::toolchain::{build_argv, spec_pack, CommandSpec};
-use silk_tools::{toolchain_tools, ToolchainEnv};
+use silk_tools::{toolchain_tool_names, toolchain_tools, ToolchainEnv, ToolchainRules};
 use silk_wire::ToolCall;
 
 fn map(v: J) -> Map<String, J> {
@@ -56,7 +56,9 @@ fn git_env() -> Option<ToolchainEnv> {
         executable,
         version: "test".into(),
         label: "git".into(),
-        env: vec![],
+        // These tests push `main`, which the defaults protect.
+        rules: ToolchainRules::from_settings(&json!({"protected_branches": []})),
+        ..Default::default()
     })
 }
 
@@ -353,6 +355,61 @@ async fn answering_always_allow_for_git_push_stores_nothing() {
     assert!(store.all_grants().is_empty(), "AllowAlways stored no standing grant");
     assert_eq!(store.active_run_count(), 0, "and no run grant");
     assert!(!store.covers_scoped(&rig.project.to_string_lossy(), "run-git", "git_push", Floor::External));
+}
+
+/// A limit holds before anybody is asked, and the agent reads which one it was.
+#[tokio::test]
+async fn a_push_past_the_rules_is_refused_without_a_question() {
+    if !git_available() {
+        eprintln!("skipped: no git on PATH");
+        return;
+    }
+    let rig = Rig::new();
+    let mut env = git_env().unwrap();
+    env.rules = ToolchainRules::from_settings(&json!({"push_branches": ["agent/*"]}));
+    let sb = Arc::new(Sandbox::open(&rig.project).unwrap());
+    let tools = toolchain_tools(sb, &[env], &[]);
+    let push = tools.iter().find(|tool| tool.name() == "git_push").unwrap().clone();
+    for says in ["Allowed remotes: origin", "may push: agent/*", "Never pushed: main, master"] {
+        assert!(push.description().contains(says), "{}", push.description());
+    }
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (_, ctx) = box_for(
+        &rig.project,
+        DecisionScope::new(Arc::new(Asked(asked.clone()))),
+        Arc::new(GrantStore::default()),
+    );
+    let tools = ToolBox::new().with(push.clone());
+    let refused = [
+        (json!({"branch": "main"}), "protected"),
+        (json!({"branch": "feature"}), "agent/*"),
+        (json!({"branch": "agent/x", "remote": "elsewhere"}), "origin"),
+    ];
+    for (args, rule) in refused {
+        let results = tools.execute_batch(vec![call("git_push", args.clone())], &ctx).await;
+        let message = results[0].error_message.clone().unwrap_or_default();
+        assert!(results[0].error && message.contains(rule), "{args}: {message}");
+        assert!(push.call(map(args), &self::ctx()).await.is_err(), "the tool itself refuses it too");
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody was asked");
+
+    git_ok(&rig.project, &["branch", "agent/x"]);
+    let results = tools.execute_batch(vec![call("git_push", json!({"branch": "agent/x"}))], &ctx).await;
+    assert!(!results[0].error, "{:?}", results[0]);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(git_ok(&rig.remote, &["rev-parse", "refs/heads/agent/x"]), rig.head());
+}
+
+#[test]
+fn a_command_that_is_off_is_not_offered() {
+    let env = |rules| ToolchainEnv {
+        id: "git".into(),
+        executable: "git".into(),
+        rules: ToolchainRules::from_settings(&rules),
+        ..Default::default()
+    };
+    let envs = [env(json!({"git_push": false})), env(json!({}))];
+    assert_eq!(toolchain_tool_names(&envs), ["git_fetch", "git_fetch_2", "git_push_2"]);
 }
 
 #[tokio::test]

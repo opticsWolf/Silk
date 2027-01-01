@@ -357,8 +357,8 @@ fn a_sub_agent_reports_the_tools_its_toolset_names() {
             .with(sub_agent::TOOLSET_PORT, toolset),
     );
     assert_eq!(said(&outcome.port(sub_agent::RESPONSE_PORT)), "answered");
-    // `available` answers what the box offers, and the status says how many.
-    assert!(outcome.shown("status").unwrap().as_str().unwrap().ends_with("· 2 tools"));
+    // The box once offered two; the ticked one is what counts.
+    assert!(outcome.shown("status").unwrap().as_str().unwrap().ends_with("· 1 tool"));
 }
 
 #[test]

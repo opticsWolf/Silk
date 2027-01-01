@@ -279,6 +279,8 @@ pub struct Prepared {
     pub transcript_ledger: bool,
     /// The knowledge-graph recipe a `silk.okf_tools` toolset names, if any.
     pub knowledge: Option<toolbox::KnowledgeRecipe>,
+    /// The toolchains wired into the toolset's box.
+    pub toolchains: Vec<silk_tools::ToolchainEnv>,
     /// The hooks the toolset and the role tick, fresh for this run.
     pub hooks: HookChain,
     /// The worktree this run works in, when a Workspace is wired.
@@ -913,6 +915,7 @@ impl AgentKernel {
             permissions,
             transcript_ledger,
             knowledge,
+            toolchains: toolbox::toolchains_of(&toolset),
             hooks: hook_catalog::chain(Some(&toolset), inputs.get("role")),
             workspace,
         })
@@ -1912,6 +1915,15 @@ fn build_toolbox(mounts: &[Arc<dyn Tool>], prepared: &Prepared, conv_id: &str, c
         for tool in code_tools(runtime, &prepared.selection, &prepared.roots, Some(conv_id)) {
             boxed.add(tool);
         }
+        for tool in toolchain_tools(
+            runtime,
+            &prepared.selection,
+            &prepared.roots,
+            &prepared.permissions,
+            &prepared.toolchains,
+        ) {
+            boxed.add(tool);
+        }
     }
     for tool in mounts {
         boxed.add(tool.clone());
@@ -1942,6 +1954,27 @@ pub fn code_tools(
         env = env.with_session(session);
     }
     silk_tools::code_tools_selected(runtime.craie.clone(), env, selection)
+}
+
+/// The tools of the wired toolchains that *selection* keeps, working in
+/// `roots[0]` like the file tools and under the same file permissions.
+pub fn toolchain_tools(
+    runtime: &SilkRuntime,
+    selection: &[String],
+    roots: &[String],
+    permissions: &Value,
+    toolchains: &[silk_tools::ToolchainEnv],
+) -> Vec<Arc<dyn Tool>> {
+    if toolchains.is_empty() {
+        return Vec::new();
+    }
+    let Some(Ok(sandbox)) = roots.first().map(|root| sandbox_for(root, permissions)) else {
+        return Vec::new();
+    };
+    silk_tools::toolchain_tools(runtime.protected(sandbox), toolchains, &[])
+        .into_iter()
+        .filter(|tool| selection.iter().any(|name| name == tool.name()))
+        .collect()
 }
 
 /// The Brocart-backed tools a knowledge recipe names, mounted on a run's
@@ -2998,6 +3031,7 @@ mod tests {
             permissions: Value::Null,
             transcript_ledger: false,
             knowledge: None,
+            toolchains: Vec::new(),
             hooks: HookChain::new(),
             workspace: None,
         };
@@ -3349,6 +3383,29 @@ mod tests {
             code_tools(&runtime, &["read_file".to_string()], &roots, None).is_empty(),
             "no code tick, no code tools"
         );
+    }
+
+    /// A wired toolchain's tools reach the run: those the selection keeps and
+    /// the pencil leaves on.
+    #[test]
+    fn the_wired_toolchains_tools_are_mounted() {
+        let state = tempfile::tempdir().unwrap();
+        let config = silk_runtime::RuntimeConfig::at(state.path().join("silk")).environment_only();
+        let runtime = SilkRuntime::builder().config(config).build().expect("a runtime");
+        let roots = vec![state.path().to_string_lossy().into_owned()];
+        let toolset = json!({"recipe": [{"source": "toolchains", "toolchains": [
+            {"id": "git", "executable": "git", "settings": {"git_push": false}},
+            {"id": "python", "executable": "python"},
+            {"id": "cargo", "executable": "cargo"},
+        ]}]});
+        let envs = toolbox::toolchains_of(&toolset);
+        let selection: Vec<String> =
+            ["git_fetch", "git_push", "run_python", "cargo_test"].map(String::from).to_vec();
+        let tools = toolchain_tools(&runtime, &selection, &roots, &Value::Null, &envs);
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name()).collect();
+        assert_eq!(names, ["git_fetch", "run_python", "cargo_test"]);
+        assert!(tools[1].always_ask(), "any code is asked about each time");
+        assert!(toolchain_tools(&runtime, &selection, &[], &Value::Null, &envs).is_empty(), "no folder");
     }
 
     #[test]

@@ -276,6 +276,8 @@ fn every_control_is_one_weave_draws() {
 
 /// The tools to tick are exactly the ones an agent can be given: the runtime's
 /// own and Craie's. A new tool belongs in the lists, a removed one does not.
+/// The ToolSet and the Role list the toolchains' tools too; the ToolBox does
+/// not, because there the wire is the choice.
 #[test]
 fn the_tool_lists_offer_what_an_agent_can_have() {
     let root = tempfile::tempdir().unwrap();
@@ -283,6 +285,11 @@ fn the_tool_lists_offer_what_an_agent_can_have() {
     let native = silk_runtime::default_native()(sandbox);
     let mut can_have: BTreeSet<String> = native.iter().map(|tool| tool.name().to_string()).collect();
     can_have.extend(silk_tools::code::tool_names().into_iter().map(str::to_string));
+    let mut with_toolchains = can_have.clone();
+    for id in silk_tools::toolchain::PACKS {
+        with_toolchains
+            .extend(silk_tools::toolchain::spec_pack(id).iter().map(|spec| spec.tool_name.to_string()));
+    }
 
     let trees: Vec<(String, Value)> = controls_of_kind("tree")
         .into_iter()
@@ -297,7 +304,8 @@ fn the_tool_lists_offer_what_an_agent_can_have() {
                 assert!(offered.insert(tool["value"].as_str().unwrap().to_string()), "{kind}: {tool} twice");
             }
         }
-        assert_eq!(offered, can_have, "{kind}");
+        let expected = if kind == "silk.toolbox" { &can_have } else { &with_toolchains };
+        assert_eq!(&offered, expected, "{kind}");
         for ticked in control["default"].as_array().unwrap() {
             assert!(offered.contains(ticked.as_str().unwrap()), "{kind}: {ticked} is ticked, not offered");
         }

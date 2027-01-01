@@ -38,7 +38,7 @@
       {
         "name": "toolchains",
         "type": "toolchains",
-        "description": "External toolchains configured by Toolchain nodes."
+        "description": "Toolchains from Toolchain nodes. Their tools join this box; no tick is needed."
       },
       {
         "name": "mcp",

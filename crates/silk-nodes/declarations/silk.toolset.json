@@ -427,6 +427,76 @@
               "value": "code_update_file"
             }
           ]
+        },
+        {
+          "label": "Toolchains",
+          "value": "group:toolchains",
+          "children": [
+            {
+              "label": "cargo_check",
+              "value": "cargo_check"
+            },
+            {
+              "label": "cargo_build",
+              "value": "cargo_build"
+            },
+            {
+              "label": "cargo_test",
+              "value": "cargo_test"
+            },
+            {
+              "label": "cargo_clippy",
+              "value": "cargo_clippy"
+            },
+            {
+              "label": "cargo_fmt",
+              "value": "cargo_fmt"
+            },
+            {
+              "label": "git_fetch",
+              "value": "git_fetch"
+            },
+            {
+              "label": "git_push",
+              "value": "git_push"
+            },
+            {
+              "label": "maturin_develop",
+              "value": "maturin_develop"
+            },
+            {
+              "label": "maturin_build",
+              "value": "maturin_build"
+            },
+            {
+              "label": "mypy_check",
+              "value": "mypy_check"
+            },
+            {
+              "label": "run_python",
+              "value": "run_python"
+            },
+            {
+              "label": "radon_cc",
+              "value": "radon_cc"
+            },
+            {
+              "label": "radon_mi",
+              "value": "radon_mi"
+            },
+            {
+              "label": "ruff_check",
+              "value": "ruff_check"
+            },
+            {
+              "label": "ruff_format",
+              "value": "ruff_format"
+            },
+            {
+              "label": "weave_lint_check",
+              "value": "weave_lint_check"
+            }
+          ]
         }
       ],
       "checkable": true
