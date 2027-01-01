@@ -175,11 +175,18 @@ fn git_commands_are_built_safely_and_push_always_asks() {
 
     assert_eq!(
         plain(&push, json!({"branch": "main"}), &sb),
-        ["push", "origin", "refs/heads/main:refs/heads/main"]
+        ["push", "--no-follow-tags", "--recurse-submodules=no", "origin", "refs/heads/main:refs/heads/main"]
     );
     assert_eq!(
         plain(&push, json!({"branch": "feature/x", "set_upstream": true}), &sb),
-        ["push", "--set-upstream", "origin", "refs/heads/feature/x:refs/heads/feature/x"]
+        [
+            "push",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            "--set-upstream",
+            "origin",
+            "refs/heads/feature/x:refs/heads/feature/x"
+        ]
     );
 
     let sb = Arc::new(Sandbox::open(tmp.path()).unwrap());
@@ -229,11 +236,14 @@ async fn push_and_fetch_work_against_a_local_bare_repository() {
     let push = tools.iter().find(|t| t.name() == "git_push").unwrap();
     let fetch = tools.iter().find(|t| t.name() == "git_fetch").unwrap();
 
-    // No branch argument: the tool resolves the current branch.
-    let out = push.call(map(json!({"set_upstream": true})), &ctx()).await.unwrap();
+    // The person's own git config asks for tags to go along; they stay here.
+    git_ok(&rig.project, &["config", "push.followTags", "true"]);
+    git_ok(&rig.project, &["tag", "-a", "v1", "-m", "one"]);
+    let out = push.call(map(json!({"branch": "main", "set_upstream": true})), &ctx()).await.unwrap();
     assert!(out.contains("exit code: 0"), "{out}");
     let head = rig.head();
     assert_eq!(git_ok(&rig.remote, &["rev-parse", "refs/heads/main"]), head);
+    assert_eq!(git_ok(&rig.remote, &["tag", "--list"]), "", "no tag was pushed");
     assert_eq!(git_ok(&rig.project, &["config", "branch.main.remote"]), "origin");
     assert_eq!(git_ok(&rig.project, &["config", "branch.main.merge"]), "refs/heads/main");
 
@@ -388,22 +398,26 @@ async fn git_fetch_is_external_and_needs_approval_too() {
     );
 }
 
+/// The question a person answers has to say which branch goes out.
 #[tokio::test]
-async fn git_push_refuses_a_detached_head_when_no_branch_is_given() {
+async fn a_push_that_names_no_branch_is_refused_before_anybody_is_asked() {
     if !git_available() {
         eprintln!("skipped: no git on PATH");
         return;
     }
     let rig = Rig::new();
-    let head = rig.head();
-    git_ok(&rig.project, &["checkout", "--detach", &head]);
-    let tools = tools_for(&rig.project);
-    let push = tools.iter().find(|t| t.name() == "git_push").unwrap();
-    let err = push
-        .call(map(json!({"remote": "origin"})), &ctx())
-        .await
-        .expect_err("detached HEAD has no branch to push");
-    assert!(err.contains("current branch") || err.contains("branch name"), "{err}");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (tools, ctx) = box_for(
+        &rig.project,
+        DecisionScope::new(Arc::new(Asked(asked.clone()))),
+        Arc::new(GrantStore::default()),
+    );
+    let results = tools.execute_batch(vec![call("git_push", json!({"remote": "origin"}))], &ctx).await;
+    assert!(results[0].error, "{:?}", results[0]);
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody was asked");
+    // An empty name must not fall back to git's own idea of what to push.
+    let results = tools.execute_batch(vec![call("git_push", json!({"branch": ""}))], &ctx).await;
+    assert!(results[0].error, "{:?}", results[0]);
     assert!(
         !git_in(&rig.remote, &["show-ref", "--verify", "--quiet", "refs/heads/main"]).status.success(),
         "nothing was pushed"
