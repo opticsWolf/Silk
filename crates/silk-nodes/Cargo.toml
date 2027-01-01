@@ -57,10 +57,14 @@ serde.workspace = true
 # and waits under `block_in_place` only when the calling thread belongs to a
 # multi-thread runtime. The same `tokio` `silk-runtime` already links.
 # `macros`, `sync`, `time`: a run of an external agent waits for its answer, a
-# stop and its time limit at once (`kinds::acp_run`).
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+# stop and its time limit at once (`kinds::acp_run`). `net` and `io-util`: the
+# local MCP bridge server and its framed messages (`kinds::acp_tools`).
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "net", "io-util"] }
 # `kinds::acp_run` answers an external agent's questions: `silk_core::Answerer`.
 async-trait.workspace = true
+# The MCP tool bridge's secret: random from the OS, compared in constant time.
+getrandom.workspace = true
+subtle.workspace = true
 
 [dev-dependencies]
 # `form_r`, `ms10_topologies`, `ms10_acp_agent` and `transcript_ledger` drive
@@ -70,8 +74,9 @@ silk-core = { workspace = true, features = ["testing"] }
 # temporary root a port-validator test needs for a plan scan.
 sha2.workspace = true
 tempfile.workspace = true
-# The two runtime flavours `SilkCx::wait` has to survive, built by its tests.
-tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
+# The two runtime flavours `SilkCx::wait` has to survive, built by its tests,
+# and the scripted ACP peer's MCP client child process.
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "process", "io-util"] }
 # M-S10's execution gate runs a live external ACP agent, which is this crate's
 # own test binary with `--acp-peer`: `serve` on stdio, and the `AgentEngine`
 # that scripted peer answers through.
@@ -86,4 +91,11 @@ futures.workspace = true
 [[test]]
 name = "ms10_acp_agent"
 path = "tests/ms10_acp_agent.rs"
+harness = false
+
+# The coding agent's Silk tool server and team features: a real bridge process
+# and the scripted ACP peer, dispatched on their own arguments.
+[[test]]
+name = "acp_tools"
+path = "tests/acp_tools.rs"
 harness = false

@@ -16,6 +16,9 @@ path = "src/main.rs"
 [dependencies]
 silk-weave.workspace = true
 silk-runtime.workspace = true
+# The hidden MCP stdio bridge the coding agent node starts: it only relays to
+# the running Silk process.
+silk-mcp.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

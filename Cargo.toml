@@ -76,6 +76,9 @@ thiserror = "2"
 # crate to it.
 strum = { version = "0.28", features = ["derive"] }
 sha2 = "0.10"
+# The tool bridge's per-session secret: OS randomness, compared in constant time.
+getrandom = "0.3"
+subtle = "2.6"
 # Same versions as Weave's lock (cargo xtask pins checks tokio).
 tokio = { version = "1.53", default-features = false }
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }

@@ -61,6 +61,19 @@ fn root() -> Option<PathBuf> {
 }
 
 fn main() -> ExitCode {
+    // A coding agent starts this program as its stdio MCP server; it only
+    // relays to the running Silk process, and must not start a runtime.
+    if let Some(pos) = std::env::args().position(|arg| arg == silk_mcp::bridge::BRIDGE_FLAG) {
+        let addr = match std::env::args().nth(pos + 1) {
+            Some(addr) => addr,
+            None => return ExitCode::FAILURE,
+        };
+        return if silk_mcp::bridge::run_stdio_bridge(&addr) == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     // First, before any thread can print: frames own the real stdout.
     let out = Out::new(protocol_out());
     let channel = ControlChannel::new(out.clone());

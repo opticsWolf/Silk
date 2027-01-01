@@ -8633,6 +8633,7 @@ dependencies = [
  "agent-client-protocol",
  "async-trait",
  "futures",
+ "getrandom 0.3.4",
  "regex",
  "serde",
  "serde_json",
@@ -8647,6 +8648,7 @@ dependencies = [
  "silk-sandbox",
  "silk-tools",
  "silk-wire",
+ "subtle",
  "tempfile",
  "tokio",
 ]
@@ -8760,6 +8762,7 @@ name = "silk-weave-plugin"
 version = "0.7.5"
 dependencies = [
  "serde_json",
+ "silk-mcp",
  "silk-models",
  "silk-runtime",
  "silk-weave",

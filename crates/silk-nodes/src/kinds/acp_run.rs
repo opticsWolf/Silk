@@ -36,16 +36,17 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use silk_acp::client::{
-    cursor_of, usage_of, AcpClient, AgentSpec, Choice, OpenedSession, Picture, Prompt, SessionUpdate, Turn,
-    UpdateSink,
+    cursor_of, usage_of, AcpClient, AgentSpec, Choice, McpStdioServer, OpenedSession, Picture, Prompt,
+    SessionUpdate, Turn, UpdateSink,
 };
 use silk_core::control::merge_texts;
-use silk_core::{pictures, Answerer, Decision, DecisionRequest, RunControl, StopLevel};
+use silk_core::{pictures, Answerer, Decision, DecisionRequest, RoleSpec, RunControl, StopLevel};
 use silk_runtime::{DecisionRegistry, RunRegistration, SilkRuntime};
 use silk_wire::RunId;
 use tokio::sync::watch;
 
 use crate::kernel::{DetachedLive, DetachedOutcome, NodeError, Outputs};
+use crate::ports;
 use crate::workspace::{self, Workspace};
 
 use super::acp_agent::{DONE_PORT, EVENTS_PORT, RESPONSE_PORT, SESSION_PORT, STATUS_CONTROL};
@@ -55,7 +56,9 @@ use super::acp_session::{
     set_resume, sync_options, Resume,
 };
 use super::acp_told::{Heard, Told};
+use super::acp_tools::{StartedTools, ToolBridge, ToolReport};
 use super::agent::{CHAT_CONTROL, DECISION_CONTROL};
+use super::mount::ToolMount;
 use super::talk::{Branch, Origin, SharedTalk, Talk, Usage as TalkUsage};
 
 /// How long starting the program and opening a session may take. The first start
@@ -86,10 +89,21 @@ pub struct Connection {
     first_choices: BTreeMap<String, String>,
     /// This node set another mode.
     moved: bool,
+    /// The local MCP server this session's Silk tools live behind. Dropping the
+    /// connection closes it and its secret stops working.
+    tools: Option<ToolBridge>,
+    tools_report: Option<ToolReport>,
 }
 
 impl Connection {
-    fn new(client: Arc<AcpClient>, spec: AgentSpec, cwd: PathBuf, opened: OpenedSession) -> Self {
+    fn new(
+        client: Arc<AcpClient>,
+        spec: AgentSpec,
+        cwd: PathBuf,
+        opened: OpenedSession,
+        tools: Option<ToolBridge>,
+        tools_report: Option<ToolReport>,
+    ) -> Self {
         Connection {
             client,
             spec,
@@ -98,16 +112,20 @@ impl Connection {
             first_mode: opened.mode,
             first_choices: first_choices(&opened.choices),
             moved: false,
+            tools,
+            tools_report,
         }
     }
 
     /// Move the same process to another session. Everything belonging to the
     /// old session's initial state is reset.
-    fn use_session(&mut self, opened: OpenedSession) {
+    fn use_session(&mut self, opened: OpenedSession, tools: Option<ToolBridge>, report: Option<ToolReport>) {
         self.session = opened.id;
         self.first_mode = opened.mode;
         self.first_choices = first_choices(&opened.choices);
         self.moved = false;
+        self.tools = tools;
+        self.tools_report = report;
     }
 }
 
@@ -122,6 +140,8 @@ pub struct Memory {
     pub clear: bool,
     /// The conversations, shared with the panel for the kernel's whole life.
     pub talk: SharedTalk,
+    /// How many Silk tools the live session was given, and mounting notes.
+    pub tools_report: Option<ToolReport>,
 }
 
 impl Default for Memory {
@@ -132,6 +152,7 @@ impl Default for Memory {
             pending: None,
             clear: false,
             talk: Arc::new(Mutex::new(Talk::new(super::acp_agent::new_conversation()))),
+            tools_report: None,
         }
     }
 }
@@ -196,6 +217,16 @@ pub struct Order {
     pub limit: Duration,
     /// The worktree this run takes its turn in, when a Workspace is wired.
     pub workspace: Option<Workspace>,
+    /// The toolset offered to the coding agent over MCP; `Null` when unwired.
+    pub toolset: Value,
+    /// The raw role wire, for the hooks the role ticks.
+    pub role_value: Value,
+    /// The role narrowing the Silk tools and their risk ceiling.
+    pub role: RoleSpec,
+    /// The wired file grant, or `Null` when the toolset's own is used.
+    pub permissions: Value,
+    /// Whether a Silk tool server should be started for this session.
+    pub tools_wired: bool,
 }
 
 impl Order {
@@ -230,7 +261,7 @@ enum Cut {
 struct Questions {
     inbox: DecisionRegistry,
     ears: Arc<Ears>,
-    open: AtomicUsize,
+    open: Arc<AtomicUsize>,
     /// Set when the turn is being cut: nobody waits for an answer any more.
     cut: watch::Sender<bool>,
     /// The last answer was the person's no.
@@ -535,11 +566,12 @@ impl AcpJob {
         }
         // The run is over for everyone who looks before the host hears of it.
         drop(registration);
+        let report = lock(&self.memory).tools_report.clone();
         let name = self.order.preset.label();
         match ended {
             Err(message) => {
                 let message = explained(self.order.preset, &message);
-                ears.status(format!("{name}: {message}"));
+                ears.status(append_tool_status(format!("{name}: {message}"), report.as_ref()));
                 live.finish(DetachedOutcome::failed(&NodeError::new(message)));
             }
             Ok(ending) => {
@@ -550,6 +582,7 @@ impl AcpJob {
                 if !waiting.is_empty() && !cleared {
                     line.push_str(" Your waiting message goes out with the next run.");
                 }
+                line = append_tool_status(line, report.as_ref());
                 let stop =
                     if ending.cut == Some(Cut::TimedOut) { "timeout" } else { ending.turn.stop_name() };
                 let more = json!({
@@ -609,6 +642,9 @@ impl AcpJob {
         memory.clear = false;
         if cleared {
             memory.pending = None;
+            // The conversation is over: its session and tool-server secret end.
+            memory.connection = None;
+            memory.tools_report = None;
         } else if stamped && !waiting.is_empty() {
             memory.wait_for_next(waiting);
         }
@@ -646,7 +682,7 @@ impl AcpJob {
             if next.is_empty() {
                 let session = connection.session.clone();
                 let mut memory = lock(&self.memory);
-                if self.is_current(&memory) {
+                if self.is_current(&memory) && cut != Some(Cut::Stopped) {
                     memory.connection = Some(connection);
                 }
                 drop(memory);
@@ -688,23 +724,31 @@ impl AcpJob {
         let known = resume_of(&self.branch)
             .filter(|known| known.agent == order.agent() && known.cwd == order.cwd_text());
         let mut route = SessionRoute::New;
-        let mut opened = None;
+        let mut opened: Option<(OpenedSession, Option<StartedTools>)> = None;
         if known.is_some() {
             if let Some(origin) = self.branch.origin.clone() {
                 if client.can_fork() {
-                    if let Ok(found) =
-                        client.fork_session(&origin.session, origin.cursor.as_deref(), &order.cwd).await
+                    let started = self.start_tools(&self.branch.id).await?;
+                    let mcp = mcp_servers(&started);
+                    if let Ok(found) = client
+                        .fork_session_with_mcp(&origin.session, origin.cursor.as_deref(), &order.cwd, &mcp)
+                        .await
                     {
-                        opened = Some(found);
+                        opened = Some((found, started));
                         route = SessionRoute::Fork;
                     }
                 }
             } else if let Some(known) = known {
                 if kept.as_ref().is_some_and(|connection| connection.session == known.session) {
                     route = SessionRoute::Reuse;
-                } else if let Ok(found) = client.resume_session(&known.session, &order.cwd).await {
-                    opened = Some(found);
-                    route = SessionRoute::Resume;
+                } else {
+                    let started = self.start_tools(&self.branch.id).await?;
+                    let mcp = mcp_servers(&started);
+                    if let Ok(found) = client.resume_session_with_mcp(&known.session, &order.cwd, &mcp).await
+                    {
+                        opened = Some((found, started));
+                        route = SessionRoute::Resume;
+                    }
                 }
             }
         }
@@ -715,24 +759,34 @@ impl AcpJob {
             };
             let choices = client.choices(&connection.session);
             self.commit_session(&connection.session, &choices, route);
+            lock(&self.memory).tools_report = connection.tools_report.clone();
             return Ok(Opening { connection, note: None, prompt: None });
         }
 
-        let opened = match opened {
+        let (opened, started) = match opened {
             Some(opened) => opened,
             None => {
                 route = SessionRoute::New;
-                client.open_session(&order.cwd).await.map_err(|error| error.message)?
+                let started = self.start_tools(&self.branch.id).await?;
+                let mcp = mcp_servers(&started);
+                let opened =
+                    client.open_session_with_mcp(&order.cwd, &mcp).await.map_err(|error| error.message)?;
+                (opened, started)
             }
+        };
+        let (tools, report) = match started {
+            Some(started) => (Some(started.bridge), Some(started.report)),
+            None => (None, None),
         };
         let session = opened.id.clone();
         self.commit_session(&session, &opened.choices, route);
+        lock(&self.memory).tools_report = report.clone();
         let connection = match kept.take() {
             Some(mut connection) => {
-                connection.use_session(opened);
+                connection.use_session(opened, tools, report);
                 connection
             }
-            None => Connection::new(client, order.spec.clone(), order.cwd.clone(), opened),
+            None => Connection::new(client, order.spec.clone(), order.cwd.clone(), opened, tools, report),
         };
         let prompt = (route == SessionRoute::New && !self.branch.turns.is_empty())
             .then(|| conversation_text(&self.branch.turns, &self.order.prompt));
@@ -740,6 +794,31 @@ impl AcpJob {
             .as_ref()
             .map(|_| "It started a new session and got the conversation so far as text.".to_string());
         Ok(Opening { connection, note, prompt })
+    }
+
+    /// Mount the Silk toolset for a new session and start its local MCP server.
+    async fn start_tools(&self, conv_id: &str) -> Result<Option<StartedTools>, String> {
+        if !self.order.tools_wired {
+            return Ok(None);
+        }
+        let mut plan = ToolMount::from_toolset(&self.order.toolset);
+        if ports::truthy(&self.order.permissions) {
+            plan = plan.with_permissions(self.order.permissions.clone());
+        }
+        plan =
+            plan.resolve(self.order.workspace.clone()).map_err(|message| format!("'workspace' {message}"))?;
+        plan = plan.with_session(conv_id.to_string());
+        ToolBridge::start(
+            &self.runtime,
+            plan,
+            self.order.role.clone(),
+            self.order.toolset.clone(),
+            self.order.role_value.clone(),
+            Vec::new(),
+            true,
+        )
+        .await
+        .map(Some)
     }
 
     /// Record an opened session on the run's branch and publish its choices.
@@ -855,10 +934,14 @@ impl AcpJob {
         ears: &Arc<Ears>,
         control: &RunControl,
     ) -> Result<(Turn, Option<Cut>), String> {
+        let open = Arc::new(AtomicUsize::new(0));
+        if let Some(bridge) = &connection.tools {
+            bridge.set_run(self.run_id.to_string(), control.clone(), open.clone(), Some(ears.live.clone()));
+        }
         let questions = Arc::new(Questions {
             inbox: self.runtime.decisions.clone(),
             ears: ears.clone(),
-            open: AtomicUsize::new(0),
+            open: open.clone(),
             cut: watch::Sender::new(false),
             refused: AtomicBool::new(false),
             name: self.order.preset.label(),
@@ -887,8 +970,16 @@ impl AcpJob {
         loop {
             tokio::select! {
                 answer = asking.as_mut() => {
+                    if let Some(bridge) = &connection.tools {
+                        bridge.end_run(&self.run_id.to_string());
+                    }
                     let turn = answer.map_err(|error| error.message)?;
-                    let cut = cut.map(|(cut, _)| cut);
+                    let mut cut = cut.map(|(cut, _)| cut);
+                    if cut.is_none() && control.stop_level() > StopLevel::None {
+                        cut = Some(Cut::Stopped);
+                    } else if cut.is_none() && control.interrupt_pending() {
+                        cut = Some(Cut::Interrupted);
+                    }
                     // Some agents end the turn on a no.
                     let refused = turn.cancelled() && questions.refused.load(Ordering::Acquire);
                     return Ok((turn, cut.or(refused.then_some(Cut::Refused))));
@@ -920,6 +1011,9 @@ impl AcpJob {
             // next look asks again.
             if connection.client.cancel(&connection.session).is_ok() {
                 questions.cut.send_replace(true);
+                if let Some(bridge) = &connection.tools {
+                    bridge.end_run(&self.run_id.to_string());
+                }
                 cut = Some((wanted, now));
             }
         }
@@ -964,6 +1058,33 @@ fn ending_line(name: &str, turn: &Turn, cut: Option<Cut>, tools: usize) -> Strin
         tools => format!(", {tools} tool calls"),
     };
     format!("{name} {ending}: {words}{tools}.")
+}
+
+/// The MCP server entries a new session should start, when a tool server is up.
+fn mcp_servers(started: &Option<StartedTools>) -> Vec<McpStdioServer> {
+    started.as_ref().map(|started| vec![started.spec.clone()]).unwrap_or_default()
+}
+
+/// `2 Silk tools mounted`.
+pub fn silk_tool_count_note(count: usize) -> String {
+    let noun = if count == 1 { "tool" } else { "tools" };
+    format!("{count} Silk {noun} mounted")
+}
+
+/// Add the Silk tool count and mounting notes to a status line, keeping it
+/// within four lines.
+fn append_tool_status(line: String, report: Option<&ToolReport>) -> String {
+    let Some(report) = report.filter(|report| report.wired) else { return line };
+    let mut lines: Vec<String> = line.lines().map(str::to_string).collect();
+    lines.push(silk_tool_count_note(report.count));
+    if !report.notes.is_empty() {
+        lines.push(report.notes.join(" ").replace(['\n', '\r'], " "));
+    }
+    if lines.len() > 4 {
+        let tail = lines.split_off(3).join(" ");
+        lines.push(tail);
+    }
+    lines.join("\n")
 }
 
 /// *message*, with what to do about it where that is known.

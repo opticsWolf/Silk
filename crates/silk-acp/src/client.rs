@@ -61,9 +61,9 @@ use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ClientCapabilities, ClientSessionCapabilities, ContentBlock, CursorId,
-    ForkSessionRequest, ImageContent, InitializeRequest, LoadSessionRequest, NewSessionRequest,
-    PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+    CancelNotification, ClientCapabilities, ClientSessionCapabilities, ContentBlock, CursorId, EnvVariable,
+    ForkSessionRequest, ImageContent, InitializeRequest, LoadSessionRequest, McpServer, McpServerStdio,
+    NewSessionRequest, PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
     RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind,
     SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOption,
     SessionConfigSelectOptions, SessionCursorsCapabilities, SessionModeState, SessionNotification,
@@ -277,6 +277,55 @@ impl AgentSpec {
             args.push(current);
         }
         args
+    }
+}
+
+/// A local stdio MCP server an ACP session is told to start.
+///
+/// The environment is part of the ACP message so the agent passes it to the
+/// child; its values are never printed by this type's `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpStdioServer {
+    pub name: String,
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+impl McpStdioServer {
+    pub fn new(name: impl Into<String>, command: impl Into<PathBuf>) -> Self {
+        McpStdioServer { name: name.into(), command: command.into(), args: Vec::new(), env: BTreeMap::new() }
+    }
+
+    #[must_use]
+    pub fn arg(mut self, arg: impl Into<String>) -> Self {
+        self.args.push(arg.into());
+        self
+    }
+
+    #[must_use]
+    pub fn env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.insert(name.into(), value.into());
+        self
+    }
+
+    fn to_acp(&self) -> McpServer {
+        McpServer::Stdio(
+            McpServerStdio::new(self.name.clone(), self.command.clone()).args(self.args.clone()).env(
+                self.env.iter().map(|(name, value)| EnvVariable::new(name.clone(), value.clone())).collect(),
+            ),
+        )
+    }
+}
+
+impl std::fmt::Debug for McpStdioServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpStdioServer")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .finish()
     }
 }
 
@@ -702,12 +751,41 @@ impl Shared {
 
 /// One command from the handle to the driver.
 enum Command {
-    New { cwd: PathBuf, reply: Reply<OpenedSession> },
-    Load { session: String, cwd: PathBuf, reply: Reply<OpenedSession> },
-    Fork { session: String, cursor: Option<String>, cwd: PathBuf, reply: Reply<OpenedSession> },
-    Prompt { prompt: Ask, cancel: watch::Receiver<bool>, reply: Reply<Turn> },
-    SetMode { session: String, mode: String, route: ModeRoute, reply: Reply<()> },
-    SetChoice { session: String, id: String, value: String, reply: Reply<Vec<Choice>> },
+    New {
+        cwd: PathBuf,
+        mcp: Vec<McpServer>,
+        reply: Reply<OpenedSession>,
+    },
+    Load {
+        session: String,
+        cwd: PathBuf,
+        mcp: Vec<McpServer>,
+        reply: Reply<OpenedSession>,
+    },
+    Fork {
+        session: String,
+        cursor: Option<String>,
+        cwd: PathBuf,
+        mcp: Vec<McpServer>,
+        reply: Reply<OpenedSession>,
+    },
+    Prompt {
+        prompt: Ask,
+        cancel: watch::Receiver<bool>,
+        reply: Reply<Turn>,
+    },
+    SetMode {
+        session: String,
+        mode: String,
+        route: ModeRoute,
+        reply: Reply<()>,
+    },
+    SetChoice {
+        session: String,
+        id: String,
+        value: String,
+        reply: Reply<Vec<Choice>>,
+    },
 }
 
 /// The prompt part of a [`Command::Prompt`], owned by the driver.
@@ -997,8 +1075,9 @@ fn take_ready(
 /// Serve one command from the handle.
 async fn serve(cx: &ConnectionTo<Agent>, shared: &Shared, command: Command) {
     match command {
-        Command::New { cwd, reply } => {
-            let asked = cx.send_request(NewSessionRequest::new(cwd)).block_task().await;
+        Command::New { cwd, mcp, reply } => {
+            let request = NewSessionRequest::new(cwd).mcp_servers(mcp);
+            let asked = cx.send_request(request).block_task().await;
             let answer = asked
                 .map(|response| {
                     let id = response.session_id.0.to_string();
@@ -1007,8 +1086,9 @@ async fn serve(cx: &ConnectionTo<Agent>, shared: &Shared, command: Command) {
                 .map_err(|error| failed("session/new", error));
             let _ = reply.send(answer);
         }
-        Command::Load { session, cwd, reply } => {
-            let asked = cx.send_request(LoadSessionRequest::new(session.clone(), cwd)).block_task().await;
+        Command::Load { session, cwd, mcp, reply } => {
+            let request = LoadSessionRequest::new(session.clone(), cwd).mcp_servers(mcp);
+            let asked = cx.send_request(request).block_task().await;
             let answer = asked
                 .map(|response| {
                     opened(shared, session, response.modes.as_ref(), response.config_options.as_deref())
@@ -1016,8 +1096,8 @@ async fn serve(cx: &ConnectionTo<Agent>, shared: &Shared, command: Command) {
                 .map_err(|error| failed("session/load", error));
             let _ = reply.send(answer);
         }
-        Command::Fork { session, cursor, cwd, reply } => {
-            let request = ForkSessionRequest::new(session, cwd);
+        Command::Fork { session, cursor, cwd, mcp, reply } => {
+            let request = ForkSessionRequest::new(session, cwd).mcp_servers(mcp);
             let request = match cursor {
                 Some(cursor) => request.cursor_id(CursorId::new(cursor)),
                 None => request,
@@ -1264,9 +1344,18 @@ impl AcpClient {
     /// `session/new`: a fresh conversation in *cwd*, with the modes and choices
     /// the agent offers for it.
     pub async fn open_session(&self, cwd: impl AsRef<Path>) -> Result<OpenedSession, AcpError> {
+        self.open_session_with_mcp(cwd, &[]).await
+    }
+
+    /// `session/new` with the local MCP servers the session should start.
+    pub async fn open_session_with_mcp(
+        &self,
+        cwd: impl AsRef<Path>,
+        mcp: &[McpStdioServer],
+    ) -> Result<OpenedSession, AcpError> {
         let cwd = session_dir(cwd.as_ref())?;
         let (reply, answer) = oneshot::channel();
-        self.send(Command::New { cwd, reply })?;
+        self.send(Command::New { cwd, mcp: mcp.iter().map(McpStdioServer::to_acp).collect(), reply })?;
         answer.await.map_err(|_| gone())?
     }
 
@@ -1331,9 +1420,24 @@ impl AcpClient {
         session: &str,
         cwd: impl AsRef<Path>,
     ) -> Result<OpenedSession, AcpError> {
+        self.resume_session_with_mcp(session, cwd, &[]).await
+    }
+
+    /// `session/load` with the local MCP servers the session should start.
+    pub async fn resume_session_with_mcp(
+        &self,
+        session: &str,
+        cwd: impl AsRef<Path>,
+        mcp: &[McpStdioServer],
+    ) -> Result<OpenedSession, AcpError> {
         let cwd = session_dir(cwd.as_ref())?;
         let (reply, answer) = oneshot::channel();
-        self.send(Command::Load { session: session.to_string(), cwd, reply })?;
+        self.send(Command::Load {
+            session: session.to_string(),
+            cwd,
+            mcp: mcp.iter().map(McpStdioServer::to_acp).collect(),
+            reply,
+        })?;
         answer.await.map_err(|_| gone())?
     }
 
@@ -1350,6 +1454,17 @@ impl AcpClient {
         cursor: Option<&str>,
         cwd: impl AsRef<Path>,
     ) -> Result<OpenedSession, AcpError> {
+        self.fork_session_with_mcp(session, cursor, cwd, &[]).await
+    }
+
+    /// `session/fork` with the local MCP servers the new session should start.
+    pub async fn fork_session_with_mcp(
+        &self,
+        session: &str,
+        cursor: Option<&str>,
+        cwd: impl AsRef<Path>,
+        mcp: &[McpStdioServer],
+    ) -> Result<OpenedSession, AcpError> {
         let cwd = session_dir(cwd.as_ref())?;
         if !self.can_fork() {
             return Err(AcpError::new("the agent does not support 'session/fork'"));
@@ -1359,6 +1474,7 @@ impl AcpClient {
             session: session.to_string(),
             cursor: cursor.map(str::to_string),
             cwd,
+            mcp: mcp.iter().map(McpStdioServer::to_acp).collect(),
             reply,
         })?;
         answer.await.map_err(|_| gone())?

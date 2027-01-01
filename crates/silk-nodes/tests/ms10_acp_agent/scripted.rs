@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio as StdioPipes;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -12,15 +13,19 @@ use std::time::Duration;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, ContentBlock, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
-    InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse,
-    PromptRequest, PromptResponse, SessionCapabilities, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectGroup, SessionConfigSelectOption, SessionForkCapabilities, SessionNotification,
-    SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
+    InitializeResponse, LoadSessionRequest, LoadSessionResponse, McpServer, McpServerStdio,
+    NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionCapabilities,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectGroup, SessionConfigSelectOption,
+    SessionForkCapabilities, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, StopReason,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, Client, Stdio};
 use serde_json::{json, Value};
 use silk_acp::client::AgentSpec;
+use silk_mcp::bridge::TOKEN_ENV;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 pub const FLAG: &str = "--acp-scripted-peer";
 const NO_CURSORS: &str = "--no-cursors";
@@ -51,6 +56,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The program to substitute for a preset in the node and option-ask tests.
+#[allow(dead_code)]
 pub fn spec(log: &Path, no_cursors: bool) -> AgentSpec {
     let spec =
         AgentSpec::new(std::env::current_exe().expect("this test binary").to_string_lossy().into_owned())
@@ -130,6 +136,234 @@ fn update(value: Value) -> SessionUpdate {
     serde_json::from_value(value).expect("the scripted update matches the schema")
 }
 
+/// The scripted agent's MCP client for one Silk tool server.
+struct McpClient {
+    child: Child,
+    stdin: ChildStdin,
+    lines: BufReader<ChildStdout>,
+    next: u64,
+}
+
+impl Drop for McpClient {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+    }
+}
+
+impl McpClient {
+    async fn spawn(server: &McpServerStdio, token: Option<Option<&str>>) -> Result<Self, String> {
+        let mut command = Command::new(&server.command);
+        command
+            .args(&server.args)
+            .stdin(StdioPipes::piped())
+            .stdout(StdioPipes::piped())
+            .stderr(StdioPipes::null());
+        for env in &server.env {
+            command.env(&env.name, &env.value);
+        }
+        match token {
+            Some(Some(value)) => {
+                command.env(TOKEN_ENV, value);
+            }
+            Some(None) => {
+                command.env_remove(TOKEN_ENV);
+            }
+            None => {}
+        }
+        let mut child = command.spawn().map_err(|error| format!("cannot start the bridge: {error}"))?;
+        let stdin = child.stdin.take().ok_or_else(|| "the bridge has no stdin".to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| "the bridge has no stdout".to_string())?;
+        let mut client = McpClient { child, stdin, lines: BufReader::new(stdout), next: 1 };
+        let answer = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.request(
+                "initialize",
+                json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "silk-scripted-acp-peer", "version": "1"},
+                }),
+            ),
+        )
+        .await
+        .map_err(|_| "the bridge did not answer".to_string())??;
+        if answer.get("protocolVersion").and_then(Value::as_str).is_none() {
+            return Err("the bridge gave no protocol version".to_string());
+        }
+        client.notify("notifications/initialized", json!({})).await?;
+        Ok(client)
+    }
+
+    async fn send(&mut self, message: &Value) -> Result<(), String> {
+        let mut bytes = serde_json::to_vec(message).map_err(|error| error.to_string())?;
+        bytes.push(b'\n');
+        self.stdin.write_all(&bytes).await.map_err(|error| error.to_string())?;
+        self.stdin.flush().await.map_err(|error| error.to_string())
+    }
+
+    async fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params})).await
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = json!(self.next);
+        self.next += 1;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await?;
+        loop {
+            let mut line = String::new();
+            let read = tokio::time::timeout(Duration::from_secs(30), self.lines.read_line(&mut line))
+                .await
+                .map_err(|_| "the bridge did not answer in time".to_string())?
+                .map_err(|error| error.to_string())?;
+            if read == 0 {
+                return Err("the bridge closed its output".to_string());
+            }
+            let Ok(value) = serde_json::from_str::<Value>(line.trim()) else { continue };
+            if value.get("id") != Some(&id) {
+                continue;
+            }
+            if let Some(error) = value.get("error") {
+                return Err(error.get("message").and_then(Value::as_str).unwrap_or("MCP error").to_string());
+            }
+            return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+        }
+    }
+}
+
+#[derive(Default)]
+struct SessionMcp {
+    servers: Vec<McpServerStdio>,
+    clients: Vec<McpClient>,
+}
+
+type McpSessions = Arc<tokio::sync::Mutex<HashMap<String, SessionMcp>>>;
+
+fn stdio_servers(request: &[McpServer]) -> Vec<McpServerStdio> {
+    request
+        .iter()
+        .filter_map(|server| match server {
+            McpServer::Stdio(config) => Some(config.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn open_mcp(
+    sessions: &McpSessions,
+    retired: &Arc<Mutex<Vec<McpServerStdio>>>,
+    session: &str,
+    servers: Vec<McpServerStdio>,
+) {
+    {
+        let mut held = sessions.lock().await;
+        for entry in held.values() {
+            lock(retired).extend(entry.servers.clone());
+        }
+        held.clear();
+    }
+    let mut clients = Vec::new();
+    for server in &servers {
+        if let Ok(client) = McpClient::spawn(server, None).await {
+            clients.push(client);
+        }
+    }
+    sessions.lock().await.insert(session.to_string(), SessionMcp { servers, clients });
+}
+
+fn result_text(result: &Value) -> String {
+    result
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+async fn mcp_prompt(
+    sessions: &McpSessions,
+    retired: &Arc<Mutex<Vec<McpServerStdio>>>,
+    log: &Recorder,
+    session: &str,
+    text: &str,
+) -> String {
+    let mut command = text.split_whitespace();
+    let name = command.next().unwrap_or("");
+    let rest = text[name.len()..].trim();
+    if name == "mcp-list" {
+        let mut held = sessions.lock().await;
+        let Some(entry) = held.get_mut(session) else { return "no mcp".into() };
+        let Some(client) = entry.clients.first_mut() else { return "no mcp".into() };
+        return match client.request("tools/list", json!({})).await {
+            Ok(result) => {
+                let names: Vec<String> = result
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .map(|tools| {
+                        tools
+                            .iter()
+                            .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                log.record(json!({"request": "mcp.list", "session": session, "tools": names}));
+                format!("tools: {}", names.join(", "))
+            }
+            Err(error) => {
+                log.record(json!({"request": "mcp.list", "session": session, "error": error}));
+                format!("mcp-error: {error}")
+            }
+        };
+    }
+    if name == "mcp-call" || name == "mcp-progress-call" {
+        let (tool, args_text) = rest.split_once(char::is_whitespace).unwrap_or((rest, "{}"));
+        let args: Value = serde_json::from_str(args_text.trim()).unwrap_or(json!({}));
+        let mut params = json!({"name": tool, "arguments": args});
+        if name == "mcp-progress-call" {
+            params["_meta"] = json!({"progressToken": "p1"});
+        }
+        let mut held = sessions.lock().await;
+        let Some(entry) = held.get_mut(session) else { return "no mcp".into() };
+        let Some(client) = entry.clients.first_mut() else { return "no mcp".into() };
+        return match client.request("tools/call", params).await {
+            Ok(result) => {
+                let error = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                let body = result_text(&result);
+                log.record(json!({"request": "mcp.call", "session": session, "tool": tool, "error": error, "text": body}));
+                format!("mcp: {body}")
+            }
+            Err(error) => {
+                log.record(json!({"request": "mcp.call", "session": session, "tool": tool, "error": true, "text": error}));
+                format!("mcp-error: {error}")
+            }
+        };
+    }
+    if name == "mcp-wrong-secret" || name == "mcp-no-secret" {
+        let config = {
+            let held = sessions.lock().await;
+            held.get(session).and_then(|entry| entry.servers.first().cloned())
+        };
+        let Some(config) = config else { return "no mcp".into() };
+        let wrong = if name == "mcp-wrong-secret" { Some(Some("wrong-secret")) } else { Some(None) };
+        let accepted = McpClient::spawn(&config, wrong).await.is_ok();
+        log.record(json!({"request": "mcp.secret", "kind": name, "accepted": accepted}));
+        return if accepted { "accepted".into() } else { "refused".into() };
+    }
+    if name == "mcp-old-secret" {
+        let old = lock(retired).first().cloned();
+        let Some(config) = old else { return "no old".into() };
+        let accepted = McpClient::spawn(&config, None).await.is_ok();
+        log.record(json!({"request": "mcp.secret", "kind": name, "accepted": accepted}));
+        return if accepted { "accepted".into() } else { "refused".into() };
+    }
+    format!("unknown mcp command: {name}")
+}
+
 fn notify(
     cx: &ConnectionTo<Client>,
     session: &str,
@@ -158,6 +392,8 @@ pub fn peer() {
     let recorder = Recorder::new(&log);
     let next = Arc::new(AtomicU64::new(1));
     let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
+    let mcp_sessions: McpSessions = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    let retired: Arc<Mutex<Vec<McpServerStdio>>> = Arc::new(Mutex::new(Vec::new()));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -177,6 +413,14 @@ pub fn peer() {
         let prompt_log = recorder.clone();
         let prompt_next = next.clone();
         let prompt_sessions = sessions.clone();
+        let new_mcp = mcp_sessions.clone();
+        let load_mcp = mcp_sessions.clone();
+        let fork_mcp = mcp_sessions.clone();
+        let prompt_mcp = mcp_sessions.clone();
+        let new_retired = retired.clone();
+        let load_retired = retired.clone();
+        let fork_retired = retired.clone();
+        let prompt_retired = retired.clone();
         Agent
             .v1()
             .name("silk-acp-node-scripted-peer")
@@ -205,12 +449,14 @@ pub fn peer() {
                 agent_client_protocol::on_receive_request!(),
             )
             .on_receive_request(
-                async move |_request: NewSessionRequest, responder, _cx| {
+                async move |request: NewSessionRequest, responder, _cx| {
+                    let mcp = stdio_servers(&request.mcp_servers);
                     new_log.record(json!({"request": "session/new", "pid": std::process::id()}));
                     // Leave room for two option asks to overlap.
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     let id = fresh(&new_next, "session");
                     lock(&new_sessions).insert(id.clone(), ("sonnet".into(), "high".into()));
+                    open_mcp(&new_mcp, &new_retired, &id, mcp).await;
                     new_log.record(
                         json!({"request": "session/opened", "session": id, "pid": std::process::id()}),
                     );
@@ -222,12 +468,14 @@ pub fn peer() {
             .on_receive_request(
                 async move |request: LoadSessionRequest, responder, _cx| {
                     let session = request.session_id.0.to_string();
+                    let mcp = stdio_servers(&request.mcp_servers);
                     load_log.record(
                         json!({"request": "session/load", "session": session, "pid": std::process::id()}),
                     );
                     if session == "no-such-session" {
                         return responder.respond_with_internal_error("no such session");
                     }
+                    open_mcp(&load_mcp, &load_retired, &session, mcp).await;
                     let (model, effort) = choices(&load_sessions, &session);
                     responder
                         .respond(LoadSessionResponse::new().config_options(script_options(&model, &effort)))
@@ -238,6 +486,7 @@ pub fn peer() {
                 async move |request: ForkSessionRequest, responder, _cx| {
                     let source = request.session_id.0.to_string();
                     let cursor = request.cursor_id.as_ref().map(|cursor| cursor.0.to_string());
+                    let mcp = stdio_servers(&request.mcp_servers);
                     fork_log.record(json!({
                         "request": "session/fork", "session": source, "cursor": cursor,
                         "pid": std::process::id()
@@ -248,6 +497,7 @@ pub fn peer() {
                     let id = fresh(&fork_next, "fork");
                     let (model, effort) = choices(&fork_sessions, &source);
                     lock(&fork_sessions).insert(id.clone(), (model.clone(), effort.clone()));
+                    open_mcp(&fork_mcp, &fork_retired, &id, mcp).await;
                     responder
                         .respond(ForkSessionResponse::new(id).config_options(script_options(&model, &effort)))
                 },
@@ -292,6 +542,20 @@ pub fn peer() {
                         "request": "session/prompt", "session": session, "text": text,
                         "pid": std::process::id()
                     }));
+                    if text.starts_with("mcp-") {
+                        let answer =
+                            mcp_prompt(&prompt_mcp, &prompt_retired, &prompt_log, &session, &text).await;
+                        notify(
+                            &cx,
+                            &session,
+                            json!({
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": answer}
+                            }),
+                        )?;
+                        let _ = responder.respond(PromptResponse::new(StopReason::EndTurn));
+                        return Ok(());
+                    }
                     notify(
                         &cx,
                         &session,

@@ -101,6 +101,21 @@
         "name": "workspace",
         "type": "silk_workspace",
         "description": "Worktree from a Workspace node; the run works in its folder and takes its turn."
+      },
+      {
+        "name": "toolset",
+        "type": "silk_toolset",
+        "description": "Silk tools offered to the coding agent over MCP; unwired starts no tool server."
+      },
+      {
+        "name": "role",
+        "type": "silk_role",
+        "description": "Narrows the Silk tools offered and their risk ceiling; unwired is the unrestricted default role."
+      },
+      {
+        "name": "permissions",
+        "type": "file_permissions",
+        "description": "The file grant the Silk tools live inside; it narrows, never widens."
       }
     ],
     "outputs": [
@@ -159,7 +174,7 @@
       "persisted": false,
       "default": "Not connected.",
       "description": "Latest status line from the external ACP agent connection.",
-      "lines": 2
+      "lines": 4
     },
     {
       "kind": "choice",

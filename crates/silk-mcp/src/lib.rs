@@ -51,6 +51,7 @@
 //! context this crate is not given.
 
 pub mod aggregator;
+pub mod bridge;
 pub mod check;
 pub mod content;
 pub mod error;

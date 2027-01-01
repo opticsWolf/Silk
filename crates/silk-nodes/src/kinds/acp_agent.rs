@@ -52,6 +52,7 @@ use crate::workspace::{self, Workspace};
 use super::acp_presets::{launch, Approval, Preset};
 use super::acp_run::{lock, AcpJob, Order, SharedMemory, LAUNCH_WAIT};
 use super::acp_session::Resume;
+use super::mount;
 use super::prompt::{self, ACTION_CLEAR, ACTION_STOP, MODE_INTERRUPT, MODE_STEER};
 use super::talk::{SharedTalk, Talk, TalkEdit};
 use super::{controls, parse_declaration};
@@ -318,6 +319,7 @@ impl SilkKernel for AcpAgentKernel {
         memory.pending = pending;
         memory.run = None;
         memory.clear = false;
+        memory.tools_report = None;
         self.active = None;
     }
 }
@@ -357,6 +359,9 @@ impl AcpAgentKernel {
             memory.run = Some(run_id.clone());
             memory.pending = None;
             memory.clear = false;
+            if !order.tools_wired {
+                memory.tools_report = None;
+            }
             let branch = lock(&memory.talk).current().clone();
             branch
         };
@@ -399,6 +404,9 @@ impl AcpAgentKernel {
             drop(talk);
             memory.pending = None;
             memory.clear = false;
+            // The old conversation's session and tool-server secret end here.
+            memory.connection = None;
+            memory.tools_report = None;
         }
         cx.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
         show(cx, "Conversation cleared: the next run starts a new session.");
@@ -451,6 +459,23 @@ fn order(inputs: &PortValues, pending: Option<String>) -> Result<Order, NodeErro
     ports::validate("silk_workspace", &workspace_value).map_err(|error| NodeError::new(error.message))?;
     let workspace = Workspace::from_value(&workspace_value)
         .map_err(|message| NodeError::new(format!("'workspace' {message}")))?;
+    let toolset = inputs.get("toolset").cloned().unwrap_or(Value::Null);
+    if !toolset.is_null() {
+        ports::validate("silk_toolset", &toolset).map_err(|error| NodeError::new(error.message))?;
+    }
+    let role_value = inputs.get("role").cloned().unwrap_or(Value::Null);
+    let role = super::agent::role_spec(inputs.get("role"));
+    let wired_permissions = inputs.get("permissions").cloned().unwrap_or(Value::Null);
+    if !wired_permissions.is_null() {
+        ports::validate("file_permissions", &wired_permissions)
+            .map_err(|error| NodeError::new(error.message))?;
+    }
+    let mut plan = mount::ToolMount::from_toolset(&toolset);
+    if ports::truthy(&wired_permissions) {
+        plan = plan.with_permissions(wired_permissions.clone());
+    }
+    plan.resolve(workspace.clone()).map_err(NodeError::new)?;
+    let tools_wired = !toolset.is_null();
     let cwd = match &workspace {
         Some(workspace) => {
             let folder = PathBuf::from(&workspace.folder);
@@ -470,7 +495,20 @@ fn order(inputs: &PortValues, pending: Option<String>) -> Result<Order, NodeErro
             cwd
         }
     };
-    Ok(Order { prompt, preset, approval, spec, cwd, limit: Duration::from_secs(limit as u64), workspace })
+    Ok(Order {
+        prompt,
+        preset,
+        approval,
+        spec,
+        cwd,
+        limit: Duration::from_secs(limit as u64),
+        workspace,
+        toolset,
+        role_value,
+        role,
+        permissions: wired_permissions,
+        tools_wired,
+    })
 }
 
 /// The choice on *name*, or *default* when nothing is set. A word nobody knows
@@ -544,7 +582,10 @@ mod tests {
                 "args",
                 "env_passthrough",
                 "timeout_s",
-                "workspace"
+                "workspace",
+                "toolset",
+                "role",
+                "permissions"
             ]
         );
     }
