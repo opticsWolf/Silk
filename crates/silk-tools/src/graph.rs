@@ -71,7 +71,7 @@ const SETTABLE_ROLES: [&str; 2] = ["INPUT", "BIDIRECTIONAL"];
 const ROLE_INTERNAL: &str = "INTERNAL";
 
 /// Output types whose node is authority the agent must not configure.
-pub const AUTHORITY_TYPES: [&str; 12] = [
+pub const AUTHORITY_TYPES: [&str; 13] = [
     "silk_toolbox",
     "silk_toolset",
     "silk_role",
@@ -84,7 +84,17 @@ pub const AUTHORITY_TYPES: [&str; 12] = [
     "mcp_servers",
     "toolchains",
     "okf_graph",
+    "silk_workspace",
 ];
+
+/// Node-kind and action pairs that only the person at the window may press.
+/// No agent tool path may press them, whatever its access or approval says.
+pub const PERSON_ONLY_ACTIONS: [(&str, &str); 1] = [("silk.workspace", "btn_force_remove")];
+
+/// Whether *kind*'s *action* is one only the person at the window may press.
+pub fn is_person_only_action(kind: &str, action: &str) -> bool {
+    PERSON_ONLY_ACTIONS.iter().any(|(node_kind, name)| *node_kind == kind && *name == action)
+}
 
 /// The module prefix of Silk's own nodes.
 pub const SILK_MODULE: &str = "silk";
@@ -787,6 +797,16 @@ impl GraphSeam {
         }
         if action.trim().is_empty() {
             return refused("No action was given.");
+        }
+        if PERSON_ONLY_ACTIONS.iter().any(|(_, name)| *name == action) {
+            let node = self.node(&uid)?;
+            let kind = node["kind"].as_str().unwrap_or_default();
+            if is_person_only_action(kind, &action) {
+                return refused(format!(
+                    "Only the person at the window can press '{action}' on a {kind} node; an agent may \
+                     not remove a worktree with Force remove. Ask the person to press it."
+                ));
+            }
         }
         let approved = args["approved"].as_bool().unwrap_or(false);
         if !approved {

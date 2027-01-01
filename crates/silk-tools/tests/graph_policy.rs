@@ -359,6 +359,7 @@ fn world_with(log: Arc<Mutex<Vec<(String, J)>>>, danger: bool) -> WeaveControlCl
                     json!({"uid": "n1", "kind": "ChoiceNode", "title": "choice"}),
                     json!({"uid": "m1", "kind": "ManualSave", "title": "save"}),
                     json!({"uid": "d1", "kind": "DisplayOnly", "title": "show"}),
+                    json!({"uid": "w1", "kind": "silk.workspace", "title": "workspace"}),
                 ];
                 if danger {
                     nodes.push(json!({"uid": "x1", "kind": "DangerNode", "title": "danger"}));
@@ -394,6 +395,11 @@ fn world_with(log: Arc<Mutex<Vec<(String, J)>>>, danger: bool) -> WeaveControlCl
                 "x1" => Ok(json!({
                     "uid": "x1", "kind": "DangerNode", "title": "danger",
                     "inputs": [], "outputs": [{"name": "result", "datatype": "float", "connected": false}],
+                    "params": [],
+                })),
+                "w1" => Ok(json!({
+                    "uid": "w1", "kind": "silk.workspace", "title": "workspace",
+                    "inputs": [], "outputs": [],
                     "params": [],
                 })),
                 uid => {
@@ -785,6 +791,35 @@ async fn pressing_a_node_action_guards_the_agent_path() {
         log.lock().unwrap().iter().filter(|(m, _)| m == "node.press").count(),
         calls,
         "the guarded press never reached Weave"
+    );
+}
+
+#[tokio::test]
+async fn force_remove_is_only_for_the_person_at_the_window() {
+    let log = Arc::new(Mutex::new(vec![]));
+    let slot = GraphSlot::default();
+    let binding = GraphBinding::new(world(log.clone()), "");
+    binding.scope.lock().unwrap().placed("w1");
+    slot.bind(Some(binding));
+    let press = graph_tools(Whitelist::new(["silk.workspace"]), &slot)
+        .into_iter()
+        .find(|t| t.name() == graph::OP_PRESS)
+        .unwrap();
+    for args in [
+        json!({"uid": "w1", "action": "btn_force_remove"}),
+        json!({"uid": "w1", "action": "btn_force_remove", "approved": true}),
+    ] {
+        let out: J =
+            serde_json::from_str(&press.call(args.as_object().cloned().unwrap(), &ctx()).await.unwrap())
+                .unwrap();
+        assert_eq!(out["ok"], false, "{out}");
+        let message = out["message"].as_str().unwrap();
+        assert!(message.contains("Only the person at the window"), "{message}");
+        assert!(message.contains("Force remove"), "{message}");
+    }
+    assert!(
+        !log.lock().unwrap().iter().any(|(m, _)| m == "node.press"),
+        "no agent press reached Weave, approved or not"
     );
 }
 
