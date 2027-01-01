@@ -32,7 +32,7 @@
 //!   and how it ends).
 //! * [`sinks`] — `PrintSink` (what `silk-cli` prints with),
 //!   `RecordingSink` (what a test reads), and `RecordingDetachedLive`.
-//! * [`ports`] — `validate(port_type, &Value)` for all 23 port types in
+//! * [`ports`] — `validate(port_type, &Value)` for all 24 port types in
 //!   `silk-wire`, ported from Python `nodes/silk_ports.py`.
 //! * [`registry`] — `catalog()` and `kind(id)`. A V6 class name is not a kind,
 //!   so a v6 `.weave` file that names one fails as an unknown kind.
@@ -67,6 +67,7 @@ pub mod kinds;
 pub mod ports;
 pub mod registry;
 pub mod sinks;
+pub mod workspace;
 
 pub use contract::{violations, DECLARATION_SCHEMA, DECLARATION_SCHEMA_SHA256};
 pub use declaration::control_violations;

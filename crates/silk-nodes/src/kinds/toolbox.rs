@@ -56,6 +56,7 @@ use serde_json::{json, Map, Value};
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
+use crate::workspace::{self, Workspace};
 
 use super::controls;
 use super::parse_declaration;
@@ -229,7 +230,8 @@ pub fn selection_entry(selection: &[String], offered: &BTreeSet<String>) -> Opti
 
 /// The `silk_toolbox` descriptor one box describes.
 pub fn descriptor(inputs: &PortValues, spec: &ToolboxSpec<'_>) -> Value {
-    let ToolboxSpec { roots, max_read_kib, selection, offered, hooks, level, ingest_before } = *spec;
+    let ToolboxSpec { roots, max_read_kib, selection, offered, hooks, level, ingest_before, workspace } =
+        *spec;
     let toolchains = inputs.get("toolchains").cloned().unwrap_or(Value::Null);
     let mcp = inputs.get("mcp").cloned().unwrap_or(Value::Null);
     let mut recipe: Vec<Value> = Vec::new();
@@ -259,6 +261,7 @@ pub fn descriptor(inputs: &PortValues, spec: &ToolboxSpec<'_>) -> Value {
         "mcp": mcp,
         "plan": inputs.get("plan").cloned().unwrap_or(Value::Null),
         "embedding_model": inputs.get("embedding_model").cloned().unwrap_or(Value::Null),
+        "workspace": workspace.map(Workspace::to_value).unwrap_or(Value::Null),
     })
 }
 
@@ -272,6 +275,7 @@ pub struct ToolboxSpec<'a> {
     pub hooks: &'a Hooks,
     pub level: &'a str,
     pub ingest_before: &'a str,
+    pub workspace: Option<&'a Workspace>,
 }
 
 /// The status line: what was ticked, over how many roots, with how many hooks.
@@ -327,6 +331,12 @@ pub fn offered_of(toolbox: &Value) -> Vec<String> {
     strings(toolbox.get("offered"))
 }
 
+/// The workspace a toolbox carries, when a Workspace node is wired into it.
+pub fn workspace_of(toolbox: &Value) -> Option<Workspace> {
+    let value = toolbox.get("workspace")?;
+    workspace::Workspace::from_value(value).ok().flatten()
+}
+
 /// The sandbox roots a toolbox's `sandbox` names, or its `roots`.
 ///
 /// The descriptor states both — `sandbox.allowed_paths` is what a sandbox was
@@ -377,7 +387,21 @@ impl SilkKernel for ToolboxKernel {
     }
 
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let roots = inputs.paths("sandbox_roots")?;
+        let workspace_value = inputs.get("workspace").cloned().unwrap_or(Value::Null);
+        let workspace = match crate::ports::validate("silk_workspace", &workspace_value) {
+            Ok(()) => Workspace::from_value(&workspace_value).map_err(NodeError::new)?,
+            Err(error) => {
+                cx.display("status", json!(format!("Invalid workspace: {}", error.message)));
+                return Ok(Outputs::new().with("toolbox", Value::Null).with("root_paths", json!([])));
+            }
+        };
+        let mut roots = inputs.paths("sandbox_roots")?;
+        if let Some(workspace) = &workspace {
+            let folder = workspace.folder.trim().to_string();
+            let key = workspace::path_key(std::path::Path::new(&folder));
+            roots.retain(|root| workspace::path_key(std::path::Path::new(root)) != key);
+            roots.insert(0, folder);
+        }
         if roots.is_empty() {
             // Python's early return: no roots is a node to wire, not a failure.
             cx.display("status", json!(NO_ROOTS));
@@ -403,6 +427,7 @@ impl SilkKernel for ToolboxKernel {
             hooks: &hooks,
             level: &level,
             ingest_before: &ingest_before,
+            workspace: workspace.as_ref(),
         };
         let toolbox = descriptor(inputs, &spec);
         cx.display("status", json!(status(&selection, &roots, &hooks)));
@@ -483,6 +508,45 @@ mod tests {
         assert_eq!(outputs.get("root_paths"), Some(&json!(["C:/work"])));
         assert_eq!(status, "2 tool(s) ticked  ·  1 sandbox root(s)  ·  0 hook(s)");
         ports::validate("silk_toolbox", toolbox).expect("a silk_toolbox");
+    }
+
+    #[test]
+    fn a_workspace_is_the_first_root_and_travels_in_the_descriptor() {
+        let workspace_value = json!({
+            "project": "C:/project",
+            "folder": "C:/shared-worktree",
+            "branch": "feature/one",
+            "shared": true
+        });
+        let inputs = wired().with("workspace", workspace_value.clone());
+        let (_kernel, outputs, status) = compute(inputs);
+        let toolbox = outputs.get("toolbox").expect("toolbox");
+        assert_eq!(toolbox["roots"], json!(["C:/shared-worktree", "C:/work"]));
+        assert_eq!(
+            toolbox["sandbox"]["allowed_paths"],
+            json!(["C:/shared-worktree", "C:/work"]),
+            "the sandbox's first root is the worktree"
+        );
+        assert_eq!(outputs.get("root_paths"), Some(&json!(["C:/shared-worktree", "C:/work"])));
+        assert_eq!(toolbox["workspace"], workspace_value);
+        assert_eq!(
+            workspace_of(toolbox),
+            Workspace::from_value(&workspace_value).unwrap(),
+            "a toolset and an agent read the same workspace back"
+        );
+        assert!(status.contains("2 sandbox root(s)"), "{status}");
+
+        // A workspace alone is a root, even with no sandbox_roots wire.
+        let only =
+            PortValues::new().with("workspace", workspace_value.clone()).with("enabled_tools", json!([]));
+        let (_kernel, outputs, _status) = compute(only);
+        assert_eq!(outputs.get("root_paths"), Some(&json!(["C:/shared-worktree"])));
+        assert_eq!(outputs.get("toolbox").expect("toolbox")["workspace"], workspace_value);
+
+        let bad = PortValues::new().with("workspace", json!({"project": "C:/project"}));
+        let (_kernel, outputs, status) = compute(bad);
+        assert!(outputs.get("toolbox").unwrap().is_null());
+        assert!(status.contains("Invalid workspace") && status.contains("folder"), "{status}");
     }
 
     #[test]

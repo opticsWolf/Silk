@@ -62,6 +62,7 @@ use crate::kernel::{
 };
 use crate::ports;
 use crate::registry::KindEntry;
+use crate::workspace::{self, Workspace};
 
 use super::agent::{self, AgentKernel};
 use super::model_wire;
@@ -587,7 +588,22 @@ async fn run_child(
         .filter(|names| !names.is_empty())
         .or_else(|| spec.toolset.as_ref().map(toolbox::offered_of))
         .unwrap_or_default();
-    let roots = spec.toolset.as_ref().map(toolbox::sandbox_roots).unwrap_or_default();
+    let mut roots = spec.toolset.as_ref().map(toolbox::sandbox_roots).unwrap_or_default();
+    let workspace_value =
+        spec.toolset.as_ref().and_then(|toolset| toolset.get("workspace")).cloned().unwrap_or(Value::Null);
+    ports::validate("silk_workspace", &workspace_value).map_err(|error| error.message)?;
+    let workspace =
+        Workspace::from_value(&workspace_value).map_err(|message| format!("'workspace' {message}"))?;
+    if let Some(workspace) = &workspace {
+        let folder = workspace.folder.clone();
+        let key = workspace::path_key(std::path::Path::new(&folder));
+        roots.retain(|root| workspace::path_key(std::path::Path::new(root)) != key);
+        roots.insert(0, folder);
+    } else if let Some(root) = roots.first() {
+        if let Some(shared) = workspace::shared_worktree_hint(std::path::Path::new(root)) {
+            return Err(workspace::shared_worktree_message(&shared));
+        }
+    }
     let mut boxed: ToolBox = agent::toolbox_for(Some(runtime), &selection, &roots, &Value::Null);
     if let Some(recipe) = spec.toolset.as_ref().and_then(toolbox::knowledge_recipe) {
         for tool in agent::knowledge_tools(runtime, &recipe) {
@@ -617,12 +633,49 @@ async fn run_child(
         lp = lp.tools(Arc::new(boxed));
     }
     let child_control = ctx.control.child(worker_name);
-    lp = lp.control(child_control);
+    lp = lp.control(child_control.clone());
     let run_id = RunId::new(format!("delegate-{}", worker_name));
     let registration = runtime
         .runs
         .start(RunSpec::new(run_id).agent(worker_name.to_string()))
         .map_err(|error| format!("'{worker_name}' could not start: {error}"))?;
+    let run_control = registration.control().clone();
+    let _turn = match &workspace {
+        Some(workspace) => {
+            let waiting_live = live.clone();
+            let stop_wait = {
+                let child_control = child_control.clone();
+                let run_control = run_control.clone();
+                async move {
+                    tokio::select! {
+                        _ = child_control.stopped() => {}
+                        _ = run_control.stopped() => {}
+                    }
+                }
+            };
+            match workspace::take_turn(
+                workspace,
+                worker_name,
+                Some(&run_control),
+                Some(&ctx.control),
+                |line| {
+                    if let Some(live) = &waiting_live {
+                        live.display(agent::STATUS_CONTROL, json!(line));
+                    }
+                },
+                stop_wait,
+            )
+            .await
+            {
+                Ok(turn) => Some(turn),
+                Err(error) => {
+                    drop(registration);
+                    return Err(error.to_string());
+                }
+            }
+        }
+        None => None,
+    };
     let (task_handle, mut events) = registration.spawn(lp, silk_core::RunInput::text(task));
     while let Some(event) = events.recv().await {
         // D54: a worker's event is attributable — the `worker` half of the
@@ -639,6 +692,7 @@ async fn run_child(
             );
         }
     }
+    drop(_turn);
     match task_handle.wait().await {
         Ok((_lp, outcome)) => {
             let text = outcome.text();
@@ -848,7 +902,8 @@ mod tests {
                 "budget",
                 "classifier",
                 "workers",
-                "max_depth"
+                "max_depth",
+                "workspace"
             ],
             "V6's order, which a saved wire is read in"
         );

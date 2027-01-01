@@ -61,7 +61,7 @@ fn every_type_string_parses_back() {
 fn the_port_types_are_pythons_with_their_colours() {
     let names: Vec<&str> = PORT_TYPES.iter().map(|p| p.name).collect();
     let unique: BTreeSet<&str> = names.iter().copied().collect();
-    assert_eq!(unique.len(), 23);
+    assert_eq!(unique.len(), 24);
     // The types Python has no colour for: three plain `dict` wires, and the one
     // v7 port that splits a chat handle off from an embedder's.
     let uncoloured: Vec<&str> = PORT_TYPES.iter().filter(|p| p.color.is_none()).map(|p| p.name).collect();

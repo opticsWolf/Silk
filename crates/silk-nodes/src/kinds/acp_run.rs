@@ -46,6 +46,7 @@ use silk_wire::RunId;
 use tokio::sync::watch;
 
 use crate::kernel::{DetachedLive, DetachedOutcome, NodeError, Outputs};
+use crate::workspace::{self, Workspace};
 
 use super::acp_agent::{DONE_PORT, EVENTS_PORT, RESPONSE_PORT, SESSION_PORT, STATUS_CONTROL};
 use super::acp_presets::{mode_of, Approval, Preset};
@@ -193,6 +194,8 @@ pub struct Order {
     pub cwd: PathBuf,
     /// How long one turn may work.
     pub limit: Duration,
+    /// The worktree this run takes its turn in, when a Workspace is wired.
+    pub workspace: Option<Workspace>,
 }
 
 impl Order {
@@ -488,6 +491,37 @@ impl AcpJob {
         let control = registration.control().clone();
         // Before the program starts, which may take a while or fail.
         ears.asked(&self.order.prompt, true);
+        let _turn = match self.order.workspace.as_ref() {
+            Some(workspace) => {
+                let waiting = Arc::clone(&ears);
+                match workspace::take_turn(
+                    workspace,
+                    self.order.preset.label(),
+                    Some(&control),
+                    None,
+                    move |line| waiting.status(line),
+                    control.stopped(),
+                )
+                .await
+                {
+                    Ok(turn) => Some(turn),
+                    Err(error) => {
+                        let message = error.to_string();
+                        let waiting = merge_texts(&control.end());
+                        let (_state, cleared) = self.keep(self.branch.turns.clone(), &waiting);
+                        if cleared {
+                            live.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
+                        }
+                        drop(registration);
+                        let name = self.order.preset.label();
+                        ears.status(format!("{name}: {message}"));
+                        live.finish(DetachedOutcome::failed(&NodeError::new(message)));
+                        return;
+                    }
+                }
+            }
+            None => None,
+        };
         let ended = self.converse(&ears, &control).await;
         let waiting = merge_texts(&control.end());
         let (turns, tools, steps) = {

@@ -105,6 +105,11 @@
         "name": "max_depth",
         "type": "int",
         "description": "How deep delegation may nest: 1 calls workers, 2 lets a worker delegate once."
+      },
+      {
+        "name": "workspace",
+        "type": "silk_workspace",
+        "description": "Worktree from a Workspace node; the run and its workers take turns in it."
       }
     ],
     "outputs": [

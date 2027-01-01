@@ -129,8 +129,14 @@ impl RunControl {
         self.0.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn parent(&self) -> Option<RunControl> {
+    /// The control this one belongs to, if it is a delegated worker's.
+    pub fn parent(&self) -> Option<RunControl> {
         self.0.parent.as_ref().and_then(Weak::upgrade).map(RunControl)
+    }
+
+    /// Whether these two handles control the same run.
+    pub fn same(&self, other: &RunControl) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     fn changed(&self) {

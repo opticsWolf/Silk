@@ -5,7 +5,8 @@
 //!
 //! Python's `nodes/silk_ports.py` registers 19 custom types; three more
 //! (`events`, `gen_params`, `pool_info`) are plain `dict` wires there and get
-//! a real type in Rust, and `embedder_model` splits one Python type in two.
+//! a real type in Rust, `embedder_model` splits one Python type in two, and
+//! `silk_workspace` is the worktree a Workspace node hands on.
 //! Names and colours are kept exactly, so a V6 graph's wires keep their type
 //! and their colour.
 //!
@@ -36,9 +37,10 @@ const fn port(name: &'static str, color: Option<u16>, summary: &'static str) -> 
     PortType { name, color, summary }
 }
 
-/// Every Silk port type, in the order Python registers them, then the four
-/// that were plain dicts there or that `v7` splits out of one.
-pub const PORT_TYPES: [PortType; 23] = [
+/// Every Silk port type, in the order Python registers them, then the five
+/// that were plain dicts there, that `v7` splits out of one, or that are Silk's
+/// own worktree handle.
+pub const PORT_TYPES: [PortType; 24] = [
     port(
         "model_handle",
         Some(232),
@@ -66,6 +68,11 @@ pub const PORT_TYPES: [PortType; 23] = [
     port("gen_params", None, "generation parameters"),
     port("pool_info", None, "the status of the local model pools"),
     port("embedder_model", None, "an embedding model: its backend, its pool and the space it fills"),
+    port(
+        "silk_workspace",
+        Some(154),
+        "a git worktree: its project, folder, branch and whether agents take turns in it",
+    ),
 ];
 
 /// The port type called `name`.
