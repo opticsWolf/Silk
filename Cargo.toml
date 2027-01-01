@@ -153,9 +153,10 @@ windows-sys = "0.61"
 libc = "0.2"
 tempfile = "3"
 # §A5.4: one answer to "does this child's whole tree die with us", for every
-# child Silk starts. process-wrap spawns suspended, assigns the Job Object and
-# resumes on Windows (`CREATE_SUSPENDED` → `AssignProcessToJobObject` →
-# `ResumeThread`), and puts the child in its own process group on Unix — so
+# child Silk starts. On Windows process-wrap spawns suspended and assigns the
+# Job Object, and `silk-sandbox` resumes the child (`CREATE_SUSPENDED` →
+# `AssignProcessToJobObject` → `NtResumeProcess`); on Unix it puts the child in
+# its own process group — so
 # nothing can fork its way out between the spawn and the assignment. `silk-mcp`
 # already used it; `silk-sandbox::process` is now the one wrapper over it.
 process-wrap = { version = "10", features = ["tokio1", "std"] }

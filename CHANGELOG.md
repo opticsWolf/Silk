@@ -39,6 +39,9 @@
 
 ### Changed
 
+- **Programs start faster on Windows.** Starting a tool, a git command or a
+  helper took about a quarter of a second longer than needed on a PC with
+  many programs open.
 - The list shows only the hooks that run. A saved graph that names another one
   still loads, and the name is ignored.
 

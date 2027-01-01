@@ -903,7 +903,9 @@ fn force_remove_action_returns_before_the_person_answers() {
     let folder = PathBuf::from(&workspace.folder);
     let started = Instant::now();
     let sink = press(&mut kernel, Some(&runtime), node::FORCE_REMOVE);
-    assert!(started.elapsed() < Duration::from_secs(10), "the action call did not wait for the person");
+    // Nobody has answered yet; a call that waited would take all of it. The rest
+    // is slack for a busy machine, where a dozen git calls take their time.
+    assert!(started.elapsed() < node::FORCE_REMOVE_WAIT / 2, "the action call did not wait for the person");
     let status = shown(&sink, "status");
     assert!(status.contains("Waiting for an answer") && status.contains("background"), "{status}");
     assert!(folder.is_dir(), "nothing is removed before the answer");

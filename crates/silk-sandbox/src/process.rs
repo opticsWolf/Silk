@@ -347,9 +347,11 @@ pub fn wrap(command: Command) -> CommandWrap {
         // No console window for a command that came from a graph, and the
         // job's `KILL_ON_JOB_CLOSE` (`KillOnDrop`) so the tree dies with the
         // last handle however this process ends.
-        wrapped.wrap(CreationFlags(no_window_flags()));
+        // `resume::Resume` comes last: it starts the child the job now holds.
+        wrapped.wrap(CreationFlags(guarded_flags()));
         wrapped.wrap(JobObject);
         wrapped.wrap(KillOnDrop);
+        wrapped.wrap(resume::Resume);
     }
     #[cfg(unix)]
     wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());
@@ -809,9 +811,11 @@ pub fn wrap_std(command: std::process::Command) -> StdCommandWrap {
     {
         use process_wrap::std::{CreationFlags, JobObject};
         // `CreationFlags` replaces the command's own flags, so it goes first,
-        // exactly as in `wrap`; the job then suspends, assigns and resumes.
-        wrapped.wrap(CreationFlags(no_window_flags()));
+        // exactly as in `wrap`; the job takes the suspended child, and
+        // `resume::Resume` starts it.
+        wrapped.wrap(CreationFlags(guarded_flags()));
         wrapped.wrap(JobObject);
+        wrapped.wrap(resume::Resume);
     }
     #[cfg(unix)]
     wrapped.wrap(process_wrap::std::ProcessGroup::leader());
@@ -924,10 +928,88 @@ fn no_window(command: &mut Command) {
 }
 
 /// The same flag, for [`process_wrap`]'s `CreationFlags` wrapper, which
-/// replaces whatever the command carried.
+/// replaces whatever the command carried. Asking for `CREATE_SUSPENDED` here
+/// makes the `JobObject` wrapper leave the resume to [`resume::Resume`].
 #[cfg(windows)]
-fn no_window_flags() -> windows::Win32::System::Threading::PROCESS_CREATION_FLAGS {
-    windows::Win32::System::Threading::PROCESS_CREATION_FLAGS(tree::CREATE_NO_WINDOW)
+fn guarded_flags() -> windows::Win32::System::Threading::PROCESS_CREATION_FLAGS {
+    use windows::Win32::System::Threading::{CREATE_SUSPENDED, PROCESS_CREATION_FLAGS};
+    PROCESS_CREATION_FLAGS(tree::CREATE_NO_WINDOW) | CREATE_SUSPENDED
+}
+
+/// Starting a child that was created suspended and is now in its job.
+///
+/// `process_wrap` can do this itself, but it looks for the child's thread in a
+/// snapshot of every thread on the machine, which took a quarter of a second
+/// per child on a desktop with 8,600 threads. `NtResumeProcess` takes the
+/// process handle we already hold. The order is unchanged: suspended, assigned
+/// to the job, then resumed, so nothing runs outside the job.
+#[cfg(windows)]
+mod resume {
+    use std::io::{Error, Result};
+    use std::os::windows::io::{AsRawHandle, BorrowedHandle};
+
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    extern "system" {
+        fn NtResumeProcess(process: *mut std::ffi::c_void) -> i32;
+    }
+
+    /// Resume every thread of *process*.
+    pub fn resume(process: BorrowedHandle<'_>) -> Result<()> {
+        // SAFETY: the handle is borrowed, so it is open for the whole call, and
+        // the call takes nothing else.
+        let status = unsafe { NtResumeProcess(process.as_raw_handle()) };
+        if status < 0 {
+            return Err(Error::other(format!("NtResumeProcess failed: 0x{status:08x}")));
+        }
+        Ok(())
+    }
+
+    /// The last wrapper of a guarded command.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Resume;
+
+    macro_rules! resume_wrapper {
+        ($side:ident) => {
+            impl process_wrap::$side::CommandWrapper for Resume {
+                fn wrap_child(
+                    &mut self,
+                    mut child: Box<dyn process_wrap::$side::ChildWrapper>,
+                    _core: &process_wrap::$side::CommandWrap,
+                ) -> Result<Box<dyn process_wrap::$side::ChildWrapper>> {
+                    let resumed = match child.process_handle().or_else(|| {
+                        child
+                            .try_inner_child()
+                            .and_then(|inner| process_wrap::$side::ChildWrapper::process_handle(inner))
+                    }) {
+                        Some(handle) => resume(handle),
+                        None => Err(Error::other("the child has no process handle")),
+                    };
+                    if let Err(error) = resumed {
+                        // Never leave a suspended process behind.
+                        let _ = child.start_kill();
+                        return Err(error);
+                    }
+                    Ok(child)
+                }
+            }
+        };
+    }
+
+    resume_wrapper!(std);
+    resume_wrapper!(tokio);
+
+    #[cfg(test)]
+    mod tests {
+        use std::os::windows::io::AsHandle;
+
+        /// A handle that is not a process is an error, not a silent success: a
+        /// child that was not resumed would otherwise hang its caller.
+        #[test]
+        fn a_child_that_cannot_be_resumed_is_an_error() {
+            let file = tempfile::tempfile().unwrap();
+            assert!(super::resume(file.as_handle()).is_err());
+        }
+    }
 }
 
 #[cfg(windows)]
