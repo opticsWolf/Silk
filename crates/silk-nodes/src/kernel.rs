@@ -62,6 +62,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use silk_runtime::SilkRuntime;
 
+use crate::kinds::talk::{SharedTalk, TalkEdit};
 use crate::ports::PortError;
 
 /// One node kind's logic.
@@ -129,6 +130,24 @@ pub trait SilkKernel: Send {
 
     /// Restore what [`get_state`](SilkKernel::get_state) wrote.
     fn set_state(&mut self, _state: &Value) {}
+
+    /// The node's conversations, for an agent kind.
+    fn talk(&self) -> Option<SharedTalk> {
+        None
+    }
+
+    /// Bring a saved conversation's ledger turns and row ids into the shared
+    /// talk before the panel reads or edits it. Kinds without that restore do
+    /// nothing.
+    fn restore_talk(&mut self, _cx: &mut SilkCx<'_>) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    /// Change the conversations; the answer is the text for the composer.
+    /// Only called while no run is live.
+    fn edit_talk(&mut self, _edit: &TalkEdit, _cx: &mut SilkCx<'_>) -> Result<Option<String>, NodeError> {
+        Err(NodeError::new("this node has no conversations to edit"))
+    }
 
     /// Run a control's action (`Action` role): a button, a menu item.
     fn on_action(&mut self, _action: &str, _cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {

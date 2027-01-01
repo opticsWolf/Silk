@@ -140,7 +140,11 @@ impl SilkNode {
                 }
             }
             slot.host_state = state.map(str::to_string);
-        } else if let Some(finished) = finished {
+        }
+        // A finished run builds its state from the kernel's latest shared
+        // state, so it is applied after any host snapshot rather than dropped
+        // when that snapshot differs.
+        if let Some(finished) = finished {
             slot.kernel.set_state(&finished);
         }
         slot
@@ -222,5 +226,64 @@ impl Nodes {
     pub fn by_uid(&self, uid: &str) -> Option<Arc<SilkNode>> {
         let map = self.lock();
         map.values().find(|node| node.uid == uid).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use silk_nodes::{NodeError, Outputs, PortValues, SilkCx};
+
+    struct FakeKernel {
+        state: J,
+    }
+
+    impl SilkKernel for FakeKernel {
+        fn declaration() -> J {
+            J::Null
+        }
+
+        fn compute(&mut self, _inputs: &PortValues, _cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+            Ok(Outputs::new())
+        }
+
+        fn get_state(&self) -> J {
+            self.state.clone()
+        }
+
+        fn set_state(&mut self, state: &J) {
+            self.state = state.clone();
+        }
+    }
+
+    fn node() -> SilkNode {
+        SilkNode::new("fake", "1", 1, Box::new(FakeKernel { state: serde_json::json!({"version": 0}) }))
+    }
+
+    #[test]
+    fn an_older_host_state_does_not_undo_an_out_of_band_edit() {
+        let node = node();
+        let old = node.state().to_string();
+        drop(node.prepare(Some(&old)));
+        {
+            let mut slot = node.kernel();
+            slot.kernel.set_state(&serde_json::json!({"version": 1, "edited": true}));
+            // AgentUi::send_state deliberately leaves host_state at the old text.
+        }
+        let state = node.prepare(Some(&old)).kernel.get_state();
+        assert_eq!(state, serde_json::json!({"version": 1, "edited": true}));
+    }
+
+    #[test]
+    fn a_finished_state_survives_a_different_host_snapshot() {
+        let node = node();
+        let old = node.state().to_string();
+        drop(node.prepare(Some(&old)));
+        node.park_finished_state(serde_json::json!({"version": 2, "finished": true}));
+        let state = node
+            .prepare(Some(&serde_json::json!({"version": 1, "host": true}).to_string()))
+            .kernel
+            .get_state();
+        assert_eq!(state, serde_json::json!({"version": 2, "finished": true}));
     }
 }

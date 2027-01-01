@@ -406,6 +406,7 @@ impl Service {
         let mut sink = InlineFrames::new(out.clone());
         let uid = node.uid.clone();
         if kinds::is_agent_kind(kind) {
+            self.inner.agent_ui.apply_first_options(&uid, slot.kernel.as_mut());
             // What a person wrote before this node ever ran is what it runs with.
             if let Some(prompt) = self.inner.agent_ui.first_prompt(&uid) {
                 let mut cx = SilkCx::new(runtime, &uid, &mut sink);

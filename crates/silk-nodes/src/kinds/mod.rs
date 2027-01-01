@@ -145,6 +145,7 @@ macro_rules! descriptor_node {
 }
 
 pub mod acp_agent;
+pub mod acp_options;
 pub mod acp_presets;
 pub mod acp_run;
 pub mod acp_told;
@@ -196,6 +197,7 @@ pub mod remote_model;
 pub mod reranker_loader;
 pub mod role;
 pub mod sub_agent;
+pub mod talk;
 pub mod task;
 pub mod task_hub;
 pub mod tool_loader;

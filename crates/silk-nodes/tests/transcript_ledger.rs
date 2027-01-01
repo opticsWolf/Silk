@@ -26,13 +26,14 @@ use silk_okf::DaemonOptions;
 use serde_json::{json, Value};
 use silk_core::fake::{FakeEngine, Reply};
 use silk_ledger::registry::LedgerKind;
-use silk_ledger::transcript::TranscriptLedger;
+use silk_ledger::transcript::{Links, TranscriptLedger};
 use silk_nodes::kernel::{ComputeOutcome, DetachedOutcome, PortValues, SilkCx, SilkKernel};
 use silk_nodes::kinds::agent::{
     AgentKernel, EngineFactory, RESPONSE_PORT, STATUS_CONTROL, TRANSCRIPT_LEDGER_CONTROL,
 };
 use silk_nodes::kinds::model_wire;
 use silk_nodes::kinds::orchestrator::OrchestratorKernel;
+use silk_nodes::kinds::talk::TalkEdit;
 use silk_nodes::sinks::{Frame, RecordingDetachedLive, RecordingSink};
 use silk_runtime::{RuntimeConfig, SilkRuntime};
 
@@ -128,8 +129,25 @@ fn text_of(turn: &Value) -> &str {
 }
 
 /// The roles of a turn list, oldest first: `["user", "assistant", …]`.
-fn roles(turns: &[Value]) -> Vec<String> {
-    turns.iter().map(|turn| turn["role"].as_str().unwrap_or_default().to_string()).collect()
+fn roles(turns: impl AsRef<[Value]>) -> Vec<String> {
+    turns.as_ref().iter().map(|turn| turn["role"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// The ledger keeps a new row's id beside the payload, while the node keeps it
+/// on the turn. Compare the messages without that one piece of row metadata;
+/// roles, content, tool calls and timestamps still have to match exactly.
+fn without_row_ids(turns: impl AsRef<[Value]>) -> Vec<Value> {
+    turns
+        .as_ref()
+        .iter()
+        .map(|turn| {
+            let mut turn = turn.clone();
+            if let Some(fields) = turn.as_object_mut() {
+                fields.remove("id");
+            }
+            turn
+        })
+        .collect()
 }
 
 /// The last status line a recording sink saw.
@@ -162,6 +180,12 @@ fn run_sync(
     let mut cx = SilkCx::new(runtime, "uid-agent", sink);
     let outputs = kernel.compute(inputs, &mut cx).expect("a synchronous run answers");
     outputs.get(RESPONSE_PORT).cloned().unwrap_or(Value::Null)
+}
+
+fn edit(kernel: &mut AgentKernel, runtime: &Arc<SilkRuntime>, edit: TalkEdit) -> Option<String> {
+    let mut sink = RecordingSink::new();
+    let mut cx = SilkCx::new(runtime, "uid-agent", &mut sink);
+    kernel.edit_talk(&edit, &mut cx).expect("the conversation edit")
 }
 
 #[test]
@@ -242,7 +266,7 @@ fn a_wired_root_gets_the_turns_lazily_and_only_once() {
     assert_eq!(kernel.persisted_turns(), kernel.history().len(), "every turn is in the file");
     assert_eq!(roles(kernel.history()), ["user", "assistant"]);
     let stored = context(&runtime, root, &first);
-    assert_eq!(stored, kernel.history(), "the file reads back as the turns the loop kept");
+    assert_eq!(stored, without_row_ids(kernel.history()), "the file reads back as the turns the loop kept");
     assert_eq!(text_of(&stored[0]), "ask something");
     assert_eq!(text_of(&stored[1]), "the first answer");
 
@@ -250,12 +274,12 @@ fn a_wired_root_gets_the_turns_lazily_and_only_once() {
     // duplicate of the first pair, and one conversation id.
     let answer = run_sync(&mut kernel, &runtime, &agent_inputs(Some(root)), &mut sink);
     assert_eq!(answer, json!("the second answer"));
-    assert_eq!(kernel.ledger_conv_id(), Some(first.as_str()), "the same conversation");
+    assert_eq!(kernel.ledger_conv_id().as_deref(), Some(first.as_str()), "the same conversation");
     assert_eq!(kernel.persisted_turns(), kernel.history().len());
     assert_eq!(roles(kernel.history()), ["user", "assistant", "user", "assistant"]);
     let stored = context(&runtime, root, &first);
     assert_eq!(stored.len(), 4, "four turns, not six: {stored:?}");
-    assert_eq!(stored, kernel.history());
+    assert_eq!(stored, without_row_ids(kernel.history()));
     assert_eq!(text_of(&stored[3]), "the second answer");
 
     let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
@@ -313,8 +337,8 @@ fn clear_opens_a_new_conversation_and_leaves_the_old_one_in_the_file() {
     // The cleared conversation is still a record: a transcript is not a window.
     assert_eq!(context(&runtime, root, &old).len(), 2, "the old conversation is intact");
     assert_eq!(context(&runtime, root, &new).len(), 2, "the new one starts empty");
-    assert_eq!(roles(&context(&runtime, root, &new)), ["user", "assistant"]);
-    assert_eq!(context(&runtime, root, &new), kernel.history());
+    assert_eq!(roles(context(&runtime, root, &new)), ["user", "assistant"]);
+    assert_eq!(context(&runtime, root, &new), without_row_ids(kernel.history()));
 
     let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
@@ -339,12 +363,12 @@ fn a_saved_state_resumes_the_same_conversation_without_duplicating_it() {
     // appends the two new turns and repeats none of the old ones.
     let mut reopened = AgentKernel::new().with_engine_factory(scripted([Reply::text("the second answer")]));
     reopened.set_state(&saved);
-    assert_eq!(reopened.ledger_conv_id(), Some(conv.as_str()));
+    assert_eq!(reopened.ledger_conv_id().as_deref(), Some(conv.as_str()));
     assert_eq!(reopened.persisted_turns(), 2);
     run_sync(&mut reopened, &runtime, &inputs, &mut sink);
-    assert_eq!(reopened.ledger_conv_id(), Some(conv.as_str()));
+    assert_eq!(reopened.ledger_conv_id().as_deref(), Some(conv.as_str()));
     assert_eq!(context(&runtime, root, &conv).len(), 4, "two old turns and two new ones");
-    assert_eq!(context(&runtime, root, &conv), reopened.history());
+    assert_eq!(context(&runtime, root, &conv), without_row_ids(reopened.history()));
 
     // A state that kept the conversation but lost its turns resumes from the
     // file — and still appends only what the new run produced.
@@ -361,7 +385,7 @@ fn a_saved_state_resumes_the_same_conversation_without_duplicating_it() {
         roles(resumed.history())
     );
     assert_eq!(context(&runtime, root, &conv).len(), 6, "read back, then appended once: no duplicates");
-    assert_eq!(context(&runtime, root, &conv), resumed.history());
+    assert_eq!(context(&runtime, root, &conv), without_row_ids(resumed.history()));
 
     let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
@@ -394,14 +418,18 @@ fn a_detached_run_persists_its_turns_and_hands_the_cursor_back() {
     assert_eq!(saved["persisted_turns"], json!(turns.len()), "the state says what was written");
     assert_eq!(saved["ledger_root"], json!(root.display().to_string()));
     assert_eq!(displays[0].1, json!("Done."), "a written transcript is not a note");
-    assert_eq!(context(&runtime, root, &conv), *turns, "the file holds exactly the run's turns");
-    assert_eq!(roles(&context(&runtime, root, &conv)), ["user", "assistant"]);
+    assert_eq!(
+        context(&runtime, root, &conv),
+        without_row_ids(turns),
+        "the file holds exactly the run's turns"
+    );
+    assert_eq!(roles(context(&runtime, root, &conv)), ["user", "assistant"]);
 
     // The host applies what the run handed back, and the next run appends.
     let mut reopened = AgentKernel::new().with_engine_factory(scripted([Reply::text("again")]));
     reopened.set_state(&saved);
     run_sync(&mut reopened, &runtime, &agent_inputs(Some(root)), &mut sink);
-    assert_eq!(reopened.ledger_conv_id(), Some(conv.as_str()), "the same conversation");
+    assert_eq!(reopened.ledger_conv_id().as_deref(), Some(conv.as_str()), "the same conversation");
     assert_eq!(context(&runtime, root, &conv).len(), 4);
 
     let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
@@ -424,7 +452,7 @@ fn the_orchestrator_persists_through_its_agent_half_on_both_paths() {
     let conv = kernel.agent().ledger_conv_id().expect("the agent half opened a conversation").to_string();
     assert_eq!(kernel.agent().persisted_turns(), kernel.agent().history().len());
     let stored = context(&runtime, root, &conv);
-    assert_eq!(stored, kernel.agent().history());
+    assert_eq!(stored, without_row_ids(kernel.agent().history()));
     assert_eq!(roles(&stored), ["user", "assistant"]);
     assert_eq!(text_of(&stored[1]), "delegated answer");
 
@@ -475,7 +503,11 @@ fn a_different_root_starts_a_new_conversation() {
     let two = kernel.ledger_conv_id().expect("a conversation in the second root").to_string();
     assert_ne!(one, two, "a conversation id belongs to one file");
     assert_eq!(context(&runtime, first.path(), &one).len(), 2, "the first root kept its two turns");
-    assert_eq!(context(&runtime, second.path(), &two), kernel.history(), "the second holds this run's");
+    assert_eq!(
+        context(&runtime, second.path(), &two),
+        without_row_ids(kernel.history()),
+        "the second holds this run's"
+    );
     assert_eq!(kernel.persisted_turns(), kernel.history().len());
 
     let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
@@ -509,4 +541,146 @@ fn a_ledger_that_cannot_be_written_costs_the_record_and_not_the_answer() {
     let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
     assert!(report.unfinished().is_empty(), "{}", report.describe());
     drop(state);
+}
+
+#[test]
+fn conversation_edits_fork_and_rewind_the_ledger_too() {
+    let (state, runtime) = runtime();
+    let project = tempfile::tempdir().expect("a temporary project");
+    let root = project.path();
+    let mut sink = RecordingSink::new();
+    let mut kernel = AgentKernel::new()
+        .with_engine_factory(scripted([Reply::text("the first answer"), Reply::text("the second answer")]));
+    let inputs = agent_inputs(Some(root));
+    run_sync(&mut kernel, &runtime, &inputs, &mut sink);
+    let old_conv = kernel.ledger_conv_id().expect("the parent ledger conversation");
+    let parent = kernel.conv_id();
+    let first = kernel.history()[0]["id"].as_str().expect("the first row id").to_string();
+
+    let draft = edit(&mut kernel, &runtime, TalkEdit::Fork { entry: first });
+    assert_eq!(draft.as_deref(), Some("ask something"));
+    assert!(kernel.history().is_empty());
+    assert_eq!(kernel.persisted_turns(), 0);
+    let fork_conv = kernel.ledger_conv_id().expect("the forked ledger conversation");
+    assert_ne!(fork_conv, old_conv);
+    assert_eq!(context(&runtime, root, &old_conv).len(), 2, "the parent ledger is unchanged");
+
+    run_sync(&mut kernel, &runtime, &inputs, &mut sink);
+    assert_eq!(kernel.history().len(), 2);
+    assert_eq!(kernel.persisted_turns(), 2);
+    assert_eq!(context(&runtime, root, &fork_conv).len(), 2);
+    assert_eq!(context(&runtime, root, &old_conv).len(), 2);
+
+    let first = kernel.history()[0]["id"].as_str().expect("the fork's first row id").to_string();
+    let draft = edit(&mut kernel, &runtime, TalkEdit::Rewind { entry: first });
+    assert_eq!(draft.as_deref(), Some("ask something"));
+    assert!(kernel.history().is_empty());
+    assert_eq!(kernel.ledger_conv_id().as_deref(), Some(fork_conv.as_str()));
+    assert_eq!(kernel.persisted_turns(), 0);
+    assert!(context(&runtime, root, &fork_conv).is_empty(), "the ledger head moved back too");
+    assert_eq!(context(&runtime, root, &old_conv).len(), 2);
+
+    edit(&mut kernel, &runtime, TalkEdit::Switch { branch: parent });
+    assert_eq!(kernel.ledger_conv_id().as_deref(), Some(old_conv.as_str()));
+    assert_eq!(kernel.history().len(), 2);
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
+    assert!(report.unfinished().is_empty(), "{}", report.describe());
+    drop(state);
+}
+
+#[test]
+fn a_released_state_reconciles_row_ids_without_repeating_its_prefix() {
+    let (state, runtime) = runtime();
+    let project = tempfile::tempdir().expect("a temporary project");
+    let root = project.path();
+    let (conv, first, second) = runtime.handle().block_on(async {
+        let path = LedgerKind::Transcript.path_in(root);
+        std::fs::create_dir_all(path.parent().expect("the ledger's folder")).expect("the folder");
+        let ledger = TranscriptLedger::open_at(&runtime.ledgers, &path).await.expect("a ledger");
+        let conv = ledger.create("Conversation", "tester").await.expect("a conversation");
+        let first = ledger
+            .append(
+                &conv,
+                json!({"role": "user", "content": "old question"}).as_object().unwrap().clone(),
+                Links { run_id: None, files: &[] },
+            )
+            .await
+            .unwrap();
+        let second = ledger
+            .append(
+                &conv,
+                json!({"role": "assistant", "content": "old answer"}).as_object().unwrap().clone(),
+                Links { run_id: None, files: &[] },
+            )
+            .await
+            .unwrap();
+        (conv, first, second)
+    });
+    let mut kernel = AgentKernel::new().with_engine_factory(scripted([Reply::text("new answer")]));
+    kernel.set_state(&json!({
+        "conv_id": "old-branch",
+        "session_id": "session-0",
+        "history": [
+            {"role": "user", "content": "old question"},
+            {"role": "assistant", "content": "old answer"}
+        ],
+        "ledger_root": root.display().to_string(),
+        "ledger_conv_id": conv.clone(),
+        "persisted_turns": 2
+    }));
+    assert_eq!(kernel.history()[0]["id"], "h0");
+    assert_eq!(kernel.history()[1]["id"], "h1");
+
+    let mut sink = RecordingSink::new();
+    run_sync(&mut kernel, &runtime, &agent_inputs(Some(root)), &mut sink);
+    let history = kernel.history();
+    assert_eq!(history.len(), 4, "{history:?}");
+    assert_eq!(history[0]["id"].as_str(), Some(first.as_str()));
+    assert_eq!(history[1]["id"].as_str(), Some(second.as_str()));
+    assert_eq!(kernel.ledger_conv_id().as_deref(), Some(conv.as_str()));
+    assert_eq!(kernel.persisted_turns(), 4);
+    assert_eq!(kernel.get_state()["ledger_row_ids"], json!(true));
+    let stored = context(&runtime, root, &conv);
+    assert_eq!(stored.len(), 4, "the old prefix was not appended again: {stored:?}");
+    assert_eq!(roles(stored.as_slice()), ["user", "assistant", "user", "assistant"]);
+    assert_eq!(text_of(&stored[0]), "old question");
+    assert_eq!(text_of(&stored[1]), "old answer");
+
+    let draft = edit(&mut kernel, &runtime, TalkEdit::Fork { entry: second.clone() });
+    assert_eq!(draft, None, "an assistant entry carries no composer draft");
+    assert_eq!(kernel.history().len(), 2);
+    assert_eq!(kernel.history()[0]["id"].as_str(), Some(first.as_str()));
+    assert_eq!(kernel.history()[1]["id"].as_str(), Some(second.as_str()));
+    let fork = kernel.ledger_conv_id().expect("the ledger fork succeeded");
+    assert_ne!(fork, conv);
+    assert_eq!(context(&runtime, root, &fork).len(), 2);
+    assert_eq!(context(&runtime, root, &conv).len(), 4, "the parent ledger is unchanged");
+
+    let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
+    assert!(report.unfinished().is_empty(), "{}", report.describe());
+    drop(state);
+}
+
+#[test]
+fn a_ledger_that_cannot_fork_leaves_the_talk_edited_with_no_cursor() {
+    let (_state, runtime) = runtime();
+    let project = tempfile::tempdir().expect("a temporary project");
+    let mut kernel = AgentKernel::new();
+    kernel.set_state(&json!({
+        "conv_id": "main",
+        "session_id": "session-0",
+        "history": [{"id": "not-a-row", "role": "user", "content": "hi"}],
+        "ledger_root": project.path().display().to_string(),
+        "ledger_conv_id": "missing",
+        "persisted_turns": 1
+    }));
+
+    let draft = edit(&mut kernel, &runtime, TalkEdit::Fork { entry: "not-a-row".to_string() });
+    assert_eq!(draft.as_deref(), Some("hi"));
+    assert!(kernel.history().is_empty(), "the in-memory fork still happened");
+    assert_eq!(kernel.ledger_conv_id(), None, "the next run starts a fresh ledger conversation");
+    assert_eq!(kernel.persisted_turns(), 0);
+    let talk = kernel.talk().expect("the shared talk");
+    assert_eq!(talk.lock().unwrap().branches().len(), 2);
+    let _ = runtime.shutdown_blocking();
 }

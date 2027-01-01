@@ -26,28 +26,31 @@
 //! node's pending list on the `decisions` display.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value as J};
 use silk_core::pictures;
 use silk_ledger::{LedgerKind, PreviewCache};
-use silk_nodes::{ActionOutcome, DetachedLive, SilkCx};
+use silk_nodes::kinds::talk::{self as talk, AgentOption as TalkOption, SharedTalk, Talk, TalkEdit};
+use silk_nodes::{ActionOutcome, DetachedLive, SilkCx, SilkKernel};
 use silk_runtime::SilkRuntime;
 use silk_wire::NodeUid;
 use weave_contracts::agent_ui::{
-    self as ui, Ack, BlobChunk, BlobGet, BlobHash, BlobPut, BlobRef, BlobStored, Content, DecisionList,
+    self as ui, Abilities, Ack, AgentChoice, AgentOption, AgentOptions, AgentOptionsParams, BlobChunk,
+    BlobGet, BlobHash, BlobPut, BlobRef, BlobStored, Branch as UiBranch, Content, ContextUse, DecisionList,
     DecisionListParams, DecisionResolve, DecisionsEvent, Entry, EntryBody, GrantKind, GrantList,
     GrantListParams, GrantRow, GrantSet, HistoryPage, HistoryPageParams, Method, PromptCancel, PromptSubmit,
     QueueItem, QueueMode, Role, RunAction, RunActionParams, RunList, RunListParams, RunRow, RunState,
-    SubmitMode, Submitted, TranscriptEvent, Verdict, WorkerItem, WorkerState,
+    SessionEdit, SessionEdited, SessionOp, SessionTree, SessionTreeParams, SubmitMode, Submitted,
+    TranscriptEvent, Verdict, WorkerItem, WorkerState,
 };
 
 use crate::blobs::BlobStore;
 use crate::channel::ControlChannel;
 use crate::control::{self, RunRequest};
 use crate::live::{LiveTarget, RecordingLive, CHAT};
-use crate::nodes::{state_text, Nodes, SilkNode};
+use crate::nodes::{state_text, KernelSlot, Nodes, SilkNode};
 use crate::out::Out;
 use crate::rpc::{parse, reply, wait, RpcError};
 
@@ -88,6 +91,60 @@ fn picture_row(picture: &pictures::Picture) -> Option<ui::Picture> {
 fn shown(role: Role, text: &str) -> (String, Vec<ui::Picture>) {
     let (text, found) = if role == Role::User { pictures::take(text) } else { pictures::named(text) };
     (text, found.iter().filter_map(picture_row).collect())
+}
+
+fn lock_talk(talk: &SharedTalk) -> MutexGuard<'_, Talk> {
+    talk.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn option_row(option: TalkOption, value: String) -> AgentOption {
+    AgentOption {
+        id: option.id,
+        label: option.label,
+        value,
+        choices: option
+            .choices
+            .into_iter()
+            .map(|choice| AgentChoice { value: choice.value, label: choice.label, note: choice.note })
+            .collect(),
+    }
+}
+
+fn option_rows(talk: &Talk) -> Vec<AgentOption> {
+    talk.options
+        .iter()
+        .cloned()
+        .map(|option| {
+            let value = talk.picks.get(&option.id).cloned().unwrap_or_else(|| option.value.clone());
+            option_row(option, value)
+        })
+        .collect()
+}
+
+fn tree_of(talk: &Talk) -> SessionTree {
+    SessionTree {
+        current: talk.current().id.clone(),
+        branches: talk
+            .branches()
+            .iter()
+            .map(|branch| UiBranch {
+                id: branch.id.clone(),
+                label: talk.label_of(&branch.id),
+                parent: branch.parent.clone(),
+                shared: talk.shared_with_current(&branch.id).map(str::to_string),
+                at: branch.at.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn talk_edit(edit: &SessionOp) -> TalkEdit {
+    match edit {
+        SessionOp::Fork { entry } => TalkEdit::Fork { entry: entry.clone() },
+        SessionOp::Rewind { entry } => TalkEdit::Rewind { entry: entry.clone() },
+        SessionOp::Switch { session } => TalkEdit::Switch { branch: session.clone() },
+        SessionOp::Remove { session } => TalkEdit::Remove { branch: session.clone() },
+    }
 }
 
 #[derive(Debug)]
@@ -141,6 +198,9 @@ pub struct AgentUi {
     /// The first message to a node that has not called this plugin yet, by its
     /// uid: the node takes it when the host runs it.
     first_prompts: Mutex<VecDeque<(String, J)>>,
+    /// Option picks for a node that has not called this plugin yet:
+    /// `(uid, option, value)`, bounded like `first_prompts`.
+    first_options: Mutex<VecDeque<(String, String, String)>>,
     /// Files the composer has not finished sending.
     uploads: Mutex<VecDeque<Upload>>,
     /// The host, for `node.trigger` when a real document `$uid` is known.
@@ -161,6 +221,7 @@ impl AgentUi {
             homes: Mutex::new(HomeCache::new(HOMES_LIMIT)),
             picture_files: Mutex::new(HomeCache::new(HOMES_LIMIT)),
             first_prompts: Mutex::default(),
+            first_options: Mutex::default(),
             uploads: Mutex::default(),
             channel: None,
             out: None,
@@ -210,6 +271,15 @@ impl AgentUi {
                 parse(&name, params).and_then(|p| self.grant_list(p)).and_then(|r| reply(&r))
             }
             Method::GrantSet => parse(&name, params).and_then(|p| self.grant_set(p)).and_then(|r| reply(&r)),
+            Method::AgentOptions => {
+                parse(&name, params).and_then(|p| self.agent_options(p)).and_then(|r| reply(&r))
+            }
+            Method::SessionTree => {
+                parse(&name, params).and_then(|p| self.session_tree(p)).and_then(|r| reply(&r))
+            }
+            Method::SessionEdit => {
+                parse(&name, params).and_then(|p| self.session_edit(p)).and_then(|r| reply(&r))
+            }
         })
     }
 
@@ -228,7 +298,73 @@ impl AgentUi {
     /// `silk.history.page`: up to 50 entries before `before`, newest last.
     pub fn history_page(&self, params: HistoryPageParams) -> Result<HistoryPage, RpcError> {
         let node = self.node(&params.uid)?;
-        let state = node.state();
+        let (talk, state) = {
+            let mut slot = node.kernel();
+            if self.idle(&node) {
+                self.restore_node_talk(&node, &mut slot)?;
+            }
+            (slot.kernel.talk(), slot.kernel.get_state())
+        };
+        match talk {
+            Some(talk) => self.talk_history_page(&talk, &params),
+            None => self.state_history_page(&state, &params),
+        }
+    }
+
+    fn talk_history_page(
+        &self,
+        talk: &SharedTalk,
+        params: &HistoryPageParams,
+    ) -> Result<HistoryPage, RpcError> {
+        let branch = {
+            let held = lock_talk(talk);
+            match params.session.as_deref() {
+                None => Some(held.current().clone()),
+                Some(id) => held
+                    .branch(id)
+                    .or_else(|| {
+                        held.branches()
+                            .iter()
+                            .find(|branch| branch.extra.get("ledger_conv_id").and_then(J::as_str) == Some(id))
+                    })
+                    .cloned(),
+            }
+        }
+        .ok_or_else(|| RpcError::new(RpcError::NOT_FOUND, format!("no conversation {:?}", params.session)))?;
+        let root = branch
+            .extra
+            .get("ledger_root")
+            .and_then(J::as_str)
+            .filter(|root| !root.is_empty())
+            .map(str::to_string);
+        let conv = branch
+            .extra
+            .get("ledger_conv_id")
+            .and_then(J::as_str)
+            .filter(|conv| !conv.is_empty())
+            .map(str::to_string);
+        let entries = match (root, conv) {
+            (Some(root), Some(conv)) => {
+                let path = LedgerKind::Transcript.path_in(&root).display().to_string();
+                self.ledger_entries(&path, &conv)?
+            }
+            _ => {
+                let mut entries = Vec::new();
+                for (index, message) in branch.turns.iter().enumerate() {
+                    let id =
+                        talk::turn_id(message).map(str::to_string).unwrap_or_else(|| format!("h{index}"));
+                    let at = message.get("at").and_then(J::as_str).map(str::to_string);
+                    entries.extend(self.message_entries(&id, at, message, None));
+                }
+                entries
+            }
+        };
+        page(branch.id, entries, params.before.as_deref(), params.limit)
+    }
+
+    /// The pre-Talk shape, kept for an agent kind that has not moved its
+    /// conversation into the shared store yet.
+    fn state_history_page(&self, state: &J, params: &HistoryPageParams) -> Result<HistoryPage, RpcError> {
         let root = state.get("ledger_root").and_then(J::as_str).filter(|r| !r.is_empty()).map(str::to_string);
         let conv = params.session.clone().or_else(|| {
             state.get("ledger_conv_id").and_then(J::as_str).filter(|c| !c.is_empty()).map(str::to_string)
@@ -242,13 +378,95 @@ impl AgentUi {
                 let history = state.get("history").and_then(J::as_array).cloned().unwrap_or_default();
                 let mut entries = Vec::new();
                 for (i, message) in history.iter().enumerate() {
-                    entries.extend(self.message_entries(&format!("h{i}"), None, message, None));
+                    let id = talk::turn_id(message).map(str::to_string).unwrap_or_else(|| format!("h{i}"));
+                    let at = message.get("at").and_then(J::as_str).map(str::to_string);
+                    entries.extend(self.message_entries(&id, at, message, None));
                 }
                 let session = state.get("conv_id").and_then(J::as_str).unwrap_or("memory").to_string();
                 (session, entries)
             }
         };
         page(session, entries, params.before.as_deref(), params.limit)
+    }
+
+    /// `silk.session.tree`: every conversation, oldest first.
+    pub fn session_tree(&self, params: SessionTreeParams) -> Result<SessionTree, RpcError> {
+        let node = self.node(&params.uid)?;
+        let talk = {
+            let mut slot = node.kernel();
+            if self.idle(&node) {
+                self.restore_node_talk(&node, &mut slot)?;
+            }
+            slot.kernel.talk()
+        }
+        .ok_or_else(|| RpcError::new(RpcError::REFUSED, "this node has no conversations to show"))?;
+        let held = lock_talk(&talk);
+        Ok(tree_of(&held))
+    }
+
+    fn idle(&self, node: &SilkNode) -> bool {
+        let saving = node.live().token.is_some();
+        let running = !self.runtime.runs.by_node(&NodeUid::from(node.uid.as_str())).is_empty();
+        !saving && !running
+    }
+
+    /// Restore a saved ledger conversation while the caller holds its kernel
+    /// slot. The caller checks idleness; a live history page must not mutate the
+    /// talk a run is stamping.
+    fn restore_node_talk(&self, node: &SilkNode, slot: &mut KernelSlot) -> Result<(), RpcError> {
+        let mut sink = RecordingLive::default();
+        let mut cx = SilkCx::new(&self.runtime, &node.uid, &mut sink);
+        slot.kernel.restore_talk(&mut cx).map_err(|error| RpcError::new(RpcError::REFUSED, error.message))
+    }
+
+    fn ensure_idle(&self, node: &SilkNode) -> Result<(), RpcError> {
+        if !self.idle(node) {
+            return Err(RpcError::new(RpcError::REFUSED, "wait until the agent is done, or stop it first"));
+        }
+        Ok(())
+    }
+
+    /// `silk.session.edit`: fork, rewind, switch or remove a conversation.
+    pub fn session_edit(&self, params: SessionEdit) -> Result<SessionEdited, RpcError> {
+        let node = self.node(&params.uid)?;
+        let mut slot = node.try_prepare(None).ok_or_else(|| {
+            RpcError::new(RpcError::REFUSED, "wait until the agent is done, or stop it first")
+        })?;
+        // The compute path holds this same kernel slot until it has published
+        // its live token, so the idle check belongs after acquiring the slot.
+        self.ensure_idle(&node)?;
+        self.restore_node_talk(&node, &mut slot)?;
+        let talk = slot
+            .kernel
+            .talk()
+            .ok_or_else(|| RpcError::new(RpcError::REFUSED, "this node has no conversations to edit"))?;
+        let edit = talk_edit(&params.edit);
+        {
+            let held = lock_talk(&talk);
+            let missing = match &edit {
+                TalkEdit::Fork { entry } | TalkEdit::Rewind { entry } => {
+                    let id = talk::entry_turn(entry);
+                    (!held.current().turns.iter().any(|turn| talk::turn_id(turn) == Some(id)))
+                        .then_some(entry)
+                }
+                TalkEdit::Switch { branch } | TalkEdit::Remove { branch } => {
+                    held.branch(branch).is_none().then_some(branch)
+                }
+            };
+            if let Some(missing) = missing {
+                return Err(RpcError::new(RpcError::NOT_FOUND, format!("no conversation entry {missing:?}")));
+            }
+        }
+        let draft = {
+            let mut sink = RecordingLive::default();
+            let mut cx = SilkCx::new(&self.runtime, &node.uid, &mut sink);
+            slot.kernel
+                .edit_talk(&edit, &mut cx)
+                .map_err(|error| RpcError::new(RpcError::REFUSED, error.message))?
+        };
+        let tree = tree_of(&lock_talk(&talk));
+        self.send_state(&node, &mut slot);
+        Ok(SessionEdited { tree, draft })
     }
 
     fn ledger_entries(&self, path: &str, conv: &str) -> Result<Vec<Entry>, RpcError> {
@@ -277,7 +495,15 @@ impl AgentUi {
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(picture.blob, file.display().to_string());
             }
-            entries.extend(self.message_entries(&row.id, Some(row.at.clone()), &message, blob));
+            let id = message
+                .get("id")
+                .and_then(J::as_str)
+                .filter(|id| !id.is_empty())
+                .unwrap_or(&row.id)
+                .to_string();
+            let at =
+                message.get("at").and_then(J::as_str).map(str::to_string).or_else(|| Some(row.at.clone()));
+            entries.extend(self.message_entries(&id, at, &message, blob));
         }
         Ok(entries)
     }
@@ -589,6 +815,124 @@ impl AgentUi {
         held.remove(at).map(|(_, prompt)| prompt)
     }
 
+    fn hold_first_option(&self, uid: &str, option: &str, value: &str) {
+        let mut held = self.first_options.lock().unwrap_or_else(|error| error.into_inner());
+        held.retain(|(of, name, _)| of != uid || name != option);
+        if held.len() >= FIRST_PROMPTS_LIMIT {
+            held.pop_front();
+        }
+        held.push_back((uid.to_string(), option.to_string(), value.to_string()));
+    }
+
+    /// Apply picks held for a node's first run. A kind that does not expose a
+    /// Talk yet keeps them queued for the compute that does.
+    pub fn apply_first_options(&self, uid: &str, kernel: &mut dyn SilkKernel) {
+        let Some(talk) = kernel.talk() else { return };
+        let pending = {
+            let mut held = self.first_options.lock().unwrap_or_else(|error| error.into_inner());
+            let mut pending = Vec::new();
+            let mut at = 0;
+            while at < held.len() {
+                if held[at].0 == uid {
+                    if let Some((_, option, value)) = held.remove(at) {
+                        pending.push((option, value));
+                    }
+                } else {
+                    at += 1;
+                }
+            }
+            pending
+        };
+        if pending.is_empty() {
+            return;
+        }
+        let mut held = lock_talk(&talk);
+        for (option, value) in pending {
+            if value.is_empty() {
+                held.picks.remove(&option);
+            } else {
+                held.picks.insert(option, value);
+            }
+        }
+    }
+
+    /// `silk.agent.options`: the last lists a known node reported, or the ask
+    /// an external agent kind can answer before its first run.
+    pub fn agent_options(&self, params: AgentOptionsParams) -> Result<AgentOptions, RpcError> {
+        if params.settings.get("agent").is_some_and(|agent| agent == "custom") {
+            return Err(RpcError::new(RpcError::REFUSED, "a custom agent cannot be started by this plugin"));
+        }
+        if let Some(node) = self.nodes.by_uid(&params.uid) {
+            let talk = {
+                let slot = node.kernel();
+                slot.kernel.talk()
+            };
+            return Ok(AgentOptions {
+                options: talk.map(|talk| option_rows(&lock_talk(&talk))).unwrap_or_default(),
+            });
+        }
+        match params.kind.as_deref() {
+            Some("silk.acp_agent") => {
+                let agent = params.settings.get("agent").map(String::as_str).unwrap_or_default();
+                let options = silk_nodes::kinds::acp_options::ask(agent)
+                    .map_err(|error| RpcError::new(RpcError::REFUSED, error))?;
+                Ok(AgentOptions {
+                    options: options
+                        .into_iter()
+                        .map(|option| {
+                            let value = option.value.clone();
+                            option_row(option, value)
+                        })
+                        .collect(),
+                })
+            }
+            Some("silk.agent") => Ok(AgentOptions::default()),
+            _ => Err(RpcError::new(RpcError::REFUSED, "run this agent once first")),
+        }
+    }
+
+    /// Hold one option pick, for the next turn or for a node's first run.
+    fn set_option(&self, uid: &str, option: &str, value: &str) -> Result<(), RpcError> {
+        if option == "agent" && value == "custom" {
+            return Err(RpcError::new(RpcError::REFUSED, "a custom agent cannot be started by this plugin"));
+        }
+        let Some(node) = self.nodes.by_uid(uid) else {
+            self.hold_first_option(uid, option, value);
+            return Ok(());
+        };
+        let mut slot = node.kernel();
+        let talk = slot
+            .kernel
+            .talk()
+            .ok_or_else(|| RpcError::new(RpcError::REFUSED, "this node has no options to set"))?;
+        {
+            let mut held = lock_talk(&talk);
+            if !held.options.iter().any(|known| known.id == option) {
+                return Err(RpcError::new(RpcError::NOT_FOUND, format!("no option {option:?}")));
+            }
+            if value.is_empty() {
+                held.picks.remove(option);
+            } else {
+                held.picks.insert(option.to_string(), value.to_string());
+            }
+        }
+        self.send_state(&node, &mut slot);
+        Ok(())
+    }
+
+    /// Tell the host the kernel's new state without advancing `host_state`.
+    /// If the host dropped this frame, its next compute brings the old state;
+    /// leaving the watermark old makes that snapshot a no-op rather than an
+    /// undo of the edit.
+    fn send_state(&self, node: &SilkNode, slot: &mut crate::nodes::KernelSlot) {
+        let now = state_text(slot.kernel.as_ref());
+        if now != slot.host_state {
+            if let (Some(out), Some(text)) = (&self.out, &now) {
+                out.send(&json!({"op": "set_state", "instance": node.instance, "state": text}), &[]);
+            }
+        }
+    }
+
     fn pulse_run(&self, node: &SilkNode, payload: J) -> Result<ActionOutcome, RpcError> {
         let mut slot = node.kernel();
         let mut sink = RecordingLive::default();
@@ -598,15 +942,7 @@ impl AgentUi {
             .kernel
             .on_pulse(silk_nodes::kinds::agent::RUN_PORT, &payload, &mut cx)
             .map_err(|e| RpcError::new(RpcError::REFUSED, e.message))?;
-        let now = state_text(slot.kernel.as_ref());
-        if now != slot.host_state {
-            if let (Some(out), Some(text)) = (&self.out, &now) {
-                // `host_state` stays as it was: a host with no compute running
-                // for this node may drop the frame, and its next compute then
-                // brings the old state, which must not wipe the new prompt.
-                out.send(&json!({"op": "set_state", "instance": node.instance, "state": text}), &[]);
-            }
-        }
+        self.send_state(node, &mut slot);
         Ok(outcome)
     }
 
@@ -709,15 +1045,19 @@ impl AgentUi {
     fn run_row(&self, uid: &str, label: &str) -> RunRow {
         let runs = self.runtime.runs.by_node(&NodeUid::from(uid));
         let Some(run) = runs.first() else {
-            return RunRow {
-                uid: uid.to_string(),
-                label: label.to_string(),
-                state: RunState::Idle,
-                run: None,
-                queue: Vec::new(),
-                workers: Vec::new(),
-                outcome: None,
-            };
+            return self.with_talk(
+                uid,
+                RunRow {
+                    uid: uid.to_string(),
+                    label: label.to_string(),
+                    state: RunState::Idle,
+                    run: None,
+                    queue: Vec::new(),
+                    workers: Vec::new(),
+                    outcome: None,
+                    ..RunRow::default()
+                },
+            );
         };
         let control = run.control();
         let snapshot = run.snapshot();
@@ -756,15 +1096,34 @@ impl AgentUi {
             })
             .collect();
         let label = if snapshot.agent.is_empty() { label.to_string() } else { snapshot.agent.clone() };
-        RunRow {
-            uid: uid.to_string(),
-            label,
-            state,
-            run: Some(snapshot.run_id),
-            queue,
-            workers,
-            outcome: None,
+        self.with_talk(
+            uid,
+            RunRow {
+                uid: uid.to_string(),
+                label,
+                state,
+                run: Some(snapshot.run_id),
+                queue,
+                workers,
+                outcome: None,
+                ..RunRow::default()
+            },
+        )
+    }
+
+    fn with_talk(&self, uid: &str, mut row: RunRow) -> RunRow {
+        let talk = self.nodes.by_uid(uid).and_then(|node| {
+            let slot = node.kernel();
+            slot.kernel.talk()
+        });
+        if let Some(talk) = talk {
+            let held = lock_talk(&talk);
+            row.context = held.current().usage.map(|usage| ContextUse { used: usage.used, size: usage.size });
+            row.model = held.model.clone();
+            row.options = option_rows(&held);
+            row.abilities = Abilities { fork: true, rewind: true, as_text: !held.cursors };
         }
+        row
     }
 
     /// `silk.run.action`: a run command, or a send that starts the next run.
@@ -778,6 +1137,10 @@ impl AgentUi {
             QueueMode::Interrupt => silk_core::Mode::Interrupt,
         };
         let request = match &params.action {
+            RunAction::SetOption { option, value } => {
+                self.set_option(&params.uid, option, value)?;
+                return Ok(Ack {});
+            }
             RunAction::Send { text } | RunAction::Queue { text } => {
                 RunRequest::Post { text: text.clone(), mode: silk_core::Mode::Queue }
             }

@@ -27,6 +27,7 @@ use silk_core::Decision;
 use silk_nodes::kernel::{ComputeOutcome, DetachedOutcome, NodeError, PortValues, SilkCx, SilkKernel};
 use silk_nodes::kinds::agent::{AgentKernel, EngineFactory, OUTBOX_PORT, RESPONSE_PORT, STATUS_CONTROL};
 use silk_nodes::kinds::orchestrator::OrchestratorKernel;
+use silk_nodes::kinds::talk::TalkEdit;
 use silk_nodes::kinds::{model_wire, prompt::PromptKernel};
 use silk_nodes::sinks::{Frame, RecordingDetachedLive, RecordingSink};
 use silk_runtime::{RuntimeConfig, SilkRuntime};
@@ -77,6 +78,29 @@ fn pulse(
 
 fn agent_inputs(prompt: &str) -> PortValues {
     PortValues::new().with("model_obj", model()).with("user_prompt", prompt)
+}
+
+/// A current fork with two kept turns, an unchanged four-turn parent, and one
+/// person pick. Returns the fork's id.
+fn fork_and_pick(kernel: &mut AgentKernel, runtime: &Arc<SilkRuntime>) -> String {
+    kernel.set_state(&json!({
+        "conv_id": "main",
+        "session_id": "session-0",
+        "history": [
+            {"id": "u1", "at": "2026-01-01T00:00:00Z", "role": "user", "content": "first"},
+            {"id": "a1", "at": "2026-01-01T00:00:01Z", "role": "assistant", "content": "answer"},
+            {"id": "u2", "at": "2026-01-01T00:00:02Z", "role": "user", "content": "second"},
+            {"id": "a2", "at": "2026-01-01T00:00:03Z", "role": "assistant", "content": "later"}
+        ]
+    }));
+    let mut sink = RecordingSink::new();
+    let mut cx = SilkCx::new(runtime, "uid-agent", &mut sink);
+    let draft = kernel.edit_talk(&TalkEdit::Fork { entry: "u2".to_string() }, &mut cx).expect("a fork");
+    assert_eq!(draft.as_deref(), Some("second"));
+    let talk = kernel.talk().expect("the agent's shared talk");
+    let mut held = talk.lock().unwrap();
+    held.picks.insert("effort".to_string(), "high".to_string());
+    held.current().id.clone()
 }
 
 #[test]
@@ -601,5 +625,132 @@ fn a_message_behind_a_stopped_run_waits_for_the_next_one() {
     kernel.set_state(&state);
     pulse(&mut kernel, &runtime, json!("and this"));
     assert_eq!(kernel.get_state()["pending_prompt"], "later\n\nand this");
+    let _ = runtime.shutdown_blocking();
+}
+
+#[test]
+fn a_finished_detached_run_preserves_branches_picks_ids_and_times() {
+    let (_state, runtime) = runtime();
+    let live = RecordingDetachedLive::shared();
+    let mut sink = RecordingSink::new();
+    let mut kernel = AgentKernel::new().with_engine_factory(scripted([Reply::text("new answer")]));
+    let fork = fork_and_pick(&mut kernel, &runtime);
+    {
+        let mut cx = SilkCx::new(&runtime, "uid-agent", &mut sink).with_detached_live(live.clone());
+        kernel.compute_or_detach(&agent_inputs("third"), &mut cx).expect("a detached run");
+    }
+
+    let outcome = live.wait_outcome(Duration::from_secs(30)).expect("the run ends");
+    let DetachedOutcome::Complete { state, .. } = outcome else { panic!("{outcome:?}") };
+    let saved = state.expect("the finished shared state");
+    assert_eq!(saved["conv_id"], json!(fork));
+    assert_eq!(saved["picks"]["effort"], "high");
+    assert_eq!(saved["model"], "fake");
+    assert!(saved["usage"]["used"].as_u64().unwrap_or(0) > 0, "{saved}");
+    let branches = saved["branches"].as_array().expect("the other branch");
+    assert_eq!(branches.len(), 1);
+    assert_eq!(branches[0]["id"], "main");
+    assert_eq!(branches[0]["turns"].as_array().unwrap().len(), 4, "the parent is unchanged");
+    let history = saved["history"].as_array().expect("the current turns");
+    assert_eq!(history.len(), 4, "two kept turns and this run's pair");
+    assert_eq!(history[0]["id"], "u1");
+    assert_eq!(history[0]["at"], "2026-01-01T00:00:00Z");
+    assert!(history.iter().all(|turn| turn["id"].as_str().is_some_and(|id| !id.is_empty())));
+    assert!(history.iter().all(|turn| turn["at"].as_str().is_some_and(|at| !at.is_empty())));
+    let ids: std::collections::BTreeSet<&str> =
+        history.iter().filter_map(|turn| turn["id"].as_str()).collect();
+    assert_eq!(ids.len(), history.len(), "every turn has its own id");
+
+    let mut reopened = AgentKernel::new();
+    reopened.set_state(&saved);
+    assert_eq!(reopened.get_state(), saved, "the finished state survives a host round trip");
+    let _ = runtime.shutdown_blocking();
+}
+
+#[test]
+fn clear_before_a_detached_run_ends_clears_only_the_current_branch() {
+    let (_state, runtime) = runtime();
+    let live = RecordingDetachedLive::shared();
+    let mut sink = RecordingSink::new();
+    let mut kernel = AgentKernel::new().with_engine_factory(scripted([Reply::Hang("busy".into())]));
+    let fork = fork_and_pick(&mut kernel, &runtime);
+    {
+        let mut cx = SilkCx::new(&runtime, "uid-agent", &mut sink).with_detached_live(live.clone());
+        kernel.compute_or_detach(&agent_inputs("third"), &mut cx).expect("a detached run");
+    }
+    pulse(&mut kernel, &runtime, json!({"action": "clear"}));
+    assert!(kernel.is_clear_pending());
+    pulse(&mut kernel, &runtime, json!({"action": "stop", "force": true}));
+
+    let outcome = live.wait_outcome(Duration::from_secs(30)).expect("the run ends");
+    let DetachedOutcome::Complete { state, .. } = outcome else { panic!("{outcome:?}") };
+    let saved = state.expect("the cleared shared state");
+    assert_ne!(saved["conv_id"].as_str(), Some(fork.as_str()));
+    assert_eq!(saved["parent"], Value::Null);
+    assert_eq!(saved["history"], json!([]));
+    assert_eq!(saved["picks"]["effort"], "high");
+    let branches = saved["branches"].as_array().expect("the other branch");
+    assert_eq!(branches.len(), 1);
+    assert_eq!(branches[0]["id"], "main");
+    assert_eq!(branches[0]["turns"].as_array().unwrap().len(), 4);
+    let _ = runtime.shutdown_blocking();
+}
+
+#[test]
+fn clear_during_a_failed_detached_run_does_not_clear_the_next_run() {
+    let (_state, runtime) = runtime();
+    let live = RecordingDetachedLive::shared();
+    let mut sink = RecordingSink::new();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let factory_calls = calls.clone();
+    let factory: EngineFactory = Arc::new(move |_model, _session, _system| {
+        if factory_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            return Err("the first engine did not resolve".to_string());
+        }
+        let mut engine = FakeEngine::new([Reply::text("recovered")]);
+        engine.prompt_tokens = Some(4);
+        Ok(engine.boxed())
+    });
+    let mut kernel = AgentKernel::new().with_engine_factory(factory);
+    kernel.set_state(&json!({
+        "conv_id": "old",
+        "session_id": "session-old",
+        "history": [
+            {"role": "user", "content": "before"},
+            {"role": "assistant", "content": "old answer"}
+        ]
+    }));
+    {
+        let mut cx = SilkCx::new(&runtime, "uid-agent", &mut sink).with_detached_live(live.clone());
+        kernel.compute_or_detach(&agent_inputs("first"), &mut cx).expect("a detached run");
+    }
+    pulse(&mut kernel, &runtime, json!({"action": "clear"}));
+    assert!(kernel.is_clear_pending());
+    go.send(()).unwrap();
+
+    let outcome = live.wait_outcome(Duration::from_secs(30)).expect("the failed run ends");
+    assert!(matches!(outcome, DetachedOutcome::Failed { .. }), "{outcome:?}");
+    assert!(!kernel.is_clear_pending(), "the failure consumes Clear");
+    assert!(kernel.history().is_empty(), "Clear still wins over the failed run");
+    assert_ne!(kernel.conv_id(), "old");
+
+    let outputs = {
+        let mut cx = SilkCx::new(&runtime, "uid-agent", &mut sink);
+        kernel.compute(&agent_inputs("next"), &mut cx).expect("the next run succeeds")
+    };
+    assert_eq!(outputs.get(RESPONSE_PORT), Some(&json!("recovered")));
+    let history = kernel.history();
+    assert!(history.iter().any(|turn| turn["role"] == "user" && turn["content"] == "next"));
+    assert!(
+        history.iter().any(|turn| {
+            turn["role"] == "assistant"
+                && turn["content"].as_str().is_some_and(|text| text.trim() == "recovered")
+        }),
+        "{history:?}"
+    );
+    assert!(!kernel.is_clear_pending());
     let _ = runtime.shutdown_blocking();
 }

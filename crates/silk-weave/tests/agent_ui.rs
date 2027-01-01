@@ -500,3 +500,368 @@ fn decision_resolve_flushes_coalesced_text_before_decisions_display() {
         .unwrap_or_else(|| panic!("expected decisions display: {frames:?}"));
     assert!(chat_pos < decisions_pos, "chat text must flush before decisions: {frames:?}");
 }
+
+#[test]
+fn conversation_pages_and_edits_round_trip_over_rpc() {
+    let fixture = fixture();
+    let node = agent(
+        &fixture,
+        &json!({
+            "conv_id": "main",
+            "session_id": "session-0",
+            "history": [
+                {"id": "u1", "at": "2026-01-01T00:00:00Z", "role": "user", "content": "first"},
+                {"id": "a1", "at": "2026-01-01T00:00:01Z", "role": "assistant", "content": "answer"},
+                {"id": "u2", "at": "2026-01-01T00:00:02Z", "role": "user", "content": "second"},
+                {"id": "a2", "at": "2026-01-01T00:00:03Z", "role": "assistant", "content": "later"}
+            ]
+        }),
+    );
+    let old = node.state().to_string();
+    drop(node.prepare(Some(&old)));
+
+    let page: HistoryPage =
+        serde_json::from_value(rpc(&fixture, "silk.history.page", json!({"uid": "1"}))).unwrap();
+    assert_eq!(page.session, "main");
+    assert_eq!(
+        page.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        ["u1", "a1", "u2", "a2"]
+    );
+    assert_eq!(page.entries[0].at.as_deref(), Some("2026-01-01T00:00:00Z"));
+
+    let fork = rpc(&fixture, "silk.session.edit", json!({"uid": "1", "edit": {"op": "fork", "entry": "u2"}}));
+    assert_eq!(fork["draft"], "second");
+    let forked = fork["tree"]["current"].as_str().expect("the new current branch").to_string();
+    assert_ne!(forked, "main");
+    assert_eq!(fork["tree"]["branches"].as_array().unwrap().len(), 2);
+    let page: HistoryPage =
+        serde_json::from_value(rpc(&fixture, "silk.history.page", json!({"uid": "1"}))).unwrap();
+    assert_eq!(page.session, forked);
+    assert_eq!(page.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["u1", "a1"]);
+
+    // The host may have dropped set_state and still hold the pre-fork snapshot.
+    let survived = node.prepare(Some(&old)).kernel.get_state();
+    assert_eq!(
+        survived["conv_id"].as_str(),
+        Some(forked.as_str()),
+        "the older host state does not undo the fork: {survived}"
+    );
+
+    let switched =
+        rpc(&fixture, "silk.session.edit", json!({"uid": "1", "edit": {"op": "switch", "session": "main"}}));
+    assert_eq!(switched["tree"]["current"], "main");
+    let rewound =
+        rpc(&fixture, "silk.session.edit", json!({"uid": "1", "edit": {"op": "rewind", "entry": "u2"}}));
+    assert_eq!(rewound["draft"], "second");
+    let page: HistoryPage =
+        serde_json::from_value(rpc(&fixture, "silk.history.page", json!({"uid": "1"}))).unwrap();
+    assert_eq!(page.entries.len(), 2);
+
+    rpc(&fixture, "silk.session.edit", json!({"uid": "1", "edit": {"op": "remove", "session": forked}}));
+    let tree = rpc(&fixture, "silk.session.tree", json!({"uid": "1"}));
+    assert_eq!(tree["branches"].as_array().unwrap().len(), 1);
+    let current = rpc_error(
+        &fixture,
+        "silk.session.edit",
+        json!({"uid": "1", "edit": {"op": "remove", "session": "main"}}),
+    );
+    assert_eq!(current.code, RpcError::REFUSED);
+    let missing = rpc_error(
+        &fixture,
+        "silk.session.edit",
+        json!({"uid": "1", "edit": {"op": "switch", "session": "missing"}}),
+    );
+    assert_eq!(missing.code, RpcError::NOT_FOUND);
+}
+
+#[test]
+fn a_conversation_edit_is_refused_while_the_node_is_live() {
+    let fixture = fixture();
+    let node = agent(
+        &fixture,
+        &json!({"conv_id": "main", "history": [{"id": "u1", "role": "user", "content": "first"}]}),
+    );
+    node.live().token = Some("run-1".to_string());
+    let error = rpc_error(
+        &fixture,
+        "silk.session.edit",
+        json!({"uid": "1", "edit": {"op": "rewind", "entry": "u1"}}),
+    );
+    assert_eq!(error.code, RpcError::REFUSED);
+    assert_eq!(error.message, "wait until the agent is done, or stop it first");
+    node.live().token = None;
+    assert_eq!(node.state()["history"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn run_rows_and_option_picks_come_from_the_shared_talk() {
+    let fixture = fixture();
+    let node = agent(&fixture, &json!({"conv_id": "main"}));
+    let talk = {
+        let slot = node.kernel();
+        slot.kernel.talk().expect("silk.agent has a shared talk")
+    };
+    {
+        let mut held = talk.lock().unwrap();
+        held.model = Some("Large".to_string());
+        held.current_mut().usage = Some(serde_json::from_value(json!({"used": 30, "size": 1000})).unwrap());
+        held.options = serde_json::from_value(json!([{
+            "id": "effort",
+            "label": "Effort",
+            "value": "low",
+            "choices": [
+                {"value": "low", "label": "Low"},
+                {"value": "high", "label": "High"}
+            ]
+        }]))
+        .unwrap();
+        held.cursors = true;
+    }
+
+    let listed: RunList =
+        serde_json::from_value(rpc(&fixture, "silk.run.list", json!({"uid": "1"}))).unwrap();
+    let row = &listed.runs[0];
+    assert_eq!(row.context, Some(weave_contracts::agent_ui::ContextUse { used: 30, size: Some(1000) }));
+    assert_eq!(row.model.as_deref(), Some("Large"));
+    assert_eq!(row.options[0].value, "low");
+    assert_eq!(
+        row.abilities,
+        weave_contracts::agent_ui::Abilities { fork: true, rewind: true, as_text: false }
+    );
+
+    let options = rpc(&fixture, "silk.agent.options", json!({"uid": "1"}));
+    assert_eq!(options["options"][0]["value"], "low");
+    rpc(
+        &fixture,
+        "silk.run.action",
+        json!({"uid": "1", "action": {"action": "set_option", "option": "effort", "value": "high"}}),
+    );
+    let options = rpc(&fixture, "silk.agent.options", json!({"uid": "1"}));
+    assert_eq!(options["options"][0]["value"], "high");
+    rpc(
+        &fixture,
+        "silk.run.action",
+        json!({"uid": "1", "action": {"action": "set_option", "option": "effort", "value": ""}}),
+    );
+    let options = rpc(&fixture, "silk.agent.options", json!({"uid": "1"}));
+    assert_eq!(options["options"][0]["value"], "low", "an empty pick restores the agent's own value");
+    let missing = rpc_error(
+        &fixture,
+        "silk.run.action",
+        json!({"uid": "1", "action": {"action": "set_option", "option": "missing", "value": "x"}}),
+    );
+    assert_eq!(missing.code, RpcError::NOT_FOUND);
+
+    let early = rpc_error(
+        &fixture,
+        "silk.agent.options",
+        json!({"uid": "9", "kind": "silk.acp_agent", "settings": {"agent": "claude"}}),
+    );
+    assert_eq!(early.code, RpcError::REFUSED);
+    assert!(early.message.contains("run this agent once first"));
+    let custom = rpc_error(
+        &fixture,
+        "silk.agent.options",
+        json!({"uid": "9", "kind": "silk.agent", "settings": {"agent": "custom"}}),
+    );
+    assert_eq!(custom.code, RpcError::REFUSED);
+
+    rpc(
+        &fixture,
+        "silk.run.action",
+        json!({"uid": "9", "action": {"action": "set_option", "option": "effort", "value": "high"}}),
+    );
+    let first = fixture.service.nodes().get_or_insert(9, "silk.agent", || {
+        Arc::new(SilkNode::new("silk.agent", "9", 9, kinds::make("silk.agent").unwrap()))
+    });
+    {
+        let mut slot = first.kernel();
+        fixture.service.agent_ui().apply_first_options("9", slot.kernel.as_mut());
+    }
+    let first_talk = {
+        let slot = first.kernel();
+        slot.kernel.talk().expect("the first node has a talk")
+    };
+    assert_eq!(first_talk.lock().unwrap().picks.get("effort").map(String::as_str), Some("high"));
+}
+
+#[test]
+fn an_old_saved_history_gets_the_same_page_ids_on_every_read() {
+    let fixture = fixture();
+    agent(
+        &fixture,
+        &json!({
+            "conv_id": "old",
+            "history": [
+                {"role": "user", "content": "one"},
+                {"role": "assistant", "content": "two"}
+            ]
+        }),
+    );
+    for _ in 0..2 {
+        let page: HistoryPage =
+            serde_json::from_value(rpc(&fixture, "silk.history.page", json!({"uid": "1"}))).unwrap();
+        assert_eq!(page.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["h0", "h1"]);
+    }
+}
+
+#[test]
+fn a_ledger_session_is_understood_but_the_page_names_its_branch() {
+    use silk_ledger::registry::LedgerKind;
+    use silk_ledger::transcript::{Links, TranscriptLedger};
+
+    let fixture = fixture();
+    let project = tempfile::tempdir().unwrap();
+    let (conv, first_row, second_row) = fixture.runtime.handle().block_on(async {
+        let path = LedgerKind::Transcript.path_in(project.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let ledger = TranscriptLedger::open_at(&fixture.runtime.ledgers, &path).await.unwrap();
+        let conv = ledger.create("Conversation", "tester").await.unwrap();
+        let first = ledger
+            .append(
+                &conv,
+                json!({
+                    "id": "turn-1",
+                    "at": "2026-01-01T00:00:00Z",
+                    "role": "user",
+                    "content": "first"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+                Links { run_id: None, files: &[] },
+            )
+            .await
+            .unwrap();
+        let second = ledger
+            .append(
+                &conv,
+                json!({"role": "assistant", "content": "second"}).as_object().unwrap().clone(),
+                Links { run_id: None, files: &[] },
+            )
+            .await
+            .unwrap();
+        (conv, first, second)
+    });
+    let node = agent(
+        &fixture,
+        &json!({
+            "conv_id": "branch-1",
+            "session_id": "session-0",
+            "history": [],
+            "ledger_root": project.path().display().to_string(),
+            "ledger_conv_id": conv,
+            "persisted_turns": 2
+        }),
+    );
+
+    for session in [J::Null, json!(conv)] {
+        let page: HistoryPage = serde_json::from_value(rpc(
+            &fixture,
+            "silk.history.page",
+            json!({"uid": "1", "session": session}),
+        ))
+        .unwrap();
+        assert_eq!(page.session, "branch-1");
+        assert_eq!(page.entries.len(), 2);
+        assert_eq!(page.entries[0].id, "turn-1", "the turn's stable id wins over the row id {first_row}");
+        assert_eq!(page.entries[0].at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!(page.entries[1].id, second_row, "a turn without an id takes its ledger row id");
+        assert!(page.entries[1].at.is_some());
+    }
+    let restored = node.state();
+    assert_eq!(restored["history"][0]["id"], "turn-1");
+    assert_eq!(restored["history"][1]["id"], json!(second_row));
+    assert_eq!(restored["ledger_row_ids"], json!(true));
+    let fork =
+        rpc(&fixture, "silk.session.edit", json!({"uid": "1", "edit": {"op": "fork", "entry": "turn-1"}}));
+    assert_eq!(fork["draft"], "first");
+    assert_eq!(fork["tree"]["branches"].as_array().unwrap().len(), 2);
+    let edited = node.state();
+    assert!(edited["history"].as_array().unwrap().is_empty());
+    let fork_ledger = edited["ledger_conv_id"].as_str().expect("the ledger fork succeeded");
+    assert_ne!(fork_ledger, conv);
+
+    let missing = rpc_error(&fixture, "silk.history.page", json!({"uid": "1", "session": "no-such-session"}));
+    assert_eq!(missing.code, RpcError::NOT_FOUND);
+}
+
+#[test]
+fn a_legacy_nonempty_history_adopts_ledger_ids_before_an_rpc_edit() {
+    use silk_ledger::registry::LedgerKind;
+    use silk_ledger::transcript::{Links, TranscriptLedger};
+
+    let fixture = fixture();
+    let project = tempfile::tempdir().unwrap();
+    let (conv, first_row, second_row) = fixture.runtime.handle().block_on(async {
+        let path = LedgerKind::Transcript.path_in(project.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let ledger = TranscriptLedger::open_at(&fixture.runtime.ledgers, &path).await.unwrap();
+        let conv = ledger.create("Conversation", "tester").await.unwrap();
+        let first = ledger
+            .append(
+                &conv,
+                json!({"role": "user", "content": "first"}).as_object().unwrap().clone(),
+                Links { run_id: None, files: &[] },
+            )
+            .await
+            .unwrap();
+        let second = ledger
+            .append(
+                &conv,
+                json!({"role": "assistant", "content": "second"}).as_object().unwrap().clone(),
+                Links { run_id: None, files: &[] },
+            )
+            .await
+            .unwrap();
+        (conv, first, second)
+    });
+    let node = agent(
+        &fixture,
+        &json!({
+            "conv_id": "branch-old",
+            "session_id": "session-0",
+            "history": [
+                {"role": "user", "content": "first"},
+                {"role": "assistant", "content": "second"}
+            ],
+            "ledger_root": project.path().display().to_string(),
+            "ledger_conv_id": conv,
+            "persisted_turns": 2
+        }),
+    );
+
+    let page: HistoryPage =
+        serde_json::from_value(rpc(&fixture, "silk.history.page", json!({"uid": "1"}))).unwrap();
+    assert_eq!(page.entries[0].id, first_row);
+    assert_eq!(page.entries[1].id, second_row);
+    let restored = node.state();
+    assert_eq!(restored["history"][0]["id"].as_str(), Some(first_row.as_str()));
+    assert_eq!(restored["history"][1]["id"].as_str(), Some(second_row.as_str()));
+    assert_eq!(restored["ledger_row_ids"], json!(true));
+
+    let fork = rpc(
+        &fixture,
+        "silk.session.edit",
+        json!({"uid": "1", "edit": {"op": "fork", "entry": second_row.clone()}}),
+    );
+    assert!(fork.get("draft").is_none(), "{fork}");
+    assert_eq!(fork["tree"]["branches"].as_array().unwrap().len(), 2);
+    let forked = fork["tree"]["current"].as_str().unwrap().to_string();
+    assert_ne!(forked, "branch-old");
+    let edited = node.state();
+    assert_eq!(edited["history"].as_array().unwrap().len(), 2);
+    assert_eq!(edited["history"][0]["id"].as_str(), Some(first_row.as_str()));
+    assert_eq!(edited["history"][1]["id"].as_str(), Some(second_row.as_str()));
+    let fork_ledger = edited["ledger_conv_id"].as_str().expect("the ledger fork succeeded");
+    assert_ne!(fork_ledger, conv);
+
+    let parent: HistoryPage = serde_json::from_value(rpc(
+        &fixture,
+        "silk.history.page",
+        json!({"uid": "1", "session": "branch-old"}),
+    ))
+    .unwrap();
+    assert_eq!(parent.entries[0].id, first_row);
+    assert_eq!(parent.entries[1].id, second_row);
+}

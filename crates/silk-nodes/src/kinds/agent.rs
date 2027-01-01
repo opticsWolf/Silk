@@ -77,9 +77,10 @@
 //! ([`TranscriptLedger::open_at`]), never beside it: D62 is one handle per file
 //! per process, and a second handle would be a second writer.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -109,6 +110,7 @@ use super::controls;
 use super::model_wire;
 use super::parse_declaration;
 use super::prompt::{self, ACTION_CLEAR, ACTION_STOP, MODE_INTERRUPT, MODE_STEER};
+use super::talk::{turn_id, Branch as TalkBranch, SharedTalk, Talk, TalkEdit, Usage as TalkUsage};
 use super::toolbox;
 use super::worker;
 
@@ -195,6 +197,26 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
 fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The first candidate conversation id this talk does not already hold.
+fn unused_conv_id(talk: &Talk, mut candidate: impl FnMut() -> String) -> String {
+    loop {
+        let id = candidate();
+        if talk.branch(&id).is_none() {
+            return id;
+        }
+    }
+}
+
+/// The first candidate session id no branch already holds.
+fn unused_session_id(talk: &Talk, mut candidate: impl FnMut() -> String) -> String {
+    loop {
+        let id = candidate();
+        if talk.branches().iter().all(|branch| session_of(branch).as_deref() != Some(id.as_str())) {
+            return id;
+        }
+    }
 }
 
 /// A correlation message the run answers: what arrived on `inbox`.
@@ -297,13 +319,315 @@ pub struct TranscriptState {
     pub root: Option<PathBuf>,
     /// How many of `history`'s turns it already holds, oldest first.
     pub persisted_turns: usize,
+    /// Whether that persisted prefix already carries the ledger's row ids.
+    /// A released graph's synthetic `hN` ids need one reconciliation read.
+    pub row_ids: bool,
+}
+
+fn lock_talk(talk: &SharedTalk) -> MutexGuard<'_, Talk> {
+    talk.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn transcript_of(branch: &TalkBranch) -> TranscriptState {
+    TranscriptState {
+        conv_id: branch
+            .extra
+            .get("ledger_conv_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string),
+        root: branch
+            .extra
+            .get("ledger_root")
+            .and_then(Value::as_str)
+            .filter(|root| !root.is_empty())
+            .map(PathBuf::from),
+        persisted_turns: branch
+            .extra
+            .get("persisted_turns")
+            .and_then(Value::as_u64)
+            .map(|turns| turns as usize)
+            .unwrap_or_default(),
+        row_ids: branch.extra.get("ledger_row_ids").and_then(Value::as_bool).unwrap_or(false),
+    }
+}
+
+fn store_transcript(branch: &mut TalkBranch, transcript: &TranscriptState) {
+    branch.extra["ledger_conv_id"] = json!(transcript.conv_id);
+    branch.extra["ledger_root"] = json!(transcript.root.as_ref().map(|root| root.display().to_string()));
+    branch.extra["persisted_turns"] = json!(transcript.persisted_turns);
+    if transcript.row_ids {
+        branch.extra["ledger_row_ids"] = json!(true);
+    } else if let Some(fields) = branch.extra.as_object_mut() {
+        fields.remove("ledger_row_ids");
+    }
+}
+
+fn session_of(branch: &TalkBranch) -> Option<String> {
+    branch
+        .extra
+        .get("session")
+        .and_then(Value::as_str)
+        .filter(|session| !session.is_empty())
+        .map(str::to_string)
+}
+
+fn set_session(branch: &mut TalkBranch, session: &str) {
+    branch.extra["session"] = json!(session);
+}
+
+fn shared_talk(conv: String, session: String) -> SharedTalk {
+    let mut talk = Talk::new(conv);
+    talk.cursors = true;
+    set_session(talk.current_mut(), &session);
+    Arc::new(Mutex::new(talk))
+}
+
+/// A run's point-in-time view of the current branch.
+#[derive(Clone, Debug)]
+struct RunSnapshot {
+    conv: String,
+    session: String,
+    history: Vec<Value>,
+    transcript: TranscriptState,
+}
+
+/// Take the current branch's snapshot and the origin a fork or rewind left for
+/// its next run. Silk's engine receives the kept turns in full; the origin's
+/// session still names the model-affinity session, and its cursor remains on
+/// the turn for an agent that can use it.
+fn snapshot(talk: &SharedTalk) -> RunSnapshot {
+    let mut held = lock_talk(talk);
+    let origin = held.current().origin.clone();
+    let mut session = session_of(held.current())
+        .unwrap_or_else(|| unused_session_id(&held, || format!("session-{}", next_id())));
+    if let Some(origin) = origin {
+        if !origin.session.is_empty() {
+            session = origin.session;
+        }
+    }
+    let current = held.current_mut();
+    current.origin = None;
+    set_session(current, &session);
+    RunSnapshot {
+        conv: current.id.clone(),
+        session,
+        history: current.turns.clone(),
+        transcript: transcript_of(current),
+    }
+}
+
+fn aim_shared_transcript(talk: &SharedTalk, root: Option<&Path>) {
+    let mut held = lock_talk(talk);
+    let current = held.current_mut();
+    let mut transcript = transcript_of(current);
+    aim_transcript(&mut transcript, root);
+    store_transcript(current, &transcript);
+}
+
+/// Clear only the shared current branch, preserving its ledger root and every
+/// other branch. New ids keep model affinity away from the cleared prefix.
+fn clear_shared(talk: &SharedTalk) {
+    let mut held = lock_talk(talk);
+    let root = transcript_of(held.current()).root;
+    let conv = unused_conv_id(&held, || format!("conv-{}", next_id()));
+    let session = unused_session_id(&held, || format!("session-{}", next_id()));
+    held.clear(conv);
+    let current = held.current_mut();
+    set_session(current, &session);
+    store_transcript(current, &TranscriptState { root, ..TranscriptState::default() });
+}
+
+/// Stamp a run's turns into the shared current branch and answer the turns and
+/// ledger cursor a persist step needs.
+fn stamp_shared(talk: &SharedTalk, turns: Vec<Value>, now: &str) -> (Vec<Value>, TranscriptState) {
+    let mut held = lock_talk(talk);
+    held.stamp(turns, now);
+    (held.current().turns.clone(), transcript_of(held.current()))
+}
+
+/// Publish persisted turns and apply each temporary-id -> ledger-row-id mapping
+/// in every branch, so turns two branches share keep one id.
+/// Apply temporary-id -> ledger-row-id mappings to every branch, so turns two
+/// branches share keep one id.
+fn remap_turn_ids(talk: &mut Talk, persisted_ids: &[(String, String)]) {
+    let ids: HashMap<String, String> = persisted_ids.iter().cloned().collect();
+    if ids.is_empty() {
+        return;
+    }
+    for branch in talk.branches_mut() {
+        for turn in &mut branch.turns {
+            let Some(fields) = turn.as_object_mut() else { continue };
+            let Some(before) = fields.get("id").and_then(Value::as_str).map(str::to_string) else {
+                continue;
+            };
+            if let Some(after) = ids.get(&before) {
+                fields.insert("id".to_string(), json!(after));
+            }
+        }
+    }
+}
+
+fn store_persisted(
+    talk: &SharedTalk,
+    turns: Vec<Value>,
+    transcript: TranscriptState,
+    persisted_ids: &[(String, String)],
+    now: &str,
+) {
+    let mut held = lock_talk(talk);
+    remap_turn_ids(&mut held, persisted_ids);
+    let current = held.current_mut();
+    current.turns = turns;
+    current.at = Some(now.to_string());
+    store_transcript(current, &transcript);
+}
+
+enum LedgerEdit {
+    Fork { conv: String, at: Option<String>, label: String },
+    Rewind { conv: String, at: Option<String> },
+}
+
+struct PendingLedger {
+    branch: String,
+    root: PathBuf,
+    kept: usize,
+    edit: LedgerEdit,
+}
+
+async fn change_ledger(ledgers: &LedgerRegistry, root: &Path, edit: LedgerEdit) -> Result<String, String> {
+    let path = LedgerKind::Transcript.path_in(root);
+    let ledger = TranscriptLedger::open_at(ledgers, &path).await.map_err(|error| at(&path, error))?;
+    match edit {
+        LedgerEdit::Fork { conv, at: kept, label } => {
+            ledger.fork_in_place(&conv, kept.as_deref(), &label).await.map_err(|error| at(&path, error))
+        }
+        LedgerEdit::Rewind { conv, at: kept } => {
+            ledger.rewind(&conv, kept.as_deref(), None).await.map_err(|error| at(&path, error))?;
+            Ok(conv)
+        }
+    }
+}
+
+fn edit_error(error: super::talk::TalkError) -> NodeError {
+    NodeError::new(error.message)
+}
+
+/// Change the shared conversations first, then try to make the branch's ledger
+/// match. A ledger refusal never undoes the person's edit: the cleared cursor
+/// makes the next run open a fresh conversation and persist the kept turns.
+fn edit_shared_talk(
+    talk: &SharedTalk,
+    edit: &TalkEdit,
+    cx: &mut SilkCx<'_>,
+) -> Result<Option<String>, NodeError> {
+    if matches!(edit, TalkEdit::Fork { .. } | TalkEdit::Rewind { .. }) {
+        let root = transcript_of(lock_talk(talk).current()).root;
+        if let Some(message) = restore_ledger(talk, root, cx) {
+            cx.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
+        }
+    }
+    let now = silk_ledger::now_timestamp();
+    let (draft, pending) = {
+        let mut held = lock_talk(talk);
+        match edit {
+            TalkEdit::Fork { entry } => {
+                let old = transcript_of(held.current());
+                let new_id = unused_conv_id(&held, || format!("conv-{}", next_id()));
+                let draft = held.fork(entry, new_id, &now).map_err(edit_error)?;
+                let branch = held.current().id.clone();
+                let at = held.current().turns.last().and_then(turn_id).map(str::to_string);
+                let kept = held.current().turns.len();
+                let label = held.label_of(&branch);
+                {
+                    let current = held.current_mut();
+                    store_transcript(
+                        current,
+                        &TranscriptState { root: old.root.clone(), ..TranscriptState::default() },
+                    );
+                }
+                let pending = match (old.root, old.conv_id) {
+                    (Some(root), Some(conv)) => {
+                        Some(PendingLedger { branch, root, kept, edit: LedgerEdit::Fork { conv, at, label } })
+                    }
+                    _ => None,
+                };
+                (draft, pending)
+            }
+            TalkEdit::Rewind { entry } => {
+                let old = transcript_of(held.current());
+                let draft = held.rewind(entry, &now).map_err(edit_error)?;
+                let branch = held.current().id.clone();
+                let at = held.current().turns.last().and_then(turn_id).map(str::to_string);
+                let kept = held.current().turns.len();
+                {
+                    let current = held.current_mut();
+                    store_transcript(
+                        current,
+                        &TranscriptState { root: old.root.clone(), ..TranscriptState::default() },
+                    );
+                }
+                let pending = match (old.root, old.conv_id) {
+                    (Some(root), Some(conv)) => {
+                        Some(PendingLedger { branch, root, kept, edit: LedgerEdit::Rewind { conv, at } })
+                    }
+                    _ => None,
+                };
+                (draft, pending)
+            }
+            TalkEdit::Switch { branch } => {
+                held.switch(branch).map_err(edit_error)?;
+                (None, None)
+            }
+            TalkEdit::Remove { branch } => {
+                held.remove(branch).map_err(edit_error)?;
+                (None, None)
+            }
+        }
+    };
+    let Some(PendingLedger { branch, root, kept, edit }) = pending else {
+        return Ok(draft);
+    };
+    let Some(runtime) = cx.runtime_arc().cloned() else {
+        cx.stream(
+            EVENTS_PORT,
+            json!({"type": "transcript_ledger_failed", "message": "this node has no runtime for its transcript ledger"}),
+        );
+        return Ok(draft);
+    };
+    let wait_root = root.clone();
+    let waited = cx.wait("changing this node's transcript", LEDGER_WAIT, async move {
+        change_ledger(&runtime.ledgers, &wait_root, edit).await
+    });
+    match waited {
+        Ok(Ok(conv)) => {
+            let mut held = lock_talk(talk);
+            if let Some(branch) = held.branches_mut().iter_mut().find(|candidate| candidate.id == branch) {
+                store_transcript(
+                    branch,
+                    &TranscriptState {
+                        conv_id: Some(conv),
+                        root: Some(root),
+                        persisted_turns: kept,
+                        row_ids: true,
+                    },
+                );
+            }
+        }
+        Ok(Err(message)) => {
+            cx.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
+        }
+        Err(error) => {
+            cx.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": error.message}));
+        }
+    }
+    Ok(draft)
 }
 
 /// The kernel: the conversation, the run in flight, and what waits behind it.
 pub struct AgentKernel {
-    conv_id: String,
-    session_id: String,
-    history: Vec<Value>,
+    /// The conversations, shared with the panel and this node's runs.
+    talk: SharedTalk,
     /// The run this node started, while it is live.
     active: Option<RunId>,
     /// A message that arrived while nothing was running: the next evaluation's
@@ -311,8 +635,9 @@ pub struct AgentKernel {
     pending_prompt: Option<String>,
     /// A bare pulse arrived during a run: the run after this one was asked for.
     run_queued: bool,
-    /// Clear was pressed during a run: it happens when the run ends.
-    clear_pending: bool,
+    /// Clear was pressed during a run: it happens when the run ends. Shared
+    /// with the detached task, which cannot borrow the kernel.
+    clear_pending: Arc<AtomicBool>,
     /// How the last synchronous run ended, for the status line.
     last_outcome: Option<String>,
     /// A test's engine seam; `None` is the runtime's model registry.
@@ -327,40 +652,37 @@ pub struct AgentKernel {
     /// the Orchestrator's fan-out is one budget, not a cap per worker (D26).
     /// `None` builds them from the ports.
     shared_limits: Option<Arc<UsageLimits>>,
-    /// The conversation this node's turns are kept in, and how many of them are
-    /// already there (§7.4). Empty until the first turn is written.
-    transcript: TranscriptState,
 }
 
 impl Default for AgentKernel {
     fn default() -> Self {
         Self {
-            conv_id: format!("conv-{}", next_id()),
-            session_id: format!("session-{}", next_id()),
-            history: Vec::new(),
+            talk: shared_talk(format!("conv-{}", next_id()), format!("session-{}", next_id())),
             active: None,
             pending_prompt: None,
             run_queued: false,
-            clear_pending: false,
+            clear_pending: Arc::new(AtomicBool::new(false)),
             last_outcome: None,
             engines: None,
             mounts: Vec::new(),
             extra_instruction: String::new(),
             shared_limits: None,
-            transcript: TranscriptState::default(),
         }
     }
 }
 
 impl std::fmt::Debug for AgentKernel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let held = lock_talk(&self.talk);
+        let current = held.current();
+        let transcript = transcript_of(current);
         f.debug_struct("AgentKernel")
-            .field("conv_id", &self.conv_id)
-            .field("session_id", &self.session_id)
-            .field("history", &self.history.len())
+            .field("conv_id", &current.id)
+            .field("session_id", &session_of(current))
+            .field("history", &current.turns.len())
             .field("active", &self.active)
             .field("pending", &self.pending_prompt.is_some())
-            .field("persisted_turns", &self.transcript.persisted_turns)
+            .field("persisted_turns", &transcript.persisted_turns)
             .finish_non_exhaustive()
     }
 }
@@ -379,33 +701,34 @@ impl AgentKernel {
     }
 
     /// The conversation's id (D47's affinity key).
-    pub fn conv_id(&self) -> &str {
-        &self.conv_id
+    pub fn conv_id(&self) -> String {
+        lock_talk(&self.talk).current().id.clone()
     }
 
     /// The run session's id.
-    pub fn session_id(&self) -> &str {
-        &self.session_id
+    pub fn session_id(&self) -> String {
+        let held = lock_talk(&self.talk);
+        session_of(held.current()).unwrap_or_default()
     }
 
     /// The restored or completed history, as JSON turns.
-    pub fn history(&self) -> &[Value] {
-        &self.history
+    pub fn history(&self) -> Vec<Value> {
+        lock_talk(&self.talk).current().turns.clone()
     }
 
     /// Where this node's turns are kept, and how many are in the ledger.
-    pub fn transcript(&self) -> &TranscriptState {
-        &self.transcript
+    pub fn transcript(&self) -> TranscriptState {
+        transcript_of(lock_talk(&self.talk).current())
     }
 
     /// The conversation this node appends to, once one has been opened.
-    pub fn ledger_conv_id(&self) -> Option<&str> {
-        self.transcript.conv_id.as_deref()
+    pub fn ledger_conv_id(&self) -> Option<String> {
+        self.transcript().conv_id
     }
 
     /// How many of [`history`](Self::history)'s turns the ledger already holds.
     pub fn persisted_turns(&self) -> usize {
-        self.transcript.persisted_turns
+        self.transcript().persisted_turns
     }
 
     /// The run this node started, while it is live.
@@ -425,7 +748,7 @@ impl AgentKernel {
 
     /// Whether Clear is waiting for the run to end.
     pub fn is_clear_pending(&self) -> bool {
-        self.clear_pending
+        self.clear_pending.load(Ordering::Acquire)
     }
 
     /// Tools this kind mounts on top of the wired toolset.
@@ -466,14 +789,8 @@ impl AgentKernel {
     /// `history` the file already has, which is what keeps a resumed node from
     /// appending the turns it was saved with a second time.
     pub fn state_value(&self) -> Value {
-        let mut state = json!({
-            "conv_id": self.conv_id,
-            "session_id": self.session_id,
-            "history": self.history,
-            "ledger_conv_id": self.transcript.conv_id,
-            "ledger_root": self.transcript.root.as_ref().map(|root| root.display().to_string()),
-            "persisted_turns": self.transcript.persisted_turns,
-        });
+        let mut state = lock_talk(&self.talk).to_state();
+        state["session_id"] = json!(self.session_id());
         if let Some(prompt) = &self.pending_prompt {
             state["pending_prompt"] = json!(prompt);
         }
@@ -595,21 +912,17 @@ impl AgentKernel {
     /// and a cleared conversation must not keep the old prefix warm.
     pub fn clear(&mut self, cx: &mut SilkCx<'_>) -> ActionOutcome {
         if active_handle(&mut self.active, cx).is_some() {
-            self.clear_pending = true;
+            self.clear_pending.store(true, Ordering::Release);
             self.show_status(cx, "Clear queued: this happens when the run ends.");
             return ActionOutcome::Continue;
         }
-        self.history.clear();
-        self.conv_id = format!("conv-{}", next_id());
-        self.session_id = format!("session-{}", next_id());
+        clear_shared(&self.talk);
         // §7.4: the next run opens a fresh conversation in the ledger. The one
         // that was cleared stays in the file — a transcript is a record, not a
         // window — so only this node's pointer moves.
-        self.transcript.conv_id = None;
-        self.transcript.persisted_turns = 0;
         self.pending_prompt = None;
         self.run_queued = false;
-        self.clear_pending = false;
+        self.clear_pending.store(false, Ordering::Release);
         self.last_outcome = None;
         cx.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
         self.show_status(cx, "Context cleared.");
@@ -683,17 +996,27 @@ impl AgentKernel {
             .ok_or_else(|| NodeError::new("this node was asked to detach without a live sink"))?;
         let runtime = runtime_of(cx)?;
         let prepared = ready(self.prepare(inputs), cx)?;
-        let toolbox = build_toolbox(&self.mounts, &prepared, &self.conv_id, cx);
+        let toolbox = build_toolbox(&self.mounts, &prepared, &self.conv_id(), cx);
         let ledger_root = prepared.ledger_root();
-        aim_transcript(&mut self.transcript, ledger_root.as_deref());
-        let job = RunJob::open(cx, runtime, prepared, toolbox, DeliveryMode::Detached(live)).identified(
-            &self.conv_id,
-            &self.session_id,
-            &self.history,
+        aim_shared_transcript(&self.talk, ledger_root.as_deref());
+        let snapshot = snapshot(&self.talk);
+        let job = RunJob::open(
+            cx,
+            runtime,
+            prepared,
+            toolbox,
+            DeliveryMode::Detached(live),
+            self.talk.clone(),
+            self.clear_pending.clone(),
+        )
+        .identified(
+            &snapshot.conv,
+            &snapshot.session,
+            &snapshot.history,
             self.engines.clone(),
             self.shared_limits.clone(),
         );
-        let run_id = job.deliver_detached(self.transcript.clone(), cx)?;
+        let run_id = job.deliver_detached(snapshot.transcript, cx)?;
         self.active = Some(run_id.clone());
         self.pending_prompt = None;
         Ok(ComputeOutcome::Detached { token: run_id.to_string() })
@@ -703,35 +1026,39 @@ impl AgentKernel {
     pub fn run_sync(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
         let runtime = runtime_of(cx)?;
         let prepared = ready(self.prepare(inputs), cx)?;
-        let toolbox = build_toolbox(&self.mounts, &prepared, &self.conv_id, cx);
+        let toolbox = build_toolbox(&self.mounts, &prepared, &self.conv_id(), cx);
         let ledger_root = prepared.ledger_root();
-        aim_transcript(&mut self.transcript, ledger_root.as_deref());
+        aim_shared_transcript(&self.talk, ledger_root.as_deref());
         // A saved node whose turns are not in its state resumes from the file,
         // here rather than inside the run: this path answers in place, so its
         // history has to be complete before the run snapshots it.
-        if let Some(message) =
-            restore_ledger(&mut self.transcript, &mut self.history, ledger_root.clone(), cx)
-        {
+        if let Some(message) = restore_ledger(&self.talk, ledger_root.clone(), cx) {
             cx.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
         }
-        let job = RunJob::open(cx, runtime, prepared, toolbox, DeliveryMode::Sync).identified(
-            &self.conv_id,
-            &self.session_id,
-            &self.history,
+        let snapshot = snapshot(&self.talk);
+        let job = RunJob::open(
+            cx,
+            runtime,
+            prepared,
+            toolbox,
+            DeliveryMode::Sync,
+            self.talk.clone(),
+            self.clear_pending.clone(),
+        )
+        .identified(
+            &snapshot.conv,
+            &snapshot.session,
+            &snapshot.history,
             self.engines.clone(),
             self.shared_limits.clone(),
         );
-        let delivered = job.deliver_sync(self.transcript.clone(), self.clear_pending, cx)?;
-        self.history = delivered.history;
-        self.transcript = delivered.transcript;
+        let delivered = job.deliver_sync(snapshot.transcript, cx)?;
         self.active = None;
         self.pending_prompt = None;
         self.run_queued = false;
         self.last_outcome = Some(delivered.outcome);
-        // Clear was pressed during the run, and the delivery has already done
-        // it: the history and the ledger's conversation went with it.
         if delivered.cleared {
-            self.clear_pending = false;
+            self.clear_pending.store(false, Ordering::Release);
         }
         self.show_status(cx, delivered.line);
         Ok(delivered.outputs)
@@ -821,38 +1148,57 @@ impl SilkKernel for AgentKernel {
         self.state_value()
     }
 
+    fn talk(&self) -> Option<SharedTalk> {
+        Some(self.talk.clone())
+    }
+
+    fn restore_talk(&mut self, cx: &mut SilkCx<'_>) -> Result<(), NodeError> {
+        let root = transcript_of(lock_talk(&self.talk).current()).root;
+        if let Some(message) = restore_ledger(&self.talk, root, cx) {
+            cx.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
+        }
+        Ok(())
+    }
+
+    fn edit_talk(&mut self, edit: &TalkEdit, cx: &mut SilkCx<'_>) -> Result<Option<String>, NodeError> {
+        edit_shared_talk(&self.talk, edit, cx)
+    }
+
     fn set_state(&mut self, state: &Value) {
-        if let Some(conv) = state.get("conv_id").and_then(Value::as_str) {
-            self.conv_id = conv.to_string();
-        }
-        if let Some(session) = state.get("session_id").and_then(Value::as_str) {
-            self.session_id = session.to_string();
-        }
-        let turns = match state.get("history") {
-            Some(Value::Array(turns)) => turns.clone(),
+        let mut normalized = state.clone();
+        if normalized.get("history").and_then(Value::as_array).is_none() {
             // A V6 node's own blob: `state.silk_agent.history`.
-            _ => saved_history(state),
-        };
-        self.history = turns;
-        // §7.4: the conversation the turns are in, and how much of them the
-        // ledger already holds. A state written before this existed restores
-        // as a node that keeps nothing, which is the same as a new one.
-        self.transcript = TranscriptState {
-            conv_id: state.get("ledger_conv_id").and_then(Value::as_str).map(str::to_string),
-            root: state.get("ledger_root").and_then(Value::as_str).map(PathBuf::from),
-            persisted_turns: state
-                .get("persisted_turns")
-                .and_then(Value::as_u64)
-                .map(|turns| turns as usize)
-                .unwrap_or_default(),
-        };
+            normalized["history"] = json!(saved_history(state));
+        }
+        let mut talk = Talk::from_state(&normalized);
+        talk.cursors = true;
+        // This kind's model comes over a wire; it has no option list of its own.
+        talk.options.clear();
+        for branch in talk.branches_mut() {
+            let legacy = branch
+                .extra
+                .get("session_id")
+                .and_then(Value::as_str)
+                .filter(|session| !session.is_empty())
+                .map(str::to_string);
+            if session_of(branch).is_none() {
+                if let Some(session) = legacy {
+                    set_session(branch, &session);
+                }
+            }
+            if let Some(fields) = branch.extra.as_object_mut() {
+                fields.remove("session_id");
+                fields.remove("pending_prompt");
+            }
+        }
+        *lock_talk(&self.talk) = talk;
         // A restored node is idle: nothing is live, while a queued prompt
         // persisted via `set_state` survives the restore.
         self.active = None;
         self.pending_prompt =
             state.get("pending_prompt").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
         self.run_queued = false;
-        self.clear_pending = false;
+        self.clear_pending.store(false, Ordering::Release);
     }
 }
 
@@ -873,6 +1219,74 @@ enum DeliveryMode {
     Detached(Arc<dyn DetachedLive>),
 }
 
+/// The event times a run's turns need when its history is stamped. Only the
+/// small identity of an event is kept, not another copy of its payload.
+#[derive(Default)]
+struct TurnClock {
+    users: Vec<(String, String)>,
+    calls: HashMap<String, String>,
+    results: HashMap<String, String>,
+    answers: Vec<(String, String)>,
+}
+
+impl TurnClock {
+    fn note(&mut self, event: &RunEvent) {
+        let at = || silk_ledger::time::iso_at(event.ts).unwrap_or_else(silk_ledger::now_timestamp);
+        match &event.event {
+            StreamEvent::Steered { text, .. } => self.users.push((text.clone(), at())),
+            StreamEvent::ToolCall { call_id, .. } => {
+                self.calls.insert(call_id.clone(), at());
+            }
+            StreamEvent::ToolResult { call_id, .. } => {
+                self.results.insert(call_id.clone(), at());
+            }
+            StreamEvent::FinalResult { text, .. } | StreamEvent::RunResult { text, .. } => {
+                self.answers.push((text.clone(), at()));
+            }
+            _ => {}
+        }
+    }
+
+    fn apply(&mut self, turns: &mut [Value], previous_len: usize, started_at: &str, ended_at: &str) {
+        let mut initial = true;
+        for (index, turn) in turns.iter_mut().enumerate() {
+            let role = turn.get("role").and_then(Value::as_str).unwrap_or_default();
+            let content = turn.get("content").and_then(Value::as_str).unwrap_or_default();
+            let at = match role {
+                "user" if initial && index >= previous_len => {
+                    initial = false;
+                    started_at.to_string()
+                }
+                "user" => take_time(&mut self.users, content).unwrap_or_else(|| ended_at.to_string()),
+                "tool" => turn
+                    .get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .and_then(|call| self.results.get(call).cloned())
+                    .unwrap_or_else(|| ended_at.to_string()),
+                "assistant" => {
+                    let call = turn
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .and_then(|calls| calls.first())
+                        .and_then(|call| call.get("call_id"))
+                        .and_then(Value::as_str);
+                    match call {
+                        Some(call) => self.calls.get(call).cloned().unwrap_or_else(|| ended_at.to_string()),
+                        None => take_time(&mut self.answers, content).unwrap_or_else(|| ended_at.to_string()),
+                    }
+                }
+                _ => ended_at.to_string(),
+            };
+            turn["at"] = json!(at);
+        }
+    }
+}
+
+fn take_time(times: &mut Vec<(String, String)>, text: &str) -> Option<String> {
+    let at = times.iter().position(|(candidate, _)| candidate == text)?;
+    Some(times.remove(at).1)
+}
+
 /// How one run's frames reach the host, and the two things its answer is built
 /// from: the text that streamed, and the tally of what happened.
 ///
@@ -887,11 +1301,21 @@ struct AgentDelivery {
     streamed: String,
     /// What the run did, counted.
     tally: Tally,
+    /// The shared branch live usage and model are written to.
+    talk: SharedTalk,
+    /// Event times for the turns stamped when the run ends.
+    clock: TurnClock,
 }
 
 impl AgentDelivery {
-    fn new(mode: DeliveryMode) -> AgentDelivery {
-        AgentDelivery { mode, streamed: String::new(), tally: Tally::default() }
+    fn new(mode: DeliveryMode, talk: SharedTalk) -> AgentDelivery {
+        AgentDelivery {
+            mode,
+            streamed: String::new(),
+            tally: Tally::default(),
+            talk,
+            clock: TurnClock::default(),
+        }
     }
 
     /// The host's sink, when this run is detached.
@@ -902,15 +1326,40 @@ impl AgentDelivery {
         }
     }
 
+    fn observe(&mut self, event: &RunEvent) {
+        self.clock.note(event);
+        match &event.event {
+            StreamEvent::RunStart { model, input_tokens, context_length, .. } => {
+                let mut held = lock_talk(&self.talk);
+                if let Some(model) = model {
+                    held.model = Some(model.clone());
+                }
+                if let Some(input) = input_tokens {
+                    held.current_mut().usage = Some(TalkUsage { used: *input, size: *context_length });
+                }
+            }
+            StreamEvent::FinalResult { input_tokens, tokens, .. }
+            | StreamEvent::RunResult { input_tokens, tokens, .. } => {
+                let mut held = lock_talk(&self.talk);
+                let size = held.current().usage.and_then(|usage| usage.size);
+                held.current_mut().usage =
+                    Some(TalkUsage { used: (*input_tokens).saturating_add(*tokens), size });
+            }
+            _ => {}
+        }
+    }
+
     /// Count one collected frame: a synchronous run hands over what it has when
     /// it returns, so nothing is streamed from here.
     fn note(&mut self, event: &RunEvent) {
+        self.observe(event);
         self.streamed.push_str(&delta_of(event).unwrap_or_default());
         self.tally.note(event);
     }
 
     /// Take one frame as it lands, forwarding it to the host.
     fn take(&mut self, live: &Arc<dyn DetachedLive>, event: &RunEvent) {
+        self.observe(event);
         forward(live, event, &mut self.streamed, &mut self.tally);
     }
 
@@ -941,10 +1390,6 @@ impl AgentDelivery {
 /// they were written through, and the two lines it reports.
 struct Delivered {
     outputs: Outputs,
-    /// The conversation's turns, oldest first.
-    history: Vec<Value>,
-    /// The cursor they were written through, wherever the write stopped.
-    transcript: TranscriptState,
     /// How the run ended, for [`AgentKernel::last_outcome`].
     outcome: String,
     /// The status line: the outcome, plus the note a failed ledger write adds.
@@ -967,8 +1412,9 @@ struct LedgerWrite<'a> {
 /// frames reach the host.
 ///
 /// It owns everything a run needs and borrows nothing from the kernel, so the
-/// task a detached run gets takes it away while the node answers; whatever the
-/// node has to write back comes out of the delivery's answer.
+/// task a detached run gets takes it away while the node answers. Conversation
+/// write-back goes through the shared talk; the delivery's answer carries the
+/// outputs and the finished state built from that talk.
 struct RunJob {
     runtime: Arc<SilkRuntime>,
     prepared: Prepared,
@@ -983,6 +1429,12 @@ struct RunJob {
     engines: Option<EngineFactory>,
     limits: Option<Arc<UsageLimits>>,
     delivery: AgentDelivery,
+    /// The shared conversations this run stamps when it ends.
+    talk: SharedTalk,
+    /// Clear pressed while this run was live.
+    clear_pending: Arc<AtomicBool>,
+    /// When the run began, for its first user turn.
+    started_at: String,
 }
 
 impl RunJob {
@@ -999,6 +1451,8 @@ impl RunJob {
         prepared: Prepared,
         toolbox: ToolBox,
         mode: DeliveryMode,
+        talk: SharedTalk,
+        clear_pending: Arc<AtomicBool>,
     ) -> RunJob {
         let ledger_root = prepared.ledger_root();
         RunJob {
@@ -1013,7 +1467,10 @@ impl RunJob {
             history: Vec::new(),
             engines: None,
             limits: None,
-            delivery: AgentDelivery::new(mode),
+            delivery: AgentDelivery::new(mode, talk.clone()),
+            talk,
+            clear_pending,
+            started_at: silk_ledger::now_timestamp(),
         }
     }
 
@@ -1041,16 +1498,9 @@ impl RunJob {
     }
 
     /// Run inside [`SilkCx::wait`], then replay the collected events and answer
-    /// what the run left behind.
-    ///
-    /// The node's own state is written by the caller: it hands over the ledger
-    /// cursor and whether Clear was pressed, and gets both back with the run.
-    fn deliver_sync(
-        self,
-        transcript: TranscriptState,
-        clear_pending: bool,
-        cx: &mut SilkCx<'_>,
-    ) -> Result<Delivered, NodeError> {
+    /// what the run left behind. The shared talk is stamped and published here;
+    /// the caller only settles its run flags and status.
+    fn deliver_sync(self, transcript: TranscriptState, cx: &mut SilkCx<'_>) -> Result<Delivered, NodeError> {
         let spec = self.spec();
         let RunJob {
             runtime,
@@ -1064,11 +1514,15 @@ impl RunJob {
             engines,
             limits,
             mut delivery,
+            talk,
+            clear_pending,
+            started_at,
             ..
         } = self;
         let link = run_id.to_string();
         show_status(cx, format!("Running ({})…", prepared.source.as_str()));
         let prepared_for_task = prepared.clone();
+        let previous_len = history.len();
         let ran = cx.wait("an agent run", RUN_WAIT, async move {
             let engine = resolve_engine(engines.as_ref(), &runtime, &prepared_for_task, &session).await?;
             let context = RunContext { prepared: &prepared_for_task, conv: &conv, history: &history };
@@ -1100,27 +1554,36 @@ impl RunJob {
             Value::Array(turns) => turns.clone(),
             _ => Vec::new(),
         };
-        let mut transcript = transcript;
-        if clear_pending {
-            // Clear was pressed during the run: it happens now, and the ids go
-            // with the history it is clearing — the ledger's conversation with
-            // them, so the next run starts a fresh one (§7.4).
-            history.clear();
-            transcript.conv_id = None;
-            transcript.persisted_turns = 0;
-            cx.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
-        }
+        let ended_at = silk_ledger::now_timestamp();
+        let mut cleared = clear_pending.swap(false, Ordering::AcqRel);
         let outcome_line = describe(&outcome);
         let mut line = outcome_line.clone();
-        let agent = prepared.agent_name();
-        let wire = ledger_root.as_deref().map(|root| LedgerWrite { root, run_id: &link, agent: &agent });
-        if let Some(note) = save_turns(&mut transcript, &history, wire.as_ref(), cx) {
-            line = format!("{line} {note}");
+        if cleared {
+            clear_shared(&talk);
+            cx.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
+        } else {
+            delivery.clock.apply(&mut history, previous_len, &started_at, &ended_at);
+            let (mut stamped, _) = stamp_shared(&talk, history, &ended_at);
+            let mut cursor = transcript;
+            let mut persisted_ids = Vec::new();
+            let agent = prepared.agent_name();
+            let wire = ledger_root.as_deref().map(|root| LedgerWrite { root, run_id: &link, agent: &agent });
+            if let Some(note) = save_turns(&mut cursor, &mut stamped, &mut persisted_ids, wire.as_ref(), cx) {
+                line = format!("{line} {note}");
+            }
+            store_persisted(&talk, stamped, cursor, &persisted_ids, &ended_at);
+        }
+        // Clear can arrive while the ledger is being saved. It still wins over
+        // the state this run is about to return.
+        if clear_pending.swap(false, Ordering::AcqRel) && !cleared {
+            clear_shared(&talk);
+            cx.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
+            cleared = true;
         }
         show_status(cx, line.clone());
         let outputs = delivery.outputs(&link, &prepared, &text, &outcome);
         cx.pulse(DONE_PORT, json!(true));
-        Ok(Delivered { outputs, history, transcript, outcome: outcome_line, line, cleared: clear_pending })
+        Ok(Delivered { outputs, outcome: outcome_line, line, cleared })
     }
 
     /// Register the run now, then run it on a task of its own that forwards
@@ -1172,7 +1635,7 @@ impl RunJob {
                     // Never a stuck token: a run that could not even resolve a
                     // model says so, ends, and drops its registration — which is
                     // also what takes its entry out of the registry.
-                    finish_failed(&live, &message);
+                    finish_failed(&live, &message, &self.talk, &self.clear_pending);
                     drop(registration);
                     return;
                 }
@@ -1180,7 +1643,7 @@ impl RunJob {
         let ended = match self.drain(registration, engine, &live).await {
             Ok(ended) => ended,
             Err(message) => {
-                finish_failed(&live, &message);
+                finish_failed(&live, &message, &self.talk, &self.clear_pending);
                 return;
             }
         };
@@ -1188,17 +1651,36 @@ impl RunJob {
         // A run that was stopped or hit a limit does not go on with what waited
         // behind it; the node keeps that for its next run.
         let waiting = merge_texts(&lp.control.end());
-        let turns = match serde_json::to_value(lp.engine.history()) {
+        let mut turns = match serde_json::to_value(lp.engine.history()) {
             Ok(Value::Array(turns)) => turns,
             _ => Vec::new(),
         };
+        let ended_at = silk_ledger::now_timestamp();
+        let cleared = self.clear_pending.swap(false, Ordering::AcqRel);
         let mut line = describe(&outcome);
-        if let Some(note) = self.write_turns(&live, &mut transcript, &turns, &link).await {
-            line = format!("{line} {note}");
+        if cleared {
+            clear_shared(&self.talk);
+            live.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
+        } else {
+            let previous_len = self.history.len();
+            self.delivery.clock.apply(&mut turns, previous_len, &self.started_at, &ended_at);
+            let (mut stamped, _) = stamp_shared(&self.talk, turns, &ended_at);
+            let mut persisted_ids = Vec::new();
+            if let Some(note) =
+                self.write_turns(&live, &mut transcript, &mut stamped, &mut persisted_ids, &link).await
+            {
+                line = format!("{line} {note}");
+            }
+            store_persisted(&self.talk, stamped, transcript, &persisted_ids, &ended_at);
         }
-        // The ledger's own cursor travels with the turns: the host applies
-        // both, and the next run appends rather than starts.
-        let mut state = run_state(&self.conv, &self.session, turns, &transcript);
+        if self.clear_pending.swap(false, Ordering::AcqRel) {
+            clear_shared(&self.talk);
+            live.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
+        }
+        // The finished state comes from the shared talk after stamping, so
+        // branches, picks and options a run did not know about are not lost.
+        let mut state = lock_talk(&self.talk).to_state();
+        state["session_id"] = json!(self.session);
         if !waiting.is_empty() {
             state["pending_prompt"] = json!(waiting);
             line = format!("{line} Your waiting message goes out with the next run.");
@@ -1212,20 +1694,31 @@ impl RunJob {
         });
     }
 
-    /// Take the turns a saved node kept in its ledger, when its state has the
-    /// conversation's id but not the turns themselves.
+    /// Take the turns a saved node kept in its ledger, and reconcile a released
+    /// graph's synthetic turn ids with the ledger rows once.
     async fn resume(&mut self, live: &Arc<dyn DetachedLive>, transcript: &mut TranscriptState) {
-        if !self.history.is_empty() {
+        if !self.history.is_empty() && transcript.row_ids {
             if let Some(root) = &self.ledger_root {
                 recall_pictures(&LedgerKind::Transcript.path_in(root), &self.history);
             }
             return;
         }
         let (Some(root), Some(conv_id)) = (self.ledger_root.clone(), transcript.conv_id.clone()) else {
+            if !self.history.is_empty() {
+                if let Some(root) = &self.ledger_root {
+                    recall_pictures(&LedgerKind::Transcript.path_in(root), &self.history);
+                }
+            }
             return;
         };
         match restore_transcript(&self.runtime.ledgers, transcript, &root, &conv_id).await {
-            Ok(turns) => self.history = turns,
+            Ok(turns) => {
+                let now = silk_ledger::now_timestamp();
+                let (restored, cursor) =
+                    restore_shared(&self.talk, &self.history, turns, transcript.clone(), &now);
+                self.history = restored;
+                *transcript = cursor;
+            }
             Err(message) => {
                 live.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
             }
@@ -1262,13 +1755,15 @@ impl RunJob {
         &self,
         live: &Arc<dyn DetachedLive>,
         transcript: &mut TranscriptState,
-        turns: &[Value],
+        turns: &mut [Value],
+        persisted_ids: &mut Vec<(String, String)>,
         link: &str,
     ) -> Option<String> {
         let root = self.ledger_root.as_deref()?;
         let agent = self.prepared.agent_name();
         let wire = LedgerWrite { root, run_id: link, agent: &agent };
-        let message = persist_transcript(&self.runtime.ledgers, transcript, &wire, turns).await.err()?;
+        let message =
+            persist_transcript(&self.runtime.ledgers, transcript, &wire, turns, persisted_ids).await.err()?;
         let note = not_saved(&message);
         live.stream(EVENTS_PORT, json!({"type": "transcript_ledger_failed", "message": message}));
         Some(note)
@@ -1395,25 +1890,100 @@ fn aim_transcript(transcript: &mut TranscriptState, root: Option<&Path>) {
     }
 }
 
-/// Restore the history from the ledger file, when a saved node kept the
-/// conversation's id but not its turns.
-///
-/// Answers the sentence to report when the file could not be read; `None` means
-/// nothing was asked of it (no root, no conversation, or turns already in the
-/// state — the normal case).
-fn restore_ledger(
-    transcript: &mut TranscriptState,
-    history: &mut Vec<Value>,
-    root: Option<PathBuf>,
-    cx: &SilkCx<'_>,
-) -> Option<String> {
+/// Match a saved prefix to the ledger's hydrated turns by position and message
+/// identity. The saved tail past the ledger is unsaved work and stays untouched.
+fn reconcile_restored(history: &[Value], restored: &[Value]) -> (Vec<Value>, Vec<(String, String)>, bool) {
+    let mut turns = history.to_vec();
+    let mut ids = Vec::new();
+    let mut complete = true;
+    for index in 0..history.len().min(restored.len()) {
+        let Some(stored) = restored[index].as_object() else {
+            complete = false;
+            continue;
+        };
+        let Some(fields) = turns[index].as_object_mut() else {
+            complete = false;
+            continue;
+        };
+        if !same_stored_turn(fields, stored) {
+            complete = false;
+            continue;
+        }
+        if let Some(id) = stored.get("id").and_then(Value::as_str) {
+            let before = fields.get("id").and_then(Value::as_str).map(str::to_string);
+            fields.insert("id".to_string(), json!(id));
+            if let Some(before) = before.filter(|before| before.as_str() != id) {
+                ids.push((before, id.to_string()));
+            }
+        } else {
+            complete = false;
+        }
+        if let Some(at) = stored.get("at") {
+            fields.insert("at".to_string(), at.clone());
+        }
+    }
+    if complete && turns.len() < restored.len() {
+        turns.extend_from_slice(&restored[turns.len()..]);
+    }
+    (turns, ids, complete)
+}
+
+/// Put turns read from the ledger into the shared talk. Empty memory keeps the
+/// original stamping path; a legacy nonempty prefix adopts row ids directly so
+/// `stamp` cannot restore its synthetic `hN` ids over them.
+fn restore_shared(
+    talk: &SharedTalk,
+    history: &[Value],
+    restored: Vec<Value>,
+    cursor: TranscriptState,
+    now: &str,
+) -> (Vec<Value>, TranscriptState) {
+    if history.is_empty() {
+        {
+            let mut held = lock_talk(talk);
+            store_transcript(held.current_mut(), &cursor);
+        }
+        let (turns, cursor) = stamp_shared(talk, restored, now);
+        let mut held = lock_talk(talk);
+        store_transcript(held.current_mut(), &cursor);
+        return (turns, cursor);
+    }
+    if restored.is_empty() {
+        let mut held = lock_talk(talk);
+        store_transcript(held.current_mut(), &cursor);
+        return (history.to_vec(), cursor);
+    }
+    let (turns, ids, complete) = reconcile_restored(history, &restored);
+    let mut cursor = cursor;
+    cursor.row_ids &= complete;
+    let mut held = lock_talk(talk);
+    remap_turn_ids(&mut held, &ids);
+    let current = held.current_mut();
+    current.turns = turns.clone();
+    current.at = Some(now.to_string());
+    store_transcript(current, &cursor);
+    (turns, cursor)
+}
+
+/// Restore a saved conversation's turns, or reconcile a released graph's `hN`
+/// turn ids with its ledger rows once. Answers the sentence to report when the
+/// file could not be read; `None` means nothing was asked of it or it succeeded.
+fn restore_ledger(talk: &SharedTalk, root: Option<PathBuf>, cx: &SilkCx<'_>) -> Option<String> {
     let root = root?;
-    if !history.is_empty() {
-        recall_pictures(&LedgerKind::Transcript.path_in(&root), history);
+    let (history, mut cursor) = {
+        let held = lock_talk(talk);
+        (held.current().turns.clone(), transcript_of(held.current()))
+    };
+    if !history.is_empty() && cursor.row_ids {
+        recall_pictures(&LedgerKind::Transcript.path_in(&root), &history);
         return None;
     }
-    let conv = transcript.conv_id.clone()?;
-    let mut cursor = transcript.clone();
+    let Some(conv) = cursor.conv_id.clone() else {
+        if !history.is_empty() {
+            recall_pictures(&LedgerKind::Transcript.path_in(&root), &history);
+        }
+        return None;
+    };
     let runtime = cx.runtime_arc()?.clone();
     let waited = cx.wait(RESTORING, LEDGER_WAIT, async move {
         let turns = restore_transcript(&runtime.ledgers, &mut cursor, &root, &conv).await;
@@ -1421,12 +1991,13 @@ fn restore_ledger(
     });
     match waited {
         Ok((cursor, Ok(turns))) => {
-            *transcript = cursor;
-            *history = turns;
+            let now = silk_ledger::now_timestamp();
+            let _ = restore_shared(talk, &history, turns, cursor, &now);
             None
         }
         Ok((cursor, Err(message))) => {
-            *transcript = cursor;
+            let mut held = lock_talk(talk);
+            store_transcript(held.current_mut(), &cursor);
             Some(message)
         }
         Err(error) => Some(error.message),
@@ -1442,27 +2013,31 @@ fn restore_ledger(
 /// "never fails a run").
 fn save_turns(
     transcript: &mut TranscriptState,
-    history: &[Value],
+    history: &mut Vec<Value>,
+    persisted_ids: &mut Vec<(String, String)>,
     wire: Option<&LedgerWrite<'_>>,
     cx: &mut SilkCx<'_>,
 ) -> Option<String> {
     let wire = wire?;
     let root = wire.root.to_path_buf();
     let mut cursor = transcript.clone();
-    let history = history.to_vec();
+    let mut working = history.clone();
+    let mut ids = persisted_ids.clone();
     let agent = wire.agent.to_string();
     let run = wire.run_id.to_string();
     let runtime = cx.runtime_arc()?.clone();
     let waited = cx.wait(SAVING, LEDGER_WAIT, async move {
         let wire = LedgerWrite { root: &root, run_id: &run, agent: &agent };
-        let saved = persist_transcript(&runtime.ledgers, &mut cursor, &wire, &history).await;
-        (cursor, saved)
+        let saved = persist_transcript(&runtime.ledgers, &mut cursor, &wire, &mut working, &mut ids).await;
+        (cursor, working, ids, saved)
     });
     let note = match waited {
-        Ok((cursor, saved)) => {
-            // The cursor comes back even from a failed write, so the turns that
-            // did land are not appended twice by the next run.
+        Ok((cursor, saved_history, saved_ids, saved)) => {
+            // The cursor and row ids come back even from a failed write, so the
+            // turns that did land are not appended twice by the next run.
             *transcript = cursor;
+            *history = saved_history;
+            *persisted_ids = saved_ids;
             saved.err()
         }
         Err(error) => Some(error.message),
@@ -1522,24 +2097,16 @@ fn pulse_action(payload: &Value) -> Option<&str> {
 }
 
 /// End a detached run that could not even get going: the node says why where a
-/// person reads it, and the run answers as failed rather than hanging.
-fn finish_failed(live: &Arc<dyn DetachedLive>, message: &str) {
+/// person reads it, and the run answers as failed rather than hanging. Clear
+/// pressed while it was live still wins, and never leaks into the next run.
+fn finish_failed(live: &Arc<dyn DetachedLive>, message: &str, talk: &SharedTalk, clear_pending: &AtomicBool) {
+    if clear_pending.swap(false, Ordering::AcqRel) {
+        clear_shared(talk);
+        live.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
+    }
     let failed = NodeError::new(message);
     live.display(STATUS_CONTROL, json!(format!("Cannot run: {failed}")));
     live.finish(DetachedOutcome::failed(&failed));
-}
-
-/// The state a detached run leaves the host: the conversation's turns, and the
-/// ledger cursor they were written through.
-fn run_state(conv: &str, session: &str, turns: Vec<Value>, transcript: &TranscriptState) -> Value {
-    json!({
-        "conv_id": conv,
-        "session_id": session,
-        "history": turns,
-        "ledger_conv_id": transcript.conv_id,
-        "ledger_root": transcript.root.as_ref().map(|root| root.display().to_string()),
-        "persisted_turns": transcript.persisted_turns,
-    })
 }
 
 /// Hand every event of a spawned run to `on_event`, in order, then wait for
@@ -1726,7 +2293,8 @@ async fn persist_transcript(
     ledgers: &LedgerRegistry,
     cursor: &mut TranscriptState,
     wire: &LedgerWrite<'_>,
-    history: &[Value],
+    history: &mut [Value],
+    persisted_ids: &mut Vec<(String, String)>,
 ) -> Result<(), String> {
     if history.len() <= cursor.persisted_turns {
         return Ok(());
@@ -1764,13 +2332,22 @@ async fn persist_transcript(
     };
     // A picture that cannot be kept costs the picture, never the turns.
     let mut lost: Option<String> = None;
-    for (index, turn) in history.iter().enumerate().skip(cursor.persisted_turns) {
+    let start = cursor.persisted_turns;
+    if start == 0 {
+        cursor.row_ids = true;
+    }
+    for (index, turn) in history.iter_mut().enumerate().skip(start) {
         // Only a turn the loop can read back is a turn: a saved blob may carry
         // something that is not a message, and it must not stall the offset.
         let Some(mut message) = turn.as_object().cloned() else {
             cursor.persisted_turns = index + 1;
+            cursor.row_ids = false;
             continue;
         };
+        // A newly persisted turn takes its row's id. The payload leaves that id
+        // out, so a ledger page and the state both fall back to the same row id.
+        let before = message.get("id").and_then(Value::as_str).map(str::to_string);
+        message.remove("id");
         // The pictures first, so a turn never refers to bytes that are not
         // there. The turn also lists them: its text may be moved into a blob
         // of its own, and a viewer shows them without reading that.
@@ -1784,10 +2361,16 @@ async fn persist_transcript(
             let list: Vec<String> = shown.iter().map(pictures::Picture::reference).collect();
             message.insert(PICTURES_KEY.to_string(), json!(list));
         }
-        transcript
+        let row = transcript
             .append(&conv, message, Links { run_id: Some(wire.run_id), files: &[] })
             .await
             .map_err(|error| at(&path, error))?;
+        if let Some(before) = before.filter(|before| before != &row) {
+            persisted_ids.push((before, row.clone()));
+        }
+        if let Some(fields) = turn.as_object_mut() {
+            fields.insert("id".to_string(), json!(row));
+        }
         cursor.persisted_turns = index + 1;
     }
     lost.map_or(Ok(()), Err)
@@ -1813,12 +2396,10 @@ fn recall_pictures(database: &Path, turns: &[Value]) {
         });
 }
 
-/// The turns *conv* already holds in *root*'s transcript ledger.
-///
-/// Only asked of a node that was saved with a conversation id but no turns —
-/// [`AgentKernel::set_state`] keeps both, so a reload normally has nothing to
-/// read. The offset moves to the number of turns read, so the next write appends
-/// after them instead of over them.
+/// The turns *conv* already holds in *root*'s transcript ledger, with the row
+/// ids and times the page shows. The offset moves to the number of turns read,
+/// so the next write appends after them instead of over them. A legacy saved
+/// prefix uses the same read once to replace its synthetic ids.
 async fn restore_transcript(
     ledgers: &LedgerRegistry,
     cursor: &mut TranscriptState,
@@ -1833,19 +2414,58 @@ async fn restore_transcript(
     if transcript.head(conv, None).await.map_err(|error| at(&path, error))?.is_none() {
         return Ok(Vec::new());
     }
-    let turns: Vec<Value> = transcript
-        .build_context(conv, None)
-        .await
-        .map_err(|error| at(&path, error))?
-        .into_iter()
-        .map(|mut turn| {
-            turn.remove(PICTURES_KEY);
-            Value::Object(turn)
-        })
-        .collect();
+    let context = transcript.build_context(conv, None).await.map_err(|error| at(&path, error))?;
+    let rows = transcript.path(conv, None).await.map_err(|error| at(&path, error))?;
+    let mut row_at = rows.len();
+    let mut turns = Vec::with_capacity(context.len());
+    let mut row_ids = true;
+    for mut turn in context.into_iter().rev() {
+        let mut matched = false;
+        while row_at > 0 {
+            row_at -= 1;
+            let row = &rows[row_at];
+            if same_stored_turn(&turn, &row.message) {
+                matched = true;
+                let id = row
+                    .message
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or(&row.id);
+                let at = row.message.get("at").and_then(Value::as_str).unwrap_or(&row.at);
+                if !turn.contains_key("id") {
+                    turn.insert("id".to_string(), json!(id));
+                }
+                if !turn.contains_key("at") {
+                    turn.insert("at".to_string(), json!(at));
+                }
+                break;
+            }
+        }
+        row_ids &= matched;
+        turn.remove(PICTURES_KEY);
+        turns.push(Value::Object(turn));
+    }
+    turns.reverse();
     recall_pictures(&path, &turns);
     cursor.persisted_turns = turns.len();
+    cursor.row_ids = row_ids;
     Ok(turns)
+}
+
+/// Whether a hydrated context turn and a path row are the same message. Blob
+/// content is hydrated in the context but still a reference in the row, so the
+/// role and call identity decide that case.
+fn same_stored_turn(turn: &serde_json::Map<String, Value>, row: &serde_json::Map<String, Value>) -> bool {
+    let content = match (turn.get("content"), row.get("content")) {
+        (Some(left), Some(right)) => left == right,
+        _ => true,
+    };
+    content
+        && turn.get("role") == row.get("role")
+        && turn.get("tool_calls") == row.get("tool_calls")
+        && turn.get("tool_call_id") == row.get("tool_call_id")
+        && turn.get("name") == row.get("name")
 }
 
 /// `<what>: <error>`, the sentence a status line and an `events` note carry.
@@ -2083,6 +2703,75 @@ mod tests {
     use crate::sinks::RecordingSink;
 
     #[test]
+    fn generated_conversation_and_session_ids_skip_restored_ones() {
+        let talk = Talk::from_state(&json!({
+            "conv_id": "conv-3",
+            "session": "session-8",
+            "history": [],
+            "branches": [{"id": "conv-4", "turns": [], "extra": {"session": "session-9"}}]
+        }));
+        let mut convs = ["conv-3", "conv-4", "conv-5"].into_iter();
+        assert_eq!(unused_conv_id(&talk, || convs.next().unwrap().to_string()), "conv-5");
+        let mut sessions = ["session-8", "session-9", "session-10"].into_iter();
+        assert_eq!(unused_session_id(&talk, || sessions.next().unwrap().to_string()), "session-10");
+    }
+
+    #[test]
+    fn an_empty_ledger_path_still_corrects_the_saved_cursor() {
+        let talk = shared_talk("conv".to_string(), "session".to_string());
+        {
+            let mut held = lock_talk(&talk);
+            held.current_mut().turns = vec![json!({"id": "h0", "role": "user", "content": "kept"})];
+            store_transcript(
+                held.current_mut(),
+                &TranscriptState {
+                    conv_id: Some("ledger".to_string()),
+                    root: None,
+                    persisted_turns: 4,
+                    row_ids: false,
+                },
+            );
+        }
+        let history = lock_talk(&talk).current().turns.clone();
+        let cursor = TranscriptState {
+            conv_id: Some("ledger".to_string()),
+            root: None,
+            persisted_turns: 0,
+            row_ids: true,
+        };
+        let (turns, cursor) = restore_shared(&talk, &history, Vec::new(), cursor, "now");
+        assert_eq!(turns, history, "the memory is untouched");
+        assert_eq!(cursor.persisted_turns, 0);
+        let held = lock_talk(&talk);
+        let stored = transcript_of(held.current());
+        assert_eq!(stored.persisted_turns, 0, "the corrected offset is published");
+        assert!(stored.row_ids);
+    }
+
+    #[test]
+    fn the_first_new_user_turn_gets_the_run_start_even_when_its_text_repeats() {
+        let mut turns = vec![
+            json!({"role": "user", "content": "same", "at": "old"}),
+            json!({"role": "assistant", "content": "old", "at": "old"}),
+            json!({"role": "user", "content": "same"}),
+            json!({"role": "assistant", "content": "answer"}),
+            json!({"role": "user", "content": "steer"}),
+        ];
+        let mut clock = TurnClock::default();
+        clock.users.push(("steer".to_string(), "steering-at".to_string()));
+        clock.apply(&mut turns, 2, "start", "end");
+        assert_eq!(turns[2]["at"], "start");
+        assert_eq!(turns[4]["at"], "steering-at");
+
+        let mut rewritten = vec![
+            json!({"role": "user", "content": "before"}),
+            json!({"role": "user", "content": "the engine's wording"}),
+        ];
+        TurnClock::default().apply(&mut rewritten, 1, "start", "end");
+        assert_eq!(rewritten[1]["at"], "start");
+    }
+
+    #[test]
     fn a_prompt_that_is_not_text_names_its_port() {
         let kernel = AgentKernel::new();
         let inputs = PortValues::new().with("user_prompt", json!({"a": 1}));
@@ -2265,8 +2954,8 @@ mod tests {
     #[test]
     fn clear_rotates_the_ids_and_empties_the_history() {
         let mut kernel = AgentKernel::new();
-        kernel.history = vec![json!({"role": "user", "content": "hi"})];
-        let before = (kernel.conv_id().to_string(), kernel.session_id().to_string());
+        kernel.set_state(&json!({"history": [{"role": "user", "content": "hi"}]}));
+        let before = (kernel.conv_id(), kernel.session_id());
         let mut sink = RecordingSink::new();
         {
             let mut cx = SilkCx::detached("uid-agent", &mut sink);
@@ -2339,11 +3028,11 @@ mod tests {
     #[test]
     fn clear_rotates_the_ledger_conversation_with_the_ids() {
         let mut kernel = AgentKernel::new();
-        kernel.transcript = TranscriptState {
-            conv_id: Some("an-earlier-conversation".into()),
-            root: Some(PathBuf::from("D:/project")),
-            persisted_turns: 4,
-        };
+        kernel.set_state(&json!({
+            "ledger_conv_id": "an-earlier-conversation",
+            "ledger_root": "D:/project",
+            "persisted_turns": 4
+        }));
         let mut sink = RecordingSink::new();
         {
             let mut cx = SilkCx::detached("uid-agent", &mut sink);
@@ -2364,12 +3053,12 @@ mod tests {
     #[test]
     fn the_state_carries_the_ledger_cursor_and_round_trips_it() {
         let mut kernel = AgentKernel::new();
-        kernel.history = vec![json!({"role": "user", "content": "hi"})];
-        kernel.transcript = TranscriptState {
-            conv_id: Some("c-1".into()),
-            root: Some(PathBuf::from("D:/project")),
-            persisted_turns: 1,
-        };
+        kernel.set_state(&json!({
+            "history": [{"role": "user", "content": "hi"}],
+            "ledger_conv_id": "c-1",
+            "ledger_root": "D:/project",
+            "persisted_turns": 1
+        }));
         let state = kernel.state_value();
         assert_eq!(state["ledger_conv_id"], "c-1");
         assert_eq!(state["ledger_root"], json!("D:/project"));
@@ -2383,7 +3072,7 @@ mod tests {
         // nothing: the fields are absent, not a refusal.
         let mut older = AgentKernel::new();
         older.set_state(&json!({"history": [{"role": "user", "content": "old"}]}));
-        assert_eq!(older.transcript(), &TranscriptState::default());
+        assert_eq!(older.transcript(), TranscriptState::default());
         assert_eq!(older.history().len(), 1);
     }
 
@@ -2499,7 +3188,7 @@ mod tests {
     #[test]
     fn the_state_round_trips_and_reads_the_v6_blob() {
         let mut kernel = AgentKernel::new();
-        kernel.history = vec![json!({"role": "user", "content": "hi"})];
+        kernel.set_state(&json!({"history": [{"role": "user", "content": "hi"}]}));
         let state = kernel.get_state();
         assert_eq!(state["history"].as_array().expect("a list").len(), 1);
         let mut restored = AgentKernel::new();
