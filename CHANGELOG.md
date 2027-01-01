@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.5 (2027-01-01)
 
 ### Added
 
@@ -27,9 +27,10 @@
   says it needs a newer Craie instead of showing an RPC error. A new `git`
   toolchain pack adds `git_fetch` and `git_push`, always pushing only the
   chosen branch as `refs/heads/<branch>:refs/heads/<branch>` with no force,
-  delete, tag or mirror options. Creating a branch and committing ask through
-  the normal mutating approval; fetches are external actions; push always
-  asks, stores no grant, and is refused when nobody can answer.
+  delete, tag or mirror options. A push has to name its branch, so the question
+  says what goes out. Creating a branch and committing ask like any other tool
+  that changes files; push always asks, stores no grant, and is refused when
+  nobody can answer. Creating a branch and committing need a newer Craie.
 - **Workspace node and git worktrees.** `silk.workspace` makes a git worktree
   for a branch, shows its branch, changed files, unmerged commits and size, and
   hands its folder and `silk_workspace` value to ToolBox and coding agents. One
