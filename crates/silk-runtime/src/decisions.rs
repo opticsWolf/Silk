@@ -280,6 +280,7 @@ mod tests {
             call_id: "call-1".into(),
             args_preview: "{}".into(),
             floor: Floor::Mutating,
+            risk: silk_core::toolbox::Risk::from_floor(Floor::Mutating),
             reason: String::new(),
         }
     }

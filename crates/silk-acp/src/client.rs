@@ -73,7 +73,7 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
 use base64::Engine as _;
 use serde_json::Value as J;
-use silk_core::toolbox::Floor;
+use silk_core::toolbox::{Floor, Risk};
 use silk_core::{Answerer, Decision, DecisionRequest, DecisionScope, RunControl};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -824,6 +824,7 @@ pub fn decision_request(request: &RequestPermissionRequest, run_id: &str) -> Dec
         None => cut(title.trim()),
     };
     let reason = if title.trim().is_empty() { ASKS.to_string() } else { format!("{ASKS}: {title}") };
+    let floor = floor_of(fields.kind);
     DecisionRequest {
         id: DecisionScope::next_id(),
         run_id: run_id.to_string(),
@@ -831,7 +832,8 @@ pub fn decision_request(request: &RequestPermissionRequest, run_id: &str) -> Dec
         tool: tool_name(request),
         call_id: request.tool_call.tool_call_id.0.to_string(),
         args_preview: preview,
-        floor: floor_of(fields.kind),
+        floor,
+        risk: Risk::from_floor(floor),
         reason,
     }
 }
@@ -1495,6 +1497,7 @@ mod tests {
         assert_eq!(decision.call_id, "c1");
         assert_eq!(decision.run_id, "run-7");
         assert_eq!(decision.floor, Floor::Mutating);
+        assert_eq!(decision.risk, Risk::Medium, "the question carries the floor's risk");
         assert!(decision.args_preview.contains("note.txt"), "{}", decision.args_preview);
         assert!(decision.reason.contains("write_file"), "{}", decision.reason);
         assert!(decision.id.starts_with('d'), "the inbox's own id: {}", decision.id);

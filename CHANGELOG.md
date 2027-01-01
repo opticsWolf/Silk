@@ -4,6 +4,26 @@
 
 ### Added
 
+- **Tools have risk levels.** Every tool is *low*, *medium* or *high* risk.
+  By default a tool follows its approval floor: read-only is low, writing
+  files and reaching the web are medium, running programs and loading code
+  are high. Where that is wrong the tool says so: committing and creating a
+  branch, formatting, report-only checks and delegation are low;
+  `cargo_check`, `cargo_build`, `cargo_test`, `cargo_clippy` and `git_fetch`
+  are medium; `git_push`, `run_python` and the Maturin builds are high. The
+  tool lists in ToolBox, ToolSet and Role show the risk beside each name,
+  and a question about a tool shows its risk.
+- **A Role's *Highest risk* ceiling is enforced.** Tools above the ceiling
+  are not offered to the model, and a call to one is refused with
+  `role_denied` naming the tool's risk and the ceiling, without asking you
+  and without running. Ticking a tool or *Every tool of the ToolSet* does not
+  lift the ceiling. An empty ceiling means no ceiling as before. A saved
+  ceiling this version does not know is treated as low, never as no ceiling,
+  and the Role status says so. The Role status also counts and names the
+  chosen tools above the ceiling, as far as its four lines allow. An
+  Orchestrator worker follows its own Role from the canvas; the caller's
+  ceiling is not passed down. Risk does not change when you are asked: a
+  low-risk commit still asks like any other tool that changes files.
 - **MCP tools reach every agent.** The Agent, Orchestrator workers and Sub Agent
   mount the wired MCP servers through one shared path. A server's resources and
   prompts are offered by default, unless switched off in the Aggregator.
@@ -21,8 +41,17 @@
   One session runs one turn at a time, and time a question waits for a person
   does not count against the turn's work limit.
 
+### Changed
+
+- **Old graphs with a saved *Highest risk* now lose tools above it.** Before
+  this version the setting was saved and shown but never enforced. A saved
+  ceiling now hides the tools above it and refuses calls to them, so an old
+  graph capped at low or medium may offer fewer tools than it did.
+
 ### Fixed
 
+- **Orchestrator workers can ask you.** A worker tool that needs permission now
+  asks like the Agent's. Before, the call was refused.
 - **Orchestrator workers obey their toolset's own permissions.** A worker uses
   the file permissions of its toolset instead of an unrestricted default.
 - **A missing MCP server no longer stops a run.** A starting server gets a short

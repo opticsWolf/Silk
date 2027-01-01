@@ -274,6 +274,7 @@ impl Answerer for Questions {
                 "prompt": request.reason,
                 "tool": request.tool,
                 "args": request.args_preview,
+                "risk": request.risk.as_str(),
             }),
         );
         tokio::select! {

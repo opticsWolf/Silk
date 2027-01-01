@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value as J};
 
-use silk_core::{Floor, FnTool, RunControl, StopLevel, Tool};
+use silk_core::{Floor, FnTool, Risk, RunControl, StopLevel, Tool};
 use silk_sandbox::process::{self, ChildSpec, SpawnPolicy};
 use silk_sandbox::{Access, PathLocks, Sandbox};
 
@@ -179,9 +179,18 @@ pub struct CommandSpec {
     pub output_limit: usize,
     pub writes_files: bool,
     pub floor: Floor,
+    /// Its own risk level when the floor's default is wrong.
+    pub risk: Option<Risk>,
     pub always_ask: bool,
     /// Extra environment variables this command always runs with.
     pub env: Vec<(&'static str, &'static str)>,
+}
+
+impl CommandSpec {
+    /// This command's risk: its own level, else the floor's default.
+    pub fn risk(&self) -> Risk {
+        self.risk.unwrap_or_else(|| Risk::from_floor(self.floor))
+    }
 }
 
 fn p(
@@ -217,6 +226,7 @@ fn spec(
         output_limit: 24_000,
         writes_files,
         floor: Floor::Process,
+        risk: None,
         always_ask: false,
         env: Vec::new(),
     }
@@ -230,13 +240,32 @@ pub fn is_command(name: &str) -> bool {
     PACKS.iter().any(|id| spec_pack(id).iter().any(|spec| spec.tool_name == name))
 }
 
+/// The risk of the named toolchain command, when it is one; a duplicate
+/// toolchain's `_2`, `_3` suffix names the same command.
+pub fn risk_of(name: &str) -> Option<Risk> {
+    let mut candidate = name;
+    loop {
+        for id in PACKS {
+            if let Some(spec) = spec_pack(id).into_iter().find(|spec| spec.tool_name == candidate) {
+                return Some(spec.risk());
+            }
+        }
+        let (first, suffix) = candidate.rsplit_once('_')?;
+        if suffix.parse::<u32>().is_err() {
+            return None;
+        }
+        candidate = first;
+    }
+}
+
 /// The built-in packs, by toolchain id (Python `SPEC_PACKS`).
 pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
     use ParamType::*;
     let check = |d| p("check", Bool, json!(false), Some("--check"), d);
+    let rated = |risk: Risk, spec: CommandSpec| CommandSpec { risk: Some(risk), ..spec };
     match id {
         // Any code at all, so an answer covers one snippet and no other.
-        "python" => vec![CommandSpec { always_ask: true, ..spec(
+        "python" => vec![CommandSpec { always_ask: true, ..rated(Risk::High, spec(
             "run_python",
             "python",
             "Execute a Python code snippet with the configured interpreter (isolated mode, cwd = sandbox root). Use print() to produce output. The code runs as a real process — request this tool only when computation or library access is genuinely needed.",
@@ -244,12 +273,12 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
             vec![ParamSpec { required: true, ..p("code", Str, J::Null, None, "Python source code to execute.") }],
             60.0,
             true,
-        ) }],
+        )) }],
         "ruff" => vec![
-            spec("ruff_check", "ruff", "Lint Python files with ruff (no fixes applied).", &["check", "--no-fix", "--output-format=concise"], vec![path_param()], 120.0, false),
-            spec("ruff_format", "ruff", "Format Python files with ruff. With check=true only reports what would change.", &["format"], vec![path_param(), check("Only check, do not rewrite files.")], 120.0, true),
+            rated(Risk::Low, spec("ruff_check", "ruff", "Lint Python files with ruff (no fixes applied).", &["check", "--no-fix", "--output-format=concise"], vec![path_param()], 120.0, false)),
+            rated(Risk::Low, spec("ruff_format", "ruff", "Format Python files with ruff. With check=true only reports what would change.", &["format"], vec![path_param(), check("Only check, do not rewrite files.")], 120.0, true)),
         ],
-        "weave_lint" => vec![spec(
+        "weave_lint" => vec![rated(Risk::Low, spec(
             "weave_lint_check",
             "weave_lint",
             "Check Weave node and widget classes: port declarations, state versioning (WV520-WV522), and the node/widget contract. Run this before loading any suite you wrote -- a state-version finding means saved graphs would not survive the load, and the load will be refused.",
@@ -261,11 +290,11 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
             ],
             300.0,
             false,
-        )],
-        "mypy" => vec![spec("mypy_check", "mypy", "Static type-check Python files with mypy.", &[], vec![path_param()], 300.0, false)],
+        ))],
+        "mypy" => vec![rated(Risk::Low, spec("mypy_check", "mypy", "Static type-check Python files with mypy.", &[], vec![path_param()], 300.0, false))],
         "radon" => vec![
-            spec("radon_cc", "radon", "Cyclomatic complexity report (radon cc).", &["cc", "-s", "-a"], vec![path_param()], 120.0, false),
-            spec("radon_mi", "radon", "Maintainability index report (radon mi).", &["mi", "-s"], vec![path_param()], 120.0, false),
+            rated(Risk::Low, spec("radon_cc", "radon", "Cyclomatic complexity report (radon cc).", &["cc", "-s", "-a"], vec![path_param()], 120.0, false)),
+            rated(Risk::Low, spec("radon_mi", "radon", "Maintainability index report (radon mi).", &["mi", "-s"], vec![path_param()], 120.0, false)),
         ],
         "maturin" => vec![
             spec("maturin_develop", "maturin", "Build the Rust crate and install it into the current Python environment (maturin develop).", &["develop"], vec![p("release", Bool, json!(false), Some("--release"), "Build with optimizations.")], 900.0, true),
@@ -297,6 +326,7 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
                 true,
             );
             fetch.floor = Floor::External;
+            fetch.risk = Some(Risk::Medium);
             fetch.env = vec![("GIT_TERMINAL_PROMPT", "0")];
             let mut push = spec(
                 "git_push",
@@ -329,6 +359,7 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
                 true,
             );
             push.floor = Floor::External;
+            push.risk = Some(Risk::High);
             push.always_ask = true;
             push.env = vec![("GIT_TERMINAL_PROMPT", "0")];
             vec![fetch, push]
@@ -409,50 +440,65 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
             let mut fmt_params = vec![package(), workspace("--all")];
             fmt_params.push(check("Only check, do not rewrite files."));
             vec![
-                spec(
-                    "cargo_check",
-                    "cargo",
-                    "Type-check the Rust crate (cargo check).",
-                    &["check", "--message-format=short"],
-                    full("--workspace"),
-                    600.0,
-                    true,
+                rated(
+                    Risk::Medium,
+                    spec(
+                        "cargo_check",
+                        "cargo",
+                        "Type-check the Rust crate (cargo check).",
+                        &["check", "--message-format=short"],
+                        full("--workspace"),
+                        600.0,
+                        true,
+                    ),
                 ),
-                spec(
-                    "cargo_build",
-                    "cargo",
-                    "Compile the Rust crate (cargo build).",
-                    &["build", "--message-format=short"],
-                    build_params,
-                    900.0,
-                    true,
+                rated(
+                    Risk::Medium,
+                    spec(
+                        "cargo_build",
+                        "cargo",
+                        "Compile the Rust crate (cargo build).",
+                        &["build", "--message-format=short"],
+                        build_params,
+                        900.0,
+                        true,
+                    ),
                 ),
-                spec(
-                    "cargo_test",
-                    "cargo",
-                    "Run the Rust test suite (cargo test).",
-                    &["test"],
-                    test_params,
-                    900.0,
-                    true,
+                rated(
+                    Risk::Medium,
+                    spec(
+                        "cargo_test",
+                        "cargo",
+                        "Run the Rust test suite (cargo test).",
+                        &["test"],
+                        test_params,
+                        900.0,
+                        true,
+                    ),
                 ),
-                spec(
-                    "cargo_clippy",
-                    "cargo",
-                    "Lint the Rust crate (cargo clippy).",
-                    &["clippy", "--message-format=short"],
-                    full("--workspace"),
-                    600.0,
-                    true,
+                rated(
+                    Risk::Medium,
+                    spec(
+                        "cargo_clippy",
+                        "cargo",
+                        "Lint the Rust crate (cargo clippy).",
+                        &["clippy", "--message-format=short"],
+                        full("--workspace"),
+                        600.0,
+                        true,
+                    ),
                 ),
-                spec(
-                    "cargo_fmt",
-                    "cargo",
-                    "Format the Rust crate (cargo fmt). With check=true only reports what would change.",
-                    &["fmt"],
-                    fmt_params,
-                    120.0,
-                    true,
+                rated(
+                    Risk::Low,
+                    spec(
+                        "cargo_fmt",
+                        "cargo",
+                        "Format the Rust crate (cargo fmt). With check=true only reports what would change.",
+                        &["fmt"],
+                        fmt_params,
+                        120.0,
+                        true,
+                    ),
                 ),
             ]
         }
@@ -831,6 +877,7 @@ pub fn toolchain_tools(sb: Arc<Sandbox>, envs: &[ToolchainEnv], taken: &[String]
                 }
             })
             .floor(spec.floor)
+            .risk(spec.risk())
             .check(move |args| rules.check(command, args))
             .sequential()
             .timeout(Duration::from_secs_f64(spec.timeout_s + 10.0));

@@ -278,6 +278,7 @@ fn decisions_list(runtime: &Arc<SilkRuntime>) -> Result<J, RpcError> {
                 "reason": request.reason,
                 "chain": request.chain,
                 "floor": floor_name(request.floor),
+                "risk": request.risk.as_str(),
             })
         })
         .collect();
@@ -495,6 +496,7 @@ fn catalog_tools(runtime: &Arc<SilkRuntime>) -> Result<J, RpcError> {
                     "name": tool.name(),
                     "about": tool.description(),
                     "floor": floor_name(tool.floor()),
+                    "risk": tool.risk().as_str(),
                     "enabled": true,
                 })
             })
@@ -507,7 +509,15 @@ fn catalog_tools(runtime: &Arc<SilkRuntime>) -> Result<J, RpcError> {
         .tools
         .loaded()
         .into_iter()
-        .map(|name| json!({"name": name, "about": "a pinned WASM component", "floor": "exec", "enabled": true}))
+        .map(|name| {
+            json!({
+                "name": name,
+                "about": "a pinned WASM component",
+                "floor": "exec",
+                "risk": "medium",
+                "enabled": true,
+            })
+        })
         .collect();
     if !loaded.is_empty() {
         groups.push(json!({"name": "components", "tools": loaded}));

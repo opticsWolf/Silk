@@ -195,7 +195,7 @@ pub fn permission_options() -> Vec<PermissionOption> {
 impl Answerer for ClientAnswerer {
     async fn answer(&self, request: &DecisionRequest) -> Decision {
         let fields = ToolCallUpdateFields::new()
-            .title(format!("Allow '{}'? {}", request.tool, request.args_preview))
+            .title(format!("Allow '{}' (risk {})? {}", request.tool, request.risk, request.args_preview))
             .kind(kind_of(&request.tool));
         let ask = RequestPermissionRequest::new(
             self.session.clone(),

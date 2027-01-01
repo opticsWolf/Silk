@@ -1109,7 +1109,7 @@
       "name": "craie.branch_create",
       "api": "coderadar::api::Project::git_branch_create, git_switch",
       "access": "write",
-      "summary": "Create a local branch from the current commit or a start point, and optionally switch to it (plan, or apply with dry_run false).",
+      "summary": "Create a local branch from the current commit or a start point, and optionally switch to it; applying needs [git].allow_write = true in the project's .coderadar.toml (plan, or apply with dry_run false).",
       "params": {
         "type": "object",
         "properties": {
@@ -1158,7 +1158,7 @@
       "name": "craie.commit",
       "api": "craie::git::commit",
       "access": "write",
-      "summary": "Commit the listed files or folders, or all changes in the project when all is true; runs Git hooks and uses the configured author (plan, or apply with dry_run false).",
+      "summary": "Commit the listed files or folders, or all changes in the project when all is true; runs Git hooks and uses the configured author. Applying needs [git].allow_write = true in the project's .coderadar.toml (plan, or apply with dry_run false).",
       "params": {
         "type": "object",
         "properties": {

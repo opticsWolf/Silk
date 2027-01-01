@@ -443,6 +443,7 @@ fn mount_helpers_keep_unknown_ticks_and_expand_the_mcp_row_without_overriding_de
         instructions: String::new(),
         allow: Some(vec!["mcp:*".into(), "read_file".into()]),
         deny: vec!["fake__echo".into()],
+        max_risk: None,
         max_rounds: None,
     };
     mount::apply_mounted_role(&mut role, &["fake__echo".into(), "fake__add".into()]);
@@ -454,6 +455,7 @@ fn mount_helpers_keep_unknown_ticks_and_expand_the_mcp_row_without_overriding_de
         instructions: String::new(),
         allow: Some(vec!["mcp:*".into(), "fake__echo".into()]),
         deny: vec!["mcp:*".into()],
+        max_risk: None,
         max_rounds: None,
     };
     mount::apply_mounted_role(&mut denied_star, &["fake__echo".into(), "fake__add".into()]);
@@ -707,7 +709,7 @@ fn a_role_tick_of_mcp_star_is_expanded_and_an_unticked_tool_is_not_offered() {
     }
     let empty_status =
         empty_sink.last_display("status").and_then(Value::as_str).unwrap_or_default().to_string();
-    assert!(empty_status.contains("0/1 tools selected"), "{empty_status}");
+    assert!(empty_status.contains("0 chosen tool(s)"), "{empty_status}");
     assert!(empty_status.contains("14 MCP tools not ticked"), "{empty_status}");
 
     // Tick only `add`: the model is offered `add` and not `echo`.
@@ -1020,6 +1022,47 @@ fn a_sub_agent_obeys_its_role_and_counts_really_mounted_tools() {
         status.contains("· 2 tools"),
         "the box mounted both; the role narrowed what is offered: {status}"
     );
+
+    shutdown(&runtime);
+    drop(state);
+}
+
+/// A role's "Highest risk" holds for the Sub Agent's own tools and for MCP
+/// tools, whatever is ticked: nobody is asked and nothing runs.
+#[test]
+fn a_sub_agents_risk_ceiling_covers_mcp_tools() {
+    let (state, runtime) = runtime();
+    let root = tempfile::tempdir().expect("a root");
+    let bundle = start_fake(&runtime, "risk-mcp", "fake");
+    let probe = Probe::new(
+        true,
+        vec![vec![
+            Reply::Native(
+                "writing".into(),
+                vec![call("c1", "fake__write_file", json!({"path": "out.txt", "text": "data"}))],
+            ),
+            Reply::Text("refused".into()),
+        ]],
+    );
+    let mut kernel = sub_agent::SubAgentKernel::new().with_engine_factory(probe.factory());
+    let live = RecordingDetachedLive::shared();
+    let role = json!({
+        "name": "careful",
+        "instructions": "",
+        "selector": {"allow_names": ["mcp:*", "read_file", "write_file"], "allow_all": false, "max_risk": "low"},
+    });
+    let toolset = toolset_value(root.path(), &["read_file", "write_file", "mcp:*"], Some(&bundle));
+    let inputs = sub_inputs(toolset, "write it").with(sub_agent::ROLE_PORT, role);
+    start_detached(&mut kernel, &runtime, &inputs, &live);
+    let outcome = settle(&runtime, &live, Duration::from_secs(30), |request| {
+        panic!("nobody is asked about a tool above the ceiling: {request:?}")
+    });
+    completed(outcome);
+    let offered = probe.schema_at(0);
+    assert!(offered.contains(&"read_file".to_string()), "{offered:?}");
+    assert!(!offered.contains(&"write_file".to_string()), "{offered:?}");
+    assert!(!offered.contains(&"fake__write_file".to_string()), "{offered:?}");
+    assert!(probe.history_text(1).contains("above the active role's ceiling"), "{}", probe.history_text(1));
 
     shutdown(&runtime);
     drop(state);

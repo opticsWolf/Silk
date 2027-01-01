@@ -35,7 +35,7 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use silk_core::toolbox::Floor;
+use silk_core::toolbox::{Floor, Risk};
 use silk_core::{Decision, DecisionRequest, DecisionScope};
 
 use crate::kernel::{detached_error, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
@@ -132,6 +132,7 @@ impl SilkKernel for HumanGateKernel {
             // front of. It is a label for the inbox row, not a policy: this
             // node asks whoever reads it, and no grant answers for them.
             floor: Floor::External,
+            risk: Risk::from_floor(Floor::External),
             reason: if asked.trim().is_empty() { title.clone() } else { asked.trim().to_string() },
         };
         let ticket = runtime.decisions.open(request);

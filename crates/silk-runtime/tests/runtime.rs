@@ -41,6 +41,7 @@ fn request(id: &str, run: &str, tool: &str) -> DecisionRequest {
         call_id: "c1".into(),
         args_preview: "{}".into(),
         floor: silk_core::toolbox::Floor::Mutating,
+        risk: silk_core::toolbox::Risk::from_floor(silk_core::toolbox::Floor::Mutating),
         reason: String::new(),
     }
 }

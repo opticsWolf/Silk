@@ -53,3 +53,67 @@ pub use toolchain_rules::{GitRules, ToolchainRules};
 pub use wasm::{LoadedComponent, ToolLoader, WasmTool};
 pub use weave::{ControlError, Transport, WeaveControlClient};
 pub use web::web_tools;
+
+use silk_core::{Floor, Risk};
+
+/// The risk of a Silk tool by its un-namespaced name, when it is a tool this
+/// crate defines. `code` and `toolchain` ask their own definitions; the rest
+/// inherit their floor's default. Used where a node only knows tool names, such
+/// as the Role node's ceiling status.
+pub fn risk_of(name: &str) -> Option<Risk> {
+    if let Some(risk) = code::risk_of(name) {
+        return Some(risk);
+    }
+    if let Some(risk) = toolchain::risk_of(name) {
+        return Some(risk);
+    }
+    let floor = match name {
+        "read_file" | "view_file" | "list_directory" | "directory_tree" | "find_files" | "search_files"
+        | "file_info" | "diff_files" => Floor::ReadOnly,
+        "write_file" | "append_file" | "create_directory" | "edit_file" | "insert_text" | "copy_file"
+        | "move_file" | "delete_file" => Floor::Mutating,
+        "ripgrep_search" => Floor::ReadOnly,
+        "web_search"
+        | "research_by_category"
+        | "check_sources"
+        | "inspect_html_page"
+        | "extract_document"
+        | "web_download" => Floor::External,
+        "compact_context"
+        | "recall"
+        | "plan_start"
+        | "plan_view"
+        | "plan_history"
+        | "task_add"
+        | "task_update"
+        | "task_complete"
+        | "task_rescope"
+        | "goal_revise"
+        | "task_claim"
+        | "list_placeable_nodes"
+        | "describe_graph"
+        | "list_node_settings"
+        | "read_output"
+        | "find_kinds"
+        | "describe_kind"
+        | "preview_kind"
+        | "node_dev_reference"
+        | "node_dev_status"
+        | "list_suites"
+        | "request_relaunch" => Floor::ReadOnly,
+        "place_node"
+        | "connect"
+        | "disconnect"
+        | "remove_node"
+        | "set_node_value"
+        | "evaluate_graph"
+        | "press_node_action"
+        | "node_dev_declare"
+        | "node_dev_scaffold"
+        | "node_dev_write_kernel" => Floor::Mutating,
+        "node_dev_build" | "node_dev_prove" | "node_dev_bench" => Floor::Process,
+        "node_dev_load" | "node_dev_promote" | "load_suite" | "reload_suite" => Floor::Load,
+        _ => return None,
+    };
+    Some(Risk::from_floor(floor))
+}

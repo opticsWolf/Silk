@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use silk_core::toolbox::Floor;
+use silk_core::toolbox::{Floor, Risk};
 use silk_core::{Decision, DecisionRequest, DecisionScope};
 use silk_sandbox::process::{self, SpawnPolicy};
 
@@ -367,6 +367,7 @@ impl WorkspaceKernel {
                 if delete_branch { "yes" } else { "no" }
             ),
             floor: Floor::Mutating,
+            risk: Risk::from_floor(Floor::Mutating),
             reason: format!(
                 "Remove the worktree at {} and lose {}?{}",
                 before.folder.display(),

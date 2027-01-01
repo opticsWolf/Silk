@@ -114,6 +114,8 @@ pub enum StreamEvent {
         prompt: String,
         tool_name: String,
         tool_args: Map<String, J>,
+        #[serde(default)]
+        risk: String,
     },
     #[serde(rename = "decision.response")]
     DecisionResponse { decision_id: String, kind: String, approved: bool, reason: String, actor: String },
