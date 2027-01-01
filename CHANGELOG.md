@@ -50,6 +50,11 @@
 
 ### Fixed
 
+- **An MCP server that was still starting is no longer lost.** The MCP Server
+  node handed on nothing while its server was connecting and was not computed
+  again, so agents never saw the tools. It now waits up to ten seconds for the
+  outcome and always hands the server on; a run uses what is up by then and
+  says which server is missing.
 - **Orchestrator workers can ask you.** A worker tool that needs permission now
   asks like the Agent's. Before, the call was refused.
 - **Orchestrator workers obey their toolset's own permissions.** A worker uses

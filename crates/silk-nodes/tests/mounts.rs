@@ -508,6 +508,23 @@ fn an_agent_mounts_the_wired_server_and_calls_its_tool() {
     drop(state);
 }
 
+/// The node is computed once: what it hands on must already name a server that
+/// was still starting when the graph ran.
+#[test]
+fn the_server_node_hands_on_a_server_it_has_just_started() {
+    let (_state, runtime) = runtime();
+    let mut sink = RecordingSink::new();
+    let inputs = PortValues::new().with("server_id", "fake").with("command", fake_server());
+    let outputs = {
+        let mut cx = SilkCx::new(&runtime, "node-mcp", &mut sink);
+        silk_nodes::kinds::mcp_server::McpServerKernel.compute(&inputs, &mut cx).expect("the node computes")
+    };
+    assert!(last_status(&sink).starts_with("fake: connected"), "{}", last_status(&sink));
+    let bundle = outputs.get("mcp").expect("a bundle");
+    assert_eq!(bundle["servers"], json!([{"node_uid": "node-mcp", "server_id": "fake"}]));
+    shutdown(&runtime);
+}
+
 #[test]
 fn a_missing_mcp_server_does_not_stop_a_run_and_says_which_one_and_why() {
     let (state, runtime) = runtime();

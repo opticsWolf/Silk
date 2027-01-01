@@ -38,7 +38,7 @@
 //! must not take the graph down with it.
 
 use serde_json::{json, Value};
-use silk_mcp::{McpBundle, McpServerSpec, McpSessionRef, Transport};
+use silk_mcp::{McpBundle, McpServerSpec, McpSessionRef, ServerState, Transport};
 
 use crate::kernel::{detached_error, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
@@ -68,6 +68,11 @@ pub const CONNECTING: &str = "connecting to an MCP server";
 /// bounds a supervisor that stopped answering — a stdio handshake is seconds,
 /// not minutes.
 pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long the node waits for a server that is still starting, so its status
+/// and the nodes after it see the outcome. A server that needs longer is handed
+/// on anyway: a run looks the live session up by its key.
+pub const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `silk.mcp_server`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry { id: "silk.mcp_server", declaration: DECLARATION, make: new_kernel };
@@ -166,18 +171,25 @@ impl SilkKernel for McpServerKernel {
             return Err(detached_error(CONNECTING));
         };
         let statuses = cx.wait(CONNECTING, CONNECT_TIMEOUT, async move {
-            supervisor.reconcile(&wanted_uid, vec![spec]).await
+            let mut statuses = supervisor.reconcile(&wanted_uid, vec![spec]).await;
+            let started = tokio::time::Instant::now();
+            while started.elapsed() < SETTLE_WAIT
+                && statuses.iter().any(|status| matches!(status.state, ServerState::Connecting))
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                statuses = supervisor.status(Some(&wanted_uid)).await;
+            }
+            statuses
         })?;
         let Some(status) = statuses.iter().find(|status| status.server_id == server_id) else {
             cx.display("status", json!(format!("{server_id}: the MCP supervisor did not report it")));
             return Ok(Outputs::new().with("mcp", json!(upstream)));
         };
         cx.display("status", json!(status.line()));
-        if !status.state.is_ready() {
-            // The failure is reported, never raised: one unreachable server must
-            // not take the graph down with it.
-            return Ok(Outputs::new().with("mcp", json!(upstream)));
-        }
+        // A server that is not up is reported, never raised, and still handed on:
+        // the value is a reference, the supervisor keeps trying, and this node is
+        // not computed again when the server comes up. A run mounts what is live
+        // by then and says which server is missing.
         let bundle = upstream.with_server(McpSessionRef::new(&node_uid, &server_id));
         Ok(Outputs::new().with("mcp", json!(bundle)))
     }

@@ -185,16 +185,18 @@ fn an_unreachable_mcp_server_is_reported_through_the_supervisor() {
             .expect("an unreachable server is a status line, never a failed node")
     };
 
-    // The supervisor answered — that is the bridge working — and it reported
-    // the connect in progress, because a handshake is a task of its own.
+    // The supervisor answered — that is the bridge working — and the node
+    // waited for the outcome of the first attempt.
     let first = sink.last_display("status").and_then(Value::as_str).unwrap_or("");
     assert!(first.starts_with("silk-live-wait: "), "{first}");
     assert!(!first.contains("did not report"), "{first}");
-    // Nothing is ready, so the bundle arriving on `mcp_in` is what goes out: a
-    // graph is not wired to a server that is not up.
+    assert_ne!(first, "silk-live-wait: connecting");
+    // The reference goes out all the same: the server may come up later, and a
+    // run says so when it has not.
     assert_eq!(
         outputs.get("mcp"),
-        Some(&json!({"servers": [{"node_uid": "u", "server_id": "upstream"}],
+        Some(&json!({"servers": [{"node_uid": "u", "server_id": "upstream"},
+                                 {"node_uid": "uid-mcp", "server_id": "silk-live-wait"}],
                      "disabled_servers": [], "disabled_tools": []}))
     );
 
