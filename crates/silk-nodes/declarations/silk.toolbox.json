@@ -59,6 +59,11 @@
         "name": "knowledge",
         "type": "okf_graph",
         "description": "Knowledge graph handle used by the knowledge tools."
+      },
+      {
+        "name": "workspace",
+        "type": "silk_workspace",
+        "description": "Worktree from a Workspace node; its folder becomes the working sandbox root and the workspace travels on to coding agents."
       }
     ],
     "outputs": [

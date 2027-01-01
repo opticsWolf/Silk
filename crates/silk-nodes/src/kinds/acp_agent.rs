@@ -44,8 +44,10 @@ use crate::kernel::{
     detached_error, ActionOutcome, ComputeOutcome, DetachedOutcome, NodeError, Outputs, PortValues, SilkCx,
     SilkKernel,
 };
+use crate::ports;
 use crate::registry::KindEntry;
 use crate::sinks::{Frame, RecordingDetachedLive};
+use crate::workspace::{self, Workspace};
 
 use super::acp_presets::{launch, Approval, Preset};
 use super::acp_run::{lock, AcpJob, Order, SharedMemory, LAUNCH_WAIT};
@@ -445,14 +447,30 @@ fn order(inputs: &PortValues, pending: Option<String>) -> Result<Order, NodeErro
     let text = |name: &str| controls::text_trimmed(inputs, name, "");
     let spec = launch(preset, approval, &text(COMMAND_CONTROL)?, &text(ARGS_CONTROL)?, &text(ENV_CONTROL)?)
         .map_err(NodeError::new)?;
-    Ok(Order {
-        prompt,
-        preset,
-        approval,
-        spec,
-        cwd: directory(inputs)?,
-        limit: Duration::from_secs(limit as u64),
-    })
+    let workspace_value = inputs.get("workspace").cloned().unwrap_or(Value::Null);
+    ports::validate("silk_workspace", &workspace_value).map_err(|error| NodeError::new(error.message))?;
+    let workspace = Workspace::from_value(&workspace_value)
+        .map_err(|message| NodeError::new(format!("'workspace' {message}")))?;
+    let cwd = match &workspace {
+        Some(workspace) => {
+            let folder = PathBuf::from(&workspace.folder);
+            if !folder.is_dir() {
+                return Err(NodeError::new(format!(
+                    "'workspace' folder '{}' is not a directory",
+                    folder.display()
+                )));
+            }
+            folder
+        }
+        None => {
+            let cwd = directory(inputs)?;
+            if let Some(shared) = workspace::shared_worktree_hint(&cwd) {
+                return Err(NodeError::new(workspace::shared_worktree_message(&shared)));
+            }
+            cwd
+        }
+    };
+    Ok(Order { prompt, preset, approval, spec, cwd, limit: Duration::from_secs(limit as u64), workspace })
 }
 
 /// The choice on *name*, or *default* when nothing is set. A word nobody knows
@@ -516,7 +534,18 @@ mod tests {
             .collect();
         assert_eq!(
             inputs,
-            ["prompt", "cwd", "run", "agent", "approval", "command", "args", "env_passthrough", "timeout_s"]
+            [
+                "prompt",
+                "cwd",
+                "run",
+                "agent",
+                "approval",
+                "command",
+                "args",
+                "env_passthrough",
+                "timeout_s",
+                "workspace"
+            ]
         );
     }
 
@@ -526,6 +555,58 @@ mod tests {
         assert_eq!((order.preset, order.approval), (Preset::ClaudeCode, Approval::Ask));
         assert_eq!(order.limit, Duration::from_secs(600));
         assert_eq!(order.cwd, std::env::current_dir().unwrap());
+    }
+
+    #[test]
+    fn a_workspace_sets_the_cwd_and_a_shared_folder_alone_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("worktree");
+        std::fs::create_dir_all(&folder).unwrap();
+        let workspace = Workspace {
+            project: tmp.path().join("project").display().to_string(),
+            folder: folder.display().to_string(),
+            branch: "feature/one".to_string(),
+            shared: true,
+        };
+        let inputs = PortValues::new()
+            .with(PROMPT_PORT, "hi")
+            .with(CWD_PORT, tmp.path().display().to_string())
+            .with("workspace", workspace.to_value());
+        let ordered = order(&inputs, None).expect("a workspace orders the run");
+        assert_eq!(ordered.cwd, folder, "the worktree folder is the session's cwd");
+        assert_eq!(ordered.workspace, Some(workspace));
+
+        let bad = order(
+            &PortValues::new()
+                .with(PROMPT_PORT, "hi")
+                .with("workspace", json!({"project": "p", "folder": "f", "branch": "b"})),
+            None,
+        )
+        .unwrap_err();
+        assert!(bad.message.contains("needs \"shared\""), "{bad}");
+
+        let container = tmp.path().join("container");
+        let shared = container.join(crate::workspace::git::SHARED_FOLDER);
+        std::fs::create_dir_all(&shared).unwrap();
+        crate::workspace::meta::put(
+            &container,
+            &shared,
+            crate::workspace::meta::WorktreeRecord {
+                project: tmp.path().join("project").display().to_string(),
+                folder: shared.display().to_string(),
+                base: "main".to_string(),
+                base_commit: "0123456789abcdef".to_string(),
+                shared: true,
+                branch: "feature/one".to_string(),
+            },
+        )
+        .unwrap();
+        let error = order(
+            &PortValues::new().with(PROMPT_PORT, "hi").with(CWD_PORT, shared.display().to_string()),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("shared worktree"), "{error}");
     }
 
     #[test]

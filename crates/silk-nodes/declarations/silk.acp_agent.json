@@ -96,6 +96,11 @@
         "name": "timeout_s",
         "type": "int",
         "description": "How long one turn may work before it is stopped. Waiting for your answers does not count."
+      },
+      {
+        "name": "workspace",
+        "type": "silk_workspace",
+        "description": "Worktree from a Workspace node; the run works in its folder and takes its turn."
       }
     ],
     "outputs": [

@@ -21,6 +21,21 @@
   `cargo_fmt` takes `package` and `workspace` (or its `--all`). A `target_dir`
   remembers which project it belongs to and refuses another project's folder
   or unmarked cargo output, unless it is the project's default `target`.
+- **Workspace node and git worktrees.** `silk.workspace` makes a git worktree
+  for a branch, shows its branch, changed files, unmerged commits and size, and
+  hands its folder and `silk_workspace` value to ToolBox and coding agents. One
+  shared worktree lets agent runs take turns on their own branches, committing
+  leftovers to the branch they were made on; Work in parallel gives each branch
+  its own worktree instead. Smaller builds writes a marked cargo settings file
+  for the worktree container.
+- **Agents and the Orchestrator work in a workspace.** `silk.agent`,
+  `silk.orchestrator` (and its workers), `silk.acp_agent`, `silk.toolbox` and
+  `silk.toolset` carry a workspace, taking a shared worktree's turn and using
+  its folder as the working root.
+- **Safe removal.** Remove refuses a worktree with uncommitted or unmerged
+  work; Force remove opens a decision for the person at the window, is refused
+  to agent tools, and rechecks what would be lost before removing. Also delete
+  the branch deletes the branch with it.
 
 ### Changed
 

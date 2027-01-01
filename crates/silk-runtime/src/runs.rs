@@ -257,6 +257,20 @@ impl RunRegistration {
     /// but around it, for one reason: the registry has to see the run end, and
     /// that is what a teardown waits on instead of timing out.
     pub fn spawn(self, lp: AgentLoop, input: RunInput) -> (RunTask, mpsc::UnboundedReceiver<RunEvent>) {
+        self.spawn_holding(lp, input, ())
+    }
+
+    /// Like [`spawn`](Self::spawn), and *hold* lives inside the run's task:
+    /// it is dropped when the task really ends (or is aborted), never before.
+    pub fn spawn_holding<H>(
+        self,
+        lp: AgentLoop,
+        input: RunInput,
+        hold: H,
+    ) -> (RunTask, mpsc::UnboundedReceiver<RunEvent>)
+    where
+        H: Send + 'static,
+    {
         let registry = self.registry.clone();
         let mut lp = lp;
         // §4.4: one control per run, and it is the registry's. A caller that
@@ -265,6 +279,7 @@ impl RunRegistration {
         let (tx, events) = mpsc::unbounded_channel();
         let entry = self.handle.entry.clone();
         let task = tokio::spawn(async move {
+            let _hold = hold;
             let mut tx = tx;
             let outcome = lp.run(input, &mut tx).await;
             registry.unregister(&entry);

@@ -366,13 +366,27 @@ fn pool_info() {
 }
 
 #[test]
+fn silk_workspace() {
+    passes("silk_workspace", json!(null));
+    passes("silk_workspace", json!({}));
+    passes(
+        "silk_workspace",
+        json!({"project": "/p", "folder": "/p-worktrees/shared", "branch": "feature/one", "shared": true}),
+    );
+    let message = refusal("silk_workspace", json!({"project": "/p", "folder": "/f", "branch": "b"}));
+    assert!(message.contains("needs \"shared\": wire a Workspace node"), "{message}");
+    let message = refusal("silk_workspace", json!({"project": "/p", "folder": "/f", "shared": true}));
+    assert!(message.contains("needs \"branch\": wire a Workspace node"), "{message}");
+}
+
+#[test]
 fn a_name_no_port_type_has_is_refused() {
     let error = kernel_validate("gguf_model", &json!({})).unwrap_err();
     assert_eq!(
         error,
-        PortError::new("gguf_model", "is not a Silk port type; silk-wire registers 23 of them")
+        PortError::new("gguf_model", "is not a Silk port type; silk-wire registers 24 of them")
     );
-    assert_eq!(error.to_string(), "gguf_model is not a Silk port type; silk-wire registers 23 of them");
+    assert_eq!(error.to_string(), "gguf_model is not a Silk port type; silk-wire registers 24 of them");
 }
 
 #[test]

@@ -137,6 +137,10 @@ description = "the status of the local model pools"
 name = "embedder_model"
 description = "an embedding model: its backend, its pool and the space it fills"
 
+[[port_type]]
+name = "silk_workspace"
+description = "a git worktree: its project, folder, branch and whether agents take turns in it"
+
 [[component]]
 id = "silk.service"
 provider = "process"
@@ -194,4 +198,5 @@ nodes = [
   "silk.contract_net",
   "silk.model_router",
   "silk.acp_agent",
+  "silk.workspace",
 ]

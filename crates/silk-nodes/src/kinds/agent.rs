@@ -104,6 +104,7 @@ use crate::kernel::{
 };
 use crate::ports;
 use crate::registry::KindEntry;
+use crate::workspace::{self, Workspace};
 
 use super::chat_turn::ChatTurn;
 use super::controls;
@@ -280,6 +281,8 @@ pub struct Prepared {
     pub knowledge: Option<toolbox::KnowledgeRecipe>,
     /// The hooks the toolset and the role tick, fresh for this run.
     pub hooks: HookChain,
+    /// The worktree this run works in, when a Workspace is wired.
+    pub workspace: Option<Workspace>,
 }
 
 impl Prepared {
@@ -861,8 +864,23 @@ impl AgentKernel {
         }
         selection.sort();
         selection.dedup();
-        let roots = toolbox::sandbox_roots(&toolset);
+        let mut roots = toolbox::sandbox_roots(&toolset);
         let knowledge = toolbox::knowledge_recipe(&toolset);
+        let wired_workspace = inputs.get("workspace").cloned().unwrap_or(Value::Null);
+        ports::validate("silk_workspace", &wired_workspace).map_err(|error| error.message)?;
+        let workspace = Workspace::from_value(&wired_workspace)
+            .map_err(|message| format!("'workspace' {message}"))?
+            .or_else(|| toolbox::workspace_of(&toolset));
+        if let Some(workspace) = &workspace {
+            let folder = workspace.folder.clone();
+            let key = workspace::path_key(Path::new(&folder));
+            roots.retain(|root| workspace::path_key(Path::new(root)) != key);
+            roots.insert(0, folder);
+        } else if let Some(root) = roots.first() {
+            if let Some(shared) = workspace::shared_worktree_hint(Path::new(root)) {
+                return Err(workspace::shared_worktree_message(&shared));
+            }
+        }
 
         let transcript_ledger =
             controls::flag(inputs, TRANSCRIPT_LEDGER_CONTROL, true).map_err(|error| error.message)?;
@@ -888,6 +906,7 @@ impl AgentKernel {
             transcript_ledger,
             knowledge,
             hooks: hook_catalog::chain(Some(&toolset), inputs.get("role")),
+            workspace,
         })
     }
 
@@ -1525,23 +1544,49 @@ impl RunJob {
         } = self;
         let link = run_id.to_string();
         show_status(cx, format!("Running ({})…", prepared.source.as_str()));
+        // Registered before the wait, as the detached path does: the turn
+        // carries this run's control, so a worker of a blocking orchestrator
+        // is nested into its parent's turn, and a stop ends a waiting turn.
+        let registration = match runtime.runs.start(spec) {
+            Ok(registration) => registration,
+            Err(error) => {
+                let message = format!("this agent cannot start a run: {error}");
+                show_status(cx, format!("Cannot run: {message}"));
+                return Err(NodeError::new(message));
+            }
+        };
+        let control = registration.control().clone();
         let prepared_for_task = prepared.clone();
         let previous_len = history.len();
         let ran = cx.wait("an agent run", RUN_WAIT, async move {
+            let turn = match prepared_for_task.workspace.as_ref() {
+                Some(workspace) => {
+                    let agent_name = prepared_for_task.agent_name();
+                    Some(
+                        workspace::take_turn(
+                            workspace,
+                            &agent_name,
+                            Some(&control),
+                            None,
+                            |_| {},
+                            control.stopped(),
+                        )
+                        .await
+                        .map_err(|error| error.to_string())?,
+                    )
+                }
+                None => None,
+            };
             let engine = resolve_engine(engines.as_ref(), &runtime, &prepared_for_task, &session).await?;
             let context = RunContext { prepared: &prepared_for_task, conv: &conv, history: &history };
-            let registration = runtime
-                .runs
-                .start(spec)
-                .map_err(|error| format!("this agent cannot start a run: {error}"))?;
             let (task, events) =
                 spawn_run(registration, engine, toolbox, &context, limits, DecisionScope::none());
             let mut collected = Vec::new();
             let (lp, outcome) = drive(task, events, |event| collected.push(event)).await?;
             let history = serde_json::to_value(lp.engine.history()).unwrap_or(Value::Null);
-            Ok::<_, String>((collected, outcome, history))
+            Ok::<_, String>((collected, outcome, history, turn))
         })?;
-        let (events, outcome, history) = ran.map_err(|message| {
+        let (events, outcome, history, _turn) = ran.map_err(|message| {
             show_status(cx, format!("Cannot run: {message}"));
             NodeError::new(message)
         })?;
@@ -1629,6 +1674,33 @@ impl RunJob {
         mut transcript: TranscriptState,
         link: String,
     ) {
+        let agent_name = self.prepared.agent_name();
+        let control = registration.control().clone();
+        let _turn = match self.prepared.workspace.clone() {
+            Some(workspace) => {
+                let live_status = live.clone();
+                let waited = workspace::take_turn(
+                    &workspace,
+                    &agent_name,
+                    Some(&control),
+                    None,
+                    move |line| {
+                        live_status.display(STATUS_CONTROL, json!(line));
+                    },
+                    control.stopped(),
+                )
+                .await;
+                match waited {
+                    Ok(turn) => Some(turn),
+                    Err(error) => {
+                        finish_failed(&live, &error.to_string(), &self.talk, &self.clear_pending);
+                        drop(registration);
+                        return;
+                    }
+                }
+            }
+            None => None,
+        };
         // §7.4: a node saved with a conversation but no turns resumes from the
         // file, here rather than before the token goes back.
         self.resume(&live, &mut transcript).await;
@@ -2919,6 +2991,7 @@ mod tests {
             transcript_ledger: false,
             knowledge: None,
             hooks: HookChain::new(),
+            workspace: None,
         };
         let message = outbox(&prepared, "done", "final");
         ports::validate("agent_message", &message).expect("an agent_message");
@@ -3016,6 +3089,63 @@ mod tests {
             inputs = inputs.with("toolset", toolset(root));
         }
         inputs.with(TRANSCRIPT_LEDGER_CONTROL, toggle)
+    }
+
+    #[test]
+    fn a_wired_workspace_is_the_working_root_and_a_shared_folder_alone_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let direct = tmp.path().join("direct-worktree");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&direct).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let workspace = Workspace {
+            project: tmp.path().join("project").display().to_string(),
+            folder: direct.display().to_string(),
+            branch: "feature/one".to_string(),
+            shared: true,
+        };
+        let value = workspace.to_value();
+        let inputs = PortValues::new()
+            .with("model_obj", model())
+            .with("user_prompt", "hi")
+            .with("toolset", toolset(&other))
+            .with("workspace", value.clone());
+        let prepared = AgentKernel::new().prepare(&inputs).expect("a direct workspace prepares");
+        assert_eq!(prepared.workspace, Some(workspace.clone()));
+        assert_eq!(prepared.roots[0], direct.display().to_string());
+        assert_eq!(prepared.roots[1], other.display().to_string());
+
+        let mut carried = toolset(&other);
+        carried["workspace"] = value.clone();
+        let inputs =
+            PortValues::new().with("model_obj", model()).with("user_prompt", "hi").with("toolset", carried);
+        let prepared = AgentKernel::new().prepare(&inputs).expect("a toolset workspace prepares");
+        assert_eq!(prepared.workspace, Some(workspace));
+        assert_eq!(prepared.roots[0], direct.display().to_string());
+
+        let container = tmp.path().join("container");
+        let shared = container.join(workspace::git::SHARED_FOLDER);
+        std::fs::create_dir_all(&shared).unwrap();
+        workspace::meta::put(
+            &container,
+            &shared,
+            workspace::meta::WorktreeRecord {
+                project: tmp.path().join("project").display().to_string(),
+                folder: shared.display().to_string(),
+                base: "main".to_string(),
+                base_commit: "0123456789abcdef".to_string(),
+                shared: true,
+                branch: "feature/one".to_string(),
+            },
+        )
+        .unwrap();
+        let inputs = PortValues::new()
+            .with("model_obj", model())
+            .with("user_prompt", "hi")
+            .with("toolset", toolset(&shared));
+        let error = AgentKernel::new().prepare(&inputs).unwrap_err();
+        assert!(error.contains("shared worktree"), "{error}");
+        assert!(error.contains("Connect the Workspace node"), "{error}");
     }
 
     #[test]
@@ -3266,7 +3396,8 @@ mod tests {
                 "run",
                 "permissions",
                 "budget",
-                "classifier"
+                "classifier",
+                "workspace"
             ],
             "V6's order, which a saved wire is read in"
         );

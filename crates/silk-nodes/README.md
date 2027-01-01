@@ -20,7 +20,7 @@ contracts/weave-declaration-2.schema.json   a byte copy of Weave's schema (+ dig
 declarations/<kind>.json                    the declarations, one per kind
 src/kernel.rs     SilkKernel, SilkCx, LiveSink, PortValues, Outputs, NodeError, ActionOutcome
 src/sinks.rs      PrintSink (silk-cli), RecordingSink (tests)
-src/ports.rs      validate(port_type, &Value) for all 23 port types
+src/ports.rs      validate(port_type, &Value) for all 24 port types
 src/registry.rs   KindEntry, catalog() and kind(id)
 src/kinds/        one module per kind: DECLARATION, ENTRY, the kernel
 src/contract.rs   the schema's rules, restated (no JSON Schema crate in the lock)
@@ -80,12 +80,13 @@ one there.
 
 ## The three counts
 
-All **50 kinds** are registered (40 form D + 7 form C + 3 form R: §15.1 rows 1, 2
+All **51 kinds** are registered (41 form D + 7 form C + 3 form R: §15.1 rows 1, 2
 and 4 — `silk.agent`, `silk.orchestrator`, `silk.prompt`). 37 of them are §15.1's
 rows; 13 are §20's new kinds (`silk.vram_manager` in M8 plus M-S10's 12 kinds:
 `silk.okf_tools`, `silk.memory`, `silk.tool_loader`, `silk.sub_agent`,
 `silk.graph_invoke`, `silk.map`, `silk.verify_gate`, `silk.human_gate`,
-`silk.debate`, `silk.contract_net`, `silk.model_router`, and `silk.acp_agent`).
+`silk.debate`, `silk.contract_net`, `silk.model_router`, and `silk.acp_agent`),
+and one is `silk.workspace` for git worktrees.
 The three knowledge-graph kinds (`silk.knowledge_graph`, `silk.okf_ingest`,
 `silk.okf_query`) moved to the `opticswolf/brocart` plugin. **Zero `widget_class`
 controls** remain:
@@ -142,7 +143,7 @@ pattern) and `tests/contract.rs` validates every registered kind against it. Tha
 file also holds three v7 invariants: `declarations/` is exactly the registry (no
 stray file, no missing kind), no declaration names a V6 widget class or
 `meta.supersedes`, and every port datatype is a name Weave can resolve — its own
-built-ins or one of `silk-wire`'s 23. The rest of R3's assurance is Weave's half:
+built-ins or one of `silk-wire`'s 24. The rest of R3's assurance is Weave's half:
 `weave-silk` parses each declaration with Weave's own `Declaration` type, so drift
 breaks CI in both repositories.
 

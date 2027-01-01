@@ -56,7 +56,7 @@ crates/
   silk-okf          the OKFgraph lane: the Brocart knowledge-graph client, and `canette` / `okf serve --mode session` for the session database
   silk-mcp          MCP servers as Tier 3 tools, one live session per server
   silk-runtime      one `Arc<SilkRuntime>` per process; every manager built once
-  silk-nodes        the 50 node kinds: `weave-declaration-2`, kernel and port validator
+  silk-nodes        the 51 node kinds: `weave-declaration-2`, kernel and port validator
   silk-weave        Silk as a Weave service plugin on `weave-node 2.0`: kinds, live frames, control channel, `silk.*` RPC and `weave-agent-ui/1`
   silk-gpui         retired views crate (outside `default-members`); Weave renders Silk's surfaces via `weave-agent-ui`
 bins/
@@ -96,8 +96,8 @@ Silk runs as a Weave service plugin: `plugin/weave-plugin.toml` declares the
 `opticswolf/silk` set in `weave-plugin 1.3` format, and the single
 `bin/silk-weave-plugin` process serves the set on `weave-node 2.0`.
 
-- **Kinds and ports:** the manifest declares 21 Silk port types and the service
-  component lists all 50 bundled `weave-declaration-2` kinds.
+- **Kinds and ports:** the manifest declares 22 Silk port types and the service
+  component lists all 51 bundled `weave-declaration-2` kinds.
 - **RPC:** the `silk.*` namespace answers the runtime methods and the
   `weave-agent-ui 1.0-draft` methods (`history.page`, `blob.get`,
   `prompt.submit` / `cancel`, decisions, runs, grants), and reaches `craie.*`
@@ -213,7 +213,7 @@ fallback); a non-session op sent to a session-mode server comes back as
 Weave runs Silk as a **service plugin** declared by `plugin/weave-plugin.toml`
 on `weave-node 2.0` and `weave-plugin 1.3`. The dependency runs one way only:
 Weave calls Silk, never the reverse. What crosses the boundary is weave-node
-frames and JSON — 50 `weave-declaration-2` kind declarations and port values in,
+frames and JSON — 51 `weave-declaration-2` kind declarations and port values in,
 kernel results, `silk.*` RPC replies and live frames out — so neither
 workspace links the other's runtime.
 

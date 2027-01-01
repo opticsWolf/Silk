@@ -211,7 +211,7 @@ fn every_new_declaration_keeps_the_contract() {
 #[test]
 fn the_eight_kinds_sit_after_the_plan_rows_in_the_catalog() {
     let ids: Vec<&str> = catalog().iter().map(|entry| entry.id).collect();
-    assert_eq!(ids.len(), 50, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds");
+    assert_eq!(ids.len(), 51, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds + workspace");
     for id in NEW_KINDS {
         assert!(ids.contains(&id), "{id} is missing from the catalog");
     }

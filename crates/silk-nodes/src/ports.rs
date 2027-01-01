@@ -115,9 +115,35 @@ pub fn validate(port_type: &str, value: &Value) -> Result<(), PortError> {
         "events" => events,
         "gen_params" => gen_params,
         "pool_info" => pool_info,
+        "silk_workspace" => silk_workspace,
         _ => return Err(PortError::unknown(port_type)),
     };
     rule(value).map_err(|message| PortError::new(port_type, message))
+}
+
+/// `silk_workspace`: the project, worktree folder, branch and whether the
+/// worktree is shared. A Workspace node makes one; a ToolBox and a coding agent
+/// accept it.
+fn silk_workspace(value: &Value) -> Result<(), String> {
+    let Some(map) = wired(value, "silk_workspace")? else {
+        return Ok(());
+    };
+    let text = |key: &str| -> Result<(), String> {
+        let present = map.get(key).and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty());
+        if present {
+            Ok(())
+        } else {
+            Err(format!("needs \"{key}\": wire a Workspace node"))
+        }
+    };
+    text("project")?;
+    text("folder")?;
+    text("branch")?;
+    if map.get("shared").is_some_and(Value::is_boolean) {
+        Ok(())
+    } else {
+        Err("needs \"shared\": wire a Workspace node".to_string())
+    }
 }
 
 /// Whether *name* is one of Silk's port types (`model_handle`, …).
@@ -689,7 +715,7 @@ mod tests {
             });
         }
         let error = validate("gguf_model", &Value::Null).unwrap_err();
-        assert_eq!(error.to_string(), "gguf_model is not a Silk port type; silk-wire registers 23 of them");
+        assert_eq!(error.to_string(), "gguf_model is not a Silk port type; silk-wire registers 24 of them");
         assert!(is_silk_port_type("model_handle"));
         assert!(is_silk_port_type("embedder_model"));
         assert!(!is_silk_port_type("gguf_model"));

@@ -210,6 +210,7 @@ pub mod verify_gate;
 pub mod vram_manager;
 pub mod wire_value;
 pub mod worker;
+pub mod workspace;
 
 pub use endpoint::EndpointKernel;
 pub use gguf_loader::GGUFLoaderKernel;

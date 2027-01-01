@@ -1,0 +1,252 @@
+{
+  "format": "weave-declaration-2",
+  "kind": "silk.workspace",
+  "module": "silk",
+  "language": "rust",
+  "provider": "process",
+  "meta": {
+    "name": "Silk Workspace",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "summary": "Gives an agent its own git worktree and hands its folder on.",
+    "description": "Makes a git worktree for a branch, shows its branch, changes, unmerged commits and size, and hands its folder and workspace on to a ToolBox or a coding agent. Runs can take turns in one shared worktree, and Smaller builds writes a cargo setting for the whole container.",
+    "tags": [
+      "silk",
+      "git",
+      "worktree",
+      "workspace",
+      "agent"
+    ],
+    "aliases": [
+      "workspace",
+      "worktree",
+      "git worktree",
+      "agent workspace"
+    ],
+    "icon": "package",
+    "title": "Silk Workspace",
+    "version": 1
+  },
+  "execution": "native",
+  "effects": {
+    "reads": [
+      "fs"
+    ],
+    "writes": [
+      "fs"
+    ],
+    "deterministic": false
+  },
+  "capabilities": [
+    "fs"
+  ],
+  "ports": {
+    "inputs": [
+      {
+        "name": "project",
+        "type": "dirpath",
+        "description": "The git checkout to branch from."
+      },
+      {
+        "name": "branch",
+        "type": "string",
+        "description": "The branch name to use; it is created if it does not exist."
+      },
+      {
+        "name": "location",
+        "type": "dirpath",
+        "description": "Folder that holds the worktrees; empty uses a folder beside the project."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "folder",
+        "type": "dirpath",
+        "description": "The worktree folder to hand to a ToolBox or a coding agent."
+      },
+      {
+        "name": "workspace",
+        "type": "silk_workspace",
+        "description": "The project, worktree folder, branch and whether agents take turns in it."
+      }
+    ]
+  },
+  "controls": [
+    {
+      "kind": "path",
+      "name": "project",
+      "label": "Project",
+      "description": "The git checkout to branch from.",
+      "role": "BIDIRECTIONAL",
+      "datatype": "dirpath",
+      "persisted": true,
+      "default": "",
+      "mode": "folder",
+      "history": 10
+    },
+    {
+      "kind": "text",
+      "name": "branch",
+      "label": "Branch",
+      "description": "The branch name to use; it is created if it does not exist.",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "feature/my-change"
+    },
+    {
+      "kind": "path",
+      "name": "location",
+      "label": "Location",
+      "description": "Folder that holds the worktrees. Empty uses a folder beside the project, named <project>-worktrees, so it is on the same drive.",
+      "role": "BIDIRECTIONAL",
+      "datatype": "dirpath",
+      "persisted": true,
+      "default": "",
+      "mode": "folder",
+      "history": 10
+    },
+    {
+      "kind": "bool",
+      "name": "parallel",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Work in parallel",
+      "description": "On: one worktree per branch. Off: one shared worktree, used by one agent run at a time, each run on its own branch."
+    },
+    {
+      "kind": "bool",
+      "name": "smaller_builds",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Smaller builds",
+      "description": "Write a cargo settings file in the Location folder for line-table debug info only. It holds for the whole Location folder, so every agent and worktree under it builds smaller."
+    },
+    {
+      "kind": "display",
+      "name": "shown_location",
+      "label": "Worktrees folder",
+      "description": "The resolved Location folder that holds the worktrees.",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    },
+    {
+      "kind": "display",
+      "name": "shown_branch",
+      "label": "Branch",
+      "description": "The branch the worktree works on.",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    },
+    {
+      "kind": "display",
+      "name": "shown_changes",
+      "label": "Changed files",
+      "description": "How many files have uncommitted changes, untracked files included.",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "0"
+    },
+    {
+      "kind": "display",
+      "name": "shown_unmerged",
+      "label": "Unmerged commits",
+      "description": "How many commits are not yet merged into the base branch.",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "0"
+    },
+    {
+      "kind": "display",
+      "name": "shown_size",
+      "label": "Size on disk",
+      "description": "How big the worktree folder is, measured in the background.",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "—"
+    },
+    {
+      "kind": "action",
+      "name": "btn_refresh",
+      "label": "Refresh",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Refresh",
+      "description": "Read the worktree again and show its branch, changes, unmerged commits and size.",
+      "effect": "refresh",
+      "on_click": "btn_refresh"
+    },
+    {
+      "kind": "action",
+      "name": "btn_open",
+      "label": "Open folder",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Open folder",
+      "description": "Open the worktree folder in your file manager.",
+      "effect": "open",
+      "on_click": "btn_open"
+    },
+    {
+      "kind": "action",
+      "name": "btn_remove",
+      "label": "Remove",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Remove",
+      "description": "Remove the worktree when nothing is uncommitted or unmerged. Keeps the branch unless Also delete the branch is ticked.",
+      "effect": "remove",
+      "on_click": "btn_remove"
+    },
+    {
+      "kind": "action",
+      "name": "btn_force_remove",
+      "label": "Force remove",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Force remove",
+      "description": "Ask you in Decisions before removing a worktree with uncommitted or unmerged work. Only you can press this.",
+      "effect": "remove",
+      "on_click": "btn_force_remove"
+    },
+    {
+      "kind": "bool",
+      "name": "also_delete_branch",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Also delete the branch",
+      "description": "Also delete the branch when the worktree is removed. With Remove the branch goes only if it is merged; Force remove deletes it too."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "description": "What the worktree node is doing, and any warning about the folder or its cargo settings.",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Pick the project folder.",
+      "lines": 3
+    }
+  ],
+  "state": {
+    "api": 1
+  }
+}

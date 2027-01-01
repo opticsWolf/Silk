@@ -214,6 +214,7 @@ pub fn descriptor(
         "allow_all": allow_all,
         "knowledge": {"level": level, "from": toolbox::level_of(toolbox)},
         "permissions": permissions,
+        "workspace": toolbox.get("workspace").cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -346,6 +347,26 @@ mod tests {
         assert_eq!(toolset["recipe"][1]["offered"], json!(["read_file", "ripgrep_search", "write_file"]));
         ports::validate("silk_toolset", toolset).expect("a silk_toolset");
         assert_eq!(statuses, ["2/3 tools selected · 1 unavailable (kept): gone_tool: read_file, write_file"]);
+    }
+
+    #[test]
+    fn a_toolbox_workspace_travels_on_to_the_toolset() {
+        let workspace_value = json!({
+            "project": "C:/project",
+            "folder": "C:/shared-worktree",
+            "branch": "feature/one",
+            "shared": true
+        });
+        let mut boxed = boxed();
+        boxed["workspace"] = workspace_value.clone();
+        let inputs = PortValues::new().with("toolbox", boxed).with("checked_tools", json!(["read_file"]));
+        let (outcome, _statuses) = compute(inputs);
+        let toolset = outcome.expect("a toolset").get("toolset").cloned().expect("toolset");
+        assert_eq!(toolset["workspace"], workspace_value);
+        assert_eq!(
+            toolbox::workspace_of(&toolset),
+            crate::workspace::Workspace::from_value(&workspace_value).unwrap()
+        );
     }
 
     #[test]

@@ -66,7 +66,7 @@ fn the_schema_copy_is_the_bytes_the_digest_names() {
 #[test]
 fn every_registered_kinds_declaration_keeps_the_contract() {
     let kinds = catalog();
-    assert_eq!(kinds.len(), 50, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds");
+    assert_eq!(kinds.len(), 51, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds + workspace");
     for entry in kinds {
         let problems = violations(&entry.declaration());
         assert!(problems.is_empty(), "{}: {problems:#?}", entry.id);
@@ -200,7 +200,7 @@ fn no_declaration_supersedes_a_v6_class() {
     assert!(aliasing.is_empty(), "a declaration still supersedes a V6 class: {aliasing:?}");
 }
 
-/// The names a declaration may use for a port, beyond `silk-wire`'s 23: Weave's
+/// The names a declaration may use for a port, beyond `silk-wire`'s 24: Weave's
 /// own built-in types, as `TypeRegistry::builtin` registers them plus the three
 /// names a native declaration writes (`any` for `Generic`, `path` for the picker
 /// controls, `table` for a rendered table).
@@ -313,7 +313,7 @@ fn the_tool_lists_offer_what_an_agent_can_have() {
 #[test]
 fn every_action_control_has_a_human_readable_label() {
     let actions = controls_of_kind("action");
-    assert_eq!(actions.len(), 30, "every action control of every declaration");
+    assert_eq!(actions.len(), 34, "every action control of every declaration");
     let mut unlabelled = Vec::new();
     for (kind, control) in &actions {
         let name = control["name"].as_str().unwrap_or_default();
@@ -348,7 +348,7 @@ fn every_markdown_control_has_a_placeholder() {
 }
 
 /// Every port type is a name Weave can resolve: one of its own built-ins, or one
-/// of the 23 `silk-wire` registers. A typo here would be a wire nobody can make.
+/// of the 24 `silk-wire` registers. A typo here would be a wire nobody can make.
 #[test]
 fn every_port_datatype_is_a_type_weave_knows() {
     let mut unknown: Vec<String> = Vec::new();

@@ -95,6 +95,11 @@
         "name": "classifier",
         "type": "silk_classifier",
         "description": "The decision classifier this run triages with."
+      },
+      {
+        "name": "workspace",
+        "type": "silk_workspace",
+        "description": "Worktree from a Workspace node; the run takes its turn and works in its folder."
       }
     ],
     "outputs": [

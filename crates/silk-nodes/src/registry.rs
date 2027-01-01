@@ -101,6 +101,7 @@ pub const KINDS: &[KindEntry] = &[
     crate::kinds::contract_net::ENTRY,
     crate::kinds::model_router::ENTRY,
     crate::kinds::acp_agent::ENTRY,
+    crate::kinds::workspace::ENTRY,
 ];
 
 /// Every kind, for a catalog listing.
@@ -121,11 +122,11 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn the_catalog_is_fifty_kinds_in_plan_order() {
+    fn the_catalog_is_fifty_one_kinds_in_plan_order() {
         let kinds = catalog();
         // §15.1's 37 rows + M8's `vram_manager` (1) + 12 M-S10 kinds (the
-        // knowledge-graph kinds moved to `opticswolf/brocart`).
-        assert_eq!(kinds.len(), 50, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds");
+        // knowledge-graph kinds moved to `opticswolf/brocart`) + workspace (1).
+        assert_eq!(kinds.len(), 51, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds + workspace");
         for entry in kinds {
             assert!(entry.id.starts_with("silk."), "{}: not a Silk kind id", entry.id);
             assert_eq!(declaration::kind(&entry.declaration()), Some(entry.id));

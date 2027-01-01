@@ -117,7 +117,7 @@ fn every_kind_this_gate_covers_keeps_the_declaration_contract() {
     for id in KINDS {
         assert!(registered.contains(&id), "{id} is declared but not in the registry");
     }
-    assert_eq!(registered.len(), 50, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds");
+    assert_eq!(registered.len(), 51, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds + workspace");
     for moved in ["silk.knowledge_graph", "silk.okf_ingest", "silk.okf_query"] {
         assert!(kind(moved).is_none(), "{moved} moved to opticswolf/brocart");
     }
