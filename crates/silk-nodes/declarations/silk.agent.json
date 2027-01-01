@@ -157,8 +157,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "Idle.",
-      "description": "Latest run status or error from this agent.",
-      "lines": 2
+      "description": "Latest run status, mounted MCP tool count or error from this agent.",
+      "lines": 4
     },
     {
       "kind": "x-weave.section",

@@ -298,16 +298,27 @@ fn the_tool_lists_offer_what_an_agent_can_have() {
     assert_eq!(trees.len(), 3, "the ToolBox, the ToolSet and the Role");
     for (kind, control) in &trees {
         let mut offered = BTreeSet::new();
+        let mut mcp_row = false;
         for group in control["options"].as_array().unwrap() {
-            assert!(group["value"].as_str().unwrap().starts_with("group:"), "{kind}: {}", group["value"]);
+            let value = group["value"].as_str().unwrap();
+            if value == "mcp:*" {
+                assert_eq!(group["label"], "MCP tools", "{kind}");
+                assert!(group.get("children").is_none(), "{kind}: the MCP row is a leaf");
+                mcp_row = true;
+                continue;
+            }
+            assert!(value.starts_with("group:"), "{kind}: {value}");
             for tool in group["children"].as_array().unwrap() {
                 assert!(offered.insert(tool["value"].as_str().unwrap().to_string()), "{kind}: {tool} twice");
             }
         }
+        assert!(mcp_row, "{kind}: the MCP tools row is missing");
         let expected = if kind == "silk.toolbox" { &can_have } else { &with_toolchains };
         assert_eq!(&offered, expected, "{kind}");
         for ticked in control["default"].as_array().unwrap() {
-            assert!(offered.contains(ticked.as_str().unwrap()), "{kind}: {ticked} is ticked, not offered");
+            let ticked = ticked.as_str().unwrap();
+            assert!(offered.contains(ticked), "{kind}: {ticked} is ticked, not offered");
+            assert_ne!(ticked, "mcp:*", "{kind}: new nodes do not tick the MCP row by default");
         }
     }
 }

@@ -60,6 +60,7 @@ use crate::workspace::{self, Workspace};
 
 use super::controls;
 use super::hook_catalog;
+use super::mount;
 use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.toolbox.json`).
@@ -202,12 +203,21 @@ pub fn toolchains_entry(value: &Value) -> Option<Value> {
 }
 
 /// The recipe entry for the MCP servers on the wire, or `None` when none are on.
+///
+/// The whole bundle travels — servers and the Aggregator's exclusions — so a
+/// derived ToolSet replays exactly what the box was told to leave out.
 pub fn mcp_entry(value: &Value) -> Option<Value> {
-    let servers = value.get("servers")?.as_array()?.clone();
-    if servers.is_empty() {
+    let bundle: silk_mcp::McpBundle = serde_json::from_value(value.clone()).ok()?;
+    if bundle.servers.is_empty() {
         return None;
     }
-    Some(json!({"source": "mcp", "servers": servers}))
+    let mut entry = json!({"source": "mcp"});
+    if let Ok(Value::Object(map)) = serde_json::to_value(&bundle) {
+        if let Some(object) = entry.as_object_mut() {
+            object.extend(map);
+        }
+    }
+    Some(entry)
 }
 
 /// The recipe entry for the ticked hooks, or `None` when none are.
@@ -434,8 +444,9 @@ impl SilkKernel for ToolboxKernel {
         // Python's `_adopt_new_tools`: everything the tree has shown stays shown,
         // and what is ticked has been shown by definition. A tool that arrives
         // later is recorded when it is first ticked, which is the most this node
-        // can honestly do without the catalog the tree lists from.
-        self.seen.extend(selection.iter().cloned());
+        // can honestly do without the catalog the tree lists from. The MCP row
+        // is a selection token, not a tool name.
+        self.seen.extend(selection.iter().filter(|name| name.as_str() != mount::MCP_STAR).cloned());
 
         // A wired toolchain brings its tools along: wiring it is the choice, and
         // the pencil on the Toolchain node says which of its commands count.
@@ -468,6 +479,11 @@ impl SilkKernel for ToolboxKernel {
         let mut line = status(&selection[..ticked], &roots, &hooks);
         if !commands.is_empty() {
             line.push_str(&format!("  ·  from toolchains: {}", commands.join(", ")));
+        }
+        let bundle = mount::parse_mcp(&inputs.get("mcp").cloned().unwrap_or(Value::Null));
+        if bundle.enabled().next().is_some() {
+            let live = mount::live_mcp_names_now(cx, &bundle);
+            line = mount::append_blocked_note(line, &live, &selection);
         }
         cx.display("status", json!(line));
         Ok(Outputs::new().with("toolbox", toolbox).with("root_paths", json!(roots)))

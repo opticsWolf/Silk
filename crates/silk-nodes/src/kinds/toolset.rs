@@ -40,6 +40,7 @@ use crate::ports;
 use crate::registry::KindEntry;
 
 use super::controls;
+use super::mount;
 use super::parse_declaration;
 use super::toolbox;
 
@@ -225,6 +226,7 @@ pub fn descriptor(
         "knowledge": {"level": level, "from": toolbox::level_of(toolbox)},
         "permissions": permissions,
         "workspace": toolbox.get("workspace").cloned().unwrap_or(Value::Null),
+        "mcp": toolbox.get("mcp").cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -252,6 +254,7 @@ impl SilkKernel for ToolsetKernel {
         }
 
         let available = available(&toolbox);
+        let bundle = mount::mcp_of(&toolbox);
         let allow_all = controls::flag(inputs, "allow_all", false)?;
         let mut checked = toolbox::names(inputs, "checked_tools");
         if allow_all {
@@ -266,8 +269,8 @@ impl SilkKernel for ToolsetKernel {
         }
         let wired = ports::truthy(&grant);
 
-        let selection = selected(&checked, &available);
-        let missing = unavailable(&checked, &available);
+        let selection = mount::select_ticks(&checked, &available, &bundle);
+        let missing = mount::unavailable_ticks(&checked, &available, &bundle);
         let wanted = controls::text_trimmed(inputs, "knowledge_level", AS_TOOLBOX)?;
         let (level, narrowed) = effective_level(&wanted, &toolbox::level_of(&toolbox));
         let level_note = if wanted.is_empty() || wanted == AS_TOOLBOX || wanted == "as ToolBox" {
@@ -280,10 +283,12 @@ impl SilkKernel for ToolsetKernel {
         let roots = toolbox::sandbox_roots(&toolbox);
         let (permissions, dropped) = inside_ceiling(&grant, &roots);
         let permissions = if wired { permissions } else { Value::Null };
-        cx.display(
-            "status",
-            json!(status(&selection, available.len(), &missing, wired, dropped, level_note)),
-        );
+        let mut line = status(&selection, available.len(), &missing, wired, dropped, level_note);
+        if bundle.enabled().next().is_some() {
+            let live = mount::live_mcp_names_now(cx, &bundle);
+            line = mount::append_blocked_note(line, &live, &selection);
+        }
+        cx.display("status", json!(line));
         Ok(Outputs::new()
             .with(
                 "toolset",

@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **MCP tools reach every agent.** The Agent, Orchestrator workers and Sub Agent
+  mount the wired MCP servers through one shared path. A server's resources and
+  prompts are offered by default, unless switched off in the Aggregator.
+- **An MCP tools row in tick lists.** ToolBox, ToolSet and Role have a fixed
+  *MCP tools* row (`mcp:*`) that covers every tool of the wired MCP servers that
+  the Aggregator lets through. A saved `server__tool` name counts too, allow-all
+  includes MCP tools, and a deny list wins. Ticks no connected server has are
+  kept and reported instead of being lost. The Aggregator's status lists the
+  live tool names and the saved ticks no connected server has.
+- **The Sub Agent works with tools.** It mounts its toolset's tools, roots,
+  permissions, hooks, workspace and MCP tools; its role narrows what is offered
+  and its own `max_rounds` wins over the node control; the status line counts
+  the tools really mounted. Approvals reach the person like the Agent's when the
+  host runs the turn detached, and a turn with nobody to ask refuses clearly.
+  One session runs one turn at a time, and time a question waits for a person
+  does not count against the turn's work limit.
+
+### Fixed
+
+- **Orchestrator workers obey their toolset's own permissions.** A worker uses
+  the file permissions of its toolset instead of an unrestricted default.
+- **A missing MCP server no longer stops a run.** A starting server gets a short
+  wait; a missing one is skipped and the status line names the server and why.
+  Notes about a duplicate server id, a tool-name clash or what a server can
+  reach are shown to the person.
+- **An MCP tool never replaces an existing Silk tool.** A name Silk already uses
+  stays in place and the status line says so.
+
 ## 0.7.5 (2027-01-01)
 
 ### Added

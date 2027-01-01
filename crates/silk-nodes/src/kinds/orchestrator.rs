@@ -52,8 +52,8 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use silk_core::toolbox::{Floor, FnTool, Tool, ToolBox};
-use silk_core::{AgentEngine, RoleSpec, UsageLimits};
+use silk_core::toolbox::{Floor, FnTool, Tool};
+use silk_core::{AgentEngine, DecisionScope, RoleSpec, UsageLimits};
 use silk_runtime::{RunSpec, SilkRuntime};
 use silk_wire::{RunId, StreamEvent};
 
@@ -62,13 +62,13 @@ use crate::kernel::{
 };
 use crate::ports;
 use crate::registry::KindEntry;
-use crate::workspace::{self, Workspace};
+use crate::workspace;
 
 use super::agent::{self, AgentKernel};
 use super::hook_catalog;
 use super::model_wire;
+use super::mount::{self, Mounted};
 use super::parse_declaration;
-use super::toolbox;
 
 /// The kind's declaration (`declarations/silk.orchestrator.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.orchestrator.json");
@@ -211,15 +211,23 @@ pub fn workers_of(inputs: &PortValues) -> Result<Vec<WorkerSpec>, NodeError> {
 }
 
 /// The kernel: an agent, plus the roster it may delegate to.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct OrchestratorKernel {
     agent: AgentKernel,
+    /// A test's engine seam for workers; `None` is the runtime's model registry.
+    worker_engines: Option<agent::EngineFactory>,
+}
+
+impl std::fmt::Debug for OrchestratorKernel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrchestratorKernel").field("agent", &self.agent).finish_non_exhaustive()
+    }
 }
 
 impl OrchestratorKernel {
     /// A kernel with a fresh conversation and no roster.
     pub fn new() -> Self {
-        Self { agent: AgentKernel::new() }
+        Self { agent: AgentKernel::new(), worker_engines: None }
     }
 
     /// This kernel with *factory* where the runtime's model registry would be:
@@ -227,6 +235,14 @@ impl OrchestratorKernel {
     #[must_use]
     pub fn with_engine_factory(mut self, factory: agent::EngineFactory) -> Self {
         self.agent = self.agent.with_engine_factory(factory);
+        self
+    }
+
+    /// This kernel with *factory* resolving the workers' models too; `None`
+    /// (the production default) resolves them through the runtime.
+    #[must_use]
+    pub fn with_worker_engine_factory(mut self, factory: agent::EngineFactory) -> Self {
+        self.worker_engines = Some(factory);
         self
     }
 
@@ -266,12 +282,13 @@ impl OrchestratorKernel {
         });
         self.agent.set_shared_limits(limits.clone());
         self.agent.set_extra_instruction(DELEGATION_NOTE);
-        self.agent.set_mounts(delegation_tools(
+        self.agent.set_mounts(delegation_tools_with_engines(
             cx.runtime_arc().cloned(),
             workers,
             depth,
             limits,
             cx.detached_live(),
+            self.worker_engines.clone(),
         ));
         Ok(())
     }
@@ -339,6 +356,17 @@ pub fn delegation_tools(
     limits: Arc<UsageLimits>,
     live: Option<Arc<dyn DetachedLive>>,
 ) -> Vec<Arc<dyn Tool>> {
+    delegation_tools_with_engines(runtime, workers, depth, limits, live, None)
+}
+
+fn delegation_tools_with_engines(
+    runtime: Option<Arc<SilkRuntime>>,
+    workers: Vec<WorkerSpec>,
+    depth: usize,
+    limits: Arc<UsageLimits>,
+    live: Option<Arc<dyn DetachedLive>>,
+    engines: Option<agent::EngineFactory>,
+) -> Vec<Arc<dyn Tool>> {
     let roster = Arc::new(workers);
     let mut tools: Vec<Arc<dyn Tool>> = Vec::with_capacity(DELEGATION_TOOLS.len());
 
@@ -361,6 +389,7 @@ pub fn delegation_tools(
     let one_runtime = runtime.clone();
     let one_limits = Arc::clone(&limits);
     let one_live = live.clone();
+    let one_engines = engines.clone();
     tools.push(
         FnTool::new(
             DELEGATE,
@@ -380,12 +409,19 @@ pub fn delegation_tools(
                 let runtime = one_runtime.clone();
                 let limits = Arc::clone(&one_limits);
                 let live = one_live.clone();
+                let engines = one_engines.clone();
                 async move {
                     let (worker, task) = one_task(&workers, &Value::Object(args))?;
                     match runtime {
                         Some(runtime) => {
-                            let scope =
-                                ChildScope { runtime: &runtime, workers: &workers, depth, limits, live };
+                            let scope = ChildScope {
+                                runtime: &runtime,
+                                workers: &workers,
+                                depth,
+                                limits,
+                                live,
+                                engines,
+                            };
                             run_child(scope, &ctx, &worker, &task).await
                         }
                         None => Ok(no_runtime(&worker)),
@@ -402,6 +438,7 @@ pub fn delegation_tools(
     let many_runtime = runtime;
     let many_limits = Arc::clone(&limits);
     let many_live = live;
+    let many_engines = engines;
     tools.push(
         FnTool::new(
             DELEGATE_PARALLEL,
@@ -432,6 +469,7 @@ pub fn delegation_tools(
                 let runtime = many_runtime.clone();
                 let limits = Arc::clone(&many_limits);
                 let live = many_live.clone();
+                let engines = many_engines.clone();
                 async move {
                     let Some(rows) = args.get("tasks").and_then(Value::as_array) else {
                         return Err(
@@ -461,6 +499,7 @@ pub fn delegation_tools(
                         let workers = Arc::clone(&workers);
                         let limits = Arc::clone(&limits);
                         let live = live.clone();
+                        let engines = engines.clone();
                         let control = ctx.control.clone();
                         let run_id = ctx.run_id.clone();
                         let (worker, task) = (worker.clone(), task.clone());
@@ -471,8 +510,14 @@ pub fn delegation_tools(
                                 control,
                                 signals: Default::default(),
                             };
-                            let scope =
-                                ChildScope { runtime: &runtime, workers: &workers, depth, limits, live };
+                            let scope = ChildScope {
+                                runtime: &runtime,
+                                workers: &workers,
+                                depth,
+                                limits,
+                                live,
+                                engines,
+                            };
                             run_child(scope, &ctx, &worker, &task).await
                         }));
                     }
@@ -544,6 +589,7 @@ struct ChildScope<'a> {
     depth: usize,
     limits: Arc<UsageLimits>,
     live: Option<Arc<dyn DetachedLive>>,
+    engines: Option<agent::EngineFactory>,
 }
 
 /// Run one child agent to completion and hand its answer back.
@@ -558,7 +604,7 @@ async fn run_child(
     worker_name: &str,
     task: &str,
 ) -> Result<String, String> {
-    let ChildScope { runtime, workers, depth, limits, live } = scope;
+    let ChildScope { runtime, workers, depth, limits, live, engines } = scope;
     if depth <= MIN_DEPTH as usize {
         return Err(format!(
             "'{worker_name}' may not delegate further: this run is at the bottom of its {DEFAULT_MAX_DEPTH}-\
@@ -575,59 +621,71 @@ async fn run_child(
         .iter()
         .find(|spec| spec.name == worker_name)
         .ok_or_else(|| format!("no worker named '{worker_name}' is on this roster"))?;
+    let mut role = spec.role_spec();
     let handle = spec.handle().ok_or_else(|| format!("'{worker_name}' has no model to generate with"))?;
-    let role = spec.role_spec();
-    let engine: Box<dyn AgentEngine> =
-        match runtime.models.engine(&handle, &format!("{}-child", ctx.run_id), &role.instructions).await {
-            Ok(engine) => Box::new(engine),
-            Err(message) => return Err(format!("'{worker_name}'s model did not resolve: {message}")),
-        };
-    let selection = spec
-        .toolset
-        .as_ref()
-        .map(toolbox::selection_of)
-        .filter(|names| !names.is_empty())
-        .or_else(|| spec.toolset.as_ref().map(toolbox::offered_of))
-        .unwrap_or_default();
-    let mut roots = spec.toolset.as_ref().map(toolbox::sandbox_roots).unwrap_or_default();
-    let workspace_value =
-        spec.toolset.as_ref().and_then(|toolset| toolset.get("workspace")).cloned().unwrap_or(Value::Null);
-    ports::validate("silk_workspace", &workspace_value).map_err(|error| error.message)?;
-    let workspace =
-        Workspace::from_value(&workspace_value).map_err(|message| format!("'workspace' {message}"))?;
-    if let Some(workspace) = &workspace {
-        let folder = workspace.folder.clone();
-        let key = workspace::path_key(std::path::Path::new(&folder));
-        roots.retain(|root| workspace::path_key(std::path::Path::new(root)) != key);
-        roots.insert(0, folder);
-    } else if let Some(root) = roots.first() {
-        if let Some(shared) = workspace::shared_worktree_hint(std::path::Path::new(root)) {
-            return Err(workspace::shared_worktree_message(&shared));
-        }
+    let toolset = spec.toolset.clone().unwrap_or(Value::Null);
+    if !toolset.is_null() {
+        ports::validate("silk_toolset", &toolset).map_err(|error| error.message)?;
     }
-    let mut boxed: ToolBox = agent::toolbox_for(Some(runtime), &selection, &roots, &Value::Null);
-    if let Some(recipe) = spec.toolset.as_ref().and_then(toolbox::knowledge_recipe) {
-        for tool in agent::knowledge_tools(runtime, &recipe) {
-            boxed.add(tool);
-        }
-    }
+    let mut plan = mount::ToolMount::from_toolset(&toolset);
+    plan = plan.resolve(None)?;
     // A child's code mutations name its own run (`ctx.run_id`) as their session.
-    for tool in agent::code_tools(runtime, &selection, &roots, None) {
-        boxed.add(tool);
-    }
-    let toolchains = spec.toolset.as_ref().map(toolbox::toolchains_of).unwrap_or_default();
-    for tool in agent::toolchain_tools(runtime, &selection, &roots, &Value::Null, &toolchains) {
-        boxed.add(tool);
-    }
+    plan = plan.with_session(ctx.run_id.to_string());
     // The cycle guard, in the roster: a child never receives itself, and a child
-    // at depth-1 mounts no delegation tools at all.
+    // at depth-1 mounts no delegation tools at all. They go on before MCP so an
+    // MCP name cannot replace one of them.
     let below: Vec<WorkerSpec> = workers.iter().filter(|spec| spec.name != worker_name).cloned().collect();
     if depth > MIN_DEPTH as usize + 1 && !below.is_empty() {
         let nested_limits = Arc::new(UsageLimits::nested(Arc::clone(&limits), Default::default()));
-        for tool in delegation_tools(Some(runtime.clone()), below, depth - 1, nested_limits, live.clone()) {
-            boxed.add(tool);
+        for tool in delegation_tools_with_engines(
+            Some(runtime.clone()),
+            below,
+            depth - 1,
+            nested_limits,
+            live.clone(),
+            engines.clone(),
+        ) {
+            plan = plan.with_extra(tool);
         }
     }
+    let Mounted { toolbox: boxed, mcp_tools, mcp_notes } = mount::mount(Some(runtime), &plan).await;
+    mount::apply_mounted_role(&mut role, &mcp_tools);
+    let mcp_wired = plan.mcp.enabled().next().is_some();
+    let workspace = plan.workspace.clone();
+    if let Some(live) = &live {
+        if mcp_wired {
+            let note = mount::mcp_count_note(mcp_tools.len());
+            live.stream(
+                agent::EVENTS_PORT,
+                json!({
+                    "type": "worker.event",
+                    "worker": worker_name,
+                    "event_type": "status",
+                    "digest": note,
+                }),
+            );
+            for note in &mcp_notes {
+                live.stream(
+                    agent::EVENTS_PORT,
+                    json!({
+                        "type": "worker.event",
+                        "worker": worker_name,
+                        "event_type": "status",
+                        "digest": note,
+                    }),
+                );
+            }
+        }
+    }
+    let session = format!("{}-child", ctx.run_id);
+    let engine: Box<dyn AgentEngine> = match engines {
+        Some(factory) => factory(&handle, &session, &role.instructions)
+            .map_err(|message| format!("'{worker_name}'s model did not resolve: {message}"))?,
+        None => match runtime.models.engine(&handle, &session, &role.instructions).await {
+            Ok(engine) => Box::new(engine),
+            Err(message) => return Err(format!("'{worker_name}'s model did not resolve: {message}")),
+        },
+    };
     let mut lp = silk_core::AgentLoop::new(engine)
         .role(role.clone())
         .limits(Arc::new(UsageLimits::nested(Arc::clone(&limits), Default::default())));
@@ -638,6 +696,11 @@ async fn run_child(
         lp = lp.tools(Arc::new(boxed));
     }
     lp = lp.hooks(hook_catalog::chain(spec.toolset.as_ref(), Some(&spec.role)));
+    lp = lp.decisions(if live.is_some() {
+        DecisionScope::new(Arc::new(runtime.decisions.clone())).child(worker_name)
+    } else {
+        DecisionScope::none()
+    });
     let child_control = ctx.control.child(worker_name);
     lp = lp.control(child_control.clone());
     let run_id = RunId::new(format!("delegate-{}", worker_name));

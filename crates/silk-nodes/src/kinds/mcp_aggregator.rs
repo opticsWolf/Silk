@@ -48,6 +48,7 @@ use silk_mcp::McpBundle;
 use crate::kernel::{PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
+use super::mount;
 use super::toolbox;
 
 /// The kind's declaration (`declarations/silk.mcp_aggregator.json`).
@@ -125,11 +126,38 @@ pub fn status(bundle: &McpBundle, checked: &[String]) -> String {
 
 descriptor_node! {
     /// The kernel.
-    McpAggregatorKernel = DECLARATION, "mcp", |inputs: &PortValues, _cx: &mut SilkCx<'_>| {
+    McpAggregatorKernel = DECLARATION, "mcp", |inputs: &PortValues, cx: &mut SilkCx<'_>| {
         let bundle = upstream_of(inputs);
         let checked = toolbox::names(inputs, "checked_tools");
-        let selected = select(&bundle, &checked);
-        Ok((status(&selected, &checked), json!(selected)))
+        let catalog = match cx.runtime_arc() {
+            Some(runtime) if !bundle.servers.is_empty() => {
+                let supervisor = runtime.mcp.clone();
+                let bundle_for_read = bundle.clone();
+                cx.wait("reading MCP tools", mount::MCP_STATUS_WAIT, async move {
+                    silk_mcp::aggregator::live_catalog(&supervisor, &bundle_for_read).await
+                })
+                .unwrap_or_default()
+            }
+            _ => silk_mcp::aggregator::Catalog::default(),
+        };
+        let selected = if catalog.is_empty() {
+            select(&bundle, &checked)
+        } else {
+            silk_mcp::aggregator::select(&bundle, &catalog, &checked)
+        };
+        let mut line = status(&selected, &checked);
+        if !catalog.is_empty() {
+            let names: Vec<String> = catalog.rows().iter().map(|row| row.name.clone()).collect();
+            line.push_str(&format!("\ntools: {}", names.join(", ")));
+            let known = catalog.names();
+            let unknown: Vec<&String> =
+                checked.iter().filter(|name| !known.contains(name.as_str())).collect();
+            if !unknown.is_empty() {
+                let names: Vec<&str> = unknown.into_iter().map(String::as_str).collect();
+                line.push_str(&format!("\nnot on a connected server: {}", names.join(", ")));
+            }
+        }
+        Ok((line, json!(selected)))
     }
 }
 

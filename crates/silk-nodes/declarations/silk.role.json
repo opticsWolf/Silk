@@ -381,7 +381,7 @@
       "name": "checked_tools",
       "label": "Tools",
       "label_above": true,
-      "description": "The tools the role may use, out of those of the wired ToolSet. A tick the ToolSet does not hold has no effect.",
+      "description": "The tools the role may use, out of those of the wired ToolSet. A tick the ToolSet does not hold has no effect. The MCP tools row covers every wired MCP tool the Aggregator lets through.",
       "role": "INTERNAL",
       "datatype": "list",
       "persisted": true,
@@ -722,9 +722,24 @@
               "value": "weave_lint_check"
             }
           ]
+        },
+        {
+          "label": "MCP tools",
+          "value": "mcp:*",
+          "doc": "Every tool of the wired MCP servers that the Aggregator lets through."
         }
       ],
       "checkable": true
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "description": "Selected tool count and MCP tools the role leaves out.",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "No tools selected.",
+      "lines": 4
     }
   ],
   "state": {

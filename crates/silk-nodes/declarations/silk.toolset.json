@@ -156,7 +156,7 @@
       "name": "checked_tools",
       "label": "Tools",
       "label_above": true,
-      "description": "The tools handed on, out of those the ToolBox holds. A tick the ToolBox does not hold is kept, and has no effect.",
+      "description": "The tools handed on, out of those the ToolBox holds. A tick the ToolBox does not hold is kept, and has no effect. The MCP tools row covers every wired MCP tool the Aggregator lets through.",
       "role": "INTERNAL",
       "datatype": "list",
       "persisted": true,
@@ -497,6 +497,11 @@
               "value": "weave_lint_check"
             }
           ]
+        },
+        {
+          "label": "MCP tools",
+          "value": "mcp:*",
+          "doc": "Every tool of the wired MCP servers that the Aggregator lets through."
         }
       ],
       "checkable": true
@@ -504,7 +509,7 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "Selected tool count and knowledge level.",
+      "description": "Selected tool count, knowledge level and MCP tools not ticked.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,

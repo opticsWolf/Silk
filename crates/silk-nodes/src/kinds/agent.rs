@@ -93,6 +93,7 @@ use silk_core::toolbox::{ApprovalPolicy, Tool, ToolBox, ToolSet};
 use silk_core::{AgentEngine, Caps, DecisionScope, HookChain, RoleSpec, UsageLimits};
 use silk_ledger::registry::{LedgerKind, LedgerRegistry};
 use silk_ledger::transcript::{Links, TranscriptLedger};
+use silk_mcp::McpBundle;
 use silk_models::ModelHandle;
 use silk_runtime::{RunHandle, RunSpec, SilkRuntime};
 use silk_sandbox::{FileGrants, Sandbox};
@@ -110,6 +111,7 @@ use super::chat_turn::ChatTurn;
 use super::controls;
 use super::hook_catalog;
 use super::model_wire;
+use super::mount::{self, Mounted};
 use super::parse_declaration;
 use super::prompt::{self, ACTION_CLEAR, ACTION_STOP, MODE_INTERRUPT, MODE_STEER};
 use super::talk::{turn_id, Branch as TalkBranch, SharedTalk, Talk, TalkEdit, Usage as TalkUsage};
@@ -281,6 +283,8 @@ pub struct Prepared {
     pub knowledge: Option<toolbox::KnowledgeRecipe>,
     /// The toolchains wired into the toolset's box.
     pub toolchains: Vec<silk_tools::ToolchainEnv>,
+    /// The MCP bundle wired into the toolset's box.
+    pub mcp: McpBundle,
     /// The hooks the toolset and the role tick, fresh for this run.
     pub hooks: HookChain,
     /// The worktree this run works in, when a Workspace is wired.
@@ -868,29 +872,10 @@ impl AgentKernel {
         if !toolset.is_null() {
             ports::validate("silk_toolset", &toolset).map_err(|error| error.message)?;
         }
-        let mut selection = toolbox::selection_of(&toolset);
-        if selection.is_empty() {
-            selection = toolbox::offered_of(&toolset);
-        }
-        selection.sort();
-        selection.dedup();
-        let mut roots = toolbox::sandbox_roots(&toolset);
-        let knowledge = toolbox::knowledge_recipe(&toolset);
         let wired_workspace = inputs.get("workspace").cloned().unwrap_or(Value::Null);
         ports::validate("silk_workspace", &wired_workspace).map_err(|error| error.message)?;
-        let workspace = Workspace::from_value(&wired_workspace)
-            .map_err(|message| format!("'workspace' {message}"))?
-            .or_else(|| toolbox::workspace_of(&toolset));
-        if let Some(workspace) = &workspace {
-            let folder = workspace.folder.clone();
-            let key = workspace::path_key(Path::new(&folder));
-            roots.retain(|root| workspace::path_key(Path::new(root)) != key);
-            roots.insert(0, folder);
-        } else if let Some(root) = roots.first() {
-            if let Some(shared) = workspace::shared_worktree_hint(Path::new(root)) {
-                return Err(workspace::shared_worktree_message(&shared));
-            }
-        }
+        let wired_workspace =
+            Workspace::from_value(&wired_workspace).map_err(|message| format!("'workspace' {message}"))?;
 
         let transcript_ledger =
             controls::flag(inputs, TRANSCRIPT_LEDGER_CONTROL, true).map_err(|error| error.message)?;
@@ -899,8 +884,13 @@ impl AgentKernel {
         ports::validate("file_permissions", &wired).map_err(|error| error.message)?;
         // D16/D18: the sandbox roots are the hard ceiling, and a grant outside
         // them is dropped rather than honoured. Narrowing is the only direction
-        // a port may ever move a grant.
-        let (permissions, _dropped) = super::toolset::inside_ceiling(&wired, &roots);
+        // a port may ever move a grant. A wired grant wins over the toolset's
+        // own; with nothing wired the toolset's travels on.
+        let plan = mount::ToolMount::from_toolset(&toolset);
+        let plan = if ports::truthy(&wired) { plan.with_permissions(wired) } else { plan };
+        let plan = plan.resolve(wired_workspace)?;
+        let mount::ToolMount { selection, roots, permissions, knowledge, toolchains, mcp, workspace, .. } =
+            plan;
 
         Ok(Prepared {
             prompt,
@@ -915,7 +905,8 @@ impl AgentKernel {
             permissions,
             transcript_ledger,
             knowledge,
-            toolchains: toolbox::toolchains_of(&toolset),
+            toolchains,
+            mcp,
             hooks: hook_catalog::chain(Some(&toolset), inputs.get("role")),
             workspace,
         })
@@ -1029,8 +1020,11 @@ impl AgentKernel {
             .detached_live()
             .ok_or_else(|| NodeError::new("this node was asked to detach without a live sink"))?;
         let runtime = runtime_of(cx)?;
-        let prepared = ready(self.prepare(inputs), cx)?;
-        let toolbox = build_toolbox(&self.mounts, &prepared, &self.conv_id(), cx);
+        let mut prepared = ready(self.prepare(inputs), cx)?;
+        let mounted = mount_for(&self.mounts, &prepared, &self.conv_id(), cx)?;
+        mount::apply_mounted_role(&mut prepared.role, &mounted.mcp_tools);
+        let mcp_wired = prepared.mcp.enabled().next().is_some();
+        let Mounted { toolbox, mcp_tools, mcp_notes } = mounted;
         let ledger_root = prepared.ledger_root();
         aim_shared_transcript(&self.talk, ledger_root.as_deref());
         let snapshot = snapshot(&self.talk);
@@ -1043,6 +1037,7 @@ impl AgentKernel {
             self.talk.clone(),
             self.clear_pending.clone(),
         )
+        .with_mcp(mcp_wired, mcp_tools.len(), mcp_notes)
         .identified(
             &snapshot.conv,
             &snapshot.session,
@@ -1059,8 +1054,11 @@ impl AgentKernel {
     /// Run synchronously, through [`SilkCx::wait`], and answer with the outputs.
     pub fn run_sync(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
         let runtime = runtime_of(cx)?;
-        let prepared = ready(self.prepare(inputs), cx)?;
-        let toolbox = build_toolbox(&self.mounts, &prepared, &self.conv_id(), cx);
+        let mut prepared = ready(self.prepare(inputs), cx)?;
+        let mounted = mount_for(&self.mounts, &prepared, &self.conv_id(), cx)?;
+        mount::apply_mounted_role(&mut prepared.role, &mounted.mcp_tools);
+        let mcp_wired = prepared.mcp.enabled().next().is_some();
+        let Mounted { toolbox, mcp_tools, mcp_notes } = mounted;
         let ledger_root = prepared.ledger_root();
         aim_shared_transcript(&self.talk, ledger_root.as_deref());
         // A saved node whose turns are not in its state resumes from the file,
@@ -1079,6 +1077,7 @@ impl AgentKernel {
             self.talk.clone(),
             self.clear_pending.clone(),
         )
+        .with_mcp(mcp_wired, mcp_tools.len(), mcp_notes)
         .identified(
             &snapshot.conv,
             &snapshot.session,
@@ -1469,6 +1468,12 @@ struct RunJob {
     clear_pending: Arc<AtomicBool>,
     /// When the run began, for its first user turn.
     started_at: String,
+    /// Whether the run's toolset had any enabled MCP server wired.
+    mcp_wired: bool,
+    /// How many MCP tools were really mounted on the box.
+    mcp_tools: usize,
+    /// Notes a person should see from mounting MCP tools.
+    mcp_notes: Vec<String>,
 }
 
 impl RunJob {
@@ -1505,7 +1510,18 @@ impl RunJob {
             talk,
             clear_pending,
             started_at: silk_ledger::now_timestamp(),
+            mcp_wired: false,
+            mcp_tools: 0,
+            mcp_notes: Vec::new(),
         }
+    }
+
+    /// Record what mounting MCP tools produced, for the run's status line.
+    fn with_mcp(mut self, wired: bool, tools: usize, notes: Vec<String>) -> RunJob {
+        self.mcp_wired = wired;
+        self.mcp_tools = tools;
+        self.mcp_notes = notes;
+        self
     }
 
     /// Name the conversation this run continues, the turns it restores, and the
@@ -1551,6 +1567,9 @@ impl RunJob {
             talk,
             clear_pending,
             started_at,
+            mcp_wired,
+            mcp_tools,
+            mcp_notes,
             ..
         } = self;
         let link = run_id.to_string();
@@ -1640,6 +1659,7 @@ impl RunJob {
             cx.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
             cleared = true;
         }
+        line = mount::append_mcp_status(line, mcp_wired, mcp_tools, &mcp_notes);
         show_status(cx, line.clone());
         let outputs = delivery.outputs(&link, &prepared, &text, &outcome);
         cx.pulse(DONE_PORT, json!(true));
@@ -1773,6 +1793,7 @@ impl RunJob {
             line = format!("{line} Your waiting message goes out with the next run.");
         }
         let text = self.delivery.answer(&outcome);
+        let line = mount::append_mcp_status(line, self.mcp_wired, self.mcp_tools, &self.mcp_notes);
         live.finish(DetachedOutcome::Complete {
             outputs: self.delivery.outputs(&link, &self.prepared, &text, &outcome),
             pulses: vec![(DONE_PORT.to_string(), json!(true))],
@@ -1895,40 +1916,44 @@ fn active_handle(active: &mut Option<RunId>, cx: &SilkCx<'_>) -> Option<RunHandl
     }
 }
 
-/// The `ToolBox` one run gets: the wired toolset's tools, narrowed to its ticks,
-/// plus whatever this kind mounts.
+/// How long mounting the agent's toolset may take before the node reports
+/// that Silk's runtime did not answer.
+const MOUNT_WAIT: Duration = Duration::from_secs(15);
+
+/// The `ToolBox` one run gets: the shared mount of everything the wired
+/// toolset names, plus this kind's own mounts.
 ///
 /// No toolset and nothing mounted is an empty box — pure chat, which is what an
 /// unwired `toolset` has always meant. A sandbox that cannot be built (a root
 /// that is not a directory any more) leaves the mounts and says so on the status
 /// line rather than failing the run: a graph saved on one machine and opened on
 /// another should still answer, with no file tools.
-fn build_toolbox(mounts: &[Arc<dyn Tool>], prepared: &Prepared, conv_id: &str, cx: &SilkCx<'_>) -> ToolBox {
-    let mut boxed =
-        toolbox_for(cx.runtime_arc(), &prepared.selection, &prepared.roots, &prepared.permissions);
-    if let (Some(runtime), Some(recipe)) = (cx.runtime_arc(), prepared.knowledge.as_ref()) {
-        for tool in knowledge_tools(runtime, recipe) {
-            boxed.add(tool);
-        }
-    }
-    if let Some(runtime) = cx.runtime_arc() {
-        for tool in code_tools(runtime, &prepared.selection, &prepared.roots, Some(conv_id)) {
-            boxed.add(tool);
-        }
-        for tool in toolchain_tools(
-            runtime,
-            &prepared.selection,
-            &prepared.roots,
-            &prepared.permissions,
-            &prepared.toolchains,
-        ) {
-            boxed.add(tool);
-        }
-    }
-    for tool in mounts {
-        boxed.add(tool.clone());
-    }
-    boxed
+fn mount_for(
+    mounts: &[Arc<dyn Tool>],
+    prepared: &Prepared,
+    conv_id: &str,
+    cx: &SilkCx<'_>,
+) -> Result<Mounted, NodeError> {
+    let runtime = cx
+        .runtime_arc()
+        .cloned()
+        .ok_or_else(|| NodeError::new("mounting the agent's tools needs Silk's runtime"))?;
+    let plan = mount::ToolMount {
+        selection: prepared.selection.clone(),
+        roots: prepared.roots.clone(),
+        permissions: prepared.permissions.clone(),
+        knowledge: prepared.knowledge.clone(),
+        toolchains: prepared.toolchains.clone(),
+        mcp: prepared.mcp.clone(),
+        workspace: prepared.workspace.clone(),
+        session: Some(conv_id.to_string()),
+        extras: mounts.to_vec(),
+    };
+    cx.wait(
+        "mounting the agent's tools",
+        MOUNT_WAIT,
+        async move { mount::mount(Some(&runtime), &plan).await },
+    )
 }
 
 /// The `code` tools (OKFGRAPH plan §8.2) a toolset ticks, over the runtime's
@@ -2298,6 +2323,20 @@ pub fn role_spec(wire: Option<&Value>) -> RoleSpec {
         .and_then(Value::as_i64)
         .filter(|rounds| *rounds > 0)
         .map(|rounds| rounds.min(u32::MAX as i64) as u32);
+    let names = |value: Option<&Value>| -> Vec<String> {
+        value
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default()
+    };
+    let mut deny = names(wire.get("deny"));
+    for key in ["deny", "deny_names"] {
+        for name in names(selector.and_then(|selector| selector.get(key))) {
+            if !deny.contains(&name) {
+                deny.push(name);
+            }
+        }
+    }
     let name = {
         let name = text("name");
         if name.trim().is_empty() {
@@ -2306,7 +2345,7 @@ pub fn role_spec(wire: Option<&Value>) -> RoleSpec {
             name
         }
     };
-    RoleSpec { name, instructions: text("instructions"), allow, deny: Vec::new(), max_rounds }
+    RoleSpec { name, instructions: text("instructions"), allow, deny, max_rounds }
 }
 
 /// The message *value* carries, when it is one.
@@ -3032,6 +3071,7 @@ mod tests {
             transcript_ledger: false,
             knowledge: None,
             toolchains: Vec::new(),
+            mcp: McpBundle::default(),
             hooks: HookChain::new(),
             workspace: None,
         };

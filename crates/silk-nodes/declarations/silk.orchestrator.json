@@ -167,8 +167,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "Idle.",
-      "description": "Latest run status or delegation result.",
-      "lines": 2
+      "description": "Latest run status, mounted MCP tool count or delegation result.",
+      "lines": 4
     },
     {
       "kind": "x-weave.section",

@@ -498,7 +498,7 @@
       "name": "enabled_tools",
       "label": "Tools",
       "label_above": true,
-      "description": "The tools this box holds. Ticking a group ticks everything in it.",
+      "description": "The tools this box holds. Ticking a group ticks everything in it. The MCP tools row covers every tool of the wired MCP servers that the Aggregator lets through.",
       "role": "INTERNAL",
       "datatype": "list",
       "persisted": true,
@@ -778,6 +778,11 @@
               "value": "code_update_file"
             }
           ]
+        },
+        {
+          "label": "MCP tools",
+          "value": "mcp:*",
+          "doc": "Every tool of the wired MCP servers that the Aggregator lets through."
         }
       ],
       "checkable": true
@@ -785,7 +790,7 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "Sandbox roots, selected tools and recipe summary.",
+      "description": "Sandbox roots, selected tools, recipe summary and MCP tools not ticked.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,

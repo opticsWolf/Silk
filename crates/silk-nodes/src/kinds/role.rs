@@ -47,6 +47,7 @@ use crate::ports;
 use crate::registry::KindEntry;
 
 use super::controls;
+use super::mount;
 use super::parse_declaration;
 use super::toolbox;
 
@@ -163,9 +164,10 @@ impl SilkKernel for RoleKernel {
         parse_declaration(DECLARATION)
     }
 
-    fn compute(&mut self, inputs: &PortValues, _cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
         let toolset = inputs.get("toolset").cloned().unwrap_or(Value::Null);
         let available = toolset_tools(&toolset);
+        let bundle = mount::mcp_of(&toolset);
 
         let id = {
             let read = controls::text(inputs, "role_id", DEFAULT_ID)?;
@@ -192,7 +194,8 @@ impl SilkKernel for RoleKernel {
         let ignored = ignored_hooks(&hooks);
         let hooks = role_hooks(&hooks);
 
-        let allow = super::toolset::selected(&toolbox::names(inputs, "checked_tools"), &available);
+        let checked = toolbox::names(inputs, "checked_tools");
+        let allow = mount::select_ticks(&checked, &available, &bundle);
         let max_risk = controls::text_trimmed(inputs, "max_risk", "")?;
         let max_risk = if max_risk == "no_ceiling" || !RISKS.contains(&max_risk.as_str()) {
             String::new()
@@ -202,6 +205,10 @@ impl SilkKernel for RoleKernel {
         let allow_all = controls::flag(inputs, "allow_all", false)?;
         let max_rounds = controls::int(inputs, "max_rounds", DEFAULT_MAX_ROUNDS)?.clamp(1, 64);
 
+        let mut line = format!("{}/{} tools selected", allow.len(), available.len());
+        let allowed = if allow_all { vec![mount::MCP_STAR.to_string()] } else { allow.clone() };
+        line = mount::append_blocked_note(line, &mount::live_mcp_names_now(cx, &bundle), &allowed);
+        cx.display("status", json!(line));
         let role = descriptor(&RoleSpec {
             id: &id,
             instructions: &instructions,

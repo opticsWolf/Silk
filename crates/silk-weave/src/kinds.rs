@@ -53,7 +53,7 @@ pub fn is_agent_kind(kind: &str) -> bool {
 /// and answer in `compute`. The host sends one ordinary request at a time and
 /// some of them from its window's thread, so such a compute must not hold the
 /// line: the service runs these beside it and reports them as detached runs.
-/// (The agent kinds detach by themselves.)
+/// (The agent kinds and `silk.sub_agent` detach by themselves when they can.)
 const SLOW: &[&str] = &[
     "silk.classifier",
     "silk.contract_net",
@@ -68,7 +68,6 @@ const SLOW: &[&str] = &[
     "silk.jats_converter",
     "silk.map",
     "silk.mcp_server",
-    "silk.sub_agent",
     "silk.toolchain",
     "silk.verify_gate",
     "silk.vram_manager",

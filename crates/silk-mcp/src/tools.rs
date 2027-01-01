@@ -13,6 +13,12 @@
 //! crashed server is reconnected by the supervisor, and the tools the model
 //! was given before the crash keep working after it. Holding an `Arc` of one
 //! session here would pin a dead connection for the life of the run.
+//!
+//! Attaching is always filtered by the bundle's own exclusions and optionally
+//! by a `keep` predicate from the run's selection (`mcp:*` or saved names). A
+//! missing server contributes a note naming the server and its state instead
+//! of failing the build, and an MCP tool whose name Silk already uses is
+//! skipped with a note rather than replacing the existing tool.
 
 use async_trait::async_trait;
 use serde_json::{Map as JsonMap, Value as J};
@@ -148,6 +154,8 @@ impl Attached {
 ///   collide by construction), so the second is skipped and said out loud.
 /// * Excluded tools keep their session (D20): the supervisor is not told
 ///   anything, this function simply does not register them.
+/// * A tool whose name Silk already uses is not registered over it; the
+///   collision is said out loud instead.
 pub async fn attach(toolbox: &mut ToolBox, supervisor: &McpSupervisor, bundle: &McpBundle) -> Attached {
     attach_with(toolbox, supervisor, bundle, Expose::default()).await
 }
@@ -160,8 +168,27 @@ pub async fn attach_with(
     bundle: &McpBundle,
     expose: Expose,
 ) -> Attached {
+    attach_filtered(toolbox, supervisor, bundle, expose, |_| true).await
+}
+
+/// [`attach_with`], keeping only the MCP tools *keep* names.
+///
+/// The filter is asked about every namespaced name a server offers — its own
+/// tools and the generated resource/prompt tools — before anything is
+/// registered. Excluded tools still leave their server's session untouched.
+pub async fn attach_filtered<F>(
+    toolbox: &mut ToolBox,
+    supervisor: &McpSupervisor,
+    bundle: &McpBundle,
+    expose: Expose,
+    keep: F,
+) -> Attached
+where
+    F: Fn(&str) -> bool,
+{
     let mut attached = Attached::default();
     let mut claimed: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut statuses: Option<Vec<crate::supervisor::ServerStatus>> = None;
     for reference in bundle.enabled() {
         if let Some(owner) = claimed.get(&reference.server_id) {
             attached.notes.push(format!(
@@ -174,10 +201,26 @@ pub async fn attach_with(
         claimed.insert(reference.server_id.clone(), reference.node_uid.clone());
         let key = key_of(reference);
         let Some(session) = supervisor.session(&key).await else {
-            attached.notes.push(format!(
-                "MCP server '{}' is not connected, so its tools are not registered.",
-                reference.server_id
-            ));
+            let status = match &mut statuses {
+                Some(statuses) => statuses,
+                None => {
+                    statuses = Some(supervisor.status(None).await);
+                    statuses.as_mut().expect("just filled")
+                }
+            }
+            .iter()
+            .find(|status| status.node_uid == reference.node_uid && status.server_id == reference.server_id);
+            match status {
+                Some(status) => attached.notes.push(format!(
+                    "MCP server '{}' is not connected ({}), so its tools are not registered.",
+                    reference.server_id,
+                    status.state.label()
+                )),
+                None => attached.notes.push(format!(
+                    "MCP server '{}' is not connected, so its tools are not registered.",
+                    reference.server_id
+                )),
+            }
             continue;
         };
         let live = session.reach();
@@ -186,11 +229,19 @@ pub async fn attach_with(
             attached.notes.push(live.notice());
         }
         for entry in session.tools() {
-            if !bundle.permits(&reference.server_id, &entry.namespaced) {
+            if !bundle.permits(&reference.server_id, &entry.namespaced) || !keep(&entry.namespaced) {
+                continue;
+            }
+            attached.catalog.push(reference, entry);
+            if toolbox.get(&entry.namespaced).is_some() {
+                attached.notes.push(format!(
+                    "MCP server '{}' offers a tool named '{}', which Silk already uses; it is not \
+                     registered in its place.",
+                    reference.server_id, entry.namespaced
+                ));
                 continue;
             }
             let tool = McpTool::new(supervisor.clone(), key.clone(), entry);
-            attached.catalog.push(reference, entry);
             attached.names.push(entry.namespaced.clone());
             toolbox.add(std::sync::Arc::new(tool));
         }
@@ -211,7 +262,7 @@ pub async fn attach_with(
                     key.clone(),
                 )),
             ];
-            register(toolbox, bundle, reference, &session, generated, &mut attached);
+            register(toolbox, bundle, reference, &session, generated, &mut attached, &keep);
         }
         if expose.prompts && session.server().has_prompts {
             let generated: Vec<std::sync::Arc<dyn Tool>> = vec![
@@ -226,10 +277,51 @@ pub async fn attach_with(
                     key.clone(),
                 )),
             ];
-            register(toolbox, bundle, reference, &session, generated, &mut attached);
+            register(toolbox, bundle, reference, &session, generated, &mut attached, &keep);
         }
     }
     attached
+}
+
+/// The MCP tools a bundle would register if everything in it were kept: each
+/// connected server's permitted tools and the generated resource/prompt tools
+/// `expose` asks for. Collisions are not filtered out here; it is the list a
+/// status line counts, not a box.
+pub async fn mountable_names(supervisor: &McpSupervisor, bundle: &McpBundle, expose: Expose) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut claimed = std::collections::BTreeSet::new();
+    for reference in bundle.enabled() {
+        if !claimed.insert(reference.server_id.clone()) {
+            continue;
+        }
+        let key = key_of(reference);
+        let Some(session) = supervisor.session(&key).await else {
+            continue;
+        };
+        for entry in session.tools() {
+            if bundle.permits(&reference.server_id, &entry.namespaced) {
+                names.push(entry.namespaced.clone());
+            }
+        }
+        let prefix = format!("{}__", reference.server_id);
+        if expose.resources && session.server().has_resources {
+            for name in ["list_resources", "read_resource"] {
+                let full = format!("{prefix}{name}");
+                if bundle.permits(&reference.server_id, &full) {
+                    names.push(full);
+                }
+            }
+        }
+        if expose.prompts && session.server().has_prompts {
+            for name in ["list_prompts", "get_prompt"] {
+                let full = format!("{prefix}{name}");
+                if bundle.permits(&reference.server_id, &full) {
+                    names.push(full);
+                }
+            }
+        }
+    }
+    names
 }
 
 /// Catalogue the resources, templates and prompts one server offers.
@@ -250,15 +342,19 @@ fn catalog_surfaces(
 }
 
 /// Put generated tools on the ToolBox, unless this server already uses one
-/// of the names or the bundle switched it off.
-fn register(
+/// of the names, Silk already has it, the selection left it out, or the bundle
+/// switched it off.
+fn register<F>(
     toolbox: &mut ToolBox,
     bundle: &McpBundle,
     reference: &McpSessionRef,
     session: &crate::session::McpSession,
     generated: Vec<std::sync::Arc<dyn Tool>>,
     attached: &mut Attached,
-) {
+    keep: &F,
+) where
+    F: Fn(&str) -> bool,
+{
     // Every name the server claims, listed or not: an unticked
     // `mcp__read_resource` means "not that name", not "something else of
     // that name instead".
@@ -274,7 +370,16 @@ fn register(
             ));
             continue;
         }
-        if !bundle.permits(&reference.server_id, tool.name()) {
+        if !bundle.permits(&reference.server_id, tool.name()) || !keep(tool.name()) {
+            continue;
+        }
+        if toolbox.get(tool.name()).is_some() {
+            attached.notes.push(format!(
+                "MCP server '{}' generated '{}', which Silk already uses; it is not registered in \
+                 its place.",
+                reference.server_id,
+                tool.name()
+            ));
             continue;
         }
         attached.names.push(tool.name().to_string());

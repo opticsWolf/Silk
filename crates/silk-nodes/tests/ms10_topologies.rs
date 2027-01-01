@@ -347,7 +347,9 @@ fn a_sub_agent_reports_the_tools_its_toolset_names() {
     let seen: Arc<Mutex<Vec<Vec<Message>>>> = Arc::new(Mutex::new(Vec::new()));
     let (factory, _queue) = scripted(&["answered"], Arc::clone(&seen));
     let mut kernel = sub_agent::SubAgentKernel::new().with_engine_factory(factory);
-    let toolset = json!({"offered": ["read_file", "search"], "selection": ["read_file"]});
+    let root = tempfile::tempdir().expect("a project folder");
+    let toolset =
+        json!({"offered": ["read_file", "search"], "selection": ["read_file"], "roots": [root.path()]});
     let outcome = compute_with(
         &mut kernel,
         &runtime,
@@ -357,7 +359,7 @@ fn a_sub_agent_reports_the_tools_its_toolset_names() {
             .with(sub_agent::TOOLSET_PORT, toolset),
     );
     assert_eq!(said(&outcome.port(sub_agent::RESPONSE_PORT)), "answered");
-    // The box once offered two; the ticked one is what counts.
+    // The box once offered two; the ticked one is what is really mounted.
     assert!(outcome.shown("status").unwrap().as_str().unwrap().ends_with("· 1 tool"));
 }
 

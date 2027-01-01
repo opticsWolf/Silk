@@ -186,6 +186,7 @@ pub mod model_endpoint;
 pub mod model_fallback;
 pub mod model_router;
 pub mod model_wire;
+pub mod mount;
 pub mod okf_tools;
 pub mod onnx_loader;
 pub mod onnx_roles;

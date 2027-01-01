@@ -38,6 +38,10 @@
 //! * [`aggregator`]: the checkable tree over several servers, the
 //!   `disabled_tools` it records (D20), and the resource/prompt catalogue
 //!   every server contributes to (M-S10).
+//! * Mounting: [`attach`], [`attach_with`] and [`attach_filtered`] register
+//!   only a bundle's permitted tools, never replace a name Silk already uses,
+//!   and note a missing server together with its state. [`mountable_names`]
+//!   lists what a bundle would register, for status counts.
 //! * [`reach`]: annotations → approval floor, and the per-server reach
 //!   report.
 //! * [`check`]: `silk-cli mcp-check`, the support tool and the CI gate.
@@ -68,4 +72,4 @@ pub use spec::{McpBundle, McpServerSpec, McpSessionRef, Transport};
 pub use supervisor::{
     Connector, LiveConnector, McpSupervisor, ServerState, ServerStatus, SessionKey, SupervisorConfig,
 };
-pub use tools::{attach, attach_with, Attached, Expose, McpTool};
+pub use tools::{attach, attach_filtered, attach_with, mountable_names, Attached, Expose, McpTool};

@@ -28,14 +28,14 @@
 //!
 //! ## Two ways to answer, one bridge
 //!
-//! A kind may answer inside [`SilkKernel::compute`] — thirty-five of the
-//! thirty-eight do — or hand the work to a run and name it (§15.3). The second
+//! A kind may answer inside [`SilkKernel::compute`] — forty-seven of the
+//! fifty-one do — or hand the work to a run and name it (§15.3). The second
 //! is one method more, not one seam more: [`SilkKernel::compute_or_detach`]
 //! defaults to the first, [`SilkCx::detached_live`] is the only sink a detached
 //! run touches, and a detached run still reaches everything through
-//! [`SilkCx::wait`]'s single sync→async bridge when it needs to. `silk.agent`
-//! and `silk.orchestrator` are the two kinds that use it, and they are the two
-//! whose work is minutes long.
+//! [`SilkCx::wait`]'s single sync→async bridge when it needs to. `silk.agent`,
+//! `silk.orchestrator`, `silk.acp_agent` and `silk.sub_agent` (when a host
+//! gives it a live sink) use it; their work is minutes long.
 //!
 //! A kernel is `Send` because the engine may move it to a worker thread for one
 //! computation and back (§15.3); it is not `Sync`, and it holds no socket, no
@@ -85,7 +85,7 @@ pub trait SilkKernel: Send {
     /// The JSON hop for `weave_core::Kernel::compute_or_detach`. The default is
     /// [`compute`](SilkKernel::compute) wrapped in
     /// [`ComputeOutcome::Done`], so a kind that answers in one call — every kind
-    /// but the two agent kinds — says nothing about detaching at all.
+    /// but the four that can detach — says nothing about detaching at all.
     ///
     /// A kind that detaches returns [`ComputeOutcome::Detached`] **immediately**
     /// and finishes through [`SilkCx::detached_live`] from whatever task it runs
@@ -447,7 +447,7 @@ impl FromIterator<(String, Value)> for Outputs {
 ///
 /// A kernel that never detaches keeps the default
 /// [`SilkKernel::compute_or_detach`], which wraps [`SilkKernel::compute`]: the
-/// thirty-five kinds that answered in a `compute` need no change at all.
+/// forty-seven kinds that answered in a `compute` need no change at all.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComputeOutcome {
     /// The node answered now.

@@ -93,9 +93,24 @@ controls** remain:
 `git grep '"widget_class"' declarations/` is empty, and `tests/contract.rs` fails
 if one comes back.
 
-The three R kinds are the only ones that answer through
-[`compute_or_detach`](#the-detached-run-seam): a run is minutes long, so it is
-registered, spawned and finished rather than computed.
+The kinds that answer through [`compute_or_detach`](#the-detached-run-seam) are
+the agent kinds (`silk.agent`, `silk.orchestrator`, `silk.acp_agent`) and
+`silk.sub_agent` when the host gives it a live sink: a run is minutes long, so
+it is registered, spawned and finished rather than computed. Without a live
+sink `silk.sub_agent` answers inside `compute` like the other form D kinds.
+
+## Tool mounting
+
+`silk.agent`, the Orchestrator's workers and `silk.sub_agent` mount a toolset
+through one function in `src/kinds/mount.rs`: file, knowledge, code and
+toolchain tools, roots, permissions, workspace, and MCP tools. A ToolBox,
+ToolSet or Role can carry the fixed row `mcp:*` in its tick list, meaning every
+tool of the wired MCP servers that the Aggregator lets through; a plain saved
+`server__tool` tick counts too, an unticked tool is not offered, and unknown
+saved ticks are kept. The symbolic row is replaced by the real mounted names
+before the role gate sees it. A starting server gets a short wait and a
+missing server never stops a run: the status line says which server is missing
+and why.
 
 ## The detached-run seam
 
@@ -111,7 +126,7 @@ it — `weave-silk` maps each piece to `weave_core` one for one.
 | `SilkKernel::cancel_detached` | `Kernel::cancel_detached` |
 | `SilkKernel::on_pulse` | an exec pulse on the context |
 
-Every method is defaulted, so the thirty-six kinds that answer inside `compute`
+Every method is defaulted, so the forty-seven kinds that answer inside `compute`
 are untouched: `compute_or_detach` is `compute` wrapped in `Done`. A kind that
 detaches registers its run **before** it returns the token (so a Stop one
 microsecond later still finds the control), forwards its events to

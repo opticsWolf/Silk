@@ -57,7 +57,7 @@
       {
         "name": "toolset",
         "type": "silk_toolset",
-        "description": "A `silk_toolset`: the tools this turn may use. The node mounts no tool box of its own, so what it honours is the set — it narrows the role, and the status line says how many it was given."
+        "description": "A `silk_toolset`: the tools this turn may use. The node mounts them with the toolset's roots, permissions, hooks, workspace and MCP tools; the status line counts the tools really mounted."
       },
       {
         "name": "session",
@@ -169,8 +169,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "—",
-      "description": "Latest turn status or error for this session.",
-      "lines": 2
+      "description": "Latest turn status, mounted tool count or error for this session.",
+      "lines": 4
     },
     {
       "kind": "display",

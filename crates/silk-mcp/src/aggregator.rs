@@ -15,6 +15,11 @@
 //! The downselection here is a *convenience*, not a boundary: it decides
 //! what is attached to a ToolBox. What one agent may then call is the role's
 //! business, and the role gate is what actually refuses a call.
+//!
+//! [`live_catalog`] reads the tools, resources and prompts of the sessions a
+//! bundle names that are connected right now. The node shows those live names
+//! and keeps saved ticks no connected server has, so an older graph never
+//! loses a tick while its server is down.
 
 use std::collections::BTreeSet;
 
@@ -23,6 +28,7 @@ use silk_core::Floor;
 
 use crate::session::ToolEntry;
 use crate::spec::{McpBundle, McpSessionRef};
+use crate::supervisor::McpSupervisor;
 
 /// One tool, as the tree shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -333,6 +339,34 @@ fn per_server(catalog: &Catalog) -> Vec<(String, Vec<String>)> {
         }
     }
     out
+}
+
+/// The catalog of the sessions this bundle names that are live right now.
+///
+/// Rows are the servers' own tools, in the order the bundle lists the servers
+/// and the servers list their tools. A server without a live session
+/// contributes nothing; the nodes' own statuses say why it is missing.
+pub async fn live_catalog(supervisor: &McpSupervisor, bundle: &McpBundle) -> Catalog {
+    let mut catalog = Catalog::default();
+    for reference in &bundle.servers {
+        let key = (reference.node_uid.clone(), reference.server_id.clone());
+        let Some(session) = supervisor.session(&key).await else {
+            continue;
+        };
+        for entry in session.tools() {
+            catalog.push(reference, entry);
+        }
+        for resource in session.resources() {
+            catalog.push_resource(reference, resource);
+        }
+        for template in session.resource_templates() {
+            catalog.push_resource_template(reference, template);
+        }
+        for prompt in session.prompts() {
+            catalog.push_prompt(reference, prompt);
+        }
+    }
+    catalog
 }
 
 /// The status line the Aggregator shows: how much of the catalog is on, and

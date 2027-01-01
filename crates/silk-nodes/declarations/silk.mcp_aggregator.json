@@ -50,7 +50,7 @@
       "name": "checked_tools",
       "label": "Only these tools",
       "label_above": true,
-      "description": "The tools to let through, one to a line, as server__tool. An empty list lets every tool through; a server none of whose tools is listed is switched off.",
+      "description": "The tools to let through, one to a line, as server__tool. An empty list lets every tool through; a server none of whose tools is listed is switched off. Saved names no connected server has are kept and reported in the status; the live catalog names are listed there too.",
       "role": "INTERNAL",
       "datatype": "list",
       "persisted": true,
@@ -60,12 +60,12 @@
     {
       "kind": "display",
       "name": "status",
-      "description": "Latest status of the merged MCP server bundle.",
+      "description": "Latest status of the merged MCP server bundle, the live tool names, and saved ticks with no connected server.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
       "default": "No MCP servers connected.",
-      "lines": 2
+      "lines": 4
     }
   ],
   "state": {

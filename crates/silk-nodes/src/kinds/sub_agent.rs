@@ -32,42 +32,75 @@
 //! * **`reset` is the only way to forget.** A cleared session keeps its id, so
 //!   a graph that re-runs does not leak a conversation it cannot name.
 //!
+//! ## Tools, approvals and sessions
+//!
+//! A wired `toolset` is mounted with the shared helper in
+//! [`super::mount`]: its tools, roots, permissions, hooks, workspace and wired
+//! MCP servers become the turn's `ToolBox`, and the status line counts the
+//! tools really mounted. A wired `role` narrows what the model may call,
+//! expands `mcp:*` to the mounted MCP names, and its `max_rounds` wins over the
+//! node control.
+//!
+//! Approvals go through the runtime's open decisions like `silk.agent`: with a
+//! live sink the turn detaches and questions reach a person through
+//! `runtime.decisions`; without a live sink it stays blocking, refuses clearly
+//! that no one is there to answer, and never gives a tool a quiet pass. Time a
+//! question is open does not count against the turn's work limit.
+//!
+//! Turns of one session are serialized by a per-session lock whether they block
+//! or detach, so two turns of one conversation never overlap. The session store
+//! is the only conversation state: a detached turn finishes with no
+//! `logic_state`, and a cancelled turn is not stored.
+//!
 //! ## Why the model is resolved inside [`SilkCx::wait`]
 //!
-//! `runtime.models.engine(...)` is `async` and `compute` is not, so the whole
-//! turn — resolve, restore, run, store — is one future on the runtime, waited
-//! for with a bound. Neither the session store nor the model registry can be
-//! borrowed across that boundary: what crosses it is a session id, a model
-//! handle and the text.
+//! `runtime.models.engine(...)` is `async` and `compute` is not, so a blocking
+//! turn — mount, restore, run, store — is one future on the runtime, waited for
+//! with a bound. A detached turn runs on a runtime task of its own and finishes
+//! through the live sink; both paths share preparation and the session store.
+//! Neither the session store nor the model registry can be borrowed across that
+//! boundary: what crosses it is a session id, a model handle and the text.
 //!
-//! ## The three helpers the other §20 kinds use
+//! ## The helpers the other §20 kinds use
 //!
-//! [`EngineFactory`], [`resolve_engine`] and [`ask`] live here because this is
-//! the kind that owns a conversation, and the topology kinds (`silk.map`,
-//! `silk.debate`, `silk.verify_gate`, `silk.contract_net`) are all "one model
-//! request per turn" on top of it. A second copy of the resolution rules is how
-//! one of them ends up building its own client (§5).
+//! [`EngineFactory`], [`resolve_engine`], [`ask`] and [`respond`] live here
+//! because this is the kind that owns a conversation, and the topology kinds
+//! (`silk.map`, `silk.debate`, `silk.verify_gate`, `silk.contract_net`) are all
+//! "one model request per turn" on top of it, with no toolset of their own. A
+//! second copy of the resolution rules is how one of them ends up building its
+//! own client (§5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use serde_json::{json, Value};
-use silk_core::agent_loop::{AgentLoop, RunEvent, RunInput};
+use silk_core::agent_loop::{AgentLoop, RunEvent, RunIds, RunInput};
 use silk_core::message::Message;
 use silk_core::outcome::RunOutcome;
-use silk_core::{AgentEngine, RoleSpec};
+use silk_core::toolbox::ToolBox;
+use silk_core::{
+    AgentEngine, Answerer, Decision, DecisionRequest, DecisionScope, HookChain, RoleSpec, RunControl,
+    StopLevel,
+};
 use silk_models::ModelHandle;
-use silk_runtime::SilkRuntime;
+use silk_runtime::{RunSpec, SilkRuntime};
+use silk_wire::RunId;
 
-use crate::kernel::{detached_error, NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{
+    detached_error, ComputeOutcome, DetachedLive, DetachedOutcome, NodeError, Outputs, PortValues, SilkCx,
+    SilkKernel,
+};
 use crate::registry::KindEntry;
 
+use super::agent;
 use super::controls;
+use super::hook_catalog;
 use super::model_wire;
+use super::mount::{self, Mounted, ToolMount};
 use super::parse_declaration;
-use super::toolset;
 
 /// The kind's declaration (`declarations/silk.sub_agent.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.sub_agent.json");
@@ -114,12 +147,39 @@ pub const DEFAULT_ROUNDS: i64 = 4;
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long one sub-agent turn may take: several requests, one conversation.
+/// Time spent waiting for a person to answer an approval does not count.
 pub const TURN_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// How long mounting the sub-agent's tools may take before the node reports
+/// that Silk's runtime did not answer.
+const MOUNT_WAIT: Duration = Duration::from_secs(15);
 
 /// What the wait names when it has to say what did not answer.
 pub const ASKING: &str = "a sub-agent's model";
 /// The same, for the whole turn.
 pub const RUNNING: &str = "a sub-agent's turn";
+
+/// The run tokens this process has handed out, for a detached turn.
+static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
+
+/// The per-session turn locks: one turn at a time in a conversation, whether
+/// that turn is blocking or detached.
+static SESSION_LOCKS: OnceLock<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+
+fn session_locks() -> &'static Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>> {
+    SESSION_LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn session_lock(session: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut map = session_locks().lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(lock) = map.get(session).and_then(Weak::upgrade) {
+        return lock;
+    }
+    map.retain(|_, weak| weak.strong_count() > 0);
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    map.insert(session.to_string(), Arc::downgrade(&lock));
+    lock
+}
 
 /// `silk.sub_agent`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry { id: "silk.sub_agent", declaration: DECLARATION, make: new_kernel };
@@ -269,6 +329,41 @@ pub struct SubAgentKernel {
     engines: Option<EngineFactory>,
 }
 
+/// Everything one sub-agent turn needs, read off its ports before mounting.
+struct PreparedTurn {
+    prompt: String,
+    session: String,
+    reset: bool,
+    system: String,
+    handle: ModelHandle,
+    role: RoleSpec,
+    rounds: u32,
+    plan: ToolMount,
+    hooks: HookChain,
+    workspace: Option<crate::workspace::Workspace>,
+    mcp_wired: bool,
+}
+
+/// One detached turn handed to its own task after registering its run.
+struct DetachedTurn {
+    runtime: Arc<SilkRuntime>,
+    engines: Option<EngineFactory>,
+    prompt: String,
+    session: String,
+    reset: bool,
+    system: String,
+    handle: ModelHandle,
+    role: RoleSpec,
+    rounds: u32,
+    toolbox: ToolBox,
+    hooks: HookChain,
+    workspace: Option<crate::workspace::Workspace>,
+    mounted_count: usize,
+    mcp_wired: bool,
+    mcp_count: usize,
+    mcp_notes: Vec<String>,
+}
+
 impl SubAgentKernel {
     /// A kernel with no engine factory: the runtime's models.
     pub fn new() -> Self {
@@ -299,14 +394,10 @@ impl SubAgentKernel {
             Ok(configured.to_string())
         }
     }
-}
 
-impl SilkKernel for SubAgentKernel {
-    fn declaration() -> Value {
-        parse_declaration(DECLARATION)
-    }
-
-    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+    /// Read the ports into what one turn runs with. Refusals are shown on the
+    /// status control, because a person on the canvas needs the sentence.
+    fn prepare(&self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<PreparedTurn, NodeError> {
         let prompt = inputs.text(PROMPT_PORT)?;
         if prompt.is_empty() {
             cx.display(STATUS_CONTROL, json!("Nothing to ask: wire a prompt into `prompt`."));
@@ -318,102 +409,543 @@ impl SilkKernel for SubAgentKernel {
         };
 
         let session = self.session(inputs)?;
-        if controls::flag(inputs, RESET_CONTROL, false)? {
-            forget_session(&session);
-        }
+        let reset = controls::flag(inputs, RESET_CONTROL, false)?;
         let system = controls::text(inputs, SYSTEM_CONTROL, "")?;
-        let rounds = controls::int(inputs, MAX_ROUNDS_CONTROL, DEFAULT_ROUNDS)?.clamp(1, 64) as u32;
-        let (role, rounds, tools) = role_spec(inputs, &system, rounds)?;
+        let control_rounds = controls::int(inputs, MAX_ROUNDS_CONTROL, DEFAULT_ROUNDS)?.clamp(1, 64) as u32;
+        let role_input = inputs.get(ROLE_PORT).filter(|value| !value.is_null());
+        let mut role = agent::role_spec(role_input);
+        if role.name.trim().is_empty() {
+            role.name = SUB_AGENT_NAME.to_string();
+        }
+        let rounds = role.max_rounds.unwrap_or(control_rounds).clamp(1, 64);
+        role.max_rounds = Some(rounds);
+        if !system.trim().is_empty() {
+            if !role.instructions.is_empty() {
+                role.instructions.push_str("\n\n");
+            }
+            role.instructions.push_str(system.trim());
+        }
 
+        let toolset = inputs.get(TOOLSET_PORT).cloned().unwrap_or(Value::Null);
+        let plan = match ToolMount::from_toolset(&toolset).with_session(session.clone()).resolve(None) {
+            Ok(plan) => plan,
+            Err(message) => {
+                cx.display(STATUS_CONTROL, json!(format!("Cannot run: {message}")));
+                return Err(NodeError::new(message));
+            }
+        };
+        let mcp_wired = plan.mcp.enabled().next().is_some();
+        let workspace = plan.workspace.clone();
+        let hooks = hook_catalog::chain(Some(&toolset), inputs.get(ROLE_PORT));
+        Ok(PreparedTurn {
+            prompt,
+            session,
+            reset,
+            system,
+            handle,
+            role,
+            rounds,
+            plan,
+            hooks,
+            workspace,
+            mcp_wired,
+        })
+    }
+
+    /// Mount the toolset described by *plan* on a fresh box, with the runtime's
+    /// MCP supervisor and only a short wait for a server that is starting.
+    fn mount_tools(
+        runtime: &Arc<SilkRuntime>,
+        plan: &ToolMount,
+        cx: &SilkCx<'_>,
+    ) -> Result<Mounted, NodeError> {
+        let runtime = runtime.clone();
+        let plan = plan.clone();
+        cx.wait("mounting the sub-agent's tools", MOUNT_WAIT, async move {
+            mount::mount(Some(&runtime), &plan).await
+        })
+    }
+
+    fn run_sync(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+        let prepared = self.prepare(inputs, cx)?;
         let runtime = cx.runtime_arc().ok_or_else(|| detached_error(RUNNING))?.clone();
+        let mounted = Self::mount_tools(&runtime, &prepared.plan, cx)?;
+        let PreparedTurn {
+            prompt,
+            session,
+            reset,
+            system,
+            handle,
+            mut role,
+            rounds,
+            plan: _,
+            hooks,
+            workspace,
+            mcp_wired,
+        } = prepared;
+        mount::apply_mounted_role(&mut role, &mounted.mcp_tools);
+        let mounted_count = mounted.toolbox.names().len();
+        let mcp_count = mounted.mcp_tools.len();
+        let mcp_notes = mounted.mcp_notes;
+        let toolbox = mounted.toolbox;
+        let agent_name = role.name.clone();
+
         let factory = self.engines.clone();
         let sid = session.clone();
         let turn = cx.wait(RUNNING, TURN_TIMEOUT, async move {
+            let lock = session_lock(&sid);
+            let _guard = lock.lock().await;
+            if reset {
+                forget_session(&sid);
+            }
+            let control = RunControl::new(SUB_AGENT_NAME);
+            let _workspace_turn = match &workspace {
+                Some(workspace) => Some(
+                    crate::workspace::take_turn(
+                        workspace,
+                        &agent_name,
+                        Some(&control),
+                        None,
+                        |_| {},
+                        std::future::pending::<()>(),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?,
+                ),
+                None => None,
+            };
             let restored = session_turns(&sid);
             let mut engine = resolve_engine(factory, runtime, handle, sid.clone(), system).await?;
             for message in restored {
                 engine.append(message);
             }
-            let (response, history) = respond(engine, prompt, role, rounds).await?;
-            store_session(&sid, history.clone());
-            Ok::<_, String>((response, history))
+            let mut lp = AgentLoop::new(engine)
+                .role(role)
+                .decisions(DecisionScope::none())
+                .hooks(hooks)
+                .max_rounds(rounds);
+            if !toolbox.names().is_empty() {
+                lp = lp.tools(Arc::new(toolbox));
+            }
+            let mut events: Vec<RunEvent> = Vec::new();
+            let outcome = lp.run(RunInput::text(prompt), &mut events).await;
+            let history = lp.engine.history().to_vec();
+            match &outcome {
+                RunOutcome::Final { text } => {
+                    store_session(&sid, history.clone());
+                    Ok::<_, String>((text.clone(), history))
+                }
+                ended if !ended.text().is_empty() => {
+                    store_session(&sid, history.clone());
+                    Ok((ended.text().to_string(), history))
+                }
+                ended => Err(format!("the model did not answer: {}", describe(ended))),
+            }
         })?;
         let (response, turns) =
             turn.map_err(|message| NodeError::new(format!("the sub-agent's turn failed: {message}")))?;
 
-        let transcript = transcript_of(&turns);
-        cx.display(STATUS_CONTROL, json!(status_line(&session, &turns, tools)));
+        let status = turn_status(&session, &turns, mounted_count, mcp_wired, mcp_count, &mcp_notes);
+        cx.display(STATUS_CONTROL, json!(status));
         cx.display(TRANSCRIPT_CONTROL, json!(rendered(&turns)));
         Ok(Outputs::new()
             .with(RESPONSE_PORT, json!(response))
             .with(SESSION_ID_PORT, json!(session))
-            .with(TRANSCRIPT_PORT, transcript))
+            .with(TRANSCRIPT_PORT, transcript_of(&turns)))
     }
-}
 
-/// The role a turn runs under, the rounds it may take, and how many tools it was
-/// given: the wired `silk_role`'s instructions and limits, the wired
-/// `silk_toolset`'s tool names, and the system prompt control.
-///
-/// A wired role's `max_rounds` wins over the control, because a role is the
-/// statement about *this* agent and the control is its default.
-///
-/// The toolset narrows the role's `allow` list and mounts nothing: a `ToolBox` is
-/// built from a sandbox root and its grants (§9.3, D16), which is `silk.agent`'s
-/// preparation and not a second node's to repeat. What this kind honours is the
-/// set a person wired, which is exactly what gates a registry a host mounts for
-/// the graph.
-fn role_spec(
-    inputs: &PortValues,
-    system: &str,
-    control_rounds: u32,
-) -> Result<(RoleSpec, u32, usize), NodeError> {
-    let mut instructions = String::new();
-    let mut allow: Option<Vec<String>> = None;
-    let mut rounds = control_rounds;
-    if let Some(role) = inputs.get(ROLE_PORT).filter(|value| !value.is_null()) {
-        if let Some(text) = role.get("instructions").and_then(Value::as_str) {
-            instructions.push_str(text.trim());
-        }
-        let names: Vec<String> = role
-            .get("selector")
-            .and_then(|selector| selector.get("allow_names"))
-            .and_then(Value::as_array)
-            .map(|names| names.iter().filter_map(Value::as_str).map(String::from).collect())
-            .unwrap_or_default();
-        if !names.is_empty() {
-            allow = Some(names);
-        }
-        if let Some(own) = role.get("max_rounds").and_then(Value::as_i64).filter(|own| *own > 0) {
-            rounds = own.min(64) as u32;
-        }
-    }
-    let wired = tools_of(inputs);
-    if !wired.is_empty() {
-        allow = Some(match allow {
-            Some(names) => names.into_iter().filter(|name| wired.contains(name)).collect(),
-            None => wired.clone(),
+    fn run_detached(
+        &mut self,
+        inputs: &PortValues,
+        cx: &mut SilkCx<'_>,
+    ) -> Result<ComputeOutcome, NodeError> {
+        let live =
+            cx.detached_live().ok_or_else(|| NodeError::new("a detached sub-agent run needs a live sink"))?;
+        let prepared = self.prepare(inputs, cx)?;
+        let runtime = cx.runtime_arc().ok_or_else(|| detached_error(RUNNING))?.clone();
+        let mounted = Self::mount_tools(&runtime, &prepared.plan, cx)?;
+        let PreparedTurn {
+            prompt,
+            session,
+            reset,
+            system,
+            handle,
+            mut role,
+            rounds,
+            plan: _,
+            hooks,
+            workspace,
+            mcp_wired,
+        } = prepared;
+        mount::apply_mounted_role(&mut role, &mounted.mcp_tools);
+        let mounted_count = mounted.toolbox.names().len();
+        let mcp_count = mounted.mcp_tools.len();
+        let mcp_notes = mounted.mcp_notes;
+        let toolbox = mounted.toolbox;
+        let run_id = RunId::new(format!("sub-agent-{}", NEXT_RUN.fetch_add(1, Ordering::Relaxed)));
+        let registration = match runtime.runs.start(
+            RunSpec::new(run_id.clone()).node(cx.node_uid().to_string()).agent(SUB_AGENT_NAME.to_string()),
+        ) {
+            Ok(registration) => registration,
+            Err(error) => {
+                let message = format!("this sub-agent cannot start a run: {error}");
+                cx.display(STATUS_CONTROL, json!(format!("Cannot run: {message}")));
+                return Err(NodeError::new(message));
+            }
+        };
+        cx.display(STATUS_CONTROL, json!("Running…"));
+        let turn = DetachedTurn {
+            runtime: runtime.clone(),
+            engines: self.engines.clone(),
+            prompt,
+            session,
+            reset,
+            system,
+            handle,
+            role,
+            rounds,
+            toolbox,
+            hooks,
+            workspace,
+            mounted_count,
+            mcp_wired,
+            mcp_count,
+            mcp_notes,
+        };
+        let token = run_id.to_string();
+        let handle = runtime.handle().clone();
+        handle.spawn(async move {
+            run_detached_turn(turn, registration, live).await;
         });
+        Ok(ComputeOutcome::Detached { token })
     }
-    if !system.trim().is_empty() {
-        if !instructions.is_empty() {
-            instructions.push_str("\n\n");
-        }
-        instructions.push_str(system.trim());
-    }
-    let role = RoleSpec {
-        name: SUB_AGENT_NAME.to_string(),
-        instructions,
-        allow,
-        deny: Vec::new(),
-        max_rounds: Some(rounds),
-    };
-    Ok((role, rounds, wired.len()))
 }
 
-/// The tools a wired `silk_toolset` names; empty when none is wired.
-fn tools_of(inputs: &PortValues) -> Vec<String> {
-    inputs.get(TOOLSET_PORT).filter(|value| !value.is_null()).map(toolset::available).unwrap_or_default()
+impl SilkKernel for SubAgentKernel {
+    fn declaration() -> Value {
+        parse_declaration(DECLARATION)
+    }
+
+    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+        self.run_sync(inputs, cx)
+    }
+
+    fn compute_or_detach(
+        &mut self,
+        inputs: &PortValues,
+        cx: &mut SilkCx<'_>,
+    ) -> Result<ComputeOutcome, NodeError> {
+        if cx.detached_live().is_some() {
+            self.run_detached(inputs, cx)
+        } else {
+            self.run_sync(inputs, cx).map(ComputeOutcome::Done)
+        }
+    }
+
+    fn cancel_detached(&mut self, token: &str, cx: &mut SilkCx<'_>) {
+        let id = RunId::from(token);
+        if let Some(runtime) = cx.runtime() {
+            if let Some(handle) = runtime.runs.get(&id) {
+                handle.request_stop(true);
+                handle.abort();
+                cx.display(STATUS_CONTROL, json!("Cancelled."));
+            }
+        }
+    }
+}
+
+/// The status line after a turn: session, turns, really mounted tools, and the
+/// MCP count and notes when any server was wired.
+fn turn_status(
+    session: &str,
+    turns: &[Message],
+    tools: usize,
+    mcp_wired: bool,
+    mcp_count: usize,
+    mcp_notes: &[String],
+) -> String {
+    let line = status_line(session, turns, tools);
+    mount::append_mcp_status(line, mcp_wired, mcp_count, mcp_notes)
+}
+
+/// A work clock that stops while a person is being asked a question: time a
+/// decision is open does not count against the turn's work limit.
+struct WorkClock {
+    origin: Instant,
+    state: Mutex<WaitState>,
+}
+
+#[derive(Default)]
+struct WaitState {
+    waiters: usize,
+    since: Option<Instant>,
+    paused: Duration,
+}
+
+impl WorkClock {
+    fn start() -> Self {
+        WorkClock { origin: Instant::now(), state: Mutex::new(WaitState::default()) }
+    }
+
+    fn elapsed(&self) -> Duration {
+        let now = Instant::now();
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let current = state.since.map(|since| now.saturating_duration_since(since)).unwrap_or_default();
+        now.saturating_duration_since(self.origin).saturating_sub(state.paused + current)
+    }
+
+    fn begin_wait(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.waiters == 0 {
+            state.since = Some(Instant::now());
+        }
+        state.waiters += 1;
+    }
+
+    fn end_wait(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.waiters == 0 {
+            return;
+        }
+        state.waiters -= 1;
+        if state.waiters == 0 {
+            if let Some(since) = state.since.take() {
+                state.paused += Instant::now().saturating_duration_since(since);
+            }
+        }
+    }
+}
+
+/// Answers approvals through the runtime's open decisions, pausing the work
+/// clock for as long as the question is open.
+struct PausingAnswerer {
+    inner: silk_runtime::DecisionRegistry,
+    clock: Arc<WorkClock>,
+}
+
+#[async_trait]
+impl Answerer for PausingAnswerer {
+    async fn answer(&self, request: &DecisionRequest) -> Decision {
+        self.clock.begin_wait();
+        let decision = <silk_runtime::DecisionRegistry as Answerer>::answer(&self.inner, request).await;
+        self.clock.end_wait();
+        decision
+    }
+
+    fn actor(&self) -> String {
+        self.inner.actor()
+    }
+}
+
+/// Finish a detached turn without an answer, saying why where a person sees it.
+fn finish_failed(live: &Arc<dyn DetachedLive>, message: &str) {
+    live.display(STATUS_CONTROL, json!(format!("Cannot run: {message}")));
+    live.finish(DetachedOutcome::Failed { message: message.to_string() });
+}
+
+fn finish_cancelled(live: &Arc<dyn DetachedLive>) {
+    live.display(STATUS_CONTROL, json!("Cancelled."));
+    live.finish(DetachedOutcome::Failed { message: "the sub-agent's turn was cancelled".to_string() });
+}
+
+/// Run one detached turn on the runtime's task: serialize its session, take a
+/// workspace turn, run the loop with the mounted tools, store the session, and
+/// finish the host exactly once.
+async fn run_detached_turn(
+    turn: DetachedTurn,
+    registration: silk_runtime::RunRegistration,
+    live: Arc<dyn DetachedLive>,
+) {
+    let runtime = turn.runtime.clone();
+    let control = registration.control().clone();
+    let lock = session_lock(&turn.session);
+    let _session_guard = tokio::select! {
+        guard = lock.lock() => guard,
+        _ = control.stopped() => {
+            finish_cancelled(&live);
+            drop(registration);
+            return;
+        }
+    };
+    if control.stop_level() > StopLevel::None {
+        finish_cancelled(&live);
+        drop(registration);
+        return;
+    }
+    if turn.reset {
+        forget_session(&turn.session);
+    }
+    let _workspace_turn = match &turn.workspace {
+        Some(workspace) => {
+            let agent_name =
+                if turn.role.name.trim().is_empty() { SUB_AGENT_NAME } else { turn.role.name.trim() };
+            let live_display = live.clone();
+            match crate::workspace::take_turn(
+                workspace,
+                agent_name,
+                Some(&control),
+                None,
+                |line| {
+                    live_display.display(STATUS_CONTROL, json!(line));
+                },
+                control.stopped(),
+            )
+            .await
+            {
+                Ok(turn) => Some(turn),
+                Err(crate::workspace::TurnError::Stopped) => {
+                    finish_cancelled(&live);
+                    drop(registration);
+                    return;
+                }
+                Err(error) => {
+                    finish_failed(&live, &format!("the workspace turn failed: {error}"));
+                    drop(registration);
+                    return;
+                }
+            }
+        }
+        None => None,
+    };
+
+    let clock = Arc::new(WorkClock::start());
+    let engine = tokio::select! {
+        engine = resolve_engine(
+            turn.engines.clone(),
+            runtime.clone(),
+            turn.handle.clone(),
+            turn.session.clone(),
+            turn.system.clone(),
+        ) => engine,
+        _ = control.stopped() => {
+            finish_cancelled(&live);
+            drop(registration);
+            return;
+        }
+    };
+    let mut engine = match engine {
+        Ok(engine) => engine,
+        Err(message) => {
+            finish_failed(&live, &format!("the sub-agent's turn failed: {message}"));
+            drop(registration);
+            return;
+        }
+    };
+    if control.stop_level() > StopLevel::None {
+        finish_cancelled(&live);
+        drop(registration);
+        return;
+    }
+    for message in session_turns(&turn.session) {
+        engine.append(message);
+    }
+    let decisions = DecisionScope::new(Arc::new(PausingAnswerer {
+        inner: runtime.decisions.clone(),
+        clock: clock.clone(),
+    }));
+    let mut lp = AgentLoop::new(engine)
+        .role(turn.role.clone())
+        .decisions(decisions)
+        .hooks(turn.hooks.clone())
+        .max_rounds(turn.rounds)
+        .ids(RunIds {
+            run_id: registration.run_id().clone(),
+            agent: SUB_AGENT_NAME.to_string(),
+            agent_id: turn.session.clone(),
+            worker: None,
+        });
+    let toolbox = turn.toolbox;
+    if !toolbox.names().is_empty() {
+        lp = lp.tools(Arc::new(toolbox));
+    }
+    let (task, mut events) = registration.spawn(lp, RunInput::text(turn.prompt.clone()));
+    let mut timed_out = false;
+    loop {
+        let remaining = TURN_TIMEOUT.saturating_sub(clock.elapsed());
+        if remaining.is_zero() {
+            timed_out = true;
+            break;
+        }
+        tokio::select! {
+            event = events.recv() => {
+                if event.is_none() {
+                    break;
+                }
+            }
+            _ = tokio::time::sleep(remaining) => {
+                if clock.elapsed() >= TURN_TIMEOUT {
+                    timed_out = true;
+                    break;
+                }
+            }
+        }
+    }
+    if timed_out {
+        if let Some(handle) = runtime.runs.get(task.run_id()) {
+            handle.request_stop(true);
+            handle.abort();
+        }
+    }
+    let waited = task.wait().await;
+    if !timed_out && control.stop_level() > StopLevel::None {
+        finish_cancelled(&live);
+        return;
+    }
+    match waited {
+        Ok((lp, outcome)) if !timed_out => {
+            let history = lp.engine.history().to_vec();
+            let answer = match &outcome {
+                RunOutcome::Final { text } => Ok(text.clone()),
+                ended if !ended.text().is_empty() => Ok(ended.text().to_string()),
+                ended => Err(format!("the model did not answer: {}", describe(ended))),
+            };
+            match answer {
+                Ok(response) => {
+                    store_session(&turn.session, history.clone());
+                    let status = turn_status(
+                        &turn.session,
+                        &history,
+                        turn.mounted_count,
+                        turn.mcp_wired,
+                        turn.mcp_count,
+                        &turn.mcp_notes,
+                    );
+                    let outputs = Outputs::new()
+                        .with(RESPONSE_PORT, json!(response))
+                        .with(SESSION_ID_PORT, json!(turn.session))
+                        .with(TRANSCRIPT_PORT, transcript_of(&history));
+                    live.finish(DetachedOutcome::Complete {
+                        outputs,
+                        pulses: Vec::new(),
+                        displays: vec![
+                            (STATUS_CONTROL.to_string(), json!(status)),
+                            (TRANSCRIPT_CONTROL.to_string(), json!(rendered(&history))),
+                        ],
+                        state: None,
+                    });
+                }
+                Err(message) => {
+                    finish_failed(&live, &format!("the sub-agent's turn failed: {message}"));
+                }
+            }
+        }
+        Ok((_lp, _outcome)) => {
+            finish_failed(
+                &live,
+                &format!("the sub-agent's turn took longer than {}s of work", TURN_TIMEOUT.as_secs()),
+            );
+        }
+        Err(error) => {
+            if timed_out {
+                finish_failed(
+                    &live,
+                    &format!("the sub-agent's turn took longer than {}s of work", TURN_TIMEOUT.as_secs()),
+                );
+            } else {
+                finish_failed(&live, &format!("the sub-agent's turn failed: the run failed: {error}"));
+            }
+        }
+    }
 }
 
 /// The session's turns as a wire list, `{role, content}` each.
@@ -477,5 +1009,18 @@ mod tests {
         assert_eq!(value[0]["role"], "user");
         assert_eq!(value[1]["role"], "assistant");
         assert_eq!(value[1]["content"], " ok ");
+    }
+
+    #[test]
+    fn the_work_clock_pauses_while_a_question_is_open() {
+        let clock = WorkClock::start();
+        clock.begin_wait();
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(clock.elapsed() < Duration::from_millis(80), "waiting for a person is not work");
+        clock.end_wait();
+        std::thread::sleep(Duration::from_millis(80));
+        let working = clock.elapsed();
+        assert!(working >= Duration::from_millis(50), "work still counts: {working:?}");
+        assert!(working < Duration::from_millis(180), "the wait stayed excluded: {working:?}");
     }
 }
