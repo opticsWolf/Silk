@@ -1058,3 +1058,23 @@ fn workspace_port_reads_and_rejects_bad_values() {
         .unwrap_err()
         .contains("branch"));
 }
+
+/// Git unregisters a worktree before it notices that a file in it cannot be
+/// deleted. An open file has to stop Remove before that.
+#[cfg(windows)]
+#[test]
+fn remove_leaves_a_worktree_whole_while_a_program_has_a_file_open_in_it() {
+    let fixture = Fixture::new();
+    let mut kernel = WorkspaceKernel::default();
+    let ran = run(&mut kernel, &fixture.inputs("agent/open-file"));
+    let folder = PathBuf::from(workspace_of(ran.outputs()).folder);
+    let open = std::fs::File::open(folder.join("README.md")).expect("the open file");
+    let status = shown(&press(&mut kernel, None, node::REMOVE), "status");
+    assert!(status.contains("Nothing was removed: another program"), "{status}");
+    assert!(folder.join("README.md").is_file(), "the folder is back under its name");
+    assert!(git::is_linked_worktree(&folder), "git still knows the worktree");
+    drop(open);
+    let status = shown(&press(&mut kernel, None, node::REMOVE), "status");
+    assert!(status.contains("Removed the worktree"), "{status}");
+    assert!(!folder.exists());
+}

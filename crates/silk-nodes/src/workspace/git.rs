@@ -484,14 +484,76 @@ pub fn head(folder: &Path) -> Result<String, String> {
 }
 
 /// Remove a worktree through git. `--force` is used only when *force* is true.
+///
+/// The error is a whole sentence for the person. Git unregisters a worktree
+/// before it finds out that a file cannot be deleted, so a folder that another
+/// program has open is refused first, while everything is still in place.
 pub fn remove_worktree(project: &Path, folder: &Path, force: bool) -> Result<(), String> {
+    check_not_in_use(folder)?;
     let folder_text = folder.to_string_lossy().into_owned();
     let mut args = vec!["worktree", "remove"];
     if force {
         args.push("--force");
     }
     args.push(&folder_text);
-    git_ok(project, &args)?;
+    git_ok(project, &args).map(|_| ()).map_err(|error| {
+        if folder.join(".git").exists() {
+            format!("Nothing was removed: {error}")
+        } else {
+            format!(
+                "Git no longer knows the worktree, but files are left in {}: {error}. \
+                 Close what uses them and delete the folder.",
+                folder.display()
+            )
+        }
+    })
+}
+
+/// Refuse a *folder* that some program works in. Windows deletes neither an
+/// open file nor the folders above it, and it does not rename them either, so a
+/// rename there and back tells without touching anything.
+#[cfg(windows)]
+fn check_not_in_use(folder: &Path) -> Result<(), String> {
+    /// A virus scanner or an indexer holds a file for a moment only.
+    const TRIES: u32 = 5;
+    let Some(name) = folder.file_name() else {
+        return Err(format!("Nothing was removed: {} is not a folder", folder.display()));
+    };
+    let mut aside = name.to_os_string();
+    aside.push(format!(".silk-check-{}", std::process::id()));
+    let aside = folder.with_file_name(aside);
+    let retry = |from: &Path, to: &Path| {
+        let mut last = std::fs::rename(from, to);
+        for _ in 1..TRIES {
+            if last.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            last = std::fs::rename(from, to);
+        }
+        last
+    };
+    if retry(folder, &aside).is_err() {
+        return Err(format!(
+            "Nothing was removed: another program still has something open in {}. Close editors and \
+             terminals that use it, then try again. After an agent's run its helper programs can take \
+             up to ten minutes to end.",
+            folder.display()
+        ));
+    }
+    retry(&aside, folder).map_err(|error| {
+        format!(
+            "Nothing was removed, but the worktree is now called {} because it could not be renamed back \
+             ({error}). Rename it to {}.",
+            aside.display(),
+            folder.display()
+        )
+    })
+}
+
+/// Elsewhere an open file does not keep its folder from being deleted.
+#[cfg(not(windows))]
+fn check_not_in_use(_folder: &Path) -> Result<(), String> {
     Ok(())
 }
 

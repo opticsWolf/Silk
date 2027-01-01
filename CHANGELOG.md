@@ -45,7 +45,9 @@
 - **Safe removal.** Remove refuses a worktree with uncommitted or unmerged
   work; Force remove opens a decision for the person at the window, is refused
   to agent tools, and rechecks what would be lost before removing. Also delete
-  the branch deletes the branch with it.
+  the branch deletes the branch with it. A worktree that another program still
+  has open stays as it is. An agent's conversation is kept with the project, so
+  it is still there when the worktree is gone.
 
 ### Changed
 

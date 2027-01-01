@@ -292,14 +292,14 @@ impl WorkspaceKernel {
         };
         if !state.changed.is_empty() || state.unmerged() > 0 {
             let line = format!(
-                "Nothing was removed: {} are still there. Commit or merge them, or use Force remove.",
+                "Nothing was removed, because this would be lost: {}. Commit and merge it, or use Force remove.",
                 state.loss()
             );
             cx.display("status", json!(line));
             return;
         }
         if let Err(error) = git::remove_worktree(&project, &folder, false) {
-            cx.display("status", json!(format!("Nothing was removed: {error}")));
+            cx.display("status", json!(error));
             return;
         }
         let _ = meta::remove(&state.container, &folder);
@@ -473,7 +473,7 @@ fn force_remove_now(
         );
     }
     if let Err(error) = git::remove_worktree(project, folder, true) {
-        return (format!("Nothing was removed: {error}"), false);
+        return (error, false);
     }
     let _ = meta::remove(&before.container, folder);
     let mut line = format!("Removed the worktree at {}.", folder.display());

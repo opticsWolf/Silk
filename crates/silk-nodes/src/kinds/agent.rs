@@ -299,6 +299,11 @@ impl Prepared {
     /// The sandbox root whose `.silk/` holds this run's transcript ledger, when
     /// the node keeps one and that root is a directory *now*.
     ///
+    /// An agent in a worktree keeps its conversation with the *project*: the
+    /// worktree is meant to be removed, and the conversation is not. It also
+    /// keeps the session database's program from holding a file open in there,
+    /// which on Windows blocks the removal.
+    ///
     /// A root that was deleted since the graph was saved keeps the run
     /// answering in memory: the same rule `toolbox_for` applies to a sandbox it
     /// cannot build.
@@ -306,7 +311,10 @@ impl Prepared {
         if !self.transcript_ledger {
             return None;
         }
-        let root = PathBuf::from(self.roots.first()?);
+        let root = match &self.workspace {
+            Some(workspace) => PathBuf::from(&workspace.project),
+            None => PathBuf::from(self.roots.first()?),
+        };
         root.is_dir().then_some(root)
     }
 }
@@ -3098,8 +3106,10 @@ mod tests {
         let other = tmp.path().join("other");
         std::fs::create_dir_all(&direct).unwrap();
         std::fs::create_dir_all(&other).unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
         let workspace = Workspace {
-            project: tmp.path().join("project").display().to_string(),
+            project: project.display().to_string(),
             folder: direct.display().to_string(),
             branch: "feature/one".to_string(),
             shared: true,
@@ -3114,6 +3124,8 @@ mod tests {
         assert_eq!(prepared.workspace, Some(workspace.clone()));
         assert_eq!(prepared.roots[0], direct.display().to_string());
         assert_eq!(prepared.roots[1], other.display().to_string());
+        // The conversation outlives the worktree, so it is kept with the project.
+        assert_eq!(prepared.ledger_root(), Some(project));
 
         let mut carried = toolset(&other);
         carried["workspace"] = value.clone();
