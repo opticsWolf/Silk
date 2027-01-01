@@ -330,7 +330,7 @@
       "role": "BIDIRECTIONAL",
       "datatype": "int",
       "persisted": true,
-      "default": 600,
+      "default": 7200,
       "minimum": 1,
       "maximum": 86400,
       "step": 30,

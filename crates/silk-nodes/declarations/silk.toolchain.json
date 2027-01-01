@@ -182,6 +182,18 @@
               "description": "Format the code.",
               "datatype": "bool",
               "default": true
+            },
+            {
+              "kind": "int",
+              "name": "time_limit_min",
+              "label": "Time limit (min)",
+              "description": "How long a check, build, test run or lint may take before it is stopped.",
+              "datatype": "int",
+              "default": 60,
+              "minimum": 1,
+              "maximum": 1440,
+              "step": 5,
+              "suffix": " min"
             }
           ]
         },
@@ -264,6 +276,18 @@
               "description": "Build wheels.",
               "datatype": "bool",
               "default": true
+            },
+            {
+              "kind": "int",
+              "name": "time_limit_min",
+              "label": "Time limit (min)",
+              "description": "How long a build may take before it is stopped.",
+              "datatype": "int",
+              "default": 60,
+              "minimum": 1,
+              "maximum": 1440,
+              "step": 5,
+              "suffix": " min"
             }
           ]
         },

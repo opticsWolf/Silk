@@ -90,7 +90,7 @@ impl NodeDevEnv {
             promote_root,
             pins,
             target_dir: None,
-            build_timeout: Duration::from_secs(600),
+            build_timeout: Duration::from_secs(3600),
         }
     }
 

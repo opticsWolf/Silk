@@ -122,9 +122,9 @@
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
-      "default": 16,
+      "default": 100,
       "minimum": 1,
-      "maximum": 64,
+      "maximum": 1000,
       "step": 1,
       "suffix": ""
     },

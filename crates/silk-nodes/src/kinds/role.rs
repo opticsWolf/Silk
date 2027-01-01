@@ -59,7 +59,10 @@ pub const DECLARATION: &str = include_str!("../../declarations/silk.role.json");
 pub const DEFAULT_ID: &str = "role";
 
 /// The loop bound a role without one keeps.
-pub const DEFAULT_MAX_ROUNDS: i64 = 16;
+pub const DEFAULT_MAX_ROUNDS: i64 = silk_core::DEFAULT_MAX_ROUNDS as i64;
+
+/// The most rounds a role may ask for.
+pub const MOST_ROUNDS: i64 = 1000;
 
 /// The risks the `max_risk` row offers above "no ceiling" — narrowest first.
 pub const RISKS: &[&str] = &["low", "medium", "high"];
@@ -298,7 +301,7 @@ impl SilkKernel for RoleKernel {
         let max_risk = Risk::ceiling(&raw_risk);
         let max_risk_text = max_risk.map(Risk::as_str).unwrap_or("").to_string();
         let allow_all = controls::flag(inputs, "allow_all", false)?;
-        let max_rounds = controls::int(inputs, "max_rounds", DEFAULT_MAX_ROUNDS)?.clamp(1, 64);
+        let max_rounds = controls::int(inputs, "max_rounds", DEFAULT_MAX_ROUNDS)?.clamp(1, MOST_ROUNDS);
 
         let chosen: Vec<String> = if allow_all { available.clone() } else { allow.clone() };
         // The MCP note goes on the first line, so the status keeps its height.
@@ -378,7 +381,7 @@ mod tests {
         assert_eq!(role["name"], "role");
         assert!(role["toolset"].is_null());
         assert_eq!(role["selector"]["allow_names"], json!([]));
-        assert_eq!(role["max_rounds"], 16);
+        assert_eq!(role["max_rounds"], 100);
         ports::validate("silk_role", role).expect("a silk_role");
         // An empty `role_id` is the default, not an empty name the port refuses.
         let (outputs, _sink) = compute(PortValues::new().with("role_id", "   "));
@@ -533,8 +536,8 @@ mod tests {
 
     #[test]
     fn a_max_rounds_outside_the_rows_range_is_kept_inside_it() {
-        let (outputs, _sink) = compute(PortValues::new().with("max_rounds", 1000));
-        assert_eq!(outputs.get("role").expect("role")["max_rounds"], 64);
+        let (outputs, _sink) = compute(PortValues::new().with("max_rounds", 5000));
+        assert_eq!(outputs.get("role").expect("role")["max_rounds"], 1000);
         let (outputs, _sink) = compute(PortValues::new().with("max_rounds", 0));
         assert_eq!(outputs.get("role").expect("role")["max_rounds"], 1);
     }

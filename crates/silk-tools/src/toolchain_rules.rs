@@ -22,6 +22,11 @@ use crate::util::Args;
 /// The remote a git command uses when the call names none.
 pub const DEFAULT_REMOTE: &str = "origin";
 
+/// Minutes a build or test run may take when the settings do not say.
+pub const DEFAULT_TIME_LIMIT_MIN: u32 = 60;
+/// The most minutes the settings may ask for: a day.
+pub const MOST_TIME_LIMIT_MIN: u32 = 24 * 60;
+
 /// Where git may fetch from and push to, and which branches it may push.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitRules {
@@ -45,11 +50,23 @@ impl Default for GitRules {
 }
 
 /// One toolchain's rules.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolchainRules {
     /// The commands that are switched off, by tool name.
     pub off: BTreeSet<String>,
     pub git: GitRules,
+    /// Minutes a command that compiles or tests may take.
+    pub time_limit_min: u32,
+}
+
+impl Default for ToolchainRules {
+    fn default() -> Self {
+        ToolchainRules {
+            off: BTreeSet::new(),
+            git: GitRules::default(),
+            time_limit_min: DEFAULT_TIME_LIMIT_MIN,
+        }
+    }
 }
 
 impl ToolchainRules {
@@ -80,6 +97,12 @@ impl ToolchainRules {
                 push_branches: list("push_branches", git.push_branches),
                 protected_branches: list("protected_branches", git.protected_branches),
             },
+            time_limit_min: settings
+                .get("time_limit_min")
+                .and_then(|value| value.as_i64().or_else(|| value.as_f64().map(|number| number as i64)))
+                .map_or(DEFAULT_TIME_LIMIT_MIN, |minutes| {
+                    minutes.clamp(1, i64::from(MOST_TIME_LIMIT_MIN)) as u32
+                }),
         }
     }
 
@@ -203,6 +226,15 @@ mod tests {
         assert!(error.contains("protected") && error.contains("main"), "{error}");
         let error = rules.check("git_fetch", &args(json!({"remote": "https://x.example/r"}))).unwrap_err();
         assert!(error.contains("origin"), "{error}");
+    }
+
+    #[test]
+    fn the_time_limit_is_an_hour_and_stays_in_its_range() {
+        let minutes =
+            |value: J| ToolchainRules::from_settings(&json!({ "time_limit_min": value })).time_limit_min;
+        assert_eq!(ToolchainRules::from_settings(&J::Null).time_limit_min, 60);
+        assert_eq!(minutes(json!("long")), 60);
+        assert_eq!((minutes(json!(90)), minutes(json!(0)), minutes(json!(1e9))), (90, 1, 1440));
     }
 
     #[test]

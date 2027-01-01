@@ -221,7 +221,7 @@
     "params": {
      "role_id": "role",
      "instructions": "",
-     "max_rounds": 16,
+     "max_rounds": 100,
      "hooks_config": [],
      "category_filter": "all_categories",
      "allow_all": false,
@@ -682,7 +682,7 @@
      "command": "",
      "args": "",
      "env_passthrough": "",
-     "timeout_s": 600
+     "timeout_s": 7200
     }
    }
   },

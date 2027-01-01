@@ -88,9 +88,9 @@ pub const DONE_PORT: &str = super::agent::DONE_PORT;
 /// The status line.
 pub const STATUS_CONTROL: &str = super::agent::STATUS_CONTROL;
 
-/// One turn's default ceiling: a long task is minutes, and a wedged agent still
-/// has to end.
-pub const DEFAULT_TIMEOUT_S: i64 = 600;
+/// One turn's default ceiling, two hours: a long task is hours, and a wedged
+/// agent still has to end.
+pub const DEFAULT_TIMEOUT_S: i64 = 7200;
 
 /// What [`SilkCx::wait`] names in its errors.
 pub const ASKING: &str = "the external agent";
@@ -553,7 +553,7 @@ mod tests {
     fn an_untouched_node_asks_claude_code_and_asks_first() {
         let order = order(&PortValues::new().with(PROMPT_PORT, "hi"), None).unwrap();
         assert_eq!((order.preset, order.approval), (Preset::ClaudeCode, Approval::Ask));
-        assert_eq!(order.limit, Duration::from_secs(600));
+        assert_eq!(order.limit, Duration::from_secs(7200));
         assert_eq!(order.cwd, std::env::current_dir().unwrap());
     }
 

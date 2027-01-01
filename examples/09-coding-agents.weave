@@ -233,7 +233,7 @@
      "command": "",
      "args": "",
      "env_passthrough": "",
-     "timeout_s": 600
+     "timeout_s": 7200
     }
    }
   },
@@ -351,7 +351,7 @@
      "command": "",
      "args": "",
      "env_passthrough": "",
-     "timeout_s": 600
+     "timeout_s": 7200
     }
    }
   },

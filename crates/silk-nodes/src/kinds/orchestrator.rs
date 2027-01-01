@@ -106,6 +106,11 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(OrchestratorKernel::new())
 }
 
+/// How long one delegation may take. A worker's own rounds and tool limits end
+/// it, and so does Stop; this only replaces the general tool limit of five
+/// minutes, which cut a worker that was still working or waiting for an answer.
+pub const DELEGATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
 /// One roster entry, as `silk.worker` writes it on `silk_workers`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkerSpec {
@@ -432,6 +437,7 @@ fn delegation_tools_with_engines(
         .floor(Floor::Mutating)
         .risk(Risk::Low)
         .sequential()
+        .timeout(DELEGATE_TIMEOUT)
         .arc(),
     );
 
@@ -539,6 +545,7 @@ fn delegation_tools_with_engines(
         .floor(Floor::Mutating)
         .risk(Risk::Low)
         .sequential()
+        .timeout(DELEGATE_TIMEOUT)
         .arc(),
     );
 
@@ -887,6 +894,9 @@ mod tests {
         assert_eq!(tools[0].risk(), Risk::Low, "list_workers only reports");
         assert_eq!(tools[1].risk(), Risk::Low, "delegate hands the work to a worker's own Role");
         assert_eq!(tools[2].risk(), Risk::Low, "delegate_parallel is the same");
+        for tool in &tools[1..] {
+            assert_eq!(tool.timeout(), Some(DELEGATE_TIMEOUT), "not the general limit of five minutes");
+        }
     }
 
     #[tokio::test]

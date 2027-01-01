@@ -43,6 +43,12 @@
 
 ### Changed
 
+- **Room for long tasks.** An agent run may take 100 rounds (was 16), and a Role
+  or Sub Agent can be set to as many as 1000. A coding agent may work for two
+  hours (was ten minutes). Cargo check, build, test and lint, and the Maturin
+  builds, may take an hour (was 10 to 15 minutes); the pencil beside cargo and
+  maturin in the Toolchain node has a *Time limit*. Stop works as before. Saved
+  graphs keep the numbers they were saved with.
 - **Old graphs with a saved *Highest risk* now lose tools above it.** Before
   this version the setting was saved and shown but never enforced. A saved
   ceiling now hides the tools above it and refuses calls to them, so an old
@@ -50,6 +56,8 @@
 
 ### Fixed
 
+- **A lead no longer gives up on a worker after five minutes.** Delegated tasks
+  ran under the general tool limit, also while the worker waited for your answer.
 - **An MCP server that was still starting is no longer lost.** The MCP Server
   node handed on nothing while its server was connecting and was not computed
   again, so agents never saw the tools. It now waits up to ten seconds for the

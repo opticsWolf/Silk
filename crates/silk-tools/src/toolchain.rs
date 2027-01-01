@@ -27,7 +27,7 @@ use silk_core::{Floor, FnTool, Risk, RunControl, StopLevel, Tool};
 use silk_sandbox::process::{self, ChildSpec, SpawnPolicy};
 use silk_sandbox::{Access, PathLocks, Sandbox};
 
-use crate::toolchain_rules::ToolchainRules;
+use crate::toolchain_rules::{ToolchainRules, DEFAULT_TIME_LIMIT_MIN};
 use crate::util::Args;
 
 /// A resolved, probed executable.
@@ -232,6 +232,10 @@ fn spec(
     }
 }
 
+/// How long a command that compiles or tests a project may take, unless the
+/// Toolchain node's "Time limit" says otherwise.
+pub const LONG_TIMEOUT_S: f64 = DEFAULT_TIME_LIMIT_MIN as f64 * 60.0;
+
 /// The ids of the built-in packs.
 pub const PACKS: &[&str] = &["cargo", "git", "maturin", "mypy", "python", "radon", "ruff", "weave_lint"];
 
@@ -297,8 +301,8 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
             rated(Risk::Low, spec("radon_mi", "radon", "Maintainability index report (radon mi).", &["mi", "-s"], vec![path_param()], 120.0, false)),
         ],
         "maturin" => vec![
-            spec("maturin_develop", "maturin", "Build the Rust crate and install it into the current Python environment (maturin develop).", &["develop"], vec![p("release", Bool, json!(false), Some("--release"), "Build with optimizations.")], 900.0, true),
-            spec("maturin_build", "maturin", "Build release wheels (maturin build).", &["build"], vec![p("release", Bool, json!(true), Some("--release"), "Build with optimizations.")], 900.0, true),
+            spec("maturin_develop", "maturin", "Build the Rust crate and install it into the current Python environment (maturin develop).", &["develop"], vec![p("release", Bool, json!(false), Some("--release"), "Build with optimizations.")], LONG_TIMEOUT_S, true),
+            spec("maturin_build", "maturin", "Build release wheels (maturin build).", &["build"], vec![p("release", Bool, json!(true), Some("--release"), "Build with optimizations.")], LONG_TIMEOUT_S, true),
         ],
         "git" => {
             let mut fetch = spec(
@@ -448,7 +452,7 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
                         "Type-check the Rust crate (cargo check).",
                         &["check", "--message-format=short"],
                         full("--workspace"),
-                        600.0,
+                        LONG_TIMEOUT_S,
                         true,
                     ),
                 ),
@@ -460,7 +464,7 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
                         "Compile the Rust crate (cargo build).",
                         &["build", "--message-format=short"],
                         build_params,
-                        900.0,
+                        LONG_TIMEOUT_S,
                         true,
                     ),
                 ),
@@ -472,7 +476,7 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
                         "Run the Rust test suite (cargo test).",
                         &["test"],
                         test_params,
-                        900.0,
+                        LONG_TIMEOUT_S,
                         true,
                     ),
                 ),
@@ -484,7 +488,7 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
                         "Lint the Rust crate (cargo clippy).",
                         &["clippy", "--message-format=short"],
                         full("--workspace"),
-                        600.0,
+                        LONG_TIMEOUT_S,
                         true,
                     ),
                 ),
@@ -809,7 +813,10 @@ fn named_specs<'a>(
     let mut names: Vec<String> = taken.to_vec();
     let mut out = Vec::new();
     for env in envs {
-        for spec in spec_pack(&env.id) {
+        for mut spec in spec_pack(&env.id) {
+            if spec.timeout_s == LONG_TIMEOUT_S {
+                spec.timeout_s = f64::from(env.rules.time_limit_min) * 60.0;
+            }
             let mut name = spec.tool_name.to_string();
             if names.contains(&name) {
                 let mut i = 2;

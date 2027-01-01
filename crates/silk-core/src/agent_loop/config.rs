@@ -23,7 +23,7 @@ use crate::tools::{SignalBox, ToolRegistry};
 use crate::validate::OutputValidator;
 
 /// Model requests per run, unless the role says otherwise.
-pub const DEFAULT_MAX_ROUNDS: u32 = 16;
+pub const DEFAULT_MAX_ROUNDS: u32 = 100;
 
 /// Who a run's events belong to (the envelope).
 #[derive(Clone, Debug, Default, PartialEq)]

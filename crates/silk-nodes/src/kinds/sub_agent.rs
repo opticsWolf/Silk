@@ -143,6 +143,9 @@ pub const SUB_AGENT_NAME: &str = "sub-agent";
 /// Model requests a turn may make, as the declaration's own default says.
 pub const DEFAULT_ROUNDS: i64 = 4;
 
+/// The most a turn may be given: what a role may ask for.
+pub const MOST_ROUNDS: i64 = super::role::MOST_ROUNDS;
+
 /// How long one model request may take. It is a request, not a run.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -411,13 +414,14 @@ impl SubAgentKernel {
         let session = self.session(inputs)?;
         let reset = controls::flag(inputs, RESET_CONTROL, false)?;
         let system = controls::text(inputs, SYSTEM_CONTROL, "")?;
-        let control_rounds = controls::int(inputs, MAX_ROUNDS_CONTROL, DEFAULT_ROUNDS)?.clamp(1, 64) as u32;
+        let control_rounds =
+            controls::int(inputs, MAX_ROUNDS_CONTROL, DEFAULT_ROUNDS)?.clamp(1, MOST_ROUNDS) as u32;
         let role_input = inputs.get(ROLE_PORT).filter(|value| !value.is_null());
         let mut role = agent::role_spec(role_input);
         if role.name.trim().is_empty() {
             role.name = SUB_AGENT_NAME.to_string();
         }
-        let rounds = role.max_rounds.unwrap_or(control_rounds).clamp(1, 64);
+        let rounds = role.max_rounds.unwrap_or(control_rounds).clamp(1, MOST_ROUNDS as u32);
         role.max_rounds = Some(rounds);
         if !system.trim().is_empty() {
             if !role.instructions.is_empty() {

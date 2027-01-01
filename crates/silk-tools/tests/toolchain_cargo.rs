@@ -282,3 +282,25 @@ async fn a_real_build_builds_only_the_chosen_package() {
     assert!(root.join("target/debug").join(exe).is_file(), "alpha was built: {out}");
     assert!(!root.join("target/debug").join(other).exists(), "beta was not built: {out}");
 }
+
+/// The pencil's time limit reaches the tools that compile and test, and only
+/// those.
+#[test]
+fn the_time_limit_setting_reaches_the_long_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let limits = |settings: J| {
+        let env = ToolchainEnv {
+            id: "cargo".into(),
+            rules: silk_tools::ToolchainRules::from_settings(&settings),
+            ..Default::default()
+        };
+        let tools = toolchain_tools(Arc::new(Sandbox::open(tmp.path()).unwrap()), &[env], &[]);
+        let of = |name: &str| {
+            tools.iter().find(|tool| tool.name() == name).and_then(|tool| tool.timeout()).unwrap().as_secs()
+        };
+        (of("cargo_check"), of("cargo_build"), of("cargo_test"), of("cargo_clippy"), of("cargo_fmt"))
+    };
+    // Ten seconds more than the program itself gets.
+    assert_eq!(limits(J::Null), (3610, 3610, 3610, 3610, 130));
+    assert_eq!(limits(json!({"time_limit_min": 120})), (7210, 7210, 7210, 7210, 130));
+}
