@@ -15,6 +15,12 @@
     until you tick it.
 - A pencil beside a hook opens its settings. This needs a Weave with settings
   for the entries of a tick list.
+- **Cargo tools choose what to build.** `cargo_check`, `cargo_build`,
+  `cargo_test` and `cargo_clippy` take `package` (or `workspace`), `features`,
+  `all_features`, `no_default_features`, `locked` and `target_dir`;
+  `cargo_fmt` takes `package` and `workspace` (or its `--all`). A `target_dir`
+  remembers which project it belongs to and refuses another project's folder
+  or unmarked cargo output, unless it is the project's default `target`.
 
 ### Changed
 

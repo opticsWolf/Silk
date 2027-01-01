@@ -15,6 +15,8 @@
 //! run, so a formatter never interleaves with an `edit_file` (G19).
 //! These tools run real processes, so their floor is `Process`.
 
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -130,6 +132,8 @@ pub enum ParamType {
     Int,
     Bool,
     Path,
+    /// A list of strings; a flagged parameter gives its flag to every item.
+    List,
 }
 
 #[derive(Clone, Debug)]
@@ -230,23 +234,238 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
             spec("maturin_develop", "maturin", "Build the Rust crate and install it into the current Python environment (maturin develop).", &["develop"], vec![p("release", Bool, json!(false), Some("--release"), "Build with optimizations.")], 900.0, true),
             spec("maturin_build", "maturin", "Build release wheels (maturin build).", &["build"], vec![p("release", Bool, json!(true), Some("--release"), "Build with optimizations.")], 900.0, true),
         ],
-        "cargo" => vec![
-            spec("cargo_check", "cargo", "Type-check the Rust crate (cargo check).", &["check", "--message-format=short"], vec![], 600.0, true),
-            spec("cargo_build", "cargo", "Compile the Rust crate (cargo build).", &["build", "--message-format=short"], vec![p("release", Bool, json!(false), Some("--release"), "Build with optimizations.")], 900.0, true),
-            spec("cargo_test", "cargo", "Run the Rust test suite (cargo test).", &["test"], vec![p("test_filter", Str, json!(""), None, "Optional test name filter.")], 900.0, true),
-            spec("cargo_clippy", "cargo", "Lint the Rust crate (cargo clippy).", &["clippy", "--message-format=short"], vec![], 600.0, true),
-            spec("cargo_fmt", "cargo", "Format the Rust crate (cargo fmt). With check=true only reports what would change.", &["fmt"], vec![check("Only check, do not rewrite files.")], 120.0, true),
-        ],
+        "cargo" => {
+            let package = || {
+                p(
+                    "package",
+                    List,
+                    json!([]),
+                    Some("--package"),
+                    "Package to act on instead of the default; repeat for more. Name the package you changed.",
+                )
+            };
+            let workspace = |flag: &'static str| {
+                p(
+                    "workspace",
+                    Bool,
+                    json!(false),
+                    Some(flag),
+                    "Use the whole workspace instead of the default package. Cannot be combined with package.",
+                )
+            };
+            let features_and_locking = || {
+                vec![
+                    p(
+                        "features",
+                        List,
+                        json!([]),
+                        Some("--features"),
+                        "Features to enable, e.g. the feature you changed.",
+                    ),
+                    p(
+                        "all_features",
+                        Bool,
+                        json!(false),
+                        Some("--all-features"),
+                        "Enable every feature of the selected packages.",
+                    ),
+                    p(
+                        "no_default_features",
+                        Bool,
+                        json!(false),
+                        Some("--no-default-features"),
+                        "Do not enable the default feature set.",
+                    ),
+                    p(
+                        "locked",
+                        Bool,
+                        json!(false),
+                        Some("--locked"),
+                        "Require Cargo.lock to stay unchanged (--locked).",
+                    ),
+                    p(
+                        "target_dir",
+                        Path,
+                        json!(""),
+                        Some("--target-dir"),
+                        "Build folder (--target-dir). The default is right in nearly all cases; another folder must be writable and belong to this project.",
+                    ),
+                ]
+            };
+            let full = |workspace_flag: &'static str| {
+                let mut params = vec![package(), workspace(workspace_flag)];
+                params.extend(features_and_locking());
+                params
+            };
+            let mut build_params = vec![p(
+                "release",
+                Bool,
+                json!(false),
+                Some("--release"),
+                "Build with optimizations.",
+            )];
+            build_params.extend(full("--workspace"));
+            let mut test_params = full("--workspace");
+            test_params.push(p("test_filter", Str, json!(""), None, "Optional test name filter."));
+            let mut fmt_params = vec![package(), workspace("--all")];
+            fmt_params.push(check("Only check, do not rewrite files."));
+            vec![
+                spec(
+                    "cargo_check",
+                    "cargo",
+                    "Type-check the Rust crate (cargo check).",
+                    &["check", "--message-format=short"],
+                    full("--workspace"),
+                    600.0,
+                    true,
+                ),
+                spec(
+                    "cargo_build",
+                    "cargo",
+                    "Compile the Rust crate (cargo build).",
+                    &["build", "--message-format=short"],
+                    build_params,
+                    900.0,
+                    true,
+                ),
+                spec(
+                    "cargo_test",
+                    "cargo",
+                    "Run the Rust test suite (cargo test).",
+                    &["test"],
+                    test_params,
+                    900.0,
+                    true,
+                ),
+                spec(
+                    "cargo_clippy",
+                    "cargo",
+                    "Lint the Rust crate (cargo clippy).",
+                    &["clippy", "--message-format=short"],
+                    full("--workspace"),
+                    600.0,
+                    true,
+                ),
+                spec(
+                    "cargo_fmt",
+                    "cargo",
+                    "Format the Rust crate (cargo fmt). With check=true only reports what would change.",
+                    &["fmt"],
+                    fmt_params,
+                    120.0,
+                    true,
+                ),
+            ]
+        }
         _ => vec![],
+    }
+}
+
+/// The marker a cargo build folder carries to say which project it belongs to.
+const TARGET_MARKER: &str = ".silk-cargo-target";
+
+/// A cargo value is a name, never another option.
+fn check_cargo_value(param: &str, value: &str) -> Result<(), String> {
+    let ok = match param {
+        "package" => {
+            let mut chars = value.chars();
+            matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        }
+        "features" => {
+            !value.is_empty()
+                && !value.starts_with('-')
+                && value.chars().all(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '.' | '/' | '?' | ':')
+                })
+        }
+        "test_filter" => !value.starts_with('-') && !value.chars().any(char::is_control),
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("invalid {param} value '{value}': give a plain name, not a path, option or flag"))
+    }
+}
+
+/// Whether a target folder holds cargo output from a run without our marker.
+fn has_cargo_output(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else { return false };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        matches!(name.as_str(), ".rustc_info.json" | "CACHEDIR.TAG" | "debug" | "release" | "doc")
+            || name.starts_with(".rustc")
+            || entry.path().join(".fingerprint").is_dir()
+            || entry.path().join(".cargo-lock").is_file()
+    })
+}
+
+fn read_target_marker(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text.trim().to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read build folder marker '{}': {e}", path.display())),
+    }
+}
+
+/// Accept *dir* for this project, writing our marker into it: a folder that
+/// belongs to another project, or already holds unmarked cargo output unless
+/// it is this project's own default `target`, is refused.
+fn prepare_target_dir(dir: &Path, root: &Path) -> Result<(), String> {
+    let marker = dir.join(TARGET_MARKER);
+    let existing = read_target_marker(&marker)?;
+    if let Some(owner) = existing {
+        if owner.is_empty() {
+            return Err(format!(
+                "build folder '{}' has an empty marker; use a fresh folder for this project",
+                dir.display()
+            ));
+        }
+        if !silk_sandbox::path::same(Path::new(&owner), root) {
+            return Err(format!(
+                "build folder '{}' belongs to another project ('{owner}'); use a separate build folder",
+                dir.display()
+            ));
+        }
+        return Ok(());
+    }
+    let default_target = root.join("target");
+    if !silk_sandbox::path::same(dir, &default_target) && has_cargo_output(dir) {
+        return Err(format!(
+            "build folder '{}' already holds cargo output without Silk's marker; use an empty or fresh folder",
+            dir.display()
+        ));
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("cannot create build folder '{}': {e}", dir.display()))?;
+    match fs::OpenOptions::new().write(true).create_new(true).open(&marker) {
+        Ok(mut file) => file
+            .write_all(format!("{}\n", root.display()).as_bytes())
+            .map_err(|e| format!("cannot write build folder marker '{}': {e}", marker.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let owner = read_target_marker(&marker)?.unwrap_or_default();
+            if silk_sandbox::path::same(Path::new(&owner), root) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "build folder '{}' belongs to another project ('{owner}'); use a separate build folder",
+                    dir.display()
+                ))
+            }
+        }
+        Err(e) => Err(format!("cannot write build folder marker '{}': {e}", marker.display())),
     }
 }
 
 /// The argument list: skeleton, then each parameter the model gave.
 pub fn build_argv(spec: &CommandSpec, args: &Args, sb: &Sandbox) -> Result<Vec<String>, String> {
     let mut argv: Vec<String> = spec.base_args.iter().map(|s| s.to_string()).collect();
+    let mut target_dir: Option<PathBuf> = None;
     for param in &spec.params {
         let value = args.get(param.name).cloned().unwrap_or_else(|| param.default.clone());
-        if value.is_null() || (param.ty != ParamType::Bool && value == json!("")) {
+        if value.is_null()
+            || (param.ty != ParamType::Bool && param.ty != ParamType::List && value == json!(""))
+        {
             continue;
         }
         if param.ty == ParamType::Bool {
@@ -257,17 +476,60 @@ pub fn build_argv(spec: &CommandSpec, args: &Args, sb: &Sandbox) -> Result<Vec<S
             }
             continue;
         }
+        if param.ty == ParamType::List {
+            let items: Vec<&J> = match &value {
+                J::Array(items) => items.iter().collect(),
+                J::String(text) if text.is_empty() => continue,
+                J::String(_) => vec![&value],
+                _ => return Err(format!("'{}' must be a list of strings", param.name)),
+            };
+            for item in items {
+                let text =
+                    item.as_str().ok_or_else(|| format!("'{}' must be a list of strings", param.name))?;
+                if text.is_empty() {
+                    return Err(format!("'{}' contains an empty value", param.name));
+                }
+                check_cargo_value(param.name, text)?;
+                let f = param.flag.ok_or_else(|| format!("'{}' has no flag", param.name))?;
+                argv.push(format!("{f}={text}"));
+            }
+            continue;
+        }
         let mut text = match &value {
             J::String(s) => s.clone(),
             other => other.to_string(),
         };
         if param.ty == ParamType::Path {
-            text = sb.resolve(&text, Access::Read)?.path.to_string_lossy().into_owned();
+            let access = if param.name == "target_dir" { Access::Write } else { Access::Read };
+            let resolved = sb.resolve(&text, access)?;
+            if param.name == "target_dir" {
+                target_dir = Some(resolved.path.clone());
+            }
+            text = resolved.path.to_string_lossy().into_owned();
+        } else {
+            check_cargo_value(param.name, &text)?;
         }
         if let Some(f) = param.flag {
-            argv.push(f.into());
+            if param.ty == ParamType::Path {
+                argv.push(format!("{f}={text}"));
+            } else {
+                argv.push(f.into());
+                argv.push(text);
+            }
+        } else {
+            argv.push(text);
         }
-        argv.push(text);
+    }
+    let package_given = match args.get("package") {
+        Some(J::Array(items)) => !items.is_empty(),
+        Some(J::String(text)) => !text.is_empty(),
+        _ => false,
+    };
+    if args.get("workspace").and_then(J::as_bool) == Some(true) && package_given {
+        return Err("'package' and 'workspace' cannot be used together; choose one.".into());
+    }
+    if let Some(dir) = target_dir {
+        prepare_target_dir(&dir, sb.root())?;
     }
     Ok(argv)
 }
@@ -309,8 +571,12 @@ fn schema(spec: &CommandSpec) -> J {
             ParamType::Str | ParamType::Path => "string",
             ParamType::Int => "integer",
             ParamType::Bool => "boolean",
+            ParamType::List => "array",
         };
         let mut v = json!({"type": ty, "description": prm.description});
+        if prm.ty == ParamType::List {
+            v["items"] = json!({"type": "string"});
+        }
         if prm.required {
             required.push(prm.name);
         } else if !prm.default.is_null() {
