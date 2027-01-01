@@ -11,13 +11,13 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::Value as J;
+use serde_json::{Map, Value as J};
 use silk_wire::{StreamEvent, ToolCall, ToolResult};
 use tokio::sync::mpsc;
 
 use crate::control::RunControl;
 use crate::decision::DecisionScope;
-use crate::hooks::HookChain;
+use crate::hooks::{HookChain, HookEvent, HookOutcome};
 use crate::role::RoleGate;
 
 /// What the model is told about one tool.
@@ -77,6 +77,15 @@ impl BatchCtx {
 
     pub fn emit(&self, event: StreamEvent) {
         let _ = self.events.send(event);
+    }
+
+    /// Ask the run's hooks about one event; their notes go on the stream.
+    pub fn hook(&self, event: HookEvent, data: Map<String, J>) -> HookOutcome {
+        let outcome = self.hooks.emit(event, data);
+        for note in &outcome.notes {
+            self.emit(StreamEvent::HookNote { hook: note.hook.clone(), text: note.text.clone() });
+        }
+        outcome
     }
 }
 

@@ -263,6 +263,7 @@ fn control_line(kind: &str, f: &Fields<'_>) -> Option<String> {
             if f.flag("approved") { "approved" } else { "denied" }
         ),
         "error" => format!("✗ {}: {}", f.str_or("context", "error"), f.text("error")),
+        "hook.note" => format!("⚙ {}: {}", f.str_or("hook", "hook"), f.text("text")),
         "usage_limit" => format!(
             "⊘ {} reached ({}/{})",
             f.str_or("limit_type", "limit"),

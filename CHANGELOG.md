@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Hooks run.** What a ToolBox or a Role ticks under Hooks now acts on every
+  agent and worker that uses it:
+  - *Hide secrets* masks keys, tokens and passwords in tool results, before the
+    model sees them. A tool call that would write the mask back is refused, so
+    the real value cannot be lost.
+  - *Log tool calls*, *Time tool calls* and *Sum up each run* report to the
+    Hook Monitor.
+  - *Limit tool calls* refuses calls past a number for each run. It is off
+    until you tick it.
+- A pencil beside a hook opens its settings. This needs a Weave with settings
+  for the entries of a tick list.
+
+### Changed
+
+- The list shows only the hooks that run. A saved graph that names another one
+  still loads, and the name is ignored.
+
 ## 0.7.4 (2027-01-01)
 
 ### Added

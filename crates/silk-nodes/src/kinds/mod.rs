@@ -171,6 +171,7 @@ pub mod gguf_pool;
 pub mod graph_invoke;
 pub mod hf_cache;
 pub mod hf_download;
+pub mod hook_catalog;
 pub mod hook_monitor;
 pub mod human_gate;
 pub mod inference_settings;

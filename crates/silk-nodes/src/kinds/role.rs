@@ -188,7 +188,7 @@ impl SilkKernel for RoleKernel {
             Err(_refused) => Value::Object(serde_json::Map::new()),
         };
 
-        let hooks = toolbox::Hooks::read(inputs.get("hooks_config"));
+        let hooks = toolbox::hooks(inputs);
         let ignored = ignored_hooks(&hooks);
         let hooks = role_hooks(&hooks);
 

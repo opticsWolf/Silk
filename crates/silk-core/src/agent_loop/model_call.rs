@@ -47,10 +47,10 @@ impl<'a> ModelCaller<'a> {
         em: &mut RunEmitter<'_>,
     ) -> ModelErrorClass {
         let v = classify_model_error(message, truncated);
-        self.hooks.emit(
+        em.hook_notes(self.hooks.emit(
             HookEvent::OnModelRequestError,
             kw! {"error" => v.message, "kind" => v.kind.as_str(), "round_index" => round},
-        );
+        ));
         em.model_error(&v);
         v
     }
@@ -263,14 +263,14 @@ impl<'a> ModelCaller<'a> {
             self.limits.record(LimitKind::Cost, cost);
             em.emit(StreamEvent::CostUpdate { cost: self.limits.usage().cost, currency: String::new() });
         }
-        self.hooks.emit(
+        em.hook_notes(self.hooks.emit(
             HookEvent::AfterModelRequest,
             kw! {
                 "round_index" => rs.round,
                 "ok" => stats.error.is_none() && !stats.truncated,
                 "finish_reason" => stats.finish_reason,
             },
-        );
+        ));
         stats
     }
 
@@ -363,10 +363,10 @@ agents share one llama.cpp server, start it with interrupt_requests disabled.",
         em: &mut RunEmitter<'_>,
     ) -> ModelReply {
         st.set_final(&rs.full_text);
-        self.hooks.emit(
+        em.hook_notes(self.hooks.emit(
             HookEvent::AfterModelResponse,
             kw! {"text" => rs.full_text, "round_index" => rs.round, "finish_reason" => stats.finish_reason},
-        );
+        ));
         em.emit(StreamEvent::ModelResponse {
             round: rs.round,
             chars: rs.full_text.chars().count() as u64,

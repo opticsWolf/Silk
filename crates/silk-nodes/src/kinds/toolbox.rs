@@ -58,6 +58,7 @@ use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
 
 use super::controls;
+use super::hook_catalog;
 use super::parse_declaration;
 
 /// The kind's declaration (`declarations/silk.toolbox.json`).
@@ -166,9 +167,14 @@ impl Hooks {
     }
 }
 
-/// The hooks a box was told to attach.
+/// The hooks a node was told to attach: the ticks of `hooks_config`, with the
+/// settings the edit dialog keeps in `hook_settings`.
 pub fn hooks(inputs: &PortValues) -> Hooks {
-    Hooks::read(inputs.get("hooks_config"))
+    let mut hooks = Hooks::read(inputs.get("hooks_config"));
+    if let Some(settings) = inputs.get("hook_settings").and_then(Value::as_object) {
+        hooks.configs.extend(settings.clone());
+    }
+    hooks
 }
 
 /// The sandbox descriptor Python's `FileToolSandbox` was built from.
@@ -280,7 +286,7 @@ pub fn status(selection: &[String], roots: &[String], hooks: &Hooks) -> String {
         "{} tool(s) ticked  ·  {} sandbox root(s)  ·  {} hook(s)",
         selection.len(),
         roots.len(),
-        hooks.names.len(),
+        hooks.names.iter().filter(|name| hook_catalog::is_ready(name)).count(),
     )
 }
 
@@ -503,7 +509,7 @@ mod tests {
         assert_eq!(toolbox[RECIPE][2]["names"], json!(["timing", "spill"]));
         assert_eq!(toolbox[RECIPE][2]["configs"]["timing"]["ms"], 5);
         assert_eq!(toolbox["mcp"]["servers"][0]["server_id"], "github");
-        assert_eq!(status, "2 tool(s) ticked  ·  1 sandbox root(s)  ·  2 hook(s)");
+        assert_eq!(status, "2 tool(s) ticked  ·  1 sandbox root(s)  ·  1 hook(s)", "spill does not run");
         ports::validate("silk_toolbox", toolbox).expect("a silk_toolbox");
     }
 

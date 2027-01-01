@@ -64,6 +64,7 @@ use crate::ports;
 use crate::registry::KindEntry;
 
 use super::agent::{self, AgentKernel};
+use super::hook_catalog;
 use super::model_wire;
 use super::parse_declaration;
 use super::toolbox;
@@ -616,6 +617,7 @@ async fn run_child(
     if !boxed.names().is_empty() {
         lp = lp.tools(Arc::new(boxed));
     }
+    lp = lp.hooks(hook_catalog::chain(spec.toolset.as_ref(), Some(&spec.role)));
     let child_control = ctx.control.child(worker_name);
     lp = lp.control(child_control);
     let run_id = RunId::new(format!("delegate-{}", worker_name));
@@ -661,6 +663,7 @@ pub fn digest_of(event: &StreamEvent) -> String {
         StreamEvent::ToolResult { tool_name, .. } => tool_name.clone(),
         StreamEvent::ToolDenied { tool_name, .. } => tool_name.clone(),
         StreamEvent::Delta { delta, .. } => format!("{} chars", delta.chars().count()),
+        StreamEvent::HookNote { hook, text } => format!("{hook}: {text}"),
         StreamEvent::Error { error, .. } => error.chars().take(200).collect(),
         other => other.kind().to_string(),
     }

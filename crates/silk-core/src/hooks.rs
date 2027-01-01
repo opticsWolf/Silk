@@ -106,18 +106,37 @@ impl HookEvent {
 pub struct HookCtx {
     pub event: HookEvent,
     pub data: Map<String, J>,
+    notes: Vec<String>,
 }
 
 impl HookCtx {
     pub fn tool_name(&self) -> Option<&str> {
-        self.data.get("tool_name").and_then(J::as_str)
+        self.text("tool_name")
+    }
+
+    /// The call a tool-level event is about; parallel calls of one tool
+    /// differ only in it.
+    pub fn call_id(&self) -> Option<&str> {
+        self.text("call_id")
+    }
+
+    /// One of the event's text arguments.
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.data.get(key).and_then(J::as_str)
+    }
+
+    /// Tell the person watching the run something: it becomes a `hook.note`
+    /// event. The model never sees it.
+    pub fn note(&mut self, text: impl Into<String>) {
+        self.notes.push(text.into());
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HookFlow {
     Continue,
-    /// Replace the value under consideration (a tool result).
+    /// Replace the value under consideration (a tool's result or its error).
+    /// The hooks after this one see the replacement.
     Replace(J),
     /// Refuse (a tool call, at `before_tool_execute` / `wrap_tool_*`).
     Deny(String),
@@ -129,6 +148,14 @@ pub trait Hook: Send + Sync {
     fn on(&self, ctx: &mut HookCtx) -> HookFlow;
 }
 
+/// Something a hook said about the run ([`HookCtx::note`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookNote {
+    /// The hook's id.
+    pub hook: String,
+    pub text: String,
+}
+
 /// The combined answer of every hook that saw an event.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HookOutcome {
@@ -138,6 +165,8 @@ pub struct HookOutcome {
     pub replaced: Option<J>,
     /// Hooks that panicked and were skipped.
     pub failed: Vec<String>,
+    /// What the hooks had to say, in order.
+    pub notes: Vec<HookNote>,
 }
 
 #[derive(Clone)]
@@ -188,7 +217,14 @@ impl HookChain {
 
     pub fn emit(&self, event: HookEvent, data: Map<String, J>) -> HookOutcome {
         let mut out = HookOutcome::default();
-        let mut ctx = HookCtx { event, data };
+        let mut ctx = HookCtx { event, data, notes: Vec::new() };
+        // The argument a replacement stands in for, so that hooks chain: a
+        // log after a mask must log the masked text.
+        let subject = match event {
+            HookEvent::AfterToolExecute => Some("result"),
+            HookEvent::OnToolExecuteError => Some("error"),
+            _ => None,
+        };
         for b in &self.hooks {
             if !b.hook.events().contains(&event) {
                 continue;
@@ -202,12 +238,19 @@ impl HookChain {
             }
             match std::panic::catch_unwind(AssertUnwindSafe(|| b.hook.on(&mut ctx))) {
                 Ok(HookFlow::Continue) => {}
-                Ok(HookFlow::Replace(v)) => out.replaced = Some(v),
+                Ok(HookFlow::Replace(v)) => {
+                    if let Some(key) = subject {
+                        ctx.data.insert(key.to_string(), v.clone());
+                    }
+                    out.replaced = Some(v);
+                }
                 Ok(HookFlow::Deny(reason)) => {
                     out.denied.get_or_insert(reason);
                 }
                 Err(_) => out.failed.push(b.hook.id().to_string()),
             }
+            out.notes
+                .extend(ctx.notes.drain(..).map(|text| HookNote { hook: b.hook.id().to_string(), text }));
         }
         out
     }

@@ -12,6 +12,7 @@ use super::{RunIds, RunState};
 use crate::compaction::{CompactionReport, Reason};
 use crate::control::StopLevel;
 use crate::engine::RequestStats;
+use crate::hooks::{HookNote, HookOutcome};
 use crate::limits::LimitExceeded;
 use crate::model_errors::ModelErrorClass;
 use crate::outcome::RunOutcome;
@@ -95,6 +96,13 @@ impl<'a> RunEmitter<'a> {
         let seq = self.seq;
         self.seq += 1;
         self.alive = self.sink.emit(RunEvent { seq, ts: now(), event });
+    }
+
+    /// What the hooks said about an event, as `hook.note`s.
+    pub(super) fn hook_notes(&mut self, outcome: HookOutcome) {
+        for HookNote { hook, text } in outcome.notes {
+            self.emit(StreamEvent::HookNote { hook, text });
+        }
     }
 
     /// An `error` event.

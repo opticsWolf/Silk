@@ -90,7 +90,7 @@ use silk_core::message::Message;
 use silk_core::outcome::RunOutcome;
 use silk_core::pictures;
 use silk_core::toolbox::{ApprovalPolicy, Tool, ToolBox, ToolSet};
-use silk_core::{AgentEngine, Caps, DecisionScope, RoleSpec, UsageLimits};
+use silk_core::{AgentEngine, Caps, DecisionScope, HookChain, RoleSpec, UsageLimits};
 use silk_ledger::registry::{LedgerKind, LedgerRegistry};
 use silk_ledger::transcript::{Links, TranscriptLedger};
 use silk_models::ModelHandle;
@@ -107,6 +107,7 @@ use crate::registry::KindEntry;
 
 use super::chat_turn::ChatTurn;
 use super::controls;
+use super::hook_catalog;
 use super::model_wire;
 use super::parse_declaration;
 use super::prompt::{self, ACTION_CLEAR, ACTION_STOP, MODE_INTERRUPT, MODE_STEER};
@@ -277,6 +278,8 @@ pub struct Prepared {
     pub transcript_ledger: bool,
     /// The knowledge-graph recipe a `silk.okf_tools` toolset names, if any.
     pub knowledge: Option<toolbox::KnowledgeRecipe>,
+    /// The hooks the toolset and the role tick, fresh for this run.
+    pub hooks: HookChain,
 }
 
 impl Prepared {
@@ -884,6 +887,7 @@ impl AgentKernel {
             permissions,
             transcript_ledger,
             knowledge,
+            hooks: hook_catalog::chain(Some(&toolset), inputs.get("role")),
         })
     }
 
@@ -2068,6 +2072,7 @@ fn spawn_run(
     let mut lp = AgentLoop::new(engine)
         .role(prepared.role.clone())
         .decisions(decisions)
+        .hooks(prepared.hooks.clone())
         .max_rounds(prepared.role.max_rounds.unwrap_or(DEFAULT_MAX_ROUNDS))
         .follow_ups(true);
     if !toolbox.names().is_empty() {
@@ -2875,6 +2880,24 @@ mod tests {
     }
 
     #[test]
+    fn a_run_gets_the_hooks_its_toolset_and_its_role_tick() {
+        let model = crate::kinds::model_wire::to_value(&crate::kinds::model_wire::pool("gguf:p", None));
+        let base = || PortValues::new().with("user_prompt", "hi").with("model_obj", model.clone());
+        let hooks =
+            |extra: PortValues| format!("{:?}", AgentKernel::default().prepare(&extra).expect("a run").hooks);
+        assert_eq!(hooks(base()), "[]");
+        let toolset = json!({
+            "recipe": [{"source": "hooks", "names": ["timing", "redact_secrets"], "configs": {}}],
+            "selection": ["read_file"],
+        });
+        let role = json!({"name": "r", "hooks": {"names": ["tool_budget"], "configs": {}}});
+        assert_eq!(
+            hooks(base().with("toolset", toolset).with("role", role)),
+            r#"["redact_secrets", "tool_budget", "timing"]"#
+        );
+    }
+
+    #[test]
     fn the_outbox_answers_in_the_inbound_thread() {
         let prepared = Prepared {
             prompt: "hi".into(),
@@ -2895,6 +2918,7 @@ mod tests {
             permissions: Value::Null,
             transcript_ledger: false,
             knowledge: None,
+            hooks: HookChain::new(),
         };
         let message = outbox(&prepared, "done", "final");
         ports::validate("agent_message", &message).expect("an agent_message");

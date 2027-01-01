@@ -264,8 +264,9 @@ fn every_control_is_one_weave_draws() {
         let parsed: Value = serde_json::from_str(&text).unwrap();
         for control in parsed["controls"].as_array().into_iter().flatten() {
             let kind = control["kind"].as_str().unwrap_or_default();
-            // Weave draws a control of any vendor from its own view.
-            if kind.starts_with("x-") && !control["view"].is_object() {
+            // Weave draws a control of any vendor from its own view, and edits
+            // `x-weave.settings` in the dialog of the list that names it.
+            if kind.starts_with("x-") && kind != "x-weave.settings" && !control["view"].is_object() {
                 unknown.push(format!("{stem}: {} is {kind}", control["name"]));
             }
         }

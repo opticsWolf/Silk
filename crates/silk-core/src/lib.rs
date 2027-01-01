@@ -60,7 +60,7 @@ pub use compaction::{CompactionReport, Compactor, Reason};
 pub use control::{Mode, PendingItem, RunControl, StopLevel};
 pub use decision::{Answerer, Decision, DecisionRequest, DecisionScope};
 pub use engine::{AgentEngine, CancelToken, GenParams, HistoryObserver, ModelError, RequestStats};
-pub use hooks::{Hook, HookChain, HookCtx, HookEvent, HookFlow, HookOutcome};
+pub use hooks::{Hook, HookChain, HookCtx, HookEvent, HookFlow, HookNote, HookOutcome};
 pub use limits::{Caps, LimitExceeded, LimitKind, LimitScope, UsageLimits};
 pub use message::{Message, Role};
 pub use model_errors::{classify_model_error, ModelErrorClass, ModelErrorKind};

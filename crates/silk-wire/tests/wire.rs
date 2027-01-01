@@ -44,7 +44,7 @@ fn the_event_types_are_pythons_in_order() {
     let rust: Vec<&str> = EventType::ALL.iter().map(|t| t.as_str()).collect();
     assert_eq!(py.len(), 22, "{py:?}");
     assert_eq!(rust[..22], py.iter().map(String::as_str).collect::<Vec<_>>()[..]);
-    assert_eq!(&rust[22..], ["prefix.changed", "cost.update"]);
+    assert_eq!(&rust[22..], ["prefix.changed", "cost.update", "hook.note"]);
 }
 
 #[test]

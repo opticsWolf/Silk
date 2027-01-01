@@ -114,6 +114,7 @@ const CONTROL_KEYS: &[&str] = &[
     "persisted",
     "placeholder",
     "role",
+    "settings_in",
     "show_when",
     "step",
     "suffix",
@@ -144,7 +145,7 @@ const CONTROL_KINDS: &[&str] = &[
     "widget",
 ];
 
-const OPTION_KEYS: &[&str] = &["children", "doc", "label", "value"];
+const OPTION_KEYS: &[&str] = &["children", "doc", "label", "settings", "value"];
 
 const STRUCTURE_KEYS: &[&str] = &["dynamic", "facts", "keys", "shape_doc"];
 
@@ -360,6 +361,7 @@ const CONTROL_RULES: &[Rule] = &[
         "widget_class",
         "on_click",
         "effect",
+        "settings_in",
     ]),
     Rule::Bools(&["persisted", "multiline", "muted", "editable", "checkable", "enabled"]),
     Rule::Numbers(&["minimum", "maximum", "step", "decimals", "history", "debounce_ms", "lines"]),
@@ -377,8 +379,12 @@ const SHOW_WHEN_RULES: &[Rule] =
     &[Rule::Keys(&["control", "values"]), Rule::Strings(&["control"]), Rule::Check(values_is_an_array)];
 
 /// One choice's rules.
-const OPTION_RULES: &[Rule] =
-    &[Rule::Keys(OPTION_KEYS), Rule::Strings(&["label", "doc"]), Rule::Check(children_is_an_array)];
+const OPTION_RULES: &[Rule] = &[
+    Rule::Keys(OPTION_KEYS),
+    Rule::Strings(&["label", "doc"]),
+    Rule::Check(children_is_an_array),
+    Rule::Check(settings_are_controls),
+];
 
 /// `format` is present and is [`FORMAT`].
 fn format_is_the_contract(object: &Map<String, Value>, _at: &str, problems: &mut Vec<String>) -> bool {
@@ -541,6 +547,19 @@ fn values_is_an_array(object: &Map<String, Value>, at: &str, problems: &mut Vec<
 /// An option's `children` is an array when present.
 fn children_is_an_array(object: &Map<String, Value>, at: &str, problems: &mut Vec<String>) -> bool {
     array_or_absent(object, "children", at, problems);
+    true
+}
+
+/// An option's `settings` are control rows.
+fn settings_are_controls(object: &Map<String, Value>, at: &str, problems: &mut Vec<String>) -> bool {
+    array_or_absent(object, "settings", at, problems);
+    for (i, row) in object.get("settings").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let path = format!("{at}.settings[{i}]");
+        match row.as_object() {
+            Some(row) => apply(CONTROL_RULES, row, &path, problems),
+            None => problems.push(format!("{path}: not an object")),
+        }
+    }
     true
 }
 

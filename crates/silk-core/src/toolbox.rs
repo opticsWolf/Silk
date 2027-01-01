@@ -680,7 +680,10 @@ impl ToolBox {
             ));
         };
         if !ctx.role.permits(&name) {
-            ctx.hooks.emit(HookEvent::ToolDenied, kw! {"tool_name" => name});
+            ctx.hook(
+                HookEvent::ToolDenied,
+                kw! {"tool_name" => name, "call_id" => call.call_id, "reason" => "not available to this role"},
+            );
             return Prepared::Done(failed(
                 &call,
                 &format!("Tool '{name}' is not available to the active role."),
@@ -689,15 +692,18 @@ impl ToolBox {
             ));
         }
         let args = J::Object(call.tool_args.clone());
-        let hooked = ctx.hooks.emit(HookEvent::WrapToolValidate, kw! {"tool_name" => name, "args" => args});
+        let hooked = ctx.hook(
+            HookEvent::WrapToolValidate,
+            kw! {"tool_name" => name, "call_id" => call.call_id, "args" => args},
+        );
         let mut errors = validate::check(&tool.parameters(), &args);
         if let Some(reason) = hooked.denied {
             errors.push(reason);
         }
         if !errors.is_empty() {
-            ctx.hooks.emit(
+            ctx.hook(
                 HookEvent::OnToolValidateError,
-                kw! {"tool_name" => name, "error" => errors.join("; "), "details" => errors},
+                kw! {"tool_name" => name, "call_id" => call.call_id, "error" => errors.join("; "), "details" => errors},
             );
             let body = json!({
                 "error": format!("Invalid arguments for '{name}'."),
@@ -719,6 +725,10 @@ impl ToolBox {
             let decision = self.ask(&call, floor, ctx).await;
             if !decision.approved() {
                 let why = decision.reason();
+                ctx.hook(
+                    HookEvent::ToolDenied,
+                    kw! {"tool_name" => name, "call_id" => call.call_id, "reason" => "not approved"},
+                );
                 return Prepared::Done(failed(
                     &call,
                     &format!(
@@ -789,12 +799,14 @@ impl ToolBox {
             );
         }
         let name = call.tool_name.clone();
-        let before = ctx.hooks.emit(
+        let id = call.call_id.clone();
+        let before = ctx.hook(
             HookEvent::BeforeToolExecute,
-            kw! {"tool_name" => name, "args" => J::Object(call.tool_args.clone())},
+            kw! {"tool_name" => name, "call_id" => id, "args" => J::Object(call.tool_args.clone())},
         );
-        let wrapped = ctx.hooks.emit(HookEvent::WrapToolExecute, kw! {"tool_name" => name});
+        let wrapped = ctx.hook(HookEvent::WrapToolExecute, kw! {"tool_name" => name, "call_id" => id});
         if let Some(reason) = before.denied.or(wrapped.denied) {
+            ctx.hook(HookEvent::ToolDenied, kw! {"tool_name" => name, "call_id" => id, "reason" => reason});
             return failed(&call, &format!("Refused by a hook: {reason}"), Some("hook_denied"), None);
         }
         let tctx = ToolCtx {
@@ -812,17 +824,18 @@ impl ToolBox {
         };
         match outcome {
             Ok(text) => {
-                let after =
-                    ctx.hooks.emit(HookEvent::AfterToolExecute, kw! {"tool_name" => name, "result" => text});
-                let text = match after.replaced {
-                    Some(J::String(s)) => s,
-                    Some(other) => other.to_string(),
-                    None => text,
-                };
-                self.spilled(&call, text)
+                let after = ctx.hook(
+                    HookEvent::AfterToolExecute,
+                    kw! {"tool_name" => name, "call_id" => id, "result" => text},
+                );
+                self.spilled(&call, replaced_or(after.replaced, text))
             }
             Err(e) => {
-                ctx.hooks.emit(HookEvent::OnToolExecuteError, kw! {"tool_name" => name, "error" => e});
+                let after = ctx.hook(
+                    HookEvent::OnToolExecuteError,
+                    kw! {"tool_name" => name, "call_id" => id, "error" => e},
+                );
+                let e = replaced_or(after.replaced, e);
                 failed(
                     &call,
                     &format!("Execution failed: {e}"),
@@ -848,6 +861,15 @@ impl ToolBox {
             }
             Err(_) => ToolResult::ok(call, text),
         }
+    }
+}
+
+/// A hook's replacement as text, or what there was.
+fn replaced_or(replaced: Option<J>, text: String) -> String {
+    match replaced {
+        Some(J::String(s)) => s,
+        Some(other) => other.to_string(),
+        None => text,
     }
 }
 

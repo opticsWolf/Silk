@@ -47,6 +47,8 @@ silk-sandbox.workspace = true
 # crate `silk-runtime` already depends on, so this adds nothing to the lock.
 silk-tools.workspace = true
 serde_json.workspace = true
+# `kinds::hook_catalog`: the patterns `redact_secrets` masks.
+regex.workspace = true
 # §15.1's dynamic shapes: `SilkShape` is the JSON-hop form of
 # `weave_core::node::Shape`, so the two types map one for one (`PortShape` is a
 # port, and a control is already JSON).

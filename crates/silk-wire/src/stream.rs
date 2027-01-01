@@ -129,6 +129,10 @@ pub enum StreamEvent {
     /// Rust: the run's spend so far (D90).
     #[serde(rename = "cost.update")]
     CostUpdate { cost: f64, currency: String },
+    /// Rust: what one of the run's hooks reported. For the person watching;
+    /// the model never sees it.
+    #[serde(rename = "hook.note")]
+    HookNote { hook: String, text: String },
 }
 
 impl StreamEvent {
@@ -159,6 +163,7 @@ impl StreamEvent {
             S::ContextCleared { .. } => EventType::ContextCleared,
             S::PrefixChanged { .. } => EventType::PrefixChanged,
             S::CostUpdate { .. } => EventType::CostUpdate,
+            S::HookNote { .. } => EventType::HookNote,
         }
     }
 

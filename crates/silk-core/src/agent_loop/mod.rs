@@ -45,7 +45,7 @@ use crate::compaction::{Compactor, Reason};
 use crate::control::{merge_texts, Mode, RunControl, StopLevel};
 use crate::decision::DecisionScope;
 use crate::engine::{AgentEngine, GenParams, RequestStats};
-use crate::hooks::{HookChain, HookEvent};
+use crate::hooks::{HookChain, HookEvent, HookOutcome};
 use crate::kw;
 use crate::limits::{LimitExceeded, LimitKind, UsageLimits};
 use crate::message::Message;
@@ -80,9 +80,9 @@ struct AfterRun {
 }
 
 impl AfterRun {
-    fn fire(&mut self) {
+    fn fire(&mut self) -> HookOutcome {
         if std::mem::replace(&mut self.fired, true) {
-            return;
+            return HookOutcome::default();
         }
         self.control.bind_abort(None);
         let (text, rounds) = {
@@ -92,7 +92,7 @@ impl AfterRun {
         self.hooks.emit(
             HookEvent::AfterRun,
             kw! {"final_text" => text, "rounds" => rounds, "elapsed_s" => self.start.elapsed().as_secs_f64()},
-        );
+        )
     }
 }
 
@@ -252,7 +252,7 @@ impl CompactCtx<'_> {
         };
         // The one deliberate invalidation of the prefix (I11).
         guard.note_compaction();
-        self.hooks.emit(
+        em.hook_notes(self.hooks.emit(
             HookEvent::AfterCompaction,
             kw! {
                 "reason" => reason.as_str(),
@@ -261,7 +261,7 @@ impl CompactCtx<'_> {
                 "tokens_after" => report.tokens_after,
                 "summary_ref" => report.summary_ref,
             },
-        );
+        ));
         em.compaction(reason, report);
         true
     }
@@ -336,7 +336,9 @@ impl AgentLoop {
             system_prompt: self.engine.system_prompt().filter(|s| !s.is_empty()),
             context_length: self.engine.context_length(),
         });
-        self.hooks.emit(HookEvent::BeforeRun, kw! {"user_input" => input.text, "settings" => input.gen});
+        em.hook_notes(
+            self.hooks.emit(HookEvent::BeforeRun, kw! {"user_input" => input.text, "settings" => input.gen}),
+        );
 
         let outcome = match self.unpriceable_cost_cap() {
             Some(message) => {
@@ -359,7 +361,7 @@ impl AgentLoop {
         };
 
         em.emit(st.run_result(&outcome, self.engine.last_stats(), &self.limits));
-        after_run.fire();
+        em.hook_notes(after_run.fire());
         em.emit(StreamEvent::RunFinished {
             rounds: st.rounds(),
             elapsed_s: start.elapsed().as_secs_f64(),
@@ -563,7 +565,7 @@ has no price to quote -- and no bill either.",
                 detail: b.detail,
             });
         }
-        self.hooks.emit(HookEvent::BeforeModelRequest, kw! {"round_index" => rs.round});
+        em.hook_notes(self.hooks.emit(HookEvent::BeforeModelRequest, kw! {"round_index" => rs.round}));
         em.emit(StreamEvent::ModelRequest { round: rs.round });
         StepOutcome::Continue(ModelRequest { prompt_tokens })
     }
@@ -674,7 +676,7 @@ has no price to quote -- and no bill either.",
                 StepOutcome::Retry
             }
             Err(e) => {
-                self.hooks.emit(HookEvent::OnOutputValidateError, kw! {"error" => e});
+                em.hook_notes(self.hooks.emit(HookEvent::OnOutputValidateError, kw! {"error" => e}));
                 em.error(format!("Output validation failed: {e}"), "output_validation", false, "");
                 StepOutcome::Stop(RunOutcome::OutputInvalid {
                     attempts: rs.output_retries + 1,

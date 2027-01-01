@@ -642,6 +642,68 @@ async fn i11_a_stable_run_has_a_clean_prefix() {
     assert_eq!(count(&events, "prefix.changed"), 0);
 }
 
+// ---------------------------------------------------------------- hook notes
+
+/// Masks what a tool said, error or not, and notes what it saw.
+struct Mask(&'static str);
+
+impl silk_core::Hook for Mask {
+    fn id(&self) -> &str {
+        self.0
+    }
+    fn events(&self) -> &[HookEvent] {
+        &[HookEvent::AfterToolExecute, HookEvent::OnToolExecuteError, HookEvent::AfterRun]
+    }
+    fn on(&self, ctx: &mut silk_core::HookCtx) -> silk_core::HookFlow {
+        let key = match ctx.event {
+            HookEvent::AfterToolExecute => "result",
+            HookEvent::OnToolExecuteError => "error",
+            _ => {
+                ctx.note("over");
+                return silk_core::HookFlow::Continue;
+            }
+        };
+        let text = ctx.text(key).unwrap_or_default().to_string();
+        ctx.note(format!("{} {text}", ctx.call_id().is_some()));
+        silk_core::HookFlow::Replace(json!(format!("{}({text})", self.0)))
+    }
+}
+
+/// Replacements chain, reach an error's text too, and the notes are on the
+/// stream, inside the run.
+#[tokio::test]
+async fn hooks_chain_their_replacements_and_their_notes_are_events() {
+    let fails =
+        FnTool::new("fails", "f", json!({"type": "object"}), |_, _| async { Err("secret".to_string()) })
+            .arc();
+    let mut hooks = HookChain::new();
+    hooks.add(Arc::new(Mask("x"))).add(Arc::new(Mask("y")));
+    let model = [call("echo", json!({"text": "secret"})), call0("fails"), "done".into()];
+    let mut lp = AgentLoop::new(FakeEngine::answers(model).boxed())
+        .tools(Arc::new(ToolBox::new().with(echo("echo")).with(fails)))
+        .hooks(hooks);
+    let (_, events) = run(&mut lp, "hi").await;
+    let results: Vec<String> = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            StreamEvent::ToolResult { result, .. } => Some(result.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(results[0].starts_with("y(x("), "{results:?}");
+    assert!(results[1].contains("y(x(secret))"), "{results:?}");
+    let notes: Vec<(String, String)> = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            StreamEvent::HookNote { hook, text } => Some((hook.clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(notes.contains(&("y".into(), "true x(secret)".into())), "{notes:?}");
+    assert_eq!(notes[notes.len() - 2..], [("x".into(), "over".into()), ("y".into(), "over".into())]);
+    closed(&events);
+}
+
 // ---------------------------------------------------------------- G22
 
 #[tokio::test]

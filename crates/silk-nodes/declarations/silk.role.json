@@ -131,81 +131,150 @@
     {
       "kind": "tree",
       "name": "hooks_config",
-      "label": "Hooks (not run yet)",
+      "label": "Hooks",
       "label_above": true,
-      "description": "What should happen around every tool call. The ticks are saved and handed on, but no agent acts on them yet.",
+      "description": "What happens around every tool call of an agent with this role. The pencil beside a hook opens its settings.",
       "role": "INTERNAL",
       "datatype": "list",
       "persisted": true,
       "default": [],
       "options": [
         {
-          "label": "auto_compact",
-          "value": "auto_compact",
-          "doc": "Shorten the conversation when it nears the model's window."
-        },
-        {
-          "label": "classify_ingest",
-          "value": "classify_ingest",
-          "doc": "Have the classifier look at a text before it enters the knowledge graph."
-        },
-        {
-          "label": "findings_gate",
-          "value": "findings_gate",
-          "doc": "File the classifier's findings with the wired gate."
-        },
-        {
-          "label": "log_tool_calls",
-          "value": "log_tool_calls",
-          "doc": "Log every tool call, its result and every refusal."
-        },
-        {
-          "label": "prose_question",
-          "value": "prose_question",
-          "doc": "Notice a question the agent asked in plain text."
-        },
-        {
-          "label": "redact_secrets",
+          "label": "Hide secrets",
           "value": "redact_secrets",
-          "doc": "Mask keys and tokens in tool results before the model sees them."
+          "doc": "Mask keys, tokens and passwords in tool results, before the model sees them.",
+          "settings": [
+            {
+              "kind": "list",
+              "name": "patterns",
+              "label": "What counts as a secret",
+              "description": "One regular expression per line. With a group in brackets, only the group is hidden.",
+              "datatype": "list",
+              "default": [
+                "-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----",
+                "AKIA[0-9A-Z]{16}",
+                "gh[pousr]_[A-Za-z0-9]{30,}",
+                "github_pat_[A-Za-z0-9_]{40,}",
+                "\\bsk-[A-Za-z0-9_\\-]{20,}",
+                "xox[abprs]-[A-Za-z0-9\\-]{10,}",
+                "(?i)bearer\\s+([a-z0-9._\\-]{20,})",
+                "://[^/\\s:@]+:([^/\\s@]{6,})@",
+                "(?:KEY|SECRET|TOKEN|PASSWORD)\\s*=\\s*([A-Za-z_\\-+/]*[0-9][A-Za-z0-9_\\-+/=]{11,})",
+                "(?i)(?:api[_-]?key|secret|token|password|passwd)\\\\?[\"']?\\s*[:=]\\s*\\\\?[\"']([^\"'\\\\\\s]{12,})"
+              ]
+            },
+            {
+              "kind": "text",
+              "name": "replacement",
+              "label": "Shown instead",
+              "description": "The text that stands in for a secret. A tool call that contains it is refused, so it can never replace the real value.",
+              "datatype": "str",
+              "default": "[secret hidden by Silk]"
+            }
+          ]
         },
         {
-          "label": "signoff",
-          "value": "signoff",
-          "doc": "Ask before a change to the task plan takes effect."
+          "label": "Log tool calls",
+          "value": "log_tool_calls",
+          "doc": "One line for each tool call: what it answered, or why it was refused. Wire the agent's events to a Hook Monitor to read it.",
+          "settings": [
+            {
+              "kind": "int",
+              "name": "preview",
+              "label": "Length of the preview",
+              "description": "How many characters of a result the line shows.",
+              "datatype": "int",
+              "default": 120,
+              "minimum": 0,
+              "maximum": 1000,
+              "step": 10
+            },
+            {
+              "kind": "list",
+              "name": "only_tools",
+              "label": "Only these tools",
+              "description": "Names of the tools to watch. Empty: every tool.",
+              "datatype": "list",
+              "default": [],
+              "placeholder": "read_file"
+            }
+          ]
         },
         {
-          "label": "task_audit",
-          "value": "task_audit",
-          "doc": "Hold the reasons in the task plan to a standard."
-        },
-        {
-          "label": "task_drift",
-          "value": "task_drift",
-          "doc": "Notice when the work leaves the plan."
-        },
-        {
-          "label": "timing",
+          "label": "Time tool calls",
           "value": "timing",
-          "doc": "Log how long each tool call took."
+          "doc": "How long each tool call took, in the Hook Monitor.",
+          "settings": [
+            {
+              "kind": "float",
+              "name": "longer_than",
+              "label": "Only calls longer than",
+              "description": "Leave out the quick ones. 0: show every call.",
+              "datatype": "float",
+              "default": 0.0,
+              "minimum": 0.0,
+              "maximum": 3600.0,
+              "step": 1.0,
+              "decimals": 1,
+              "suffix": " s"
+            },
+            {
+              "kind": "list",
+              "name": "only_tools",
+              "label": "Only these tools",
+              "description": "Names of the tools to watch. Empty: every tool.",
+              "datatype": "list",
+              "default": [],
+              "placeholder": "read_file"
+            }
+          ]
         },
         {
-          "label": "tool_approval",
-          "value": "tool_approval",
-          "doc": "Ask before a tool runs, by its risk or its name."
-        },
-        {
-          "label": "tool_budget",
-          "value": "tool_budget",
-          "doc": "Refuse tool calls past a number for each run."
-        },
-        {
-          "label": "usage_meter",
+          "label": "Sum up each run",
           "value": "usage_meter",
-          "doc": "Count the tool calls and refusals of each run."
+          "doc": "The number of tool calls, failures and refusals when a run ends, in the Hook Monitor."
+        },
+        {
+          "label": "Limit tool calls",
+          "value": "tool_budget",
+          "doc": "Refuse tool calls past a number for each run. The agent is told to finish with what it has.",
+          "settings": [
+            {
+              "kind": "int",
+              "name": "max_calls",
+              "label": "Most calls for each run",
+              "description": "Every tool together.",
+              "datatype": "int",
+              "default": 25,
+              "minimum": 1,
+              "maximum": 10000,
+              "step": 5
+            },
+            {
+              "kind": "int",
+              "name": "max_calls_per_tool",
+              "label": "Most calls of one tool",
+              "description": "0: no limit of its own.",
+              "datatype": "int",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 10000,
+              "step": 1
+            }
+          ]
         }
       ],
-      "checkable": true
+      "checkable": true,
+      "settings_in": "hook_settings"
+    },
+    {
+      "kind": "x-weave.settings",
+      "name": "hook_settings",
+      "description": "The settings of the hooks, as far as they differ from the defaults.",
+      "role": "INTERNAL",
+      "datatype": "dict",
+      "persisted": true,
+      "default": {}
     },
     {
       "kind": "x-weave.section",

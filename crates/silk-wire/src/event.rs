@@ -93,12 +93,15 @@ pub enum EventType {
     /// The run's cost so far (D90).
     #[strum(serialize = "cost.update")]
     CostUpdate,
+    /// What one of the run's hooks reported.
+    #[strum(serialize = "hook.note")]
+    HookNote,
 }
 
 impl EventType {
     /// Every type, Python's 22 first in `stream_events.py` order, then the
-    /// two Rust adds.
-    pub const ALL: [EventType; 24] = [
+    /// three Rust adds.
+    pub const ALL: [EventType; 25] = [
         EventType::RunStart,
         EventType::Delta,
         EventType::ToolCall,
@@ -123,6 +126,7 @@ impl EventType {
         EventType::ContextCleared,
         EventType::PrefixChanged,
         EventType::CostUpdate,
+        EventType::HookNote,
     ];
 
     /// The `type` string on the wire.
