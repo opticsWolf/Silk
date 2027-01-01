@@ -379,7 +379,11 @@ fn a_waiting_human_gate_does_not_hold_up_other_nodes() {
     plugin.send(json!({"op": "cancel", "instance": 1}));
     let (ended, _) = plugin.next_op("finished");
     assert_eq!(ended["error"]["code"], "cancelled", "{ended}");
-    let open = plugin.rpc(2, "silk.decision.list", json!({}));
-    assert_eq!(open["result"]["decisions"], json!([]), "the question is withdrawn");
+    // The gate ends first and takes its question back right after.
+    let ended = Instant::now();
+    while plugin.rpc(2, "silk.decision.list", json!({}))["result"]["decisions"] != json!([]) {
+        assert!(ended.elapsed() < Duration::from_secs(5), "the question is withdrawn");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(started.elapsed() < Duration::from_secs(30));
 }
