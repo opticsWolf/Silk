@@ -52,7 +52,7 @@ use crate::control::{self, RunRequest};
 use crate::live::{LiveTarget, RecordingLive, CHAT};
 use crate::nodes::{state_text, KernelSlot, Nodes, SilkNode};
 use crate::out::Out;
-use crate::rpc::{parse, reply, wait, RpcError};
+use crate::rpc::{parse, reply, wait, wait_for, RpcError};
 
 /// Maximum hash → ledger-path entries retained by [`AgentUi::homes`].
 const HOMES_LIMIT: usize = 1024;
@@ -115,7 +115,12 @@ fn option_rows(talk: &Talk) -> Vec<AgentOption> {
         .iter()
         .cloned()
         .map(|option| {
-            let value = talk.picks.get(&option.id).cloned().unwrap_or_else(|| option.value.clone());
+            let value = talk
+                .picks
+                .get(&option.id)
+                .filter(|value| !value.is_empty())
+                .cloned()
+                .unwrap_or_else(|| option.value.clone());
             option_row(option, value)
         })
         .collect()
@@ -847,35 +852,52 @@ impl AgentUi {
         }
         let mut held = lock_talk(&talk);
         for (option, value) in pending {
-            if value.is_empty() {
-                held.picks.remove(&option);
-            } else {
-                held.picks.insert(option, value);
-            }
+            // An empty value is an explicit return to the session's first value.
+            held.picks.insert(option, value);
         }
     }
 
     /// `silk.agent.options`: the last lists a known node reported, or the ask
     /// an external agent kind can answer before its first run.
     pub fn agent_options(&self, params: AgentOptionsParams) -> Result<AgentOptions, RpcError> {
+        let requested = params.settings.get("agent").map(String::as_str);
         if let Some(node) = self.nodes.by_uid(&params.uid) {
-            let known = node.talk().map(|talk| option_rows(&lock_talk(talk))).unwrap_or_default();
-            // A node that ran but never got as far as its agent's lists is
-            // asked about like one that never ran.
-            if !known.is_empty() || params.kind.is_none() {
-                return Ok(AgentOptions { options: known });
+            if let Some(talk) = node.talk() {
+                let held = lock_talk(talk);
+                let known = option_rows(&held);
+                let same_agent = match (requested, held.options_agent.as_deref()) {
+                    (None, _) => true,
+                    (Some(""), agent) => agent == Some("claude-code"),
+                    (Some(requested), agent) => agent == Some(requested),
+                };
+                // options_agent also distinguishes a known empty list from a
+                // node that has not asked its agent yet.
+                if same_agent && (!known.is_empty() || held.options_agent.is_some() || params.kind.is_none())
+                {
+                    return Ok(AgentOptions { options: known });
+                }
             }
         }
-        if params.settings.get("agent").is_some_and(|agent| agent == "custom") {
+        if requested.is_some_and(|agent| agent == "custom") {
             return Err(RpcError::new(RpcError::REFUSED, "a custom agent cannot be started by this plugin"));
         }
         match params.kind.as_deref() {
             Some("silk.acp_agent") => {
-                let agent = params.settings.get("agent").map(String::as_str).unwrap_or_default();
-                let options = silk_nodes::kinds::acp_options::ask(agent)
-                    .map_err(|error| RpcError::new(RpcError::REFUSED, error))?;
+                let agent = requested.unwrap_or_default().to_string();
+                let handle = self.runtime.handle().clone();
+                let asked = wait_for(&handle, "the agent's options", Duration::from_secs(65), {
+                    let handle = handle.clone();
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            silk_nodes::kinds::acp_options::ask(&agent, &handle)
+                        })
+                        .await
+                    }
+                })?
+                .map_err(|error| RpcError::internal(format!("the option worker stopped: {error}")))?
+                .map_err(|error| RpcError::new(RpcError::REFUSED, error))?;
                 Ok(AgentOptions {
-                    options: options
+                    options: asked
                         .into_iter()
                         .map(|option| {
                             let value = option.value.clone();
@@ -903,11 +925,8 @@ impl AgentUi {
             if !held.options.is_empty() && !held.options.iter().any(|known| known.id == option) {
                 return Err(RpcError::new(RpcError::NOT_FOUND, format!("no option {option:?}")));
             }
-            if value.is_empty() {
-                held.picks.remove(option);
-            } else {
-                held.picks.insert(option.to_string(), value.to_string());
-            }
+            // Keep an empty pick: ACP reads it as "the session's first value".
+            held.picks.insert(option.to_string(), value.to_string());
         }
         // A run that holds the kernel reports the state when it ends.
         if let Some(mut slot) = node.try_prepare(None) {

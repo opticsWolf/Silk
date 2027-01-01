@@ -18,23 +18,27 @@
 //! ## What outlives a run
 //!
 //! [`Memory`] is the node's and the run's together: the connection (a child
-//! process with its session), the conversation, and the session's name. A run
-//! that was replaced by a newer one may still be ending; it finds another run's
-//! id there and leaves everything as it is.
+//! process with its current session) and the shared [`Talk`](super::talk::Talk).
+//! A run that was replaced by a newer one may still be ending; it finds another
+//! run's id there and leaves everything as it is.
 //!
 //! ## The time limit counts work
 //!
 //! The clock stands still while a question waits for the person. Ten minutes
 //! away from the desk are not ten minutes of work.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use silk_acp::client::{AcpClient, AgentSpec, Picture, Prompt, SessionUpdate, Turn, UpdateSink};
+use silk_acp::client::{
+    cursor_of, usage_of, AcpClient, AgentSpec, Choice, OpenedSession, Picture, Prompt, SessionUpdate, Turn,
+    UpdateSink,
+};
 use silk_core::control::merge_texts;
 use silk_core::{pictures, Answerer, Decision, DecisionRequest, RunControl, StopLevel};
 use silk_runtime::{DecisionRegistry, RunRegistration, SilkRuntime};
@@ -45,8 +49,13 @@ use crate::kernel::{DetachedLive, DetachedOutcome, NodeError, Outputs};
 
 use super::acp_agent::{DONE_PORT, EVENTS_PORT, RESPONSE_PORT, SESSION_PORT, STATUS_CONTROL};
 use super::acp_presets::{mode_of, Approval, Preset};
+use super::acp_session::{
+    choice_for, choice_name, conversation_text, first_choices, last_cursor, remember_cursor, resume_of,
+    set_resume, sync_options, Resume,
+};
 use super::acp_told::{Heard, Told};
 use super::agent::{CHAT_CONTROL, DECISION_CONTROL};
+use super::talk::{Branch, Origin, SharedTalk, Talk, Usage as TalkUsage};
 
 /// How long starting the program and opening a session may take. The first start
 /// of Claude Code's adapter downloads it.
@@ -65,65 +74,68 @@ const SETTLED: Duration = Duration::from_millis(300);
 /// What a question is answered with when its turn is over before the person was.
 const WITHDRAWN: &str = "the turn ended before this was answered";
 
-/// A session an agent can be asked to open again.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Resume {
-    pub session: String,
-    /// Which agent has it, and for which folder.
-    pub agent: String,
-    pub cwd: String,
-}
-
-impl Resume {
-    pub fn to_value(&self) -> Value {
-        json!({"session": self.session, "agent": self.agent, "cwd": self.cwd})
-    }
-
-    pub fn from_value(value: &Value) -> Option<Self> {
-        let text = |name: &str| value[name].as_str().filter(|text| !text.is_empty()).map(str::to_string);
-        Some(Resume { session: text("session")?, agent: text("agent")?, cwd: text("cwd")? })
-    }
-}
-
-/// One child process, and the session it holds for this node.
+/// One child process, and the session this run holds for this node.
 pub struct Connection {
-    client: AcpClient,
+    client: Arc<AcpClient>,
     spec: AgentSpec,
     cwd: PathBuf,
     session: String,
-    /// The mode the session started in, to return to.
+    /// The mode and choices the session started with, to return to.
     first_mode: Option<String>,
-    /// This node set another one.
+    first_choices: BTreeMap<String, String>,
+    /// This node set another mode.
     moved: bool,
 }
 
+impl Connection {
+    fn new(client: Arc<AcpClient>, spec: AgentSpec, cwd: PathBuf, opened: OpenedSession) -> Self {
+        Connection {
+            client,
+            spec,
+            cwd,
+            session: opened.id,
+            first_mode: opened.mode,
+            first_choices: first_choices(&opened.choices),
+            moved: false,
+        }
+    }
+
+    /// Move the same process to another session. Everything belonging to the
+    /// old session's initial state is reset.
+    fn use_session(&mut self, opened: OpenedSession) {
+        self.session = opened.id;
+        self.first_mode = opened.mode;
+        self.first_choices = first_choices(&opened.choices);
+        self.moved = false;
+    }
+}
+
 /// What a node keeps between its runs.
-#[derive(Default)]
 pub struct Memory {
     /// The run this belongs to now.
     pub run: Option<RunId>,
     pub connection: Option<Connection>,
-    pub conv: String,
-    /// The conversation as `silk_core::Message`s, for the Transcript panel.
-    pub history: Vec<Value>,
-    pub resume: Option<Resume>,
     /// Messages nobody answered yet: the next run's prompt.
     pub pending: Option<String>,
     /// Clear was pressed during the run.
     pub clear: bool,
+    /// The conversations, shared with the panel for the kernel's whole life.
+    pub talk: SharedTalk,
+}
+
+impl Default for Memory {
+    fn default() -> Self {
+        Memory {
+            run: None,
+            connection: None,
+            pending: None,
+            clear: false,
+            talk: Arc::new(Mutex::new(Talk::new(super::acp_agent::new_conversation()))),
+        }
+    }
 }
 
 impl Memory {
-    /// Forget the conversation. The next run opens a new session.
-    pub fn forget(&mut self, conv: String) {
-        self.connection = None;
-        self.history.clear();
-        self.resume = None;
-        self.pending = None;
-        self.clear = false;
-        self.conv = conv;
-    }
-
     /// Keep *text* for the next run, after what already waits for it.
     pub fn wait_for_next(&mut self, text: &str) {
         self.pending = Some(match self.pending.take() {
@@ -132,14 +144,15 @@ impl Memory {
         });
     }
 
-    /// The node's saved state.
+    /// The node's saved state. The released top-level `acp` key is read by the
+    /// kernel, but never written again.
     pub fn to_state(&self) -> Value {
-        json!({
-            "conv_id": self.conv,
-            "history": self.history,
-            "acp": self.resume.as_ref().map(Resume::to_value),
-            "pending_prompt": self.pending,
-        })
+        let mut state = lock(&self.talk).to_state();
+        if let Some(fields) = state.as_object_mut() {
+            fields.remove("acp");
+        }
+        state["pending_prompt"] = json!(self.pending);
+        state
     }
 }
 
@@ -149,6 +162,25 @@ pub type SharedMemory = Arc<Mutex<Memory>>;
 /// A lock that a panic elsewhere does not close for good.
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Change the current branch only while *run* still owns it and *session* is
+/// the session that branch names. The memory lock always precedes the talk lock.
+fn with_session_talk<T>(
+    memory: &SharedMemory,
+    run: &RunId,
+    session: &str,
+    change: impl FnOnce(&mut Talk) -> T,
+) -> Option<T> {
+    let held = lock(memory);
+    if held.run.as_ref() != Some(run) {
+        return None;
+    }
+    let mut talk = lock(&held.talk);
+    if talk.current().extra.get("session").and_then(Value::as_str) != Some(session) {
+        return None;
+    }
+    Some(change(&mut talk))
 }
 
 /// What the ports ask for.
@@ -251,11 +283,17 @@ impl Answerer for Questions {
     }
 }
 
-/// Hears the agent's updates and tells the host.
+/// Hears the agent's updates, changes the shared session state, and tells the host.
 struct Ears {
     live: Arc<dyn DetachedLive>,
     told: Mutex<Told>,
     doing: Mutex<&'static str>,
+    memory: SharedMemory,
+    run_id: RunId,
+    agent: &'static str,
+    client: Mutex<Weak<AcpClient>>,
+    session: Mutex<String>,
+    can_fork: AtomicBool,
 }
 
 impl Ears {
@@ -287,8 +325,31 @@ impl Ears {
         }
     }
 
+    /// Make this run's updates name the opened connection and session.
+    fn use_connection(&self, connection: &Connection) {
+        *lock(&self.client) = Arc::downgrade(&connection.client);
+        *lock(&self.session) = connection.session.clone();
+        self.can_fork.store(connection.client.can_fork(), Ordering::Release);
+        let choices = connection.client.choices(&connection.session);
+        with_session_talk(&self.memory, &self.run_id, &connection.session, |talk| {
+            sync_options(talk, self.agent, &choices);
+        });
+    }
+
     fn asked(&self, text: &str, first: bool) {
-        let event = lock(&self.told).asked(text, first);
+        let session = lock(&self.session).clone();
+        let cursor = with_session_talk(&self.memory, &self.run_id, &session, |talk| {
+            last_cursor(talk.current(), &session)
+        })
+        .flatten();
+        let event = {
+            let mut told = lock(&self.told);
+            let event = told.asked(text, first);
+            if let Some(origin) = cursor {
+                told.cursor(&origin);
+            }
+            event
+        };
         self.live.stream(EVENTS_PORT, event);
     }
 
@@ -310,11 +371,51 @@ impl Ears {
     fn status(&self, text: impl Into<String>) {
         self.live.display(STATUS_CONTROL, json!(text.into()));
     }
+
+    /// Apply the parts of an update that belong to the shared branch, not to
+    /// the Transcript. The client has already remembered a config answer here.
+    fn observe(&self, session: &str, update: &SessionUpdate, cursor: Option<Origin>) {
+        if let Some(usage) = usage_of(update) {
+            with_session_talk(&self.memory, &self.run_id, session, |talk| {
+                talk.current_mut().usage = Some(TalkUsage { used: usage.used, size: usage.size });
+            });
+        }
+        if let Some(origin) = cursor {
+            let can_fork = self.can_fork.load(Ordering::Acquire);
+            with_session_talk(&self.memory, &self.run_id, session, |talk| {
+                if let Some(cursor) = origin.cursor.as_deref() {
+                    remember_cursor(talk.current_mut(), &origin.session, cursor);
+                }
+                if can_fork {
+                    talk.cursors = true;
+                }
+            });
+        }
+        if matches!(update, SessionUpdate::ConfigOptionUpdate(_)) {
+            let choices =
+                lock(&self.client).upgrade().map(|client| client.choices(session)).unwrap_or_default();
+            with_session_talk(&self.memory, &self.run_id, session, |talk| {
+                sync_options(talk, self.agent, &choices);
+            });
+        }
+    }
 }
 
 impl UpdateSink for Ears {
-    fn update(&self, _session: &str, update: &SessionUpdate) {
-        let heard = lock(&self.told).heard(update);
+    fn update(&self, session: &str, update: &SessionUpdate) {
+        if lock(&self.session).as_str() != session {
+            return;
+        }
+        let cursor = cursor_of(update).map(|id| Origin { session: session.to_string(), cursor: Some(id) });
+        let heard = {
+            let mut told = lock(&self.told);
+            let heard = told.heard(update);
+            if let Some(origin) = &cursor {
+                told.cursor(origin);
+            }
+            heard
+        };
+        self.observe(session, update, cursor);
         self.tell(heard);
     }
 }
@@ -325,6 +426,8 @@ pub struct AcpJob {
     pub order: Order,
     pub memory: SharedMemory,
     pub run_id: RunId,
+    /// The branch this run started on, with its origin and session metadata.
+    pub branch: Branch,
 }
 
 /// What a run has to show when it ends.
@@ -335,17 +438,54 @@ struct Ending {
     note: Option<String>,
 }
 
+/// A session opened for the first turn, and any context its prompt needs.
+struct Opening {
+    connection: Connection,
+    note: Option<String>,
+    /// The actual first prompt when a new session got the history as text.
+    prompt: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionRoute {
+    Reuse,
+    Fork,
+    Resume,
+    New,
+}
+
+fn pick_rank(pick: &str) -> u8 {
+    match pick {
+        "model" => 0,
+        "effort" => 1,
+        _ => 2,
+    }
+}
+
+fn missing_pick_note(pick: &str, value: &str, choice: Option<&Choice>) -> String {
+    let kind = match pick {
+        "model" | "effort" => pick,
+        _ => "option",
+    };
+    let uses = choice.map(choice_name).unwrap_or_else(|| "the session's own value".to_string());
+    format!("It has no {kind} '{value}' and uses {uses}.")
+}
+
 impl AcpJob {
     /// Run to the end, and finish *live* exactly once on every way out.
     pub async fn run(self, registration: RunRegistration, live: Arc<dyn DetachedLive>) {
-        let history = lock(&self.memory).history.clone();
         let ears = Arc::new(Ears {
             live: live.clone(),
-            told: Mutex::new(Told::with_history(&history)),
+            told: Mutex::new(Told::with_history(&self.branch.turns)),
             doing: Mutex::new(""),
+            memory: self.memory.clone(),
+            run_id: self.run_id.clone(),
+            agent: self.order.preset.id(),
+            client: Mutex::new(Weak::new()),
+            session: Mutex::new(String::new()),
+            can_fork: AtomicBool::new(false),
         });
         let control = registration.control().clone();
-        ears.asked(&self.order.prompt, true);
         let ended = self.converse(&ears, &control).await;
         let waiting = merge_texts(&control.end());
         let (turns, tools, steps) = {
@@ -406,22 +546,34 @@ impl AcpJob {
         memory.run.as_ref() == Some(&self.run_id)
     }
 
-    /// Write the conversation back; the node's state, and whether Clear was
-    /// pressed while the run worked.
+    /// Stamp the conversation into the branch this run started on, then build
+    /// the saved state from the shared talk so newer picks and branches stay.
     fn keep(&self, turns: Vec<Value>, waiting: &str) -> (Value, bool) {
         let mut memory = lock(&self.memory);
         if !self.is_current(&memory) {
             return (memory.to_state(), false);
         }
         memory.run = None;
-        let cleared = memory.clear;
-        if cleared {
-            memory.forget(super::acp_agent::new_conversation());
-        } else {
-            memory.history = turns;
-            if !waiting.is_empty() {
-                memory.wait_for_next(waiting);
+        let mut cleared = false;
+        let mut stamped = false;
+        {
+            let mut talk = lock(&memory.talk);
+            if talk.current().id == self.branch.id {
+                cleared = memory.clear;
+                if cleared {
+                    let conv = super::acp_agent::fresh_conversation(&talk);
+                    talk.clear(conv);
+                } else {
+                    talk.stamp(turns, silk_ledger::now_timestamp());
+                    stamped = true;
+                }
             }
+        }
+        memory.clear = false;
+        if cleared {
+            memory.pending = None;
+        } else if stamped && !waiting.is_empty() {
+            memory.wait_for_next(waiting);
         }
         (memory.to_state(), cleared)
     }
@@ -436,15 +588,21 @@ impl AcpJob {
             },
             () = control.stopped() => return Ok(Ending::before_it_began()),
         };
-        let (mut connection, forgot) = opened;
-        let mut text = self.order.prompt.clone();
+        let Opening { mut connection, note, prompt } = opened;
+        ears.use_connection(&connection);
+        let mut notes: Vec<String> = note.into_iter().collect();
+        let mut text = prompt.unwrap_or_else(|| self.order.prompt.clone());
+        let mut said = self.order.prompt.clone();
+        let mut first = true;
         loop {
-            let unset = self.aim(&mut connection).await?;
+            notes.extend(self.aim(&mut connection).await?);
             ears.status(format!("{} is working…", self.order.preset.label()));
             ears.doing("working");
+            ears.asked(&said, first);
+            first = false;
             // A turn that fails takes its connection with it: the next run
             // starts a new process and opens the session again.
-            let (turn, cut) = self.turn(&connection, &text, ears, control).await?;
+            let (turn, cut) = self.turn(&connection, &text, &said, ears, control).await?;
             ears.ended(turn.cancelled());
             let next = match cut {
                 Some(Cut::Stopped | Cut::TimedOut) => Vec::new(),
@@ -456,90 +614,200 @@ impl AcpJob {
                 if self.is_current(&memory) {
                     memory.connection = Some(connection);
                 }
-                let note = [unset, forgot].into_iter().flatten().reduce(|one, two| format!("{one} {two}"));
+                drop(memory);
+                let note = notes.into_iter().reduce(|one, two| format!("{one} {two}"));
                 return Ok(Ending { turn, cut, session, note });
             }
             text = merge_texts(&next);
+            said = text.clone();
             lock(&ears.told).answered(&turn.text);
-            ears.asked(&text, false);
         }
     }
 
-    /// The connection the node has, when it still fits, or a new one; and a note
-    /// when the agent does not know the conversation so far.
-    async fn connection(&self, ears: &Ears) -> Result<(Connection, Option<String>), String> {
+    /// Open the session this branch needs. A compatible child process is kept
+    /// while its `Connection.session` changes; an origin is not taken unless a
+    /// fork, resume, or new session actually opened.
+    async fn connection(&self, ears: &Ears) -> Result<Opening, String> {
         let order = &self.order;
-        let (kept, resume, talked) = {
+        let mut kept = {
             let mut memory = lock(&self.memory);
-            (memory.connection.take(), memory.resume.clone(), !memory.history.is_empty())
+            if !self.is_current(&memory) {
+                return Err("this run was replaced by a newer one".to_string());
+            }
+            memory.connection.take()
         };
-        if let Some(kept) = kept {
-            if kept.spec == order.spec && kept.cwd == order.cwd && kept.client.is_connected() {
-                return Ok((kept, None));
+        if kept.as_ref().is_some_and(|connection| {
+            connection.spec != order.spec || connection.cwd != order.cwd || !connection.client.is_connected()
+        }) {
+            kept = None;
+        }
+        let client = match kept.as_ref() {
+            Some(connection) => connection.client.clone(),
+            None => {
+                ears.status(format!("Starting {}…", order.preset.label()));
+                ears.doing("starting");
+                Arc::new(AcpClient::connect(order.spec.clone()).await.map_err(|error| error.message)?)
+            }
+        };
+        let known = resume_of(&self.branch)
+            .filter(|known| known.agent == order.agent() && known.cwd == order.cwd_text());
+        let mut route = SessionRoute::New;
+        let mut opened = None;
+        if known.is_some() {
+            if let Some(origin) = self.branch.origin.clone() {
+                if client.can_fork() {
+                    if let Ok(found) =
+                        client.fork_session(&origin.session, origin.cursor.as_deref(), &order.cwd).await
+                    {
+                        opened = Some(found);
+                        route = SessionRoute::Fork;
+                    }
+                }
+            } else if let Some(known) = known {
+                if kept.as_ref().is_some_and(|connection| connection.session == known.session) {
+                    route = SessionRoute::Reuse;
+                } else if let Ok(found) = client.resume_session(&known.session, &order.cwd).await {
+                    opened = Some(found);
+                    route = SessionRoute::Resume;
+                }
             }
         }
-        ears.status(format!("Starting {}…", order.preset.label()));
-        ears.doing("starting");
-        let client = AcpClient::connect(order.spec.clone()).await.map_err(|error| error.message)?;
-        let known = resume.filter(|known| known.agent == order.agent() && known.cwd == order.cwd_text());
-        let again = match known {
-            Some(known) => client.resume_session(&known.session, &order.cwd).await.ok(),
-            None => None,
-        };
-        let forgot = talked && again.is_none();
-        let opened = match again {
+
+        if route == SessionRoute::Reuse {
+            let Some(connection) = kept.take() else {
+                return Err("the open session disappeared before the turn".to_string());
+            };
+            let choices = client.choices(&connection.session);
+            self.commit_session(&connection.session, &choices, route);
+            return Ok(Opening { connection, note: None, prompt: None });
+        }
+
+        let opened = match opened {
             Some(opened) => opened,
-            None => client.open_session(&order.cwd).await.map_err(|error| error.message)?,
-        };
-        {
-            let mut memory = lock(&self.memory);
-            if self.is_current(&memory) {
-                memory.resume =
-                    Some(Resume { session: opened.id.clone(), agent: order.agent(), cwd: order.cwd_text() });
+            None => {
+                route = SessionRoute::New;
+                client.open_session(&order.cwd).await.map_err(|error| error.message)?
             }
-        }
-        let connection = Connection {
-            client,
-            spec: order.spec.clone(),
-            cwd: order.cwd.clone(),
-            session: opened.id,
-            first_mode: opened.mode,
-            moved: false,
         };
-        let note =
-            forgot.then(|| "It started a new session and does not know the messages before.".to_string());
-        Ok((connection, note))
+        let session = opened.id.clone();
+        self.commit_session(&session, &opened.choices, route);
+        let connection = match kept.take() {
+            Some(mut connection) => {
+                connection.use_session(opened);
+                connection
+            }
+            None => Connection::new(client, order.spec.clone(), order.cwd.clone(), opened),
+        };
+        let prompt = (route == SessionRoute::New && !self.branch.turns.is_empty())
+            .then(|| conversation_text(&self.branch.turns, &self.order.prompt));
+        let note = prompt
+            .as_ref()
+            .map(|_| "It started a new session and got the conversation so far as text.".to_string());
+        Ok(Opening { connection, note, prompt })
     }
 
-    /// Put the session into the mode that means the person's choice. Before
-    /// every turn, because an agent may change its mode by itself.
-    ///
-    /// A mode that cannot be set is an error wherever the agent would then do
-    /// more than the person allowed. Only a custom program may go on without
-    /// one, with a note: nobody knows its modes.
-    async fn aim(&self, connection: &mut Connection) -> Result<Option<String>, String> {
-        let (preset, approval) = (self.order.preset, self.order.approval);
-        let Some(mode) = mode_of(preset, approval) else {
-            if approval == Approval::Plan {
-                return Err("it has no mode that only plans; choose another permission".to_string());
-            }
-            if let (true, Some(first)) = (connection.moved, connection.first_mode.clone()) {
-                let set = connection.client.set_mode(&connection.session, &first).await;
-                set.map_err(|error| error.message)?;
-                connection.moved = false;
-            }
-            return Ok(None);
-        };
-        match connection.client.set_mode(&connection.session, mode).await {
-            Ok(()) => {
-                connection.moved = true;
-                Ok(None)
-            }
-            Err(_) if preset == Preset::Custom && approval != Approval::Plan => {
-                Ok(Some("It has no such permission setting and follows its own rules.".to_string()))
-            }
-            Err(error) => Err(format!("the permission setting could not be applied: {}", error.message)),
+    /// Record an opened session on the run's branch and publish its choices.
+    fn commit_session(&self, session: &str, choices: &[Choice], route: SessionRoute) {
+        let memory = lock(&self.memory);
+        if !self.is_current(&memory) {
+            return;
         }
+        let mut talk = lock(&memory.talk);
+        if talk.current().id != self.branch.id {
+            return;
+        }
+        let resume =
+            Resume { session: session.to_string(), agent: self.order.agent(), cwd: self.order.cwd_text() };
+        {
+            let current = talk.current_mut();
+            current.origin = None;
+            if route == SessionRoute::New {
+                current.usage = None;
+            }
+            set_resume(current, &resume);
+        }
+        sync_options(&mut talk, self.order.preset.id(), choices);
+    }
+
+    /// Put the session into the person's permission mode and apply its picks.
+    /// The model goes first because changing it can replace the effort list.
+    /// A pick the agent does not offer is dropped with a note, never a failed run.
+    async fn aim(&self, connection: &mut Connection) -> Result<Vec<String>, String> {
+        let (preset, approval) = (self.order.preset, self.order.approval);
+        let mut notes = Vec::new();
+        match mode_of(preset, approval) {
+            Some(mode) => match connection.client.set_mode(&connection.session, mode).await {
+                Ok(()) => connection.moved = true,
+                Err(_) if preset == Preset::Custom && approval != Approval::Plan => {
+                    notes.push("It has no such permission setting and follows its own rules.".to_string());
+                }
+                Err(error) => {
+                    return Err(format!("the permission setting could not be applied: {}", error.message));
+                }
+            },
+            None => {
+                if approval == Approval::Plan {
+                    return Err("it has no mode that only plans; choose another permission".to_string());
+                }
+                if let (true, Some(first)) = (connection.moved, connection.first_mode.clone()) {
+                    connection
+                        .client
+                        .set_mode(&connection.session, &first)
+                        .await
+                        .map_err(|error| error.message)?;
+                    connection.moved = false;
+                }
+            }
+        }
+
+        let session = connection.session.clone();
+        let choices = connection.client.choices(&session);
+        with_session_talk(&self.memory, &self.run_id, &session, |talk| {
+            sync_options(talk, preset.id(), &choices);
+        });
+        let picks = with_session_talk(&self.memory, &self.run_id, &session, |talk| talk.picks.clone())
+            .unwrap_or_default();
+        let mut picks: Vec<(String, String)> = picks.into_iter().collect();
+        picks.sort_by(|left, right| {
+            pick_rank(&left.0).cmp(&pick_rank(&right.0)).then_with(|| left.0.cmp(&right.0))
+        });
+        for (pick, value) in picks {
+            let choices = connection.client.choices(&session);
+            let target = if value.is_empty() {
+                connection.first_choices.get(&pick).cloned()
+            } else {
+                Some(value.clone())
+            };
+            let choice = choice_for(&choices, &pick);
+            let invalid = match (choice, target.as_deref()) {
+                (Some(choice), Some(target)) => {
+                    target != choice.value && !choice.values.iter().any(|offered| offered.value == target)
+                }
+                _ => true,
+            };
+            if invalid {
+                with_session_talk(&self.memory, &self.run_id, &session, |talk| {
+                    if talk.picks.get(&pick) == Some(&value) {
+                        talk.picks.remove(&pick);
+                    }
+                });
+                notes.push(missing_pick_note(&pick, target.as_deref().unwrap_or(&value), choice));
+                continue;
+            }
+            let (Some(choice), Some(target)) = (choice, target.as_deref()) else { continue };
+            if target == choice.value {
+                continue;
+            }
+            let answered = connection
+                .client
+                .set_choice(&session, &choice.id, target)
+                .await
+                .map_err(|error| error.message)?;
+            with_session_talk(&self.memory, &self.run_id, &session, |talk| {
+                sync_options(talk, preset.id(), &answered);
+            });
+        }
+        Ok(notes)
     }
 
     /// One prompt, until the agent ends it or it is cut.
@@ -547,6 +815,7 @@ impl AcpJob {
         &self,
         connection: &Connection,
         text: &str,
+        said: &str,
         ears: &Arc<Ears>,
         control: &RunControl,
     ) -> Result<(Turn, Option<Cut>), String> {
@@ -558,7 +827,14 @@ impl AcpJob {
             refused: AtomicBool::new(false),
             name: self.order.preset.label(),
         });
-        let (words, shown) = pictures::named(text);
+        // Only the person's new message contributes pictures. Any fallback
+        // history before it stays plain text, including old picture references.
+        let (prefix, message) = match text.strip_suffix(said) {
+            Some(prefix) => (prefix, said),
+            None => ("", text),
+        };
+        let (words, shown) = pictures::named(message);
+        let words = format!("{prefix}{words}");
         let pictures = shown.iter().filter(|one| one.is_raster()).filter_map(|one| {
             let bytes = pictures::bytes(&one.blob)?;
             Some(Picture { mime: one.mime.clone(), bytes: bytes.to_vec() })
@@ -655,7 +931,7 @@ fn ending_line(name: &str, turn: &Turn, cut: Option<Cut>, tools: usize) -> Strin
 }
 
 /// *message*, with what to do about it where that is known.
-fn explained(preset: Preset, message: &str) -> String {
+pub(crate) fn explained(preset: Preset, message: &str) -> String {
     let low = message.to_ascii_lowercase();
     let login = ["authenticat", "unauthorized", "log in", "login"].iter().any(|word| low.contains(word));
     let missing = ["program not found", "no such file", "cannot find", "not recognized"]
@@ -722,14 +998,18 @@ mod tests {
 
     #[test]
     fn waiting_messages_are_kept_in_order_and_clear_forgets_them() {
-        let mut memory = Memory { conv: "c1".into(), ..Memory::default() };
+        let mut memory = Memory::default();
+        lock(&memory.talk).current_mut().id = "c1".into();
         memory.wait_for_next("one");
         memory.wait_for_next("two");
         assert_eq!(memory.to_state()["pending_prompt"], "one\n\ntwo");
-        memory.forget("c2".into());
-        assert_eq!(
-            memory.to_state(),
-            json!({"conv_id": "c2", "history": [], "acp": null, "pending_prompt": null})
-        );
+        let conv = crate::kinds::acp_agent::fresh_conversation(&lock(&memory.talk));
+        lock(&memory.talk).clear(conv);
+        memory.pending = None;
+        let state = memory.to_state();
+        assert_ne!(state["conv_id"], "c1");
+        assert_eq!(state["history"], json!([]));
+        assert_eq!(state["pending_prompt"], Value::Null);
+        assert!(state.get("acp").is_none());
     }
 }

@@ -19,7 +19,10 @@
 //! target dispatches on its own arguments: `--acp-peer` is the agent, anything
 //! else is the test.
 
-use std::path::PathBuf;
+#[path = "ms10_acp_agent/scripted.rs"]
+mod scripted;
+
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,6 +30,7 @@ use agent_client_protocol::Stdio;
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use serde_json::{json, Value};
+use silk_acp::client::AgentSpec;
 use silk_acp::{AcpConfig, EngineFactory};
 use silk_core::engine::{CancelToken, GenParams, ModelError, RequestStats};
 use silk_core::fake::{FakeEngine, Reply};
@@ -35,6 +39,7 @@ use silk_nodes::kinds::acp_agent::{
     AcpAgentKernel, AGENT_CONTROL, ARGS_CONTROL, COMMAND_CONTROL, CWD_PORT, DONE_PORT, EVENTS_PORT,
     PROMPT_PORT, RESPONSE_PORT, RUN_PORT, SESSION_PORT, TIMEOUT_CONTROL,
 };
+use silk_nodes::kinds::talk::TalkEdit;
 use silk_nodes::{
     ActionOutcome, ComputeOutcome, DetachedOutcome, Frame, Outputs, PortValues, RecordingDetachedLive,
     RecordingSink, SilkCx, SilkKernel,
@@ -49,12 +54,17 @@ const PEER_FLAG: &str = "--acp-peer";
 const WAIT: Duration = Duration::from_secs(20);
 
 fn main() {
+    if std::env::args().any(|arg| arg == scripted::FLAG) {
+        scripted::peer();
+        return;
+    }
     if std::env::args().any(|arg| arg == PEER_FLAG) {
         peer();
         return;
     }
     scenario();
-    println!("silk.acp_agent: the execution scenario passed");
+    scripted_scenarios();
+    println!("silk.acp_agent: execution, session, choice, and option scenarios passed");
 }
 
 // ---------------------------------------------------------------- the agent
@@ -125,7 +135,7 @@ impl AgentEngine for Asked {
             .iter()
             .rev()
             .find(|message| message.role == Role::User)
-            .map(|message| message.content.to_ascii_lowercase())
+            .map(|message| message.content.lines().last().unwrap_or(&message.content).to_ascii_lowercase())
             .unwrap_or_default();
         // Refilled only when the last turn used its replies up: a round
         // boundary of the same turn must read the next one, not start over.
@@ -190,6 +200,27 @@ impl Bench {
             .with(COMMAND_CONTROL, peer.to_string_lossy().to_string())
             .with(ARGS_CONTROL, format!("{PEER_FLAG} \"{}\"", self.kept.display()))
             .with(TIMEOUT_CONTROL, 60)
+    }
+
+    fn spec_inputs(&self, prompt: &str, spec: AgentSpec) -> PortValues {
+        let args = spec.args.iter().map(|arg| format!("\"{arg}\"")).collect::<Vec<_>>().join(" ");
+        PortValues::new()
+            .with(PROMPT_PORT, prompt)
+            .with(AGENT_CONTROL, "custom")
+            .with(CWD_PORT, self.work.to_string_lossy().to_string())
+            .with(COMMAND_CONTROL, spec.command.to_string_lossy().to_string())
+            .with(ARGS_CONTROL, args)
+            .with(TIMEOUT_CONTROL, 60)
+    }
+
+    fn scripted_inputs(&self, prompt: &str, log: &Path, no_cursors: bool) -> PortValues {
+        self.spec_inputs(prompt, scripted::spec(log, no_cursors))
+    }
+
+    fn edit(&self, kernel: &mut AcpAgentKernel, edit: &TalkEdit) -> Option<String> {
+        let mut sink = RecordingSink::new();
+        let mut cx = SilkCx::new(&self.runtime, NODE, &mut sink);
+        kernel.edit_talk(edit, &mut cx).expect("the conversation edit succeeds")
     }
 
     /// Start a run as the plugin does.
@@ -303,9 +334,24 @@ fn a_live_run_asks_and_is_answered(bench: &Bench, kernel: &mut AcpAgentKernel) -
     assert!(line.contains("follows its own rules"), "the peer has no modes, and the line says so: {line}");
     let roles: Vec<&str> =
         state["history"].as_array().unwrap().iter().filter_map(|turn| turn["role"].as_str()).collect();
-    assert_eq!(roles, ["user", "assistant", "tool", "assistant"]);
+    assert_eq!(roles, ["user", "assistant", "assistant", "tool", "assistant"]);
     let session = outputs.get(SESSION_PORT).and_then(Value::as_str).expect("a session id").to_string();
-    assert_eq!(state["acp"]["session"], session.as_str());
+    assert_eq!(state["session"], session.as_str());
+    assert!(state.get("acp").is_none(), "the released acp key is not written");
+    let history = state["history"].as_array().unwrap();
+    assert!(history.iter().all(|turn| turn["id"].is_string() && turn["at"].is_string()));
+    let events = live.streams(EVENTS_PORT);
+    let event = |kind: &str| events.iter().find(|event| event["type"] == kind).unwrap();
+    let at = |event: &Value| json!(silk_ledger::time::iso_at(event["ts"].as_f64().unwrap()).unwrap());
+    assert_eq!(history[0]["at"], at(event("run.prompt")), "the user turn was sent at the prompt event");
+    let call = history
+        .iter()
+        .find(|turn| turn["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty()))
+        .unwrap();
+    assert_eq!(call["at"], at(event("tool.call")), "the call keeps the time it was told");
+    let result = history.iter().find(|turn| turn["role"] == "tool").unwrap();
+    assert_eq!(result["at"], at(event("tool.result")), "the answer keeps the time it came");
+    assert!(history[1]["at"].as_str().unwrap().contains('T'), "the first text has its own RFC 3339 time");
     assert!(bench.runtime.runs.is_empty(), "the run left the registry");
     session
 }
@@ -323,6 +369,7 @@ fn a_denied_call_changes_nothing(bench: &Bench, kernel: &mut AcpAgentKernel, ses
 
 /// A host without detached runs gets the same, told when it is over.
 fn one_call_answers_the_same(bench: &Bench, kernel: &mut AcpAgentKernel, session: &str) {
+    let before = kernel.get_state()["history"].clone();
     let decisions = bench.runtime.decisions.clone();
     let person = std::thread::spawn(move || {
         let asked = until("a question", || decisions.list().into_iter().next());
@@ -335,6 +382,14 @@ fn one_call_answers_the_same(bench: &Bench, kernel: &mut AcpAgentKernel, session
     assert_eq!(outputs.get(RESPONSE_PORT), Some(&json!("Writing it. Done. ")));
     assert_eq!(outputs.get(SESSION_PORT), Some(&json!(session)));
     assert_eq!(outputs.get(EVENTS_PORT).unwrap()["stop_reason"], "end_turn");
+    let after = kernel.get_state();
+    for (old, new) in before.as_array().unwrap().iter().zip(after["history"].as_array().unwrap()) {
+        assert_eq!(
+            (&old["id"], &old["at"]),
+            (&new["id"], &new["at"]),
+            "the second run leaves the old turns stable"
+        );
+    }
     let pulsed = |frame: &Frame| matches!(frame, Frame::Pulse { port, .. } if port == DONE_PORT);
     assert_eq!(sink.frames().iter().filter(|frame| pulsed(frame)).count(), 1);
 }
@@ -404,15 +459,344 @@ fn a_saved_node_opens_its_session_again(
 
     // A session nobody knows any more is a new one, and the person is told.
     let mut lost = state;
-    lost["acp"]["session"] = json!("no-such-session");
+    lost["session"] = json!("no-such-session");
     let mut kernel = AcpAgentKernel::default();
     kernel.set_state(&lost);
     let live = bench.start(&mut kernel, &bench.inputs("write a note"));
     bench.runtime.decisions.answer(&bench.question(&live).id, Decision::AllowOnce);
     let (outputs, line, _) = ended(&live);
     assert_ne!(outputs.get(SESSION_PORT), Some(&json!(session)));
-    assert!(line.contains("does not know the messages before"), "{line}");
+    assert!(line.contains("got the conversation so far as text"), "{line}");
     kernel
+}
+
+fn scripted_run(
+    bench: &Bench,
+    kernel: &mut AcpAgentKernel,
+    prompt: &str,
+    log: &Path,
+    no_cursors: bool,
+) -> (Outputs, String, Value) {
+    let live = bench.start(kernel, &bench.scripted_inputs(prompt, log, no_cursors));
+    ended(&live)
+}
+
+fn scripted_scenarios() {
+    let state = tempfile::tempdir().expect("a temporary root");
+    let config = RuntimeConfig::at(state.path().join("silk")).environment_only();
+    let bench = Bench {
+        runtime: SilkRuntime::builder().config(config).build().expect("a Silk runtime"),
+        work: state.path().join("work"),
+        kept: state.path().join("unused"),
+    };
+    std::fs::create_dir_all(&bench.work).unwrap();
+    forks_and_switches_without_a_new_process(&bench, &state.path().join("fork-log"));
+    rewinds_fork_all_and_restart(&bench, &state.path().join("rewind-log"));
+    an_agent_without_cursors_gets_the_conversation_as_text(&bench, &state.path().join("text-log"));
+    choices_usage_and_picks_survive_the_run(&bench, &state.path().join("choices-log"));
+    a_released_state_goes_on_with_its_session(&bench, &state.path().join("state-log"));
+    option_ask_is_shared_cached_and_closed(&bench, &state.path().join("ask-log"));
+    let report = bench.runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
+    assert!(report.unfinished().is_empty(), "{}", report.describe());
+    drop(state);
+}
+
+fn forks_and_switches_without_a_new_process(bench: &Bench, log: &Path) {
+    let mut kernel = AcpAgentKernel::default();
+    let (_, _, first) = scripted_run(bench, &mut kernel, "first", log, false);
+    let first_conv = first["conv_id"].as_str().unwrap().to_string();
+    let first_session = first["session"].as_str().unwrap().to_string();
+    let first_cursor = first["history"][0]["cursor"]["id"].as_str().unwrap().to_string();
+    assert_ne!(
+        first["last_cursor"]["id"].as_str(),
+        Some(first_cursor.as_str()),
+        "the post-output cursor is newer"
+    );
+    assert!(kernel.talk().unwrap().lock().unwrap().cursors);
+    let talk = kernel.talk().unwrap();
+    let saved = kernel.get_state();
+    kernel.set_state(&saved);
+    assert!(Arc::ptr_eq(&talk, &kernel.talk().unwrap()), "set_state keeps the same shared Talk");
+
+    let (_, _, second) = scripted_run(bench, &mut kernel, "second", log, false);
+    assert_eq!(second["session"], json!(first_session));
+    let second_user = &second["history"][2];
+    let second_id = second_user["id"].as_str().unwrap().to_string();
+    let second_cursor = second_user["cursor"]["id"].as_str().unwrap().to_string();
+    let stable: Vec<(Value, Value)> = second["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|turn| (turn["id"].clone(), turn["at"].clone()))
+        .collect();
+    assert!(stable.iter().all(|(id, at)| id.is_string() && at.is_string()));
+
+    let draft = bench.edit(&mut kernel, &TalkEdit::Fork { entry: second_id });
+    assert_eq!(draft.as_deref(), Some("second"));
+    let (outputs, _, forked) = scripted_run(bench, &mut kernel, "third", log, false);
+    let fork_session = outputs.get(SESSION_PORT).and_then(Value::as_str).unwrap().to_string();
+    assert_ne!(fork_session, first_session);
+    assert!(forked["origin"].is_null(), "the opened fork consumes its origin");
+    let requests = scripted::requests(log);
+    let fork_at = requests.iter().position(|request| request["request"] == "session/fork").unwrap();
+    let fork = &requests[fork_at];
+    assert_eq!(fork["session"], json!(first_session));
+    assert_eq!(fork["cursor"], json!(second_cursor));
+    assert!(
+        requests[..fork_at].iter().all(|request| request["request"] != "session/load"),
+        "fork comes without a load or resume"
+    );
+    assert_eq!(requests.iter().filter(|request| request["request"] == "initialize").count(), 1);
+
+    bench.edit(&mut kernel, &TalkEdit::Switch { branch: first_conv });
+    let (outputs, _, back) = scripted_run(bench, &mut kernel, "fourth", log, false);
+    assert_eq!(outputs.get(SESSION_PORT), Some(&json!(first_session)));
+    let requests = scripted::requests(log);
+    let load = requests.iter().rfind(|request| request["request"] == "session/load").unwrap();
+    assert_eq!(load["session"], json!(first_session));
+    assert_eq!(load["pid"], fork["pid"], "switching back keeps the same child process");
+    assert_eq!(requests.iter().filter(|request| request["request"] == "initialize").count(), 1);
+    for (turn, (id, at)) in back["history"].as_array().unwrap().iter().zip(stable) {
+        assert_eq!((&turn["id"], &turn["at"]), (&id, &at), "a later run preserves ids and times");
+    }
+}
+
+fn rewinds_fork_all_and_restart(bench: &Bench, log: &Path) {
+    let mut kernel = AcpAgentKernel::default();
+    let (_, _, _) = scripted_run(bench, &mut kernel, "first", log, false);
+    let (_, _, second) = scripted_run(bench, &mut kernel, "second", log, false);
+    let second_id = second["history"][2]["id"].as_str().unwrap().to_string();
+    let second_cursor = second["history"][2]["cursor"]["id"].as_str().unwrap().to_string();
+    let old_session = second["session"].as_str().unwrap().to_string();
+
+    let draft = bench.edit(&mut kernel, &TalkEdit::Rewind { entry: second_id });
+    assert_eq!(draft.as_deref(), Some("second"));
+    let (outputs, _, rewound) = scripted_run(bench, &mut kernel, "after rewind", log, false);
+    assert_ne!(outputs.get(SESSION_PORT).and_then(Value::as_str), Some(old_session.as_str()));
+    let requests = scripted::requests(log);
+    let fork = requests.iter().rfind(|request| request["request"] == "session/fork").unwrap();
+    assert_eq!(fork["session"], json!(old_session));
+    assert_eq!(fork["cursor"], json!(second_cursor));
+
+    let first_id = rewound["history"][0]["id"].as_str().unwrap().to_string();
+    let draft = bench.edit(&mut kernel, &TalkEdit::Rewind { entry: first_id });
+    assert_eq!(draft.as_deref(), Some("first"));
+    let empty = kernel.get_state();
+    assert_eq!(empty["history"], json!([]));
+    assert!(empty["origin"].is_null());
+    assert!(empty["session"].is_null(), "an empty cut has no old session");
+    let (_, line, empty) = scripted_run(bench, &mut kernel, "empty", log, false);
+    assert!(!line.contains("got the conversation so far as text"), "{line}");
+    let requests = scripted::requests(log);
+    let prompt = requests.iter().rfind(|request| request["request"] == "session/prompt").unwrap();
+    assert_eq!(prompt["text"], "empty", "an empty rewind sends no history prefix");
+
+    let last_id = empty["history"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let old_session = empty["session"].as_str().unwrap().to_string();
+    let draft = bench.edit(&mut kernel, &TalkEdit::Fork { entry: last_id });
+    assert_eq!(draft, None, "the last entry cuts nothing and carries no draft");
+    let origin = kernel.get_state();
+    assert_eq!(origin["origin"]["session"], json!(old_session));
+    assert!(origin["origin"]["cursor"].is_null());
+    let (_, _, whole) = scripted_run(bench, &mut kernel, "whole", log, false);
+    let requests = scripted::requests(log);
+    let fork = requests.iter().rfind(|request| request["request"] == "session/fork").unwrap();
+    assert!(fork["cursor"].is_null(), "a fork at the last entry forks the whole session");
+    let prompt = requests.iter().rfind(|request| request["request"] == "session/prompt").unwrap();
+    assert_eq!(prompt["text"], "whole");
+
+    let restart_id = whole["history"][2]["id"].as_str().unwrap().to_string();
+    let restart_cursor = whole["history"][2]["cursor"]["id"].as_str().unwrap().to_string();
+    let restart_session = whole["session"].as_str().unwrap().to_string();
+    bench.edit(&mut kernel, &TalkEdit::Fork { entry: restart_id });
+    let saved = kernel.get_state();
+    assert_eq!(saved["origin"]["cursor"], json!(restart_cursor));
+    drop(kernel);
+    let before = scripted::requests(log).len();
+    let mut kernel = AcpAgentKernel::default();
+    kernel.set_state(&saved);
+    let (_, _, restarted) = scripted_run(bench, &mut kernel, "restarted", log, false);
+    assert!(restarted["origin"].is_null());
+    let requests = scripted::requests(log);
+    let new_requests = &requests[before..];
+    let fork_at = new_requests.iter().position(|request| request["request"] == "session/fork").unwrap();
+    let fork = &new_requests[fork_at];
+    assert_eq!(fork["session"], json!(restart_session));
+    assert_eq!(fork["cursor"], json!(restart_cursor));
+    assert!(
+        new_requests[..fork_at]
+            .iter()
+            .all(|request| { request["request"] != "session/load" && request["request"] != "session/new" }),
+        "a restored origin forks before load, resume, or new session"
+    );
+}
+
+fn an_agent_without_cursors_gets_the_conversation_as_text(bench: &Bench, log: &Path) {
+    let mut kernel = AcpAgentKernel::default();
+    let (_, _, _) = scripted_run(bench, &mut kernel, "first", log, true);
+    let (_, _, second) = scripted_run(bench, &mut kernel, "second", log, true);
+    let old_session = second["session"].as_str().unwrap().to_string();
+    assert!(second["history"].as_array().unwrap().iter().all(|turn| turn["cursor"].is_null()));
+    assert!(!kernel.talk().unwrap().lock().unwrap().cursors);
+    let second_id = second["history"][2]["id"].as_str().unwrap().to_string();
+    bench.edit(&mut kernel, &TalkEdit::Rewind { entry: second_id });
+    let cut = kernel.get_state();
+    assert!(cut["origin"].is_null());
+    assert!(cut["session"].is_null(), "a cut without a cursor drops the session");
+
+    let (outputs, line, state) = scripted_run(bench, &mut kernel, "third", log, true);
+    assert_ne!(outputs.get(SESSION_PORT).and_then(Value::as_str), Some(old_session.as_str()));
+    assert!(line.contains("It started a new session and got the conversation so far as text."), "{line}");
+    let requests = scripted::requests(log);
+    let prompt = requests.iter().rfind(|request| request["request"] == "session/prompt").unwrap();
+    let sent = prompt["text"].as_str().unwrap();
+    assert!(sent.starts_with("This is the conversation so far. Continue it."), "{sent}");
+    assert!(sent.contains("User: first") && sent.contains("Assistant: Ok"), "{sent}");
+    assert!(sent.ends_with("third"), "{sent}");
+    assert!(
+        state["history"].as_array().unwrap().iter().all(|turn| {
+            !turn["content"].as_str().unwrap_or_default().contains("This is the conversation so far")
+        }),
+        "the Transcript keeps only the person's own message"
+    );
+    assert_eq!(
+        state["history"].as_array().unwrap().iter().rfind(|turn| turn["role"] == "user").unwrap()["content"],
+        "third"
+    );
+}
+
+fn choices_usage_and_picks_survive_the_run(bench: &Bench, log: &Path) {
+    let mut kernel = AcpAgentKernel::default();
+    let talk = kernel.talk().unwrap();
+    {
+        let mut held = talk.lock().unwrap();
+        held.picks.insert("model".into(), "opus".into());
+        held.picks.insert("effort".into(), "medium".into());
+    }
+    let (_, _, chosen) = scripted_run(bench, &mut kernel, "choices", log, false);
+    let requests = scripted::requests(log);
+    let set: Vec<&Value> =
+        requests.iter().filter(|request| request["request"] == "session/set_config_option").collect();
+    assert_eq!(set.len(), 2);
+    assert_eq!((set[0]["choice"].as_str(), set[0]["value"].as_str()), (Some("model-id"), Some("opus")));
+    assert_eq!((set[1]["choice"].as_str(), set[1]["value"].as_str()), (Some("effort-id"), Some("medium")));
+    assert_eq!(chosen["model"], "Opus");
+    assert_eq!(chosen["usage"], json!({"used": 1234, "size": 200000}));
+    assert_eq!(chosen["options_agent"], "custom");
+    assert_eq!(chosen["picks"]["model"], "opus");
+    assert_eq!(chosen["picks"]["effort"], "medium");
+    let option = |state: &Value, id: &str| {
+        state["options"].as_array().unwrap().iter().find(|option| option["id"] == id).unwrap().clone()
+    };
+    assert_eq!(option(&chosen, "model")["value"], "opus");
+    assert_eq!(option(&chosen, "effort")["value"], "medium");
+
+    talk.lock().unwrap().picks.insert("model".into(), "missing".into());
+    let (_, line, unknown) = scripted_run(bench, &mut kernel, "unknown", log, false);
+    assert!(line.contains("It has no model 'missing' and uses Opus."), "{line}");
+    assert!(unknown["picks"].get("model").is_none(), "the unknown pick is dropped");
+
+    {
+        let mut held = talk.lock().unwrap();
+        held.picks.insert("model".into(), String::new());
+        held.picks.insert("effort".into(), String::new());
+    }
+    let (_, _, reset) = scripted_run(bench, &mut kernel, "reset", log, false);
+    assert_eq!(reset["model"], "Sonnet");
+    assert_eq!(option(&reset, "model")["value"], "sonnet");
+    assert_eq!(option(&reset, "effort")["value"], "high");
+    assert_eq!(reset["picks"]["model"], "");
+    assert_eq!(reset["picks"]["effort"], "");
+
+    let live = bench.start(&mut kernel, &bench.scripted_inputs("wait", log, false));
+    until("the agent's live model update", || {
+        (talk.lock().unwrap().model.as_deref() == Some("Opus")).then_some(())
+    });
+    talk.lock().unwrap().picks.insert("effort".into(), "low".into());
+    let (_, _, during) = ended(&live);
+    assert!(
+        live.streams(EVENTS_PORT).iter().all(|event| event["type"] == "run.prompt"),
+        "usage, cursors and config updates are not transcript events"
+    );
+    assert_eq!(during["picks"]["effort"], "low", "a pick made during the run survives its end");
+    assert_eq!(during["picks"]["model"], "");
+    assert_eq!(during["model"], "Opus");
+    assert_eq!(during["usage"], json!({"used": 1234, "size": 200000}));
+}
+
+fn a_released_state_goes_on_with_its_session(bench: &Bench, log: &Path) {
+    let mut kernel = AcpAgentKernel::default();
+    let (_, _, state) = scripted_run(bench, &mut kernel, "first", log, false);
+    let session = state["session"].as_str().unwrap().to_string();
+    let released = json!({
+        "conv_id": state["conv_id"],
+        "history": state["history"],
+        "acp": {"session": state["session"], "agent": state["agent"], "cwd": state["cwd"]},
+        "pending_prompt": null
+    });
+    drop(kernel);
+    let mut restored = AcpAgentKernel::default();
+    restored.set_state(&released);
+    let migrated = restored.get_state();
+    assert_eq!(migrated["session"], json!(session));
+    assert_eq!(migrated["agent"], state["agent"]);
+    assert_eq!(migrated["cwd"], state["cwd"]);
+    assert!(migrated.get("acp").is_none(), "the old key is migrated, not written again");
+    let (outputs, line, _) = scripted_run(bench, &mut restored, "second", log, false);
+    assert_eq!(outputs.get(SESSION_PORT), Some(&json!(session)), "{line}");
+    assert!(!line.contains("got the conversation so far as text"), "{line}");
+    let requests = scripted::requests(log);
+    let load = requests.iter().rfind(|request| request["request"] == "session/load").unwrap();
+    assert_eq!(load["session"], json!(session));
+}
+
+fn option_ask_is_shared_cached_and_closed(bench: &Bench, log: &Path) {
+    use std::sync::Barrier;
+
+    let handle = bench.runtime.handle().clone();
+    let barrier = Arc::new(Barrier::new(3));
+    let mut callers = Vec::new();
+    for _ in 0..2 {
+        let handle = handle.clone();
+        let barrier = barrier.clone();
+        let spec = scripted::spec(log, false);
+        callers.push(std::thread::spawn(move || {
+            barrier.wait();
+            silk_nodes::kinds::acp_options::ask_with_spec("silk", &handle, spec)
+        }));
+    }
+    barrier.wait();
+    for caller in callers {
+        let options = caller.join().expect("the option caller").expect("the options");
+        assert_eq!(options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(), ["model", "effort"]);
+        assert_eq!(options[0].value, "sonnet");
+        assert_eq!(options[1].value, "high");
+    }
+    until("the option peer's shutdown", || {
+        scripted::requests(log).iter().any(|request| request["request"] == "bye").then_some(())
+    });
+    let requests = scripted::requests(log);
+    assert_eq!(
+        requests.iter().filter(|request| request["request"] == "initialize").count(),
+        1,
+        "two callers share one program"
+    );
+    assert_eq!(requests.iter().filter(|request| request["request"] == "session/new").count(), 1);
+    assert!(!requests.iter().any(|request| request["request"] == "session/prompt"), "ask sends no prompt");
+
+    let cached = silk_nodes::kinds::acp_options::ask_with_spec("silk", &handle, scripted::spec(log, false))
+        .expect("the cached options");
+    assert_eq!(cached.len(), 2);
+    let requests = scripted::requests(log);
+    assert_eq!(
+        requests.iter().filter(|request| request["request"] == "initialize").count(),
+        1,
+        "the second answer is cached"
+    );
+    assert_eq!(requests.iter().filter(|request| request["request"] == "bye").count(), 1);
+    assert!(silk_nodes::kinds::acp_options::ask("custom", &handle).unwrap_err().contains("custom"));
+    assert!(silk_nodes::kinds::acp_options::ask("claude", &handle).unwrap_err().contains("no agent"));
+    assert_eq!(scripted::requests(log).len(), requests.len(), "refused names start nothing");
 }
 
 /// The streamed pieces of a text as one.

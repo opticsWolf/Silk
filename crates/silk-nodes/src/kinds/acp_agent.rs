@@ -23,12 +23,12 @@
 //! `runtime.decisions`, the one inbox every run uses. A mode that cannot be set
 //! ends the run instead of letting the agent do more than was allowed.
 //!
-//! ## One connection, one session
+//! ## One connection, many branch sessions
 //!
-//! The child process and its session stay open between runs: the session is the
-//! agent's memory of the conversation. Clear opens a new one. The state saved
-//! with the graph has the conversation for the panel and the session's name, and
-//! the next start asks the agent to open that session again.
+//! The child process stays open between runs. Each branch names the agent
+//! session that continues it; switching branches changes the session in the same
+//! connection. Clear opens a new session for the current branch only. The shared
+//! [`Talk`] is the conversation the panel reads and the state saved with the graph.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -48,8 +48,10 @@ use crate::registry::KindEntry;
 use crate::sinks::{Frame, RecordingDetachedLive};
 
 use super::acp_presets::{launch, Approval, Preset};
-use super::acp_run::{lock, AcpJob, Order, Resume, SharedMemory, LAUNCH_WAIT};
+use super::acp_run::{lock, AcpJob, Order, SharedMemory, LAUNCH_WAIT};
+use super::acp_session::Resume;
 use super::prompt::{self, ACTION_CLEAR, ACTION_STOP, MODE_INTERRUPT, MODE_STEER};
+use super::talk::{SharedTalk, Talk, TalkEdit};
 use super::{controls, parse_declaration};
 
 /// The kind's declaration (`declarations/silk.acp_agent.json`).
@@ -116,7 +118,18 @@ pub fn new_conversation() -> String {
     format!("acp-conv-{}", next_id())
 }
 
+/// A new conversation id that no branch in *talk* already has.
+pub fn fresh_conversation(talk: &Talk) -> String {
+    loop {
+        let id = new_conversation();
+        if talk.branches().iter().all(|branch| branch.id != id) {
+            return id;
+        }
+    }
+}
+
 /// The `silk.acp_agent` kernel.
+#[derive(Default)]
 pub struct AcpAgentKernel {
     /// The connection and the conversation, shared with the run.
     memory: SharedMemory,
@@ -124,21 +137,14 @@ pub struct AcpAgentKernel {
     active: Option<RunId>,
 }
 
-impl Default for AcpAgentKernel {
-    fn default() -> Self {
-        let memory = SharedMemory::default();
-        lock(&memory).conv = new_conversation();
-        AcpAgentKernel { memory, active: None }
-    }
-}
-
 impl std::fmt::Debug for AcpAgentKernel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let memory = lock(&self.memory);
+        let talk = lock(&memory.talk);
         f.debug_struct("AcpAgentKernel")
             .field("active", &self.active)
             .field("connected", &memory.connection.is_some())
-            .field("turns", &memory.history.len())
+            .field("turns", &talk.current().turns.len())
             .finish()
     }
 }
@@ -253,17 +259,64 @@ impl SilkKernel for AcpAgentKernel {
         lock(&self.memory).to_state()
     }
 
-    fn set_state(&mut self, state: &Value) {
-        let text = |name: &str| state[name].as_str().filter(|text| !text.is_empty()).map(str::to_string);
-        let mut memory = lock(&self.memory);
-        let conv = text("conv_id").unwrap_or_else(new_conversation);
-        if memory.conv != conv {
-            // Another conversation: the open session belongs to the one before.
-            memory.forget(conv);
+    fn talk(&self) -> Option<SharedTalk> {
+        Some(lock(&self.memory).talk.clone())
+    }
+
+    fn restore_talk(&mut self, _cx: &mut SilkCx<'_>) -> Result<(), NodeError> {
+        // ACP turns live in Talk; this kind has no separate transcript ledger.
+        Ok(())
+    }
+
+    fn edit_talk(&mut self, edit: &TalkEdit, _cx: &mut SilkCx<'_>) -> Result<Option<String>, NodeError> {
+        let memory = lock(&self.memory);
+        let mut talk = lock(&memory.talk);
+        let now = silk_ledger::now_timestamp();
+        let error = |error: super::talk::TalkError| NodeError::new(error.message);
+        match edit {
+            TalkEdit::Fork { entry } => {
+                let id = fresh_conversation(&talk);
+                talk.fork(entry, id, &now).map_err(error)
+            }
+            TalkEdit::Rewind { entry } => talk.rewind(entry, &now).map_err(error),
+            TalkEdit::Switch { branch } => {
+                talk.switch(branch).map_err(error)?;
+                Ok(None)
+            }
+            TalkEdit::Remove { branch } => {
+                talk.remove(branch).map_err(error)?;
+                Ok(None)
+            }
         }
-        memory.history = state["history"].as_array().cloned().unwrap_or_default();
-        memory.resume = Resume::from_value(&state["acp"]);
-        memory.pending = text("pending_prompt");
+    }
+
+    fn set_state(&mut self, state: &Value) {
+        let mut normalized = state.clone();
+        if let Some(resume) = Resume::from_value(&normalized["acp"]) {
+            normalized["session"] = json!(resume.session);
+            normalized["agent"] = json!(resume.agent);
+            normalized["cwd"] = json!(resume.cwd);
+        }
+        if let Some(fields) = normalized.as_object_mut() {
+            fields.remove("acp");
+        }
+        let pending =
+            normalized["pending_prompt"].as_str().filter(|text| !text.is_empty()).map(str::to_string);
+        if let Some(fields) = normalized.as_object_mut() {
+            fields.remove("pending_prompt");
+        }
+        let conv = normalized["conv_id"].as_str().unwrap_or_default().to_string();
+        let mut memory = lock(&self.memory);
+        let same = lock(&memory.talk).current().id == conv;
+        if !same {
+            // Another current conversation: its open session belongs to the one before.
+            memory.connection = None;
+        }
+        *lock(&memory.talk) = Talk::from_state(&normalized);
+        memory.pending = pending;
+        memory.run = None;
+        memory.clear = false;
+        self.active = None;
     }
 }
 
@@ -297,14 +350,16 @@ impl AcpAgentKernel {
             .runs
             .start(spec)
             .map_err(|error| NodeError::new(format!("this agent cannot start a run: {error}")))?;
-        {
+        let branch = {
             let mut memory = lock(&self.memory);
             memory.run = Some(run_id.clone());
             memory.pending = None;
             memory.clear = false;
-        }
+            let branch = lock(&memory.talk).current().clone();
+            branch
+        };
         self.active = Some(run_id.clone());
-        Ok((AcpJob { runtime, order, memory: self.memory.clone(), run_id }, registration))
+        Ok((AcpJob { runtime, order, memory: self.memory.clone(), run_id, branch }, registration))
     }
 
     /// The live run, when there is one.
@@ -327,14 +382,22 @@ impl AcpAgentKernel {
         }
     }
 
-    /// Forget the conversation, now or as soon as the run ends.
+    /// Clear only the current branch, now or as soon as the run ends.
     fn clear(&mut self, cx: &mut SilkCx<'_>) {
         if self.running(cx).is_some() {
             lock(&self.memory).clear = true;
             show(cx, "Clear queued: this happens when the run ends.");
             return;
         }
-        lock(&self.memory).forget(new_conversation());
+        {
+            let mut memory = lock(&self.memory);
+            let mut talk = lock(&memory.talk);
+            let conv = fresh_conversation(&talk);
+            talk.clear(conv);
+            drop(talk);
+            memory.pending = None;
+            memory.clear = false;
+        }
         cx.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
         show(cx, "Conversation cleared: the next run starts a new session.");
     }
@@ -513,11 +576,12 @@ mod tests {
             "history": [{"role": "user", "content": "hi"}],
             "acp": {"session": "s1", "agent": "opencode x", "cwd": "/w"},
         }));
-        assert_eq!(kernel.get_state()["acp"]["session"], "s1");
+        assert_eq!(kernel.get_state()["session"], "s1");
+        assert!(kernel.get_state().get("acp").is_none(), "the released key is not written");
         kernel.on_action("btn_clear", &mut cx).unwrap();
         let state = kernel.get_state();
         assert_ne!(state["conv_id"], "c1");
-        assert_eq!((&state["history"], &state["acp"]), (&json!([]), &Value::Null));
+        assert_eq!((&state["history"], &state["session"]), (&json!([]), &Value::Null));
     }
 
     #[test]

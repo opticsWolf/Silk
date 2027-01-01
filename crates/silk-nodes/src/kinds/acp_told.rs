@@ -7,7 +7,9 @@
 //! else in Silk reads a run as [`silk.agent`](super::agent) tells it: streamed
 //! text, and `{type, seq, ts, body}` events of which `run.prompt`, `tool.call`
 //! and `tool.result` become rows of the Transcript panel. [`Told`] turns the
-//! first into the second and keeps the conversation for the node's state.
+//! first into the second and keeps the timestamped conversation for the node's
+//! state. Answer text and its tool calls are separate rows, so each keeps the
+//! time it happened; a user turn keeps the cursor from before the first output.
 //!
 //! One thing is not one to one. An agent may announce a call while it still writes
 //! the arguments, and send them piece by piece with later updates. A row of the
@@ -23,6 +25,7 @@ use silk_core::Message;
 use silk_wire::ToolCall;
 
 use super::chat_turn::ChatTurn;
+use super::talk::Origin;
 
 /// How much of one tool's arguments or answer the node's state keeps. The live
 /// transcript shows all of it; the state is saved with the graph.
@@ -94,9 +97,12 @@ impl Call {
 pub struct Told {
     seq: u64,
     calls: Vec<Call>,
-    /// The answer's text since the last row.
+    /// The answer's text since the last row, and when its first words came.
     text: String,
-    turns: Vec<Message>,
+    text_at: Option<String>,
+    turns: Vec<Value>,
+    /// The new user turn a pre-output cursor belongs to.
+    cursor_turn: Option<usize>,
     tools: usize,
     /// The steps of this run, for the turn it ends as.
     turn: ChatTurn,
@@ -105,8 +111,7 @@ pub struct Told {
 impl Told {
     /// Go on with a conversation that was kept as [`turns`](Self::turns).
     pub fn with_history(history: &[Value]) -> Self {
-        let turns = history.iter().filter_map(|turn| serde_json::from_value(turn.clone()).ok()).collect();
-        Told { turns, ..Told::default() }
+        Told { turns: history.to_vec(), ..Told::default() }
     }
 
     /// How many tools were used.
@@ -117,7 +122,7 @@ impl Told {
     /// The conversation for the node's state, shortened to what it may keep.
     pub fn turns(&self) -> Vec<Value> {
         let skip = self.turns.len().saturating_sub(KEPT_TURNS);
-        self.turns[skip..].iter().filter_map(|turn| serde_json::to_value(turn).ok()).collect()
+        self.turns[skip..].to_vec()
     }
 
     /// The steps of this run so far.
@@ -132,8 +137,20 @@ impl Told {
 
     /// What the person asked: the run's prompt, or a message sent while it ran.
     pub fn asked(&mut self, text: &str, first: bool) -> Value {
-        self.turns.push(Message::user(text));
-        self.event(if first { "run.prompt" } else { "run.steered" }, json!({"text": text}))
+        let (event, at) =
+            self.event_at(if first { "run.prompt" } else { "run.steered" }, json!({"text": text}));
+        self.push_turn(Message::user(text), at);
+        self.cursor_turn = self.turns.len().checked_sub(1);
+        event
+    }
+
+    /// Put a cursor on the new user turn while the agent has sent no output.
+    /// Later cursors are remembered on the branch, but do not move this cut.
+    pub fn cursor(&mut self, origin: &Origin) {
+        let (Some(at), Some(cursor)) = (self.cursor_turn, origin.cursor.as_deref()) else { return };
+        if let Some(turn) = self.turns.get_mut(at) {
+            turn["cursor"] = json!({"session": origin.session.clone(), "id": cursor});
+        }
     }
 
     /// What *update* says, in order.
@@ -145,14 +162,28 @@ impl Told {
                 let text = block_text(&raw["content"]);
                 if !text.is_empty() {
                     self.tell_waiting(&mut out);
+                    self.cursor_turn = None;
+                    if self.text.is_empty() {
+                        self.text_at = Some(now_at());
+                    }
                     self.text.push_str(&text);
                     out.push(Heard::Text(text));
                 }
             }
-            SessionUpdate::AgentThoughtChunk(_) => out.push(Heard::Thinking),
+            SessionUpdate::AgentThoughtChunk(_) => {
+                self.cursor_turn = None;
+                out.push(Heard::Thinking);
+            }
             // The prompt again, from agents that repeat it.
             SessionUpdate::UserMessageChunk(_) => {}
-            SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_) => self.call(&raw, &mut out),
+            SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_) => {
+                self.cursor_turn = None;
+                self.call(&raw, &mut out);
+            }
+            // These change the shared session state, not the Transcript.
+            SessionUpdate::UsageUpdate(_)
+            | SessionUpdate::CursorUpdate(_)
+            | SessionUpdate::ConfigOptionUpdate(_) => {}
             _ => out.push(Heard::Event(self.event("acp.update", raw))),
         }
         out
@@ -184,18 +215,41 @@ impl Told {
     pub fn ended(&mut self, cut: bool) -> Vec<Heard> {
         let mut out = Vec::new();
         self.tell_waiting(&mut out);
-        let text = std::mem::take(&mut self.text);
-        if !text.trim().is_empty() {
-            self.turns.push(Message { partial: cut, ..Message::assistant(text) });
-        }
+        self.flush_text(cut);
+        self.cursor_turn = None;
         self.calls.clear();
         out
     }
 
     fn event(&mut self, kind: &str, body: Value) -> Value {
+        self.event_at(kind, body).0
+    }
+
+    /// An event and the RFC 3339 time its saved turn carries, from one clock read.
+    fn event_at(&mut self, kind: &str, body: Value) -> (Value, String) {
         self.seq += 1;
         self.turn.note(kind, &body);
-        json!({"type": kind, "seq": self.seq, "ts": super::clock::now(), "body": body})
+        let ts = super::clock::now();
+        let at = silk_ledger::time::iso_at(ts).unwrap_or_else(silk_ledger::now_timestamp);
+        (json!({"type": kind, "seq": self.seq, "ts": ts, "body": body}), at)
+    }
+
+    fn push_turn(&mut self, message: Message, at: String) {
+        if let Ok(mut turn) = serde_json::to_value(message) {
+            turn["at"] = json!(at);
+            self.turns.push(turn);
+        }
+    }
+
+    /// Save the answer's accumulated text at the time its first words came.
+    fn flush_text(&mut self, partial: bool) {
+        let text = std::mem::take(&mut self.text);
+        let at = self.text_at.take();
+        if text.trim().is_empty() {
+            return;
+        }
+        let at = at.unwrap_or_else(now_at);
+        self.push_turn(Message { partial, ..Message::assistant(text) }, at);
     }
 
     /// A tool call, or news of one: the fields of both are the same.
@@ -235,10 +289,13 @@ impl Told {
             self.calls[at].ended = true;
             let (tool, id, answer) =
                 (self.calls[at].tool(), self.calls[at].id.clone(), self.calls[at].answer.clone());
-            self.turns.push(Message::tool(tool.clone(), id.clone(), cut(&answer, KEPT_CHARS)));
-            let body =
-                json!({"call_id": id, "tool_name": tool, "result": answer, "error": status == "failed"});
-            out.push(Heard::Event(self.event("tool.result", body)));
+            let body = json!({
+                "call_id": id.clone(), "tool_name": tool.clone(), "result": answer.clone(),
+                "error": status == "failed"
+            });
+            let (event, at) = self.event_at("tool.result", body);
+            self.push_turn(Message::tool(tool, id, cut(&answer, KEPT_CHARS)), at);
+            out.push(Heard::Event(event));
         }
     }
 
@@ -249,24 +306,30 @@ impl Told {
     }
 
     fn tell(&mut self, at: usize, out: &mut Vec<Heard>) {
-        let call = &mut self.calls[at];
-        if call.told {
-            return;
+        {
+            let call = &mut self.calls[at];
+            if call.told {
+                return;
+            }
+            call.told = true;
         }
-        call.told = true;
         self.tools += 1;
-        let (tool, id, args) = (call.tool(), call.id.clone(), call.args());
-        let said = std::mem::take(&mut self.text);
-        self.turns.push(Message {
-            tool_calls: vec![ToolCall {
-                call_id: id.clone(),
-                tool_name: tool.clone(),
-                tool_args: kept_args(&args),
-            }],
-            ..Message::assistant(said)
-        });
-        let body = json!({"call_id": id, "tool_name": tool, "tool_args": args});
-        out.push(Heard::Event(self.event("tool.call", body)));
+        let (tool, id, args) = {
+            let call = &self.calls[at];
+            (call.tool(), call.id.clone(), call.args())
+        };
+        // Text and its tool call are different rows, so each keeps its own time.
+        self.flush_text(false);
+        let body = json!({"call_id": id.clone(), "tool_name": tool.clone(), "tool_args": args.clone()});
+        let (event, at) = self.event_at("tool.call", body);
+        self.push_turn(
+            Message {
+                tool_calls: vec![ToolCall { call_id: id, tool_name: tool, tool_args: kept_args(&args) }],
+                ..Message::assistant(String::new())
+            },
+            at,
+        );
+        out.push(Heard::Event(event));
     }
 }
 
@@ -282,6 +345,10 @@ fn kept_args(args: &Map<String, Value>) -> Map<String, Value> {
             (name.clone(), kept)
         })
         .collect()
+}
+
+fn now_at() -> String {
+    silk_ledger::time::iso_at(super::clock::now()).unwrap_or_else(silk_ledger::now_timestamp)
 }
 
 fn cut(text: &str, limit: usize) -> String {
@@ -423,13 +490,13 @@ mod tests {
         told.ended(false);
         let turns = told.turns();
         let roles: Vec<&str> = turns.iter().filter_map(|turn| turn["role"].as_str()).collect();
-        assert_eq!(roles, ["user", "assistant", "tool", "assistant"]);
+        assert_eq!(roles, ["user", "assistant", "assistant", "tool", "assistant"]);
         assert_eq!(turns[1]["content"], "I will write it.");
-        let kept = turns[1]["tool_calls"][0]["tool_args"]["text"].as_str().unwrap();
+        let kept = turns[2]["tool_calls"][0]["tool_args"]["text"].as_str().unwrap();
         assert_eq!(kept.chars().count(), KEPT_CHARS + 1, "cut, with an ellipsis");
         let mut later = Told::with_history(&turns);
         later.asked("And now?", true);
-        assert_eq!(later.turns().len(), 5);
+        assert_eq!(later.turns().len(), 6);
     }
 
     #[test]
@@ -460,5 +527,38 @@ mod tests {
         assert_eq!(kinds(&heard), ["acp.update"]);
         let Heard::Event(event) = &heard[0] else { panic!("an event") };
         assert_eq!(event["seq"], 3, "every event of a run has its own number");
+    }
+
+    #[test]
+    fn turns_keep_their_events_times_and_the_pre_output_cursor() {
+        let mut told = Told::default();
+        let prompt = told.asked("Go", true);
+        let at = |event: &Value| silk_ledger::time::iso_at(event["ts"].as_f64().unwrap()).unwrap();
+        told.cursor(&Origin { session: "s1".into(), cursor: Some("before".into()) });
+        told.cursor(&Origin { session: "s1".into(), cursor: Some("replacement".into()) });
+        told.heard(&says("Answer"));
+        told.cursor(&Origin { session: "s1".into(), cursor: Some("after".into()) });
+        told.ended(false);
+        let turns = told.turns();
+        assert_eq!(turns[0]["at"], json!(at(&prompt)));
+        assert_eq!(turns[0]["cursor"], json!({"session": "s1", "id": "replacement"}));
+        assert!(turns[1]["at"].as_str().is_some_and(|at| at.contains('T')));
+    }
+
+    #[test]
+    fn tool_turns_use_the_call_and_result_event_times() {
+        let mut told = Told::default();
+        told.asked("Go", true);
+        let heard = told.heard(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
+            "title": "Read", "status": "completed", "rawInput": {"path": "a"}, "rawOutput": "body"})));
+        let turns = told.turns();
+        for (event, turn) in heard.iter().zip(&turns[1..]) {
+            let Heard::Event(event) = event else { panic!("an event") };
+            let at = silk_ledger::time::iso_at(event["ts"].as_f64().unwrap()).unwrap();
+            assert_eq!(turn["at"], json!(at));
+        }
+        assert!(told
+            .heard(&update(json!({"sessionUpdate": "usage_update", "used": 10, "size": 100})))
+            .is_empty());
     }
 }

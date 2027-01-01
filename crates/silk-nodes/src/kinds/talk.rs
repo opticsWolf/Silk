@@ -88,6 +88,8 @@ pub struct Talk {
     pub picks: BTreeMap<String, String>,
     /// The last option lists the agent reported.
     pub options: Vec<AgentOption>,
+    /// Which agent those lists came from.
+    pub options_agent: Option<String>,
     /// Whether the agent can cut its own session.
     pub cursors: bool,
 }
@@ -257,6 +259,7 @@ impl Talk {
             model: None,
             picks: BTreeMap::new(),
             options: Vec::new(),
+            options_agent: None,
             cursors: false,
         }
     }
@@ -504,6 +507,7 @@ impl Talk {
         state.insert("current_index".to_string(), json!(self.current));
         state.insert("picks".to_string(), json!(self.picks));
         state.insert("options".to_string(), json!(self.options));
+        state.insert("options_agent".to_string(), json!(self.options_agent));
         state.insert("model".to_string(), json!(self.model));
         state.insert("usage".to_string(), json!(current.usage));
         state.insert("origin".to_string(), json!(current.origin));
@@ -576,6 +580,7 @@ impl Talk {
                 .cloned()
                 .and_then(|options| serde_json::from_value(options).ok())
                 .unwrap_or_default(),
+            options_agent: state.get("options_agent").and_then(Value::as_str).map(str::to_string),
             cursors: state.get("cursors").and_then(Value::as_bool).unwrap_or(false),
         };
         talk.give_missing_ids();
@@ -634,6 +639,7 @@ fn branch_from_state(state: &Value, conv: String, current: bool) -> Branch {
             "current_index",
             "picks",
             "options",
+            "options_agent",
             "model",
             "usage",
             "origin",

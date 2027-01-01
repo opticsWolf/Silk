@@ -76,6 +76,15 @@ fn agent(fixture: &Fixture, state: &J) -> Arc<SilkNode> {
     node
 }
 
+/// A resident `silk.acp_agent` node "acp" holding *state*.
+fn acp_agent(fixture: &Fixture, state: &J) -> Arc<SilkNode> {
+    let node = fixture.service.nodes().get_or_insert(2, "silk.acp_agent", || {
+        Arc::new(SilkNode::new("silk.acp_agent", "acp", 2, kinds::make("silk.acp_agent").unwrap()))
+    });
+    drop(node.prepare(Some(&state.to_string())));
+    node
+}
+
 fn rpc(fixture: &Fixture, method: &str, params: J) -> J {
     fixture.service.rpc(method, &params).unwrap_or_else(|e| panic!("{method}: {e:?}"))
 }
@@ -658,7 +667,7 @@ fn run_rows_and_option_picks_come_from_the_shared_talk() {
         json!({"uid": "9", "kind": "silk.acp_agent", "settings": {"agent": "claude"}}),
     );
     assert_eq!(early.code, RpcError::REFUSED);
-    assert!(early.message.contains("run this agent once first"));
+    assert!(early.message.contains("no agent"), "{early:?}");
     let custom = rpc_error(
         &fixture,
         "silk.agent.options",
@@ -900,4 +909,87 @@ fn a_legacy_nonempty_history_adopts_ledger_ids_before_an_rpc_edit() {
     .unwrap();
     assert_eq!(parent.entries[0].id, first_row);
     assert_eq!(parent.entries[1].id, second_row);
+}
+
+#[test]
+fn acp_history_and_run_rows_come_from_the_shared_talk() {
+    let fixture = fixture();
+    let node = acp_agent(
+        &fixture,
+        &json!({"conv_id": "main", "history": [], "session": "s1", "agent": "custom x", "cwd": "/w"}),
+    );
+    let talk = {
+        let slot = node.kernel();
+        slot.kernel.talk().expect("the ACP node has a shared talk")
+    };
+    {
+        let mut held = talk.lock().unwrap();
+        held.stamp(
+            vec![
+                json!({"id": "u1", "at": "2026-01-01T00:00:00Z", "role": "user", "content": "first"}),
+                json!({"id": "a1", "at": "2026-01-01T00:00:01Z", "role": "assistant", "content": "answer"}),
+            ],
+            "2026-01-01T00:00:02Z",
+        );
+        held.model = Some("Sonnet".into());
+        held.options_agent = Some("claude-code".into());
+        held.options = serde_json::from_value(json!([{
+            "id": "model", "label": "Model", "value": "sonnet",
+            "choices": [
+                {"value": "sonnet", "label": "Sonnet"},
+                {"value": "opus", "label": "Opus"}
+            ]
+        }]))
+        .unwrap();
+        held.current_mut().usage = Some(serde_json::from_value(json!({"used": 30, "size": 1000})).unwrap());
+        held.cursors = true;
+    }
+    let first: HistoryPage =
+        serde_json::from_value(rpc(&fixture, "silk.history.page", json!({"uid": "acp"}))).unwrap();
+    assert_eq!(first.entries.len(), 2);
+    assert_eq!(first.entries[0].id, "u1");
+    assert_eq!(first.entries[0].at.as_deref(), Some("2026-01-01T00:00:00Z"));
+
+    {
+        let mut held = talk.lock().unwrap();
+        let mut turns = held.current().turns.clone();
+        turns.push(json!({"role": "user", "content": "second"}));
+        turns.push(json!({"role": "assistant", "content": "next"}));
+        held.stamp(turns, "2026-01-02T00:00:00Z");
+    }
+    let second: HistoryPage =
+        serde_json::from_value(rpc(&fixture, "silk.history.page", json!({"uid": "acp"}))).unwrap();
+    assert_eq!(second.entries.len(), 4);
+    for (before, after) in first.entries.iter().zip(&second.entries) {
+        assert_eq!(
+            (&before.id, &before.at),
+            (&after.id, &after.at),
+            "the second run leaves ids and times stable"
+        );
+    }
+    assert!(second.entries[2..].iter().all(|entry| !entry.id.is_empty() && entry.at.is_some()));
+
+    let listed: RunList =
+        serde_json::from_value(rpc(&fixture, "silk.run.list", json!({"uid": "acp"}))).unwrap();
+    let row = &listed.runs[0];
+    assert_eq!(row.model.as_deref(), Some("Sonnet"));
+    assert_eq!(row.context.map(|context| (context.used, context.size)), Some((30, Some(1000))));
+    assert_eq!(row.options[0].value, "sonnet");
+    for settings in [json!({}), json!({"agent": ""})] {
+        let options = rpc(
+            &fixture,
+            "silk.agent.options",
+            json!({"uid": "acp", "kind": "silk.acp_agent", "settings": settings}),
+        );
+        assert_eq!(options["options"][0]["value"], "sonnet", "the known agent's lists need no launch");
+    }
+    let different = rpc_error(
+        &fixture,
+        "silk.agent.options",
+        json!({"uid": "acp", "kind": "silk.acp_agent", "settings": {"agent": "claude"}}),
+    );
+    assert!(
+        different.message.contains("no agent"),
+        "a different agent is asked, not answered from the old lists"
+    );
 }
