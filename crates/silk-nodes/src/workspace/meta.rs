@@ -32,6 +32,10 @@ pub struct WorktreeRecord {
     pub base_commit: String,
     /// Whether this is the shared worktree (`Work in parallel` off).
     pub shared: bool,
+    /// The branch this folder was made for. Empty for records written before
+    /// the field existed.
+    #[serde(default)]
+    pub branch: String,
 }
 
 /// One lock for every metadata file in this process.

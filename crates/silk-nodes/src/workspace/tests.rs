@@ -9,11 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use silk_core::fake::{FakeEngine, Reply};
 use silk_core::Decision;
 use silk_runtime::{DecisionRegistry, SilkRuntime};
 
-use super::{cargo, git, meta, take_turn, LeaseUser, TurnError, Workspace};
+use super::{cargo, git, lease, meta, take_turn, LeaseUser, TurnError, Workspace};
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kinds::agent::{AgentKernel, TRANSCRIPT_LEDGER_CONTROL};
 use crate::kinds::workspace::{self as node, WorkspaceKernel};
 use crate::sinks::RecordingSink;
 
@@ -103,6 +105,28 @@ fn runtime() -> (tempfile::TempDir, Arc<SilkRuntime>) {
     let config = silk_runtime::RuntimeConfig::at(state.path().join("silk")).environment_only();
     let runtime = SilkRuntime::builder().config(config).build().expect("a runtime");
     (state, runtime)
+}
+
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime")
+        .block_on(future)
+}
+
+fn wait_for(mut condition: impl FnMut() -> bool, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !condition() {
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for {what}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn wait_force_done(kernel: &WorkspaceKernel) {
+    wait_for(|| !kernel.force_running_for_test(), "Force remove background task");
 }
 
 /// Answer the next decision the inbox lists, from another thread.
@@ -439,8 +463,11 @@ fn force_remove_asks_a_person_and_rechecks_what_is_lost() {
 
     let denied = answer_next(&runtime.decisions, Decision::deny("keep it"));
     let sink = press(&mut kernel, Some(&runtime), node::FORCE_REMOVE);
+    assert!(shown(&sink, "status").contains("Waiting for an answer"), "{}", shown(&sink, "status"));
     let request = denied.join().expect("the answer thread finished");
-    let status = shown(&sink, "status");
+    wait_force_done(&kernel);
+    let ran = run(&mut kernel, &parallel("dirty"));
+    let status = ran.status();
     assert!(status.contains("Nothing was removed: keep it"), "{status}");
     assert!(folder.is_dir());
     assert!(git::branch_exists(&fixture.project, "dirty").unwrap());
@@ -451,8 +478,11 @@ fn force_remove_asks_a_person_and_rechecks_what_is_lost() {
 
     let grant = answer_next(&runtime.decisions, Decision::AllowRun);
     let sink = press(&mut kernel, Some(&runtime), node::FORCE_REMOVE);
+    assert!(shown(&sink, "status").contains("Waiting for an answer"), "{}", shown(&sink, "status"));
     grant.join().expect("the answer thread finished");
-    let status = shown(&sink, "status");
+    wait_force_done(&kernel);
+    let ran = run(&mut kernel, &parallel("dirty"));
+    let status = ran.status();
     assert!(status.contains("needs Allow once"), "{status}");
     assert!(folder.is_dir());
     assert!(git::branch_exists(&fixture.project, "dirty").unwrap());
@@ -462,18 +492,25 @@ fn force_remove_asks_a_person_and_rechecks_what_is_lost() {
         std::fs::write(changed_folder.join("during.txt"), "arrived while waiting\n").unwrap();
     });
     let sink = press(&mut kernel, Some(&runtime), node::FORCE_REMOVE);
+    assert!(shown(&sink, "status").contains("Waiting for an answer"), "{}", shown(&sink, "status"));
     changed.join().expect("the answer thread finished");
-    let status = shown(&sink, "status");
+    wait_force_done(&kernel);
+    let ran = run(&mut kernel, &parallel("dirty"));
+    let status = ran.status();
     assert!(status.contains("changed while waiting"), "{status}");
     assert!(folder.is_dir());
     assert!(git::branch_exists(&fixture.project, "dirty").unwrap());
 
     let approved = answer_next(&runtime.decisions, Decision::AllowOnce);
     let sink = press(&mut kernel, Some(&runtime), node::FORCE_REMOVE);
+    assert!(shown(&sink, "status").contains("Waiting for an answer"), "{}", shown(&sink, "status"));
     let request = approved.join().expect("the answer thread finished");
-    let status = shown(&sink, "status");
+    wait_force_done(&kernel);
+    let ran = run(&mut kernel, &parallel("dirty"));
+    let status = ran.status();
     assert!(request.args_preview.contains("2 changed files"), "{}", request.args_preview);
     assert!(status.contains("Removed the worktree") && status.contains("Kept branch 'dirty'"), "{status}");
+    assert!(status.contains("Press Refresh"), "{status}");
     assert!(!folder.exists());
     assert!(git::branch_exists(&fixture.project, "dirty").unwrap());
     drop(state);
@@ -494,8 +531,11 @@ fn force_remove_also_deletes_the_branch_when_ticked() {
     std::fs::write(folder.join("left.txt"), "left\n").unwrap();
     let approved = answer_next(&runtime.decisions, Decision::AllowOnce);
     let sink = press(&mut kernel, Some(&runtime), node::FORCE_REMOVE);
+    assert!(shown(&sink, "status").contains("Waiting for an answer"), "{}", shown(&sink, "status"));
     let request = approved.join().expect("the answer thread finished");
-    let status = shown(&sink, "status");
+    wait_force_done(&kernel);
+    let ran = run(&mut kernel, &inputs);
+    let status = ran.status();
     assert!(request.args_preview.contains("Also delete the branch: yes"), "{}", request.args_preview);
     assert!(status.contains("Removed the worktree") && status.contains("Deleted branch 'gone'"), "{status}");
     assert!(!folder.exists());
@@ -571,6 +611,430 @@ fn cargo_settings_are_only_touched_when_silk_marked_them() {
     assert!(ran.result.is_ok(), "{}", ran.status());
     assert!(ran.status().contains("Left") && ran.status().contains("alone"), "{}", ran.status());
     assert_eq!(std::fs::read_to_string(&cargo_path).unwrap(), mine);
+}
+
+fn blocking_agent_inputs(workspace: &Workspace) -> PortValues {
+    let model = crate::kinds::model_wire::to_value(&crate::kinds::model_wire::pool("gguf:test", None));
+    PortValues::new()
+        .with("model_obj", model)
+        .with("user_prompt", "work")
+        .with("workspace", workspace.to_value())
+        .with(TRANSCRIPT_LEDGER_CONTROL, json!(false))
+}
+
+fn hanging_factory() -> crate::kinds::agent::EngineFactory {
+    Arc::new(|_, _, _| Ok(FakeEngine::new([Reply::Hang("working".into())]).boxed()))
+}
+
+#[test]
+fn unmerged_branch_commits_block_remove_and_survive_while_head_is_another_branch() {
+    let fixture = Fixture::new();
+    git::git_ok(&fixture.project, &["branch", "other", "main"]).unwrap();
+    let inputs = fixture.inputs("ours").with("also_delete_branch", json!(true));
+    let mut kernel = WorkspaceKernel::default();
+    let workspace = ready(&mut kernel, &inputs);
+    let folder = PathBuf::from(&workspace.folder);
+
+    git::git_ok(&folder, &["switch", "ours"]).unwrap();
+    std::fs::write(folder.join("ours.txt"), "ours\n").unwrap();
+    git::git_ok(&folder, &["add", "ours.txt"]).unwrap();
+    git::git_ok(&folder, &["commit", "-q", "-m", "ours work"]).unwrap();
+    git::git_ok(&folder, &["switch", "other"]).unwrap();
+
+    std::fs::write(folder.join("loose.txt"), "loose\n").unwrap();
+    let sink = press(&mut kernel, None, node::REMOVE);
+    let status = shown(&sink, "status");
+    assert!(status.contains("Nothing was removed"), "{status}");
+    assert!(status.contains("on branch 'other'"), "{status}");
+    assert!(status.contains("1 unmerged commit"), "{status}");
+    assert!(folder.is_dir());
+    assert!(git::branch_exists(&fixture.project, "ours").unwrap());
+
+    std::fs::remove_file(folder.join("loose.txt")).unwrap();
+    let sink = press(&mut kernel, None, node::REMOVE);
+    let status = shown(&sink, "status");
+    assert!(status.contains("Nothing was removed") && status.contains("1 unmerged commit"), "{status}");
+    assert!(folder.is_dir());
+    assert!(git::branch_exists(&fixture.project, "ours").unwrap());
+
+    let ran = run(&mut kernel, &inputs);
+    assert_eq!(shown(&ran.sink, "shown_unmerged"), "1", "the node counts its own branch");
+
+    let (state, runtime) = runtime();
+    let folder_wait = folder.clone();
+    let changed = answer_next_after(&runtime.decisions, Decision::AllowOnce, move |_| {
+        git::git_ok(&folder_wait, &["switch", "ours"]).unwrap();
+        std::fs::write(folder_wait.join("more.txt"), "more\n").unwrap();
+        git::git_ok(&folder_wait, &["add", "more.txt"]).unwrap();
+        git::git_ok(&folder_wait, &["commit", "-q", "-m", "more work"]).unwrap();
+        git::git_ok(&folder_wait, &["switch", "other"]).unwrap();
+    });
+    let sink = press(&mut kernel, Some(&runtime), node::FORCE_REMOVE);
+    assert!(shown(&sink, "status").contains("Waiting for an answer"), "{}", shown(&sink, "status"));
+    let request = changed.join().expect("the answer thread finished");
+    wait_force_done(&kernel);
+    let ran = run(&mut kernel, &inputs);
+    let status = ran.status();
+    assert!(request.args_preview.contains("1 unmerged commit"), "{}", request.args_preview);
+    assert!(request.args_preview.contains("Branch: ours"), "{}", request.args_preview);
+    assert!(status.contains("changed while waiting"), "{status}");
+    assert!(folder.is_dir());
+    assert!(git::branch_exists(&fixture.project, "ours").unwrap());
+    drop(state);
+}
+
+#[test]
+fn detached_head_commits_no_branch_has_count_and_block_remove() {
+    let fixture = Fixture::new();
+    let inputs = fixture.inputs("detached-work");
+    let mut kernel = WorkspaceKernel::default();
+    let workspace = ready(&mut kernel, &inputs);
+    let folder = PathBuf::from(&workspace.folder);
+    std::fs::write(folder.join("detached.txt"), "detached\n").unwrap();
+    git::git_ok(&folder, &["add", "detached.txt"]).unwrap();
+    git::git_ok(&folder, &["commit", "-q", "-m", "detached work"]).unwrap();
+    assert_eq!(git::worktree_branch(&folder).unwrap(), None);
+
+    let ran = run(&mut kernel, &inputs);
+    assert_eq!(shown(&ran.sink, "shown_unmerged"), "1");
+    let sink = press(&mut kernel, None, node::REMOVE);
+    let status = shown(&sink, "status");
+    assert!(status.contains("Nothing was removed"), "{status}");
+    assert!(status.contains("1 unmerged commit"), "{status}");
+    assert!(folder.is_dir());
+}
+
+#[test]
+fn blocking_agent_run_registers_first_and_nests_a_worker_in_the_shared_turn() {
+    let fixture = Fixture::new();
+    let mut node = WorkspaceKernel::default();
+    let workspace = ready(&mut node, &fixture.inputs("blocking-nest"));
+    let key = super::path_key(Path::new(&workspace.folder));
+    let (state, runtime) = runtime();
+    let mut agent = AgentKernel::new().with_engine_factory(hanging_factory());
+    let inputs = blocking_agent_inputs(&workspace);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let runner_runtime = Arc::clone(&runtime);
+    let thread = std::thread::spawn(move || {
+        let mut sink = RecordingSink::new();
+        let result = {
+            let mut cx = SilkCx::new(&runner_runtime, "uid-agent", &mut sink);
+            agent.compute(&inputs, &mut cx)
+        };
+        let _ = tx.send(result);
+    });
+    wait_for(
+        || {
+            !runtime.runs.is_empty()
+                && super::lease_user(&key) == Some(LeaseUser::Working("agent".to_string()))
+        },
+        "the blocking run to hold the shared worktree",
+    );
+    let run = runtime.runs.list().into_iter().next().expect("a registered run");
+    let control = run.control().clone();
+    let nested = block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            take_turn(&workspace, "worker", None, Some(&control), |_| {}, std::future::pending()),
+        )
+        .await
+    })
+    .expect("a worker nested into its parent's turn does not wait");
+    assert!(nested.is_ok(), "nested worker: {nested:?}");
+    drop(nested);
+
+    run.request_stop(true);
+    let _ = rx.recv_timeout(Duration::from_secs(10)).expect("a stop ends the blocking run");
+    thread.join().expect("the blocking thread finished");
+    wait_for(|| super::lease_user(&key).is_none(), "the shared turn to be released");
+    drop(state);
+}
+
+#[test]
+fn stop_ends_a_blocking_run_waiting_for_the_shared_turn() {
+    let fixture = Fixture::new();
+    let mut node = WorkspaceKernel::default();
+    let workspace = ready(&mut node, &fixture.inputs("blocking-wait"));
+    let key = super::path_key(Path::new(&workspace.folder));
+    let holder = block_on(take_turn(&workspace, "holder", None, None, |_| {}, std::future::pending()))
+        .expect("holder takes the turn");
+    let (state, runtime) = runtime();
+    let mut agent = AgentKernel::new().with_engine_factory(hanging_factory());
+    let inputs = blocking_agent_inputs(&workspace);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let runner_runtime = Arc::clone(&runtime);
+    let thread = std::thread::spawn(move || {
+        let mut sink = RecordingSink::new();
+        let result = {
+            let mut cx = SilkCx::new(&runner_runtime, "uid-agent", &mut sink);
+            agent.compute(&inputs, &mut cx)
+        };
+        let _ = tx.send(result);
+    });
+    wait_for(|| !runtime.runs.is_empty(), "the blocking run to register");
+    let run = runtime.runs.list().into_iter().next().expect("a registered run");
+    run.request_stop(true);
+    let result = rx.recv_timeout(Duration::from_secs(10)).expect("a stop ends the waiting turn");
+    assert!(result.is_err(), "a stopped waiting run reports it: {result:?}");
+    thread.join().expect("the blocking thread finished");
+    assert_eq!(super::lease_user(&key), Some(LeaseUser::Working("holder".to_string())));
+    drop(holder);
+    wait_for(|| super::lease_user(&key).is_none(), "the holder's turn to be released");
+    drop(state);
+}
+
+#[test]
+fn parallel_runs_register_occupancy_without_waiting_for_each_other() {
+    let fixture = Fixture::new();
+    let inputs = fixture.inputs("feature/p1").with("parallel", json!(true));
+    let mut kernel = WorkspaceKernel::default();
+    let workspace = ready(&mut kernel, &inputs);
+    let folder = PathBuf::from(&workspace.folder);
+    let key = super::path_key(&folder);
+    let first = block_on(take_turn(&workspace, "agent-p", None, None, |_| {}, std::future::pending()))
+        .expect("first parallel run");
+    assert_eq!(super::lease_user(&key), Some(LeaseUser::Working("agent-p".to_string())));
+    let second = block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            take_turn(&workspace, "agent-q", None, None, |_| {}, std::future::pending()),
+        )
+        .await
+    })
+    .expect("a second parallel run does not wait")
+    .expect("the second parallel run enters");
+    for action in [node::REMOVE, node::FORCE_REMOVE] {
+        let sink = press(&mut kernel, None, action);
+        let status = shown(&sink, "status");
+        assert!(
+            status.contains("Nothing was removed")
+                && status.contains("agent-p")
+                && status.contains("working"),
+            "{action}: {status}"
+        );
+        assert!(folder.is_dir());
+    }
+    drop(second);
+    drop(first);
+    assert_eq!(super::lease_user(&key), None);
+    let sink = press(&mut kernel, None, node::REMOVE);
+    assert!(shown(&sink, "status").contains("Removed the worktree"), "{}", shown(&sink, "status"));
+    assert!(!folder.exists());
+}
+
+#[test]
+fn remove_holds_the_folder_exclusively_and_releases_it_on_every_path() {
+    let fixture = Fixture::new();
+    let inputs = fixture.inputs("exclusive").with("parallel", json!(true));
+    let mut kernel = WorkspaceKernel::default();
+    let workspace = ready(&mut kernel, &inputs);
+    let folder = PathBuf::from(&workspace.folder);
+    let key = super::path_key(&folder);
+
+    std::fs::write(folder.join("README.md"), "changed\n").unwrap();
+    let sink = press(&mut kernel, None, node::REMOVE);
+    assert!(shown(&sink, "status").contains("Nothing was removed"), "{}", shown(&sink, "status"));
+    let probe = lease::registry()
+        .lock_exclusive(&key, "test")
+        .expect("a refused Remove released its exclusive guard");
+    drop(probe);
+    git::git_ok(&folder, &["checkout", "--", "README.md"]).unwrap();
+
+    let guard = lease::registry().lock_exclusive(&key, "test").expect("a test guard");
+    let sink = press(&mut kernel, None, node::REMOVE);
+    let status = shown(&sink, "status");
+    assert!(status.contains("Nothing was removed") && status.contains("being removed"), "{status}");
+    let blocked = block_on(take_turn(&workspace, "agent-x", None, None, |_| {}, std::future::pending()));
+    let blocked = blocked.expect_err("a run cannot enter a folder being removed");
+    assert!(blocked.to_string().contains("being removed"), "{blocked}");
+    drop(guard);
+
+    let sink = press(&mut kernel, None, node::REMOVE);
+    assert!(shown(&sink, "status").contains("Removed the worktree"), "{}", shown(&sink, "status"));
+    assert!(!folder.exists());
+}
+
+#[test]
+fn force_remove_final_check_refuses_a_run_that_started_between_and_releases_its_guard() {
+    let (state, runtime) = runtime();
+    let fixture = Fixture::new();
+    let inputs = fixture.inputs("force-race").with("parallel", json!(true));
+    let mut kernel = WorkspaceKernel::default();
+    let workspace = ready(&mut kernel, &inputs);
+    let folder = PathBuf::from(&workspace.folder);
+    let key = super::path_key(&folder);
+    let held: Arc<Mutex<Option<lease::ParallelGuard>>> = Arc::new(Mutex::new(None));
+    let held_in = Arc::clone(&held);
+    let key_in = key.clone();
+    let raced = answer_next_after(&runtime.decisions, Decision::AllowOnce, move |_| {
+        let guard = lease::registry()
+            .enter_parallel(&key_in, "agent-raced")
+            .expect("a run enters before the decision is answered");
+        *held_in.lock().unwrap_or_else(|error| error.into_inner()) = Some(guard);
+    });
+    let sink = press(&mut kernel, Some(&runtime), node::FORCE_REMOVE);
+    assert!(shown(&sink, "status").contains("Waiting for an answer"), "{}", shown(&sink, "status"));
+    raced.join().expect("the answer thread finished");
+    wait_force_done(&kernel);
+    let ran = run(&mut kernel, &inputs);
+    let status = ran.status();
+    assert!(
+        status.contains("Nothing was removed")
+            && status.contains("agent-raced")
+            && status.contains("working"),
+        "{status}"
+    );
+    assert!(folder.is_dir());
+    *held.lock().unwrap_or_else(|error| error.into_inner()) = None;
+
+    let sink = press(&mut kernel, None, node::REMOVE);
+    assert!(shown(&sink, "status").contains("Removed the worktree"), "{}", shown(&sink, "status"));
+    assert!(!folder.exists());
+    drop(state);
+}
+
+#[test]
+fn force_remove_action_returns_before_the_person_answers() {
+    let (state, runtime) = runtime();
+    let fixture = Fixture::new();
+    let inputs = fixture.inputs("force-background").with("parallel", json!(true));
+    let mut kernel = WorkspaceKernel::default();
+    let workspace = ready(&mut kernel, &inputs);
+    let folder = PathBuf::from(&workspace.folder);
+    let started = Instant::now();
+    let sink = press(&mut kernel, Some(&runtime), node::FORCE_REMOVE);
+    assert!(started.elapsed() < Duration::from_secs(10), "the action call did not wait for the person");
+    let status = shown(&sink, "status");
+    assert!(status.contains("Waiting for an answer") && status.contains("background"), "{status}");
+    assert!(folder.is_dir(), "nothing is removed before the answer");
+    let open = runtime.decisions.list();
+    assert_eq!(open.len(), 1);
+    assert!(runtime.decisions.answer(&open[0].id, Decision::deny("not now")));
+    wait_force_done(&kernel);
+    let ran = run(&mut kernel, &inputs);
+    assert!(ran.status().contains("Nothing was removed: not now"), "{}", ran.status());
+    assert!(folder.is_dir());
+    drop(state);
+}
+
+#[test]
+fn parallel_branch_folder_collisions_refuse_instead_of_switching() {
+    let fixture = Fixture::new();
+    let one_inputs = fixture.inputs("feature/a").with("parallel", json!(true));
+    let mut one = WorkspaceKernel::default();
+    let workspace = ready(&mut one, &one_inputs);
+    let folder = PathBuf::from(&workspace.folder);
+    assert_eq!(folder.file_name().and_then(|name| name.to_str()), Some("feature-a"));
+    assert_eq!(git::worktree_branch(&folder).unwrap().as_deref(), Some("feature/a"));
+
+    let two_inputs = fixture.inputs("feature-a").with("parallel", json!(true));
+    let mut two = WorkspaceKernel::default();
+    let ran = run(&mut two, &two_inputs);
+    let status = ran.status();
+    assert_eq!(ran.outputs().get(node::WORKSPACE_PORT), Some(&Value::Null));
+    assert!(
+        status.contains("worktree for branch 'feature/a'") && status.contains("not 'feature-a'"),
+        "{status}"
+    );
+    assert_eq!(git::worktree_branch(&folder).unwrap().as_deref(), Some("feature/a"));
+
+    let base = git::git_ok(&fixture.project, &["rev-parse", "HEAD"]).unwrap();
+    git::ensure_branch(&fixture.project, "other", &base).unwrap();
+    git::switch_branch(&folder, "other").unwrap();
+    let error = block_on(take_turn(&workspace, "agent", None, None, |_| {}, std::future::pending()))
+        .expect_err("take_turn never switches a parallel worktree");
+    assert!(error.to_string().contains("will not switch"), "{error}");
+    assert_eq!(git::worktree_branch(&folder).unwrap().as_deref(), Some("other"));
+
+    let fix_inputs = fixture.inputs("Fix").with("parallel", json!(true));
+    let mut fix = WorkspaceKernel::default();
+    let ws_fix = ready(&mut fix, &fix_inputs);
+    let folder_fix = PathBuf::from(&ws_fix.folder);
+    let lower = fixture.container.join(git::safe_folder_name("fix"));
+    if super::path_key(&folder_fix) == super::path_key(&lower) {
+        let lower_inputs = fixture.inputs("fix").with("parallel", json!(true));
+        let mut lower_kernel = WorkspaceKernel::default();
+        let ran = run(&mut lower_kernel, &lower_inputs);
+        let status = ran.status();
+        assert_eq!(ran.outputs().get(node::WORKSPACE_PORT), Some(&Value::Null));
+        assert!(status.contains("Fix") && status.contains("fix"), "{status}");
+        assert_eq!(git::worktree_branch(&folder_fix).unwrap().as_deref(), Some("Fix"));
+    }
+}
+
+#[test]
+fn smaller_builds_is_deleted_only_by_the_node_that_ticked_it() {
+    let fixture = Fixture::new();
+    let location = fixture._tmp.path().join("smaller-worktrees");
+    let inputs = |branch: &str, smaller: bool| {
+        fixture
+            .inputs(branch)
+            .with(node::LOCATION_PORT, location.display().to_string())
+            .with("parallel", json!(true))
+            .with("smaller_builds", json!(smaller))
+    };
+    let cargo_path = location.join(".cargo").join("config.toml");
+    let mut a = WorkspaceKernel::default();
+    let _ = ready(&mut a, &inputs("small-a", true));
+    assert!(cargo_path.exists());
+    let mut b = WorkspaceKernel::default();
+    let _ = ready(&mut b, &inputs("small-b", false));
+    assert!(cargo_path.exists(), "a node with the box off left another node's file alone");
+    let mut c = WorkspaceKernel::default();
+    let _ = ready(&mut c, &inputs("small-c", false));
+    assert!(cargo_path.exists());
+
+    let ran = run(&mut a, &inputs("small-a", false));
+    assert!(ran.result.is_ok(), "{}", ran.status());
+    assert!(!cargo_path.exists(), "the node that ticked the box removed it when unticked");
+    let ran = run(&mut b, &inputs("small-b", false));
+    assert!(ran.result.is_ok(), "{}", ran.status());
+    assert!(!cargo_path.exists());
+}
+
+#[test]
+fn a_removed_worktree_is_not_recreated_until_refresh_or_a_trigger_changes() {
+    let fixture = Fixture::new();
+    let inputs = fixture.inputs("remember").with("parallel", json!(true));
+    let mut kernel = WorkspaceKernel::default();
+    let workspace = ready(&mut kernel, &inputs);
+    let folder = PathBuf::from(&workspace.folder);
+    let sink = press(&mut kernel, None, node::REMOVE);
+    assert!(shown(&sink, "status").contains("Removed the worktree"), "{}", shown(&sink, "status"));
+    assert!(!folder.exists());
+    let saved = kernel.get_state();
+    assert_eq!(saved.get("removed").and_then(Value::as_bool), Some(true));
+
+    let mut reopened = WorkspaceKernel::default();
+    reopened.set_state(&saved);
+    let ran = run(&mut reopened, &inputs);
+    let status = ran.status();
+    assert!(status.contains("was removed") && status.contains("Press Refresh"), "{status}");
+    assert_eq!(ran.outputs().get(node::WORKSPACE_PORT), Some(&Value::Null));
+    assert!(!folder.exists(), "reopening the graph recreated the removed worktree");
+    assert!(!git::is_worktree_of(&fixture.project, &folder).unwrap());
+
+    let mut changed = WorkspaceKernel::default();
+    changed.set_state(&saved);
+    let other_inputs = fixture.inputs("remember-other").with("parallel", json!(true));
+    let other = ready(&mut changed, &other_inputs);
+    assert_ne!(super::path_key(Path::new(&other.folder)), super::path_key(&folder));
+    assert!(!folder.exists());
+    assert!(Path::new(&other.folder).is_dir());
+
+    press(&mut reopened, None, node::REFRESH);
+    let again = ready(&mut reopened, &inputs);
+    assert_eq!(super::path_key(Path::new(&again.folder)), super::path_key(&folder));
+    assert!(folder.exists());
+
+    let sink = press(&mut reopened, None, node::REMOVE);
+    assert!(shown(&sink, "status").contains("Removed the worktree"), "{}", shown(&sink, "status"));
+    assert!(!folder.exists());
+    let shared_inputs = fixture.inputs("remember").with("parallel", json!(false));
+    let shared = ready(&mut reopened, &shared_inputs);
+    assert!(shared.shared);
+    assert!(Path::new(&shared.folder).is_dir());
+    assert!(!folder.exists(), "changing Work in parallel made the shared worktree, not the removed one");
 }
 
 #[test]

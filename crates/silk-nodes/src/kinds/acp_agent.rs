@@ -597,6 +597,7 @@ mod tests {
                 base: "main".to_string(),
                 base_commit: "0123456789abcdef".to_string(),
                 shared: true,
+                branch: "feature/one".to_string(),
             },
         )
         .unwrap();

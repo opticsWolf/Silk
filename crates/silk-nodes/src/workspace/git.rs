@@ -20,6 +20,10 @@ use silk_sandbox::process::{self, SpawnPolicy};
 /// still has to end.
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How long a commit may take: a pre-commit hook (a formatter, a test gate)
+/// can legitimately run for minutes.
+pub const COMMIT_TIMEOUT: Duration = Duration::from_secs(600);
+
 /// What `git check-ref-format --branch` allows and a branch folder must keep
 /// out of the way of.
 pub const SHARED_FOLDER: &str = "shared";
@@ -52,14 +56,38 @@ impl GitOutput {
 
 /// One git command, without waiting on a shell.
 pub fn run_git(cwd: &Path, args: &[&str]) -> Result<GitOutput, String> {
+    run_git_timeout(cwd, args, GIT_TIMEOUT)
+}
+
+/// One git command with an explicit deadline.
+pub fn run_git_timeout(cwd: &Path, args: &[&str], timeout: Duration) -> Result<GitOutput, String> {
     let owned: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-    let output = run_program("git", &owned, cwd, GIT_TIMEOUT)?;
+    let output = run_program("git", &owned, cwd, timeout)?;
     Ok(GitOutput { code: output.code.unwrap_or(-1), stdout: output.stdout, stderr: output.stderr })
+}
+
+/// One reading git command, with `--no-optional-locks` so it never takes
+/// `index.lock` while an agent has the worktree open.
+pub fn run_git_read(cwd: &Path, args: &[&str]) -> Result<GitOutput, String> {
+    let mut all: Vec<&str> = Vec::with_capacity(args.len() + 1);
+    all.push("--no-optional-locks");
+    all.extend_from_slice(args);
+    run_git(cwd, &all)
 }
 
 /// One git command that must succeed; its trimmed standard output.
 pub fn git_ok(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let output = run_git(cwd, args)?;
+    if output.ok() {
+        Ok(output.stdout.trim().to_string())
+    } else {
+        Err(output.failed(&format!("git {}", args.first().copied().unwrap_or(""))))
+    }
+}
+
+/// One reading git command that must succeed; its trimmed standard output.
+pub fn git_read_ok(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let output = run_git_read(cwd, args)?;
     if output.ok() {
         Ok(output.stdout.trim().to_string())
     } else {
@@ -148,7 +176,7 @@ pub fn project_root(folder: &Path) -> Result<PathBuf, String> {
     if !folder.is_dir() {
         return Err(format!("{} is not a folder", folder.display()));
     }
-    let output = run_git(folder, &["rev-parse", "--show-toplevel"])?;
+    let output = run_git_read(folder, &["rev-parse", "--show-toplevel"])?;
     if !output.ok() {
         return Err(format!("{} is not a git checkout: {}", folder.display(), output.failed("git")));
     }
@@ -168,7 +196,7 @@ pub fn check_branch(branch: &str) -> Result<(), String> {
     if branch.chars().any(|c| c.is_control()) {
         return Err(format!("'{branch}' is not a valid branch name: it has a control character"));
     }
-    let output = run_git(Path::new("."), &["check-ref-format", "--branch", branch])?;
+    let output = run_git_read(Path::new("."), &["check-ref-format", "--branch", branch])?;
     if !output.ok() {
         let detail = output.failed("git check-ref-format");
         return Err(format!("'{branch}' is not a valid branch name: {detail}"));
@@ -210,7 +238,8 @@ pub fn safe_folder_name(branch: &str) -> String {
 
 /// Whether branch *name* exists in the project.
 pub fn branch_exists(project: &Path, branch: &str) -> Result<bool, String> {
-    let output = run_git(project, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])?;
+    let output =
+        run_git_read(project, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])?;
     match output.code {
         0 => Ok(true),
         1 => Ok(false),
@@ -234,19 +263,38 @@ pub fn resolve_commit(project: &Path, reference: &str) -> Result<String, String>
     } else {
         format!("refs/heads/{reference}")
     };
-    git_ok(project, &["rev-parse", "--verify", &format!("{reference}^{{commit}}")])
+    git_read_ok(project, &["rev-parse", "--verify", &format!("{reference}^{{commit}}")])
+}
+
+/// The commit `refs/heads/<branch>` points at, or `None` when it does not
+/// exist.
+pub fn branch_commit(project: &Path, branch: &str) -> Result<Option<String>, String> {
+    let reference = format!("refs/heads/{branch}^{{commit}}");
+    let output = run_git_read(project, &["rev-parse", "--verify", "--quiet", &reference])?;
+    match output.code {
+        0 => {
+            let commit = output.stdout.trim();
+            if commit.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(commit.to_string()))
+            }
+        }
+        1 => Ok(None),
+        _ => Err(output.failed("git rev-parse")),
+    }
 }
 
 /// The project's current branch, or its commit when HEAD is detached.
 pub fn current_branch_or_commit(project: &Path) -> Result<String, String> {
-    let output = run_git(project, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let output = run_git_read(project, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
     if output.ok() {
         let branch = output.stdout.trim();
         if !branch.is_empty() {
             return Ok(branch.to_string());
         }
     }
-    git_ok(project, &["rev-parse", "--verify", "HEAD"])
+    git_read_ok(project, &["rev-parse", "--verify", "HEAD"])
 }
 
 /// Whether *text* looks like a full commit hash.
@@ -270,7 +318,7 @@ pub fn base_commit(project: &Path, base: &str, saved: &str) -> String {
 
 /// The current branch checked out in a worktree, or `None` when detached.
 pub fn worktree_branch(folder: &Path) -> Result<Option<String>, String> {
-    let output = run_git(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let output = run_git_read(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
     if output.ok() {
         let branch = output.stdout.trim();
         Ok((!branch.is_empty()).then(|| branch.to_string()))
@@ -281,7 +329,7 @@ pub fn worktree_branch(folder: &Path) -> Result<Option<String>, String> {
 
 /// Read one line of `git worktree list --porcelain` entries.
 pub fn worktrees(project: &Path) -> Result<Vec<(PathBuf, Option<String>)>, String> {
-    let output = git_ok(project, &["worktree", "list", "--porcelain"])?;
+    let output = git_read_ok(project, &["worktree", "list", "--porcelain"])?;
     let mut entries = Vec::new();
     let mut path: Option<PathBuf> = None;
     let mut branch: Option<String> = None;
@@ -324,8 +372,8 @@ pub fn is_linked_worktree(folder: &Path) -> bool {
     if !folder.is_dir() {
         return false;
     }
-    let git_dir = git_ok(folder, &["rev-parse", "--absolute-git-dir"]);
-    let common = git_ok(folder, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let git_dir = git_read_ok(folder, &["rev-parse", "--absolute-git-dir"]);
+    let common = git_read_ok(folder, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
     match (git_dir, common) {
         (Ok(git_dir), Ok(common)) => {
             crate::workspace::path_key(Path::new(git_dir.trim()))
@@ -374,7 +422,7 @@ pub fn commit_wip(folder: &Path, agent: &str) -> Result<(), String> {
     } else {
         format!("Work in progress ({agent})")
     };
-    let output = run_git(folder, &["commit", "-m", &message])?;
+    let output = run_git_timeout(folder, &["commit", "-m", &message], COMMIT_TIMEOUT)?;
     if output.ok() {
         return Ok(());
     }
@@ -386,22 +434,53 @@ pub fn commit_wip(folder: &Path, agent: &str) -> Result<(), String> {
 
 /// The uncommitted entries `git status` reports, untracked files included.
 pub fn status_lines(folder: &Path) -> Result<Vec<String>, String> {
-    let output = git_ok(folder, &["status", "--porcelain=v1", "--untracked-files=all"])?;
+    let output = git_read_ok(folder, &["status", "--porcelain=v1", "--untracked-files=all"])?;
     Ok(output.lines().filter(|line| !line.trim().is_empty()).map(str::to_string).collect())
 }
 
-/// How many commits *branch* has that *base* does not.
-pub fn unmerged_count(folder: &Path, base: &str) -> Result<u64, String> {
-    let output = run_git(folder, &["rev-list", "--count", "HEAD", "--not", base])?;
+fn count_revs(cwd: &Path, args: &[&str]) -> Result<u64, String> {
+    let output = run_git_read(cwd, args)?;
     if !output.ok() {
         return Err(output.failed("git rev-list"));
     }
     output.stdout.trim().parse::<u64>().map_err(|_| format!("git rev-list said '{}'", output.stdout.trim()))
 }
 
+/// How many commits `refs/heads/<branch>` has that *base* does not.
+pub fn branch_unmerged_count(project: &Path, branch: &str, base: &str) -> Result<u64, String> {
+    if branch_commit(project, branch)?.is_none() {
+        return Ok(0);
+    }
+    let reference = format!("refs/heads/{branch}");
+    count_revs(project, &["rev-list", "--count", &reference, "--not", base])
+}
+
+/// How many commits a detached worktree's HEAD has that no branch has and
+/// *base* does not. Zero when the worktree is on a branch.
+pub fn detached_unmerged_count(folder: &Path, base: &str) -> Result<u64, String> {
+    if worktree_branch(folder)?.is_some() {
+        return Ok(0);
+    }
+    count_revs(folder, &["rev-list", "--count", "HEAD", "--not", "--branches", base])
+}
+
+/// How many unmerged commits belong to *branch*, plus the commits of a
+/// detached worktree HEAD that no branch has.
+pub fn node_unmerged_count(project: &Path, folder: &Path, branch: &str, base: &str) -> Result<u64, String> {
+    let branch_count = branch_unmerged_count(project, branch, base)?;
+    let detached = detached_unmerged_count(folder, base)?;
+    Ok(branch_count + detached)
+}
+
+/// How many commits *branch* has that *base* does not, or how many HEAD has
+/// when attached. Kept for callers that only compare the checked-out HEAD.
+pub fn unmerged_count(folder: &Path, base: &str) -> Result<u64, String> {
+    count_revs(folder, &["rev-list", "--count", "HEAD", "--not", base])
+}
+
 /// The commit *folder* is on.
 pub fn head(folder: &Path) -> Result<String, String> {
-    git_ok(folder, &["rev-parse", "HEAD"])
+    git_read_ok(folder, &["rev-parse", "HEAD"])
 }
 
 /// Remove a worktree through git. `--force` is used only when *force* is true.

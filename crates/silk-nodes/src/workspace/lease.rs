@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use silk_core::RunControl;
@@ -56,18 +56,37 @@ impl Drop for WaitGuard {
     }
 }
 
+struct ParallelUse {
+    id: u64,
+    agent: String,
+}
+
 struct Slot {
     holder: Option<Holder>,
     waiters: VecDeque<Waiter>,
+    /// Runs in a folder nobody waits turns for (`Work in parallel` on).
+    parallel: Vec<ParallelUse>,
+    /// Set while Remove or Force remove holds the folder for its final check
+    /// and removal.
+    exclusive: Option<String>,
     last_finished: Option<String>,
     notify: Arc<Notify>,
 }
 
 impl Default for Slot {
     fn default() -> Self {
-        Slot { holder: None, waiters: VecDeque::new(), last_finished: None, notify: Arc::new(Notify::new()) }
+        Slot {
+            holder: None,
+            waiters: VecDeque::new(),
+            parallel: Vec::new(),
+            exclusive: None,
+            last_finished: None,
+            notify: Arc::new(Notify::new()),
+        }
     }
 }
+
+static NEXT_PARALLEL: AtomicU64 = AtomicU64::new(1);
 
 /// The process's shared-worktree registry.
 #[derive(Clone)]
@@ -87,11 +106,13 @@ impl std::fmt::Debug for LeaseRegistry {
     }
 }
 
-/// Who is using or waiting for a shared worktree.
+/// Who is using or waiting for a worktree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeaseUser {
     Working(String),
     Waiting(String),
+    /// Remove or Force remove is holding the folder.
+    Removing,
 }
 
 /// Why a turn could not be taken.
@@ -131,6 +152,37 @@ impl Drop for LeaseGuard {
         if !self.nested {
             self.registry.release(&self.key);
         }
+    }
+}
+
+/// A run working in a parallel (`Work in parallel` on) worktree. Several runs
+/// may hold one at once; it only records presence so Remove refuses while a run
+/// is in the folder.
+#[derive(Debug)]
+pub struct ParallelGuard {
+    registry: LeaseRegistry,
+    key: String,
+    id: u64,
+}
+
+impl Drop for ParallelGuard {
+    fn drop(&mut self) {
+        self.registry.leave_parallel(&self.key, self.id);
+    }
+}
+
+/// Exclusive access to one folder while Remove or Force remove checks and
+/// removes it. Dropping it releases the folder on every path.
+#[derive(Debug)]
+pub struct ExclusiveGuard {
+    registry: LeaseRegistry,
+    key: String,
+    owner: String,
+}
+
+impl Drop for ExclusiveGuard {
+    fn drop(&mut self) {
+        self.registry.release_exclusive(&self.key, &self.owner);
     }
 }
 
@@ -194,7 +246,7 @@ impl LeaseRegistry {
                     Err(error) => return Err(error),
                 }
             }
-            if state.holder.is_none() && state.waiters.is_empty() {
+            if state.holder.is_none() && state.waiters.is_empty() && state.exclusive.is_none() {
                 let previous = state.last_finished.clone();
                 state.holder = Some(Holder {
                     agent: agent.to_string(),
@@ -348,18 +400,58 @@ impl LeaseRegistry {
         notify.notify_waiters();
     }
 
+    /// Register a run working in a parallel worktree. Several runs may be
+    /// registered at once; only an exclusive removal refuses them.
+    pub fn enter_parallel(&self, key: &str, agent: &str) -> Result<ParallelGuard, LeaseUser> {
+        let slot = self.slot(key);
+        let mut state = lock(&slot);
+        if state.exclusive.is_some() {
+            return Err(LeaseUser::Removing);
+        }
+        let id = NEXT_PARALLEL.fetch_add(1, Ordering::Relaxed);
+        state.parallel.push(ParallelUse { id, agent: agent.to_string() });
+        Ok(ParallelGuard { registry: self.clone(), key: key.to_string(), id })
+    }
+
+    fn leave_parallel(&self, key: &str, id: u64) {
+        let Some(slot) = lock(&self.slots).get(key).cloned() else { return };
+        let mut state = lock(&slot);
+        state.parallel.retain(|run| run.id != id);
+    }
+
+    /// Hold *key* exclusively: refuses while any run holds or waits for the
+    /// folder.
+    pub fn lock_exclusive(&self, key: &str, owner: &str) -> Result<ExclusiveGuard, LeaseUser> {
+        let slot = self.slot(key);
+        let mut state = lock(&slot);
+        if let Some(user) = active_user(&state) {
+            return Err(user);
+        }
+        state.exclusive = Some(owner.to_string());
+        Ok(ExclusiveGuard { registry: self.clone(), key: key.to_string(), owner: owner.to_string() })
+    }
+
+    fn release_exclusive(&self, key: &str, owner: &str) {
+        let Some(slot) = lock(&self.slots).get(key).cloned() else { return };
+        let notify = {
+            let mut state = lock(&slot);
+            if state.exclusive.as_deref() == Some(owner) {
+                state.exclusive = None;
+            }
+            promote(&mut state);
+            state.notify.clone()
+        };
+        notify.notify_waiters();
+    }
+
     /// The agent using or waiting for the folder, if anyone is.
     pub fn user_state(&self, key: &str) -> Option<LeaseUser> {
         let slot = lock(&self.slots).get(key).cloned()?;
         let state = lock(&slot);
-        if let Some(holder) = &state.holder {
-            return Some(LeaseUser::Working(holder.agent.clone()));
+        if let Some(user) = active_user(&state) {
+            return Some(user);
         }
-        state
-            .waiters
-            .iter()
-            .find(|waiter| !waiter.data.cancelled.load(Ordering::Acquire))
-            .map(|waiter| LeaseUser::Waiting(waiter.data.agent.clone()))
+        state.exclusive.as_ref().map(|_| LeaseUser::Removing)
     }
 
     /// The agent using or waiting for the folder, if anyone is.
@@ -367,6 +459,7 @@ impl LeaseRegistry {
         self.user_state(key).map(|user| match user {
             LeaseUser::Working(agent) => agent,
             LeaseUser::Waiting(agent) => format!("{agent} (waiting)"),
+            LeaseUser::Removing => "removal in progress".to_string(),
         })
     }
 
@@ -376,7 +469,26 @@ impl LeaseRegistry {
     }
 }
 
+fn active_user(state: &Slot) -> Option<LeaseUser> {
+    if state.exclusive.is_some() {
+        return Some(LeaseUser::Removing);
+    }
+    if let Some(holder) = &state.holder {
+        return Some(LeaseUser::Working(holder.agent.clone()));
+    }
+    if let Some(waiter) = state.waiters.iter().find(|waiter| !waiter.data.cancelled.load(Ordering::Acquire)) {
+        return Some(LeaseUser::Waiting(waiter.data.agent.clone()));
+    }
+    if let Some(run) = state.parallel.first() {
+        return Some(LeaseUser::Working(run.agent.clone()));
+    }
+    None
+}
+
 fn promote(state: &mut Slot) {
+    if state.exclusive.is_some() {
+        return;
+    }
     while let Some(waiter) = state.waiters.pop_front() {
         if waiter.data.cancelled.load(Ordering::Acquire) {
             continue;
@@ -396,6 +508,9 @@ fn promote(state: &mut Slot) {
 
 /// The name of whoever a waiter is behind.
 fn some_ahead(state: &Slot, waiter: &Arc<WaiterData>) -> String {
+    if state.exclusive.is_some() {
+        return "the removal of this worktree".to_string();
+    }
     let mut previous: Option<&str> = state.holder.as_ref().map(|holder| holder.agent.as_str());
     for queued in &state.waiters {
         if Arc::ptr_eq(&queued.data, waiter) {

@@ -640,7 +640,7 @@ async fn run_child(
         .start(RunSpec::new(run_id).agent(worker_name.to_string()))
         .map_err(|error| format!("'{worker_name}' could not start: {error}"))?;
     let run_control = registration.control().clone();
-    let _turn = match &workspace {
+    let turn = match &workspace {
         Some(workspace) => {
             let waiting_live = live.clone();
             let stop_wait = {
@@ -676,7 +676,14 @@ async fn run_child(
         }
         None => None,
     };
-    let (task_handle, mut events) = registration.spawn(lp, silk_core::RunInput::text(task));
+    // The turn lives inside the child's own task, so it is released only when
+    // the child has really ended — including when this waiting future is
+    // dropped and the task is aborted.
+    let hold: Box<dyn Send> = match turn {
+        Some(turn) => Box::new(turn),
+        None => Box::new(()),
+    };
+    let (task_handle, mut events) = registration.spawn_holding(lp, silk_core::RunInput::text(task), hold);
     while let Some(event) = events.recv().await {
         // D54: a worker's event is attributable — the `worker` half of the
         // identity pair whose top-level half is the orchestrator's own.
@@ -692,7 +699,6 @@ async fn run_child(
             );
         }
     }
-    drop(_turn);
     match task_handle.wait().await {
         Ok((_lp, outcome)) => {
             let text = outcome.text();

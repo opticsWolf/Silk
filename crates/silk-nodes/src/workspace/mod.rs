@@ -126,8 +126,15 @@ pub fn shared_worktree_message(folder: &str) -> String {
 
 /// What a run holds while it works in a worktree.
 #[derive(Debug)]
+pub enum TurnLease {
+    Shared(lease::LeaseGuard),
+    Parallel(lease::ParallelGuard),
+}
+
+/// What a run holds while it works in a worktree.
+#[derive(Debug)]
 pub struct Turn {
-    _lease: Option<lease::LeaseGuard>,
+    _lease: Option<TurnLease>,
 }
 
 /// Why a run could not take its turn.
@@ -175,12 +182,60 @@ pub async fn take_turn(
         return Err(TurnError::Failed(format!("the worktree folder {} is not there", folder.display())));
     }
     if !workspace.shared {
-        // One worktree per branch needs no turn; make sure it is on its branch.
-        let current = git::worktree_branch(&folder).map_err(TurnError::Failed)?;
-        if current.as_deref() != Some(workspace.branch.as_str()) {
-            git::switch_branch(&folder, &workspace.branch).map_err(TurnError::Failed)?;
+        // A parallel worktree belongs to one branch. It is never switched
+        // here: two branch names that map to one folder must refuse clearly.
+        let workspace_for_check = workspace.clone();
+        let folder_for_check = folder.clone();
+        let checked = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            if let Some(record) = meta::record_beside(&folder_for_check)? {
+                if !record.branch.is_empty() && record.branch != workspace_for_check.branch {
+                    return Err(format!(
+                        "{} is the worktree for branch '{}', not '{}'. Two branch names can map to \
+                         one folder; choose another Branch or Location.",
+                        folder_for_check.display(),
+                        record.branch,
+                        workspace_for_check.branch
+                    ));
+                }
+            }
+            let current = git::worktree_branch(&folder_for_check)?;
+            if current.as_deref() != Some(workspace_for_check.branch.as_str()) {
+                let on = match current.as_deref() {
+                    Some(branch) => format!("branch '{branch}'"),
+                    None => "a detached HEAD".to_string(),
+                };
+                return Err(format!(
+                    "{} is on {on}, not branch '{}'; Silk will not switch a parallel worktree. \
+                     Choose another Branch or Location.",
+                    folder_for_check.display(),
+                    workspace_for_check.branch
+                ));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| TurnError::Failed(format!("could not check the worktree: {error}")))?;
+        checked.map_err(TurnError::Failed)?;
+        let guard =
+            lease::registry().enter_parallel(&path_key(&folder), agent).map_err(|user| match user {
+                LeaseUser::Removing => TurnError::Failed(format!(
+                    "{} is being removed; try again after the removal.",
+                    folder.display()
+                )),
+                LeaseUser::Working(agent) => TurnError::Failed(format!(
+                    "{agent} is using {}; try again when it finishes.",
+                    folder.display()
+                )),
+                LeaseUser::Waiting(agent) => TurnError::Failed(format!(
+                    "{agent} is waiting to use {}; try again later.",
+                    folder.display()
+                )),
+            })?;
+        if !folder.is_dir() {
+            drop(guard);
+            return Err(TurnError::Failed(format!("the worktree folder {} is not there", folder.display())));
         }
-        return Ok(Turn { _lease: None });
+        return Ok(Turn { _lease: Some(TurnLease::Parallel(guard)) });
     }
     let key = path_key(&folder);
     let registry = lease::registry();
@@ -204,13 +259,27 @@ pub async fn take_turn(
         })?;
     let guard = acquired.guard;
     if acquired.nested {
-        return Ok(Turn { _lease: Some(guard) });
+        return Ok(Turn { _lease: Some(TurnLease::Shared(guard)) });
     }
-    if let Err(error) = switch_for_run(workspace, &project, &folder, acquired.previous_agent.as_deref()) {
-        drop(guard);
-        return Err(TurnError::Failed(error));
+    let entered_workspace = workspace.clone();
+    let entered_project = project.clone();
+    let entered_folder = folder.clone();
+    let previous_agent = acquired.previous_agent.clone();
+    let switched = tokio::task::spawn_blocking(move || {
+        switch_for_run(&entered_workspace, &entered_project, &entered_folder, previous_agent.as_deref())
+    })
+    .await;
+    match switched {
+        Ok(Ok(())) => Ok(Turn { _lease: Some(TurnLease::Shared(guard)) }),
+        Ok(Err(error)) => {
+            drop(guard);
+            Err(TurnError::Failed(error))
+        }
+        Err(error) => {
+            drop(guard);
+            Err(TurnError::Failed(format!("the worktree could not switch branches: {error}")))
+        }
     }
-    Ok(Turn { _lease: Some(guard) })
 }
 
 /// Commit uncommitted leftovers to the branch they are on, then switch the

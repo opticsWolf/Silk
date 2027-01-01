@@ -1540,6 +1540,18 @@ impl RunJob {
         } = self;
         let link = run_id.to_string();
         show_status(cx, format!("Running ({})…", prepared.source.as_str()));
+        // Registered before the wait, as the detached path does: the turn
+        // carries this run's control, so a worker of a blocking orchestrator
+        // is nested into its parent's turn, and a stop ends a waiting turn.
+        let registration = match runtime.runs.start(spec) {
+            Ok(registration) => registration,
+            Err(error) => {
+                let message = format!("this agent cannot start a run: {error}");
+                show_status(cx, format!("Cannot run: {message}"));
+                return Err(NodeError::new(message));
+            }
+        };
+        let control = registration.control().clone();
         let prepared_for_task = prepared.clone();
         let previous_len = history.len();
         let ran = cx.wait("an agent run", RUN_WAIT, async move {
@@ -1550,10 +1562,10 @@ impl RunJob {
                         workspace::take_turn(
                             workspace,
                             &agent_name,
-                            None,
+                            Some(&control),
                             None,
                             |_| {},
-                            std::future::pending::<()>(),
+                            control.stopped(),
                         )
                         .await
                         .map_err(|error| error.to_string())?,
@@ -1563,10 +1575,6 @@ impl RunJob {
             };
             let engine = resolve_engine(engines.as_ref(), &runtime, &prepared_for_task, &session).await?;
             let context = RunContext { prepared: &prepared_for_task, conv: &conv, history: &history };
-            let registration = runtime
-                .runs
-                .start(spec)
-                .map_err(|error| format!("this agent cannot start a run: {error}"))?;
             let (task, events) =
                 spawn_run(registration, engine, toolbox, &context, limits, DecisionScope::none());
             let mut collected = Vec::new();
@@ -3103,6 +3111,7 @@ mod tests {
                 base: "main".to_string(),
                 base_commit: "0123456789abcdef".to_string(),
                 shared: true,
+                branch: "feature/one".to_string(),
             },
         )
         .unwrap();
