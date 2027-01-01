@@ -9,7 +9,7 @@
     "class": "Silk AI",
     "subclass": "Agents",
     "summary": "Configures and probes external toolchains for agent tools.",
-    "description": "Configures external toolchains (python venvs, ruff, mypy, radon, maturin, cargo) for agent tools; checkable list, chainable.",
+    "description": "Configures external toolchains (python venvs, ruff, mypy, radon, maturin, cargo, git) for agent tools; checkable list, chainable.",
     "tags": [
       "silk",
       "agent",
@@ -74,6 +74,11 @@
           "doc": "The Cargo Rust build tool."
         },
         {
+          "label": "git",
+          "value": "git",
+          "doc": "Git, for fetching and pushing branches."
+        },
+        {
           "label": "maturin",
           "value": "maturin",
           "doc": "The Maturin Rust/Python build tool."
@@ -131,6 +136,10 @@
         {
           "label": "cargo",
           "value": "cargo"
+        },
+        {
+          "label": "git",
+          "value": "git"
         },
         {
           "label": "maturin",

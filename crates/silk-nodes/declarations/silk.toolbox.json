@@ -696,6 +696,22 @@
               "value": "code_blame"
             },
             {
+              "label": "code_git_diff",
+              "value": "code_git_diff"
+            },
+            {
+              "label": "code_git_branches",
+              "value": "code_git_branches"
+            },
+            {
+              "label": "code_git_head",
+              "value": "code_git_head"
+            },
+            {
+              "label": "code_git_is_clean",
+              "value": "code_git_is_clean"
+            },
+            {
               "label": "code_status",
               "value": "code_status"
             },
@@ -718,6 +734,14 @@
             {
               "label": "code_plan_create_entity",
               "value": "code_plan_create_entity"
+            },
+            {
+              "label": "code_plan_branch_create",
+              "value": "code_plan_branch_create"
+            },
+            {
+              "label": "code_plan_commit",
+              "value": "code_plan_commit"
             }
           ]
         },
@@ -740,6 +764,14 @@
             {
               "label": "code_create_entity",
               "value": "code_create_entity"
+            },
+            {
+              "label": "code_branch_create",
+              "value": "code_branch_create"
+            },
+            {
+              "label": "code_commit",
+              "value": "code_commit"
             },
             {
               "label": "code_update_file",

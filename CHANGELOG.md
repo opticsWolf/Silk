@@ -21,6 +21,15 @@
   `cargo_fmt` takes `package` and `workspace` (or its `--all`). A `target_dir`
   remembers which project it belongs to and refuses another project's folder
   or unmarked cargo output, unless it is the project's default `target`.
+- **Git tools for agents.** Craie's read tools `code_git_diff`,
+  `code_git_branches`, `code_git_head` and `code_git_is_clean`, and
+  plan/apply tools for `code_branch_create` and `code_commit`; an older Craie
+  says it needs a newer Craie instead of showing an RPC error. A new `git`
+  toolchain pack adds `git_fetch` and `git_push`, always pushing only the
+  chosen branch as `refs/heads/<branch>:refs/heads/<branch>` with no force,
+  delete, tag or mirror options. Creating a branch and committing ask through
+  the normal mutating approval; fetches are external actions; push always
+  asks, stores no grant, and is refused when nobody can answer.
 - **Workspace node and git worktrees.** `silk.workspace` makes a git worktree
   for a branch, shows its branch, changed files, unmerged commits and size, and
   hands its folder and `silk_workspace` value to ToolBox and coding agents. One

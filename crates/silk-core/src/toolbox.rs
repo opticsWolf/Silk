@@ -11,7 +11,8 @@
 //! 3. validation (`wrap_tool_validate`, then the JSON Schema) →
 //!    `validation_error` with `correct_schema`;
 //! 4. approval floor → ask through the run's `DecisionScope` unless a grant
-//!    covers the call; no answer is a deny (D36);
+//!    covers the call; a `Floor::Load` or [`Tool::always_ask`] call always
+//!    asks and stores no grant; no answer is a deny (D36);
 //! 5. stop check → every call not yet started after a stop or an interrupt
 //!    is `cancelled` (G8);
 //! 6. execute (`before_tool_execute`, the tool with its timeout, panics
@@ -74,6 +75,12 @@ pub trait Tool: Send + Sync {
     fn floor(&self) -> Floor {
         Floor::ReadOnly
     }
+    /// Every call is asked about, whatever the policy or grants say, and no
+    /// answer (`AllowRun`, `AllowAlways`) is remembered. For actions that can
+    /// reach outside the machine, such as pushing a branch.
+    fn always_ask(&self) -> bool {
+        false
+    }
     /// Runs alone, in call order, never beside another call of the batch.
     fn sequential(&self) -> bool {
         false
@@ -103,6 +110,7 @@ pub struct FnTool {
     description: String,
     parameters: J,
     floor: Floor,
+    always_ask: bool,
     sequential: bool,
     timeout: Option<Duration>,
     handler: Handler,
@@ -119,6 +127,7 @@ impl FnTool {
             description: description.into(),
             parameters,
             floor: Floor::ReadOnly,
+            always_ask: false,
             sequential: false,
             timeout: None,
             handler: Arc::new(move |a, c| f(a, c).boxed()),
@@ -127,6 +136,11 @@ impl FnTool {
 
     pub fn floor(mut self, floor: Floor) -> Self {
         self.floor = floor;
+        self
+    }
+
+    pub fn always_ask(mut self) -> Self {
+        self.always_ask = true;
         self
     }
 
@@ -158,6 +172,9 @@ impl Tool for FnTool {
     }
     fn floor(&self) -> Floor {
         self.floor
+    }
+    fn always_ask(&self) -> bool {
+        self.always_ask
     }
     fn sequential(&self) -> bool {
         self.sequential
@@ -320,15 +337,16 @@ impl StandingGrantBackend for MemoryGrantBackend {
 /// missing or unreadable store means "ask every time" and never resurrects
 /// an authority someone withdrew.
 ///
-/// One floor is never grantable at all: [`Floor::Load`] loads code into the
-/// host, so a `Load` call is asked about whatever the policy says and
-/// whatever a hand-edited `grants.json` claims (D77).
+/// Two kinds of tool are never grantable at all: [`Floor::Load`] loads code
+/// into the host, so a `Load` call is asked about whatever the policy says
+/// and whatever a hand-edited `grants.json` claims (D77); and a tool marked
+/// [`Tool::always_ask`] is asked about on every call and stores nothing from
+/// `AllowRun` or `AllowAlways`.
 pub struct GrantStore {
     backend: Arc<dyn StandingGrantBackend>,
     runs: Mutex<BTreeMap<String, BTreeSet<String>>>,
-    /// Tools this store has been asked to grant at [`Floor::Load`]: a
-    /// second belt over the floor check, so a *tool* that loads code keeps
-    /// being refused even if a caller passes a floor it should not have.
+    /// Tools that can never be covered by a grant: a `Floor::Load` tool as a
+    /// second belt over the floor check, and every [`Tool::always_ask`] tool.
     never_grant: Mutex<BTreeSet<String>>,
 }
 
@@ -373,11 +391,20 @@ impl GrantStore {
         self.never_grant.lock().unwrap_or_else(|e| e.into_inner()).contains(tool)
     }
 
+    /// Pin *tool* as never grantable: no run grant or standing grant may
+    /// cover it, and nothing answered about it is stored.
+    fn bar(&self, tool: &str) {
+        if !tool.is_empty() {
+            self.never_grant.lock().unwrap_or_else(|e| e.into_inner()).insert(tool.to_string());
+        }
+    }
+
     /// Whether *tool* may run in *project* for *run_id* without asking.
     ///
-    /// [`Floor::Load`] is never covered, whatever the store holds: D77's
-    /// floor nobody may lower is enforced here and not only at the ask, so
-    /// a grant somebody typed into `grants.json` by hand still asks.
+    /// [`Floor::Load`] and an [`Tool::always_ask`] tool are never covered,
+    /// whatever the store holds: D77's floor nobody may lower, and an
+    /// always-ask tool's own rule, are enforced here and not only at the ask,
+    /// so a grant somebody typed into `grants.json` by hand still asks.
     pub fn covers_scoped(&self, project: &str, run_id: &str, tool: &str, floor: Floor) -> bool {
         if tool.is_empty() || floor == Floor::Load || self.barred(tool) {
             return false;
@@ -392,7 +419,9 @@ impl GrantStore {
     ///
     /// A [`Floor::Load`] tool is refused outright and pinned into
     /// `never_grant`: nothing is written to either the run's set or the
-    /// backend.
+    /// backend. A barred tool (an [`Tool::always_ask`] tool, or one loading
+    /// code) answers `Ok(None)`: the approved call still runs, and nothing is
+    /// stored.
     // The seven arguments are the gate's own vocabulary (who, where, what,
     // how far, what was answered, by whom, and why): folding them into a
     // struct would only move the same list to every call site.
@@ -408,10 +437,10 @@ impl GrantStore {
         note: &str,
     ) -> Result<Option<Grant>, String> {
         if floor == Floor::Load {
-            self.never_grant.lock().unwrap_or_else(|e| e.into_inner()).insert(tool.to_string());
+            self.bar(tool);
             return Err(format!("'{tool}' loads code into the host (Floor::Load); it is never granted."));
         }
-        if tool.is_empty() {
+        if tool.is_empty() || self.barred(tool) {
             return Ok(None);
         }
         match decision {
@@ -635,6 +664,9 @@ impl ToolBox {
     /// Add or replace a tool; registration order is the roster's order.
     pub fn add(&mut self, tool: Arc<dyn Tool>) {
         let name = tool.name().to_string();
+        if tool.always_ask() {
+            self.grants.bar(&name);
+        }
         if self.tools.insert(name.clone(), tool).is_none() {
             self.order.push(name);
         }
@@ -718,7 +750,12 @@ impl ToolBox {
         }
         let floor = tool.floor();
         let load = floor == Floor::Load;
+        let always_ask = tool.always_ask();
+        if always_ask {
+            self.grants.bar(&name);
+        }
         if load
+            || always_ask
             || (self.approval.ask.contains(&floor)
                 && !self.grants.covers_scoped(&self.project, &ctx.run_id, &name, floor))
         {

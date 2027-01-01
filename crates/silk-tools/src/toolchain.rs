@@ -49,7 +49,7 @@ impl ToolchainEnv {
 }
 
 /// `(id, executable names, version arguments)`.
-pub const KNOWN_TOOLCHAINS: [(&str, &[&str], &[&str]); 7] = [
+pub const KNOWN_TOOLCHAINS: [(&str, &[&str], &[&str]); 8] = [
     ("python", &["python", "python3"], &["--version"]),
     ("ruff", &["ruff"], &["--version"]),
     ("weave_lint", &["weave-lint", "weave_lint"], &["--help"]),
@@ -57,6 +57,7 @@ pub const KNOWN_TOOLCHAINS: [(&str, &[&str], &[&str]); 7] = [
     ("radon", &["radon"], &["--version"]),
     ("maturin", &["maturin"], &["--version"]),
     ("cargo", &["cargo"], &["--version"]),
+    ("git", &["git"], &["--version"]),
 ];
 
 /// `shutil.which`: an executable path, or a name looked up on `PATH`.
@@ -157,6 +158,13 @@ pub struct CommandSpec {
     pub timeout_s: f64,
     pub output_limit: usize,
     pub writes_files: bool,
+    pub floor: Floor,
+    pub always_ask: bool,
+    /// Extra environment variables this command always runs with.
+    pub env: Vec<(&'static str, &'static str)>,
+    /// A string parameter whose missing value is filled with the sandbox
+    /// repository's current branch before arguments are built.
+    pub current_branch_param: Option<&'static str>,
 }
 
 fn p(
@@ -191,6 +199,10 @@ fn spec(
         timeout_s,
         output_limit: 24_000,
         writes_files,
+        floor: Floor::Process,
+        always_ask: false,
+        env: Vec::new(),
+        current_branch_param: None,
     }
 }
 
@@ -234,6 +246,64 @@ pub fn spec_pack(id: &str) -> Vec<CommandSpec> {
             spec("maturin_develop", "maturin", "Build the Rust crate and install it into the current Python environment (maturin develop).", &["develop"], vec![p("release", Bool, json!(false), Some("--release"), "Build with optimizations.")], 900.0, true),
             spec("maturin_build", "maturin", "Build release wheels (maturin build).", &["build"], vec![p("release", Bool, json!(true), Some("--release"), "Build with optimizations.")], 900.0, true),
         ],
+        "git" => {
+            let mut fetch = spec(
+                "git_fetch",
+                "git",
+                "Fetch from a Git remote (default origin). With prune=true, delete remote-tracking branches that no longer exist on the remote.",
+                &["fetch"],
+                vec![
+                    p(
+                        "prune",
+                        Bool,
+                        json!(false),
+                        Some("--prune"),
+                        "Delete remote-tracking branches that no longer exist on the remote.",
+                    ),
+                    p(
+                        "remote",
+                        Str,
+                        json!("origin"),
+                        None,
+                        "Remote name or repository URL to fetch from (default origin).",
+                    ),
+                ],
+                300.0,
+                true,
+            );
+            fetch.floor = Floor::External;
+            fetch.env = vec![("GIT_TERMINAL_PROMPT", "0")];
+            let mut push = spec(
+                "git_push",
+                "git",
+                "Push one branch to a Git remote. Always asks first and never force-pushes, deletes, pushes tags or mirrors, or changes any other ref.",
+                &["push"],
+                vec![
+                    p(
+                        "set_upstream",
+                        Bool,
+                        json!(false),
+                        Some("--set-upstream"),
+                        "Set the upstream branch for the pushed branch.",
+                    ),
+                    p("remote", Str, json!("origin"), None, "Remote name or repository URL to push to (default origin)."),
+                    p(
+                        "branch",
+                        Str,
+                        J::Null,
+                        None,
+                        "Branch to push (default: the current branch). It is always pushed as refs/heads/<branch>:refs/heads/<branch>.",
+                    ),
+                ],
+                300.0,
+                true,
+            );
+            push.floor = Floor::External;
+            push.always_ask = true;
+            push.env = vec![("GIT_TERMINAL_PROMPT", "0")];
+            push.current_branch_param = Some("branch");
+            vec![fetch, push]
+        }
         "cargo" => {
             let package = || {
                 p(
@@ -389,6 +459,116 @@ fn check_cargo_value(param: &str, value: &str) -> Result<(), String> {
     }
 }
 
+/// A git remote argument is a name or URL, never an option-like value.
+fn check_git_remote(value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err("invalid remote value '': give a remote name or URL".to_string());
+    }
+    if value.starts_with('-') {
+        return Err(format!("invalid remote value '{value}': a remote may not start with '-'"));
+    }
+    if value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!("invalid remote value '{value}': it contains whitespace or a control character"));
+    }
+    Ok(())
+}
+
+/// A branch name that cannot become an option or a refspec, and follows Git's
+/// basic ref-name rules. Push always writes `refs/heads/<branch>` on both sides.
+fn check_git_branch(value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err("invalid branch name '': the branch name is empty".to_string());
+    }
+    if value.starts_with('-') || value.starts_with('+') {
+        return Err(format!("invalid branch name '{value}': a branch name may not start with '+' or '-'"));
+    }
+    if value.contains(':') {
+        return Err(format!("invalid branch name '{value}': a branch name may not contain ':'"));
+    }
+    if value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!("invalid branch name '{value}': it contains whitespace or a control character"));
+    }
+    if value == "@"
+        || value.contains("..")
+        || value.contains("@{")
+        || value.starts_with('/')
+        || value.ends_with('/')
+        || value.ends_with('.')
+        || value.contains("//")
+        || value.chars().any(|c| matches!(c, '~' | '^' | '?' | '*' | '[' | '\\'))
+    {
+        return Err(format!("invalid branch name '{value}': Git does not allow it as a branch name"));
+    }
+    Ok(())
+}
+
+fn check_value(toolchain: &str, param: &str, value: &str) -> Result<(), String> {
+    if toolchain == "git" {
+        match param {
+            "remote" => check_git_remote(value),
+            "branch" => check_git_branch(value),
+            _ => Ok(()),
+        }
+    } else {
+        check_cargo_value(param, value)
+    }
+}
+
+fn current_branch_sync(root: &Path) -> Result<String, String> {
+    let program = Path::new("git");
+    let what = "'git'";
+    let cwd = root.to_path_buf();
+    let child = process::spawn_std_program(
+        SpawnPolicy::FailClosed,
+        program,
+        || {
+            let mut command = std::process::Command::new("git");
+            command
+                .args(["--no-optional-locks", "symbolic-ref", "--quiet", "--short", "HEAD"])
+                .current_dir(&cwd)
+                .env_clear()
+                .envs(process::scrubbed_env(&[]))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            command
+        },
+        what,
+    )?;
+    let output = child.wait_with_output().map_err(|e| format!("{what} could not be waited on: {e}"))?;
+    let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if output.status.success() && !branch.is_empty() {
+        Ok(branch)
+    } else {
+        Err("cannot determine the current branch (HEAD may be detached); give the branch name explicitly"
+            .to_string())
+    }
+}
+
+async fn current_branch_async(program: &Path, root: &Path) -> Result<String, String> {
+    let mut spec = ChildSpec::new(
+        program,
+        ["--no-optional-locks", "symbolic-ref", "--quiet", "--short", "HEAD"]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        root,
+    )
+    .with_policy(SpawnPolicy::FailClosed);
+    spec.timeout = Duration::from_secs(10);
+    let out = process::run(&spec, std::future::pending()).await?;
+    let branch = out.stdout.trim().to_string();
+    if !out.timed_out && out.code == Some(0) && !branch.is_empty() {
+        Ok(branch)
+    } else if out.timed_out {
+        Err("cannot determine the current branch: 'git symbolic-ref' timed out; give the branch name explicitly"
+            .to_string())
+    } else {
+        Err("cannot determine the current branch (HEAD may be detached); give the branch name explicitly"
+            .to_string())
+    }
+}
+
 /// Whether a target folder holds cargo output from a run without our marker.
 fn has_cargo_output(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else { return false };
@@ -462,7 +642,17 @@ pub fn build_argv(spec: &CommandSpec, args: &Args, sb: &Sandbox) -> Result<Vec<S
     let mut argv: Vec<String> = spec.base_args.iter().map(|s| s.to_string()).collect();
     let mut target_dir: Option<PathBuf> = None;
     for param in &spec.params {
-        let value = args.get(param.name).cloned().unwrap_or_else(|| param.default.clone());
+        let mut value = args.get(param.name).cloned().unwrap_or_else(|| param.default.clone());
+        if spec.current_branch_param == Some(param.name)
+            && (value.is_null() || value.as_str().is_some_and(|s| s.trim().is_empty()))
+        {
+            value = J::String(current_branch_sync(sb.root())?);
+        } else if spec.toolchain_id == "git"
+            && param.name == "remote"
+            && value.as_str().is_some_and(|s| s.trim().is_empty())
+        {
+            value = param.default.clone();
+        }
         if value.is_null()
             || (param.ty != ParamType::Bool && param.ty != ParamType::List && value == json!(""))
         {
@@ -489,7 +679,7 @@ pub fn build_argv(spec: &CommandSpec, args: &Args, sb: &Sandbox) -> Result<Vec<S
                 if text.is_empty() {
                     return Err(format!("'{}' contains an empty value", param.name));
                 }
-                check_cargo_value(param.name, text)?;
+                check_value(spec.toolchain_id, param.name, text)?;
                 let f = param.flag.ok_or_else(|| format!("'{}' has no flag", param.name))?;
                 argv.push(format!("{f}={text}"));
             }
@@ -507,7 +697,10 @@ pub fn build_argv(spec: &CommandSpec, args: &Args, sb: &Sandbox) -> Result<Vec<S
             }
             text = resolved.path.to_string_lossy().into_owned();
         } else {
-            check_cargo_value(param.name, &text)?;
+            check_value(spec.toolchain_id, param.name, &text)?;
+            if spec.toolchain_id == "git" && param.name == "branch" {
+                text = format!("refs/heads/{text}:refs/heads/{text}");
+            }
         }
         if let Some(f) = param.flag {
             if param.ty == ParamType::Path {
@@ -608,10 +801,23 @@ pub fn toolchain_tools(sb: Arc<Sandbox>, envs: &[ToolchainEnv], taken: &[String]
             let tool = FnTool::new(&name, &description, schema(&spec), move |a: Args, ctx| {
                 let (sb, env, spec) = (sb.clone(), env.clone(), spec2.clone());
                 async move {
+                    let mut a = a;
+                    if let Some(param) = spec.current_branch_param {
+                        let given =
+                            a.get(param).and_then(J::as_str).map(str::trim).is_some_and(|s| !s.is_empty());
+                        if !given {
+                            let branch = current_branch_async(&env.executable, sb.root()).await?;
+                            a.insert(param.to_string(), J::String(branch));
+                        }
+                    }
                     let argv = build_argv(&spec, &a, &sb)?;
                     let mut child =
                         ChildSpec::new(&env.executable, argv, sb.root()).with_policy(SpawnPolicy::FailClosed);
                     child.secrets = env.env.clone();
+                    for (key, value) in &spec.env {
+                        child.secrets.retain(|(name, _)| !name.eq_ignore_ascii_case(key));
+                        child.secrets.push(((*key).to_string(), (*value).to_string()));
+                    }
                     child.timeout = Duration::from_secs_f64(spec.timeout_s);
                     let _gate = if spec.writes_files {
                         Some(PathLocks::global().exclusive(sb.root()).await)
@@ -631,9 +837,10 @@ pub fn toolchain_tools(sb: Arc<Sandbox>, envs: &[ToolchainEnv], taken: &[String]
                     Ok(format_output(out.code, &out.stdout, &out.stderr, spec.output_limit))
                 }
             })
-            .floor(Floor::Process)
+            .floor(spec.floor)
             .sequential()
             .timeout(Duration::from_secs_f64(spec.timeout_s + 10.0));
+            let tool = if spec.always_ask { tool.always_ask() } else { tool };
             tools.push(tool.arc());
         }
     }
