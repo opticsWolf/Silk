@@ -1,0 +1,403 @@
+{
+ "format": "weave-document-1",
+ "panels": {
+  "dynamic": [
+   {
+    "title": "Inspector",
+    "name": "inspector:Inspector",
+    "hidden": false,
+    "pinned": false
+   }
+  ],
+  "static": [],
+  "gpui_layout": {
+   "version": 1,
+   "center": {
+    "panel_name": "StackPanel",
+    "children": [
+     {
+      "panel_name": "TabPanel",
+      "children": [
+       {
+        "panel_name": "WeaveCanvas",
+        "children": [],
+        "info": {
+         "panel": {
+          "key": "canvas"
+         }
+        }
+       }
+      ],
+      "info": {
+       "tabs": {
+        "active_index": 0
+       }
+      }
+     }
+    ],
+    "info": {
+     "stack": {
+      "sizes": [
+       1100.0
+      ],
+      "axis": 0
+     }
+    }
+   },
+   "right_dock": {
+    "panel": {
+     "panel_name": "StackPanel",
+     "children": [
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/decisions"
+          }
+         }
+        },
+        {
+         "panel_name": "WeaveNodePanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "inspector:Inspector"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      },
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/transcript"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      }
+     ],
+     "info": {
+      "stack": {
+       "sizes": [
+        300.0,
+        700.0
+       ],
+       "axis": 1
+      }
+     }
+    },
+    "placement": "right",
+    "size": 480.0,
+    "open": true
+   },
+   "bottom_dock": {
+    "panel": {
+     "panel_name": "TabPanel",
+     "children": [
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/composer"
+        }
+       }
+      },
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/run_queue"
+        }
+       }
+      }
+     ],
+     "info": {
+      "tabs": {
+       "active_index": 0
+      }
+     }
+    },
+    "placement": "bottom",
+    "size": 230.0,
+    "open": true
+   }
+  }
+ },
+ "groups": [],
+ "nodes": [
+  {
+   "id": "7abf158e-2853-4c96-b169-2d78d689f2d6",
+   "class": "silk.acp_agent",
+   "document": {
+    "uid": "7abf158e-2853-4c96-b169-2d78d689f2d6",
+    "class": "silk.acp_agent",
+    "title": "Claude Code",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "prompt",
+      "string"
+     ],
+     [
+      "cwd",
+      "dirpath"
+     ],
+     [
+      "run",
+      "exec"
+     ],
+     [
+      "agent",
+      "string"
+     ],
+     [
+      "approval",
+      "string"
+     ],
+     [
+      "command",
+      "string"
+     ],
+     [
+      "args",
+      "string"
+     ],
+     [
+      "env_passthrough",
+      "string"
+     ],
+     [
+      "timeout_s",
+      "int"
+     ]
+    ],
+    "outputs": [
+     [
+      "response",
+      "str"
+     ],
+     [
+      "session_id",
+      "str"
+     ],
+     [
+      "events",
+      "events"
+     ],
+     [
+      "done",
+      "exec"
+     ],
+     [
+      "transcript",
+      "any"
+     ]
+    ],
+    "params": {
+     "agent": "claude-code",
+     "approval": "ask",
+     "cwd": "C:/silk/examples/demo-project",
+     "prompt": "Look at this folder and write a short summary of it to summary.md.",
+     "command": "",
+     "args": "",
+     "env_passthrough": "",
+     "timeout_s": 600
+    }
+   }
+  },
+  {
+   "id": "3a4c5b3b-dcb4-4fb2-900d-b5da022eb51e",
+   "class": "silk.chat_display",
+   "document": {
+    "uid": "3a4c5b3b-dcb4-4fb2-900d-b5da022eb51e",
+    "class": "silk.chat_display",
+    "title": "Claude Code's Log",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      460.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "event",
+      "events"
+     ]
+    ],
+    "outputs": [],
+    "params": {}
+   }
+  },
+  {
+   "id": "a7451ce7-699d-4df2-b6fe-33efead688e5",
+   "class": "silk.acp_agent",
+   "document": {
+    "uid": "a7451ce7-699d-4df2-b6fe-33efead688e5",
+    "class": "silk.acp_agent",
+    "title": "OpenCode",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      960.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "prompt",
+      "string"
+     ],
+     [
+      "cwd",
+      "dirpath"
+     ],
+     [
+      "run",
+      "exec"
+     ],
+     [
+      "agent",
+      "string"
+     ],
+     [
+      "approval",
+      "string"
+     ],
+     [
+      "command",
+      "string"
+     ],
+     [
+      "args",
+      "string"
+     ],
+     [
+      "env_passthrough",
+      "string"
+     ],
+     [
+      "timeout_s",
+      "int"
+     ]
+    ],
+    "outputs": [
+     [
+      "response",
+      "str"
+     ],
+     [
+      "session_id",
+      "str"
+     ],
+     [
+      "events",
+      "events"
+     ],
+     [
+      "done",
+      "exec"
+     ],
+     [
+      "transcript",
+      "any"
+     ]
+    ],
+    "params": {
+     "agent": "opencode",
+     "approval": "plan",
+     "cwd": "C:/silk/examples/demo-project",
+     "prompt": "Read src/greet.py and suggest one improvement. Change nothing.",
+     "command": "",
+     "args": "",
+     "env_passthrough": "",
+     "timeout_s": 600
+    }
+   }
+  },
+  {
+   "id": "ce547c99-c7b0-48f2-a742-718e854f8df0",
+   "class": "silk.chat_display",
+   "document": {
+    "uid": "ce547c99-c7b0-48f2-a742-718e854f8df0",
+    "class": "silk.chat_display",
+    "title": "OpenCode's Log",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1420.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "event",
+      "events"
+     ]
+    ],
+    "outputs": [],
+    "params": {}
+   }
+  }
+ ],
+ "connections": [
+  {
+   "source_node_id": "7abf158e-2853-4c96-b169-2d78d689f2d6",
+   "target_node_id": "3a4c5b3b-dcb4-4fb2-900d-b5da022eb51e",
+   "source_port_name": "events",
+   "target_port_name": "event",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "a7451ce7-699d-4df2-b6fe-33efead688e5",
+   "target_node_id": "ce547c99-c7b0-48f2-a742-718e854f8df0",
+   "source_port_name": "events",
+   "target_port_name": "event",
+   "type": "NodeTrace"
+  }
+ ]
+}

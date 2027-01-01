@@ -312,7 +312,7 @@ fn the_tool_lists_offer_what_an_agent_can_have() {
 #[test]
 fn every_action_control_has_a_human_readable_label() {
     let actions = controls_of_kind("action");
-    assert_eq!(actions.len(), 28, "the 20 kinds with actions declare 28 of them");
+    assert_eq!(actions.len(), 30, "every action control of every declaration");
     let mut unlabelled = Vec::new();
     for (kind, control) in &actions {
         let name = control["name"].as_str().unwrap_or_default();

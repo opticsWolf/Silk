@@ -54,7 +54,11 @@ serde.workspace = true
 # §15.2's one sync→async bridge: `SilkCx::wait` spawns on the process's runtime
 # and waits under `block_in_place` only when the calling thread belongs to a
 # multi-thread runtime. The same `tokio` `silk-runtime` already links.
-tokio = { workspace = true, features = ["rt"] }
+# `macros`, `sync`, `time`: a run of an external agent waits for its answer, a
+# stop and its time limit at once (`kinds::acp_run`).
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+# `kinds::acp_run` answers an external agent's questions: `silk_core::Answerer`.
+async-trait.workspace = true
 
 [dev-dependencies]
 # `form_r`, `ms10_topologies`, `ms10_acp_agent` and `transcript_ledger` drive

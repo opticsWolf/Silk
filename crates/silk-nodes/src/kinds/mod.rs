@@ -145,6 +145,9 @@ macro_rules! descriptor_node {
 }
 
 pub mod acp_agent;
+pub mod acp_presets;
+pub mod acp_run;
+pub mod acp_told;
 pub mod agent;
 pub mod chat_display;
 pub mod classifier;

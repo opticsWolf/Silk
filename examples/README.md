@@ -1,6 +1,6 @@
 # Silk example workflows
 
-Nine Weave graphs that show Silk's nodes and panels at work. All but `08` run
+Ten Weave graphs that show Silk's nodes and panels at work. All but `08` and `09` run
 against `demo_model.py`, a small scripted stand-in for a model: no key, no
 download, and the same answers every time.
 
@@ -19,8 +19,9 @@ download, and the same answers every time.
 | `06-many-answers` | one question over a list, and a debate | runs by itself; change the list |
 | `07-documents-and-knowledge` | documents, a knowledge graph and a librarian | Run the Librarian |
 | `08-local-model` | a model file on this computer | pick a `.gguf` file first |
+| `09-coding-agents` | Claude Code and OpenCode as nodes, with the login they already have | Run Claude Code, allow the file in Decisions, then ask it something in Prompt |
 
-`demo-project/` is the folder the agents read and write. `02`, `03` and `07` name
+`demo-project/` is the folder the agents read and write. `02`, `03`, `07` and `09` name
 it by its full path and expect this repository in `C:/silk`. Is yours somewhere
 else, pick your folder in the Project Folder node, in `02` also in File
-Permissions, and in `07` in the document node.
+Permissions, in `07` in the document node, and in `09` in both agents.

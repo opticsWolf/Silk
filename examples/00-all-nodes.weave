@@ -624,6 +624,18 @@
       "dirpath"
      ],
      [
+      "run",
+      "exec"
+     ],
+     [
+      "agent",
+      "string"
+     ],
+     [
+      "approval",
+      "string"
+     ],
+     [
       "command",
       "string"
      ],
@@ -652,13 +664,23 @@
      [
       "events",
       "events"
+     ],
+     [
+      "done",
+      "exec"
+     ],
+     [
+      "transcript",
+      "any"
      ]
     ],
     "params": {
-     "prompt": "",
+     "agent": "claude-code",
+     "approval": "ask",
      "cwd": "",
-     "command": "silk-cli",
-     "args": "acp",
+     "prompt": "",
+     "command": "",
+     "args": "",
      "env_passthrough": "",
      "timeout_s": 600
     }

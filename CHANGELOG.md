@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Claude Code and OpenCode as agents in a graph.** The ACP Agent node has a
+  choice of Claude Code, OpenCode, Silk or a program of your own. The first two
+  use the login you already have.
+- **Permissions** on that node: ask me first, allow file edits, only plan, or
+  the agent's own settings. The choice is set in the agent before every turn.
+  When it cannot be set, the run ends instead of allowing more.
+- **The ACP Agent works with the panels.** Its words and tool calls appear in
+  Transcript while it works. Its questions are in Decisions. Messages, Stop
+  and Clear work from Prompt and Run Queue. A message sent meanwhile is
+  answered next; one that interrupts ends the current turn first.
+- **It remembers.** A saved graph opens the agent's session again. When the
+  agent no longer has it, the node says so.
+- The example `09-coding-agents`.
+
+### Changed
+
+- **The ACP Agent runs when you press Run** or send it a message, not whenever
+  a setting changes. The same prompt twice asks twice.
+- Its default agent is Claude Code. A saved graph that started another program
+  needs Custom under Agent.
+- The time limit counts work only, not the time a question waits for you.
+- `events` carries the same events as the Agent node's.
+
+### Fixed
+
+- **Allow and Deny reach the agent.** Silk answered with names of its own, which
+  other agents refused, so nothing could ever be allowed.
+- Programs installed by npm start on Windows, and arguments may have spaces
+  when they are in double quotes.
+- A program that never answers is closed when the node gives up waiting.
+
 ## 0.7.3 (2027-01-01)
 
 ### Added

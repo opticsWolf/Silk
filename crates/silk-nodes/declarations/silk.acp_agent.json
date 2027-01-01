@@ -8,27 +8,29 @@
     "name": "Silk ACP Agent",
     "class": "Silk AI",
     "subclass": "Agents",
-    "summary": "Runs one turn on an external ACP agent over stdio.",
-    "description": "Runs one turn on an external Agent Client Protocol agent (silk-cli acp, Claude Code, Codex, a Zed external agent) over its stdio: the prompt goes out, its session/update notifications stream back on 'events', and every permission it asks is answered by Silk's own decision inbox. One connection and one session are kept between evaluations, and the same prompt twice answers with the turn it already ran.",
+    "summary": "Runs Claude Code, OpenCode or another coding agent in your graph.",
+    "description": "Runs an external coding agent over the Agent Client Protocol: Claude Code, OpenCode, a second Silk, or any program that speaks it. It is used like the Agent node: write to it in the Prompt panel, read along in Transcript, and answer its questions in Decisions. It remembers the conversation until you press Clear.",
     "tags": [
       "silk",
       "agent",
       "acp",
       "external",
-      "llm"
+      "llm",
+      "opencode"
     ],
     "aliases": [
       "acp",
       "acp agent",
       "external agent",
       "claude code",
-      "codex"
+      "codex",
+      "opencode"
     ],
     "icon": "plug",
     "title": "Silk ACP Agent",
-    "version": 1
+    "version": 2
   },
-  "execution": "native",
+  "execution": "threaded_manual",
   "effects": {
     "reads": [
       "fs",
@@ -53,7 +55,7 @@
       {
         "name": "prompt",
         "type": "string",
-        "description": "What to ask the external agent. One turn per prompt: the same text again answers with the turn it already ran rather than asking twice."
+        "description": "What to ask the external agent. A message that came on 'run' goes first."
       },
       {
         "name": "cwd",
@@ -61,14 +63,29 @@
         "description": "The session's directory, and the root the external agent's file tools are granted. Empty means this process's own directory."
       },
       {
+        "name": "run",
+        "type": "exec",
+        "description": "A pulse here starts a turn; a Silk Prompt's `chat` carries the message."
+      },
+      {
+        "name": "agent",
+        "type": "string",
+        "description": "The program that does the work. Claude Code and OpenCode use the login you already have."
+      },
+      {
+        "name": "approval",
+        "type": "string",
+        "description": "What the agent may do without asking you. Its questions appear in the Decisions panel."
+      },
+      {
         "name": "command",
         "type": "string",
-        "description": "The agent to launch: a program name on PATH, or a path. Empty means silk-cli."
+        "description": "The program to start, used by Custom only: a name on PATH, or a path."
       },
       {
         "name": "args",
         "type": "string",
-        "description": "Its arguments, whitespace separated. Empty means 'acp', which is how Silk starts silk-cli as an ACP agent."
+        "description": "Its arguments, used by Custom only. Put one with spaces in double quotes."
       },
       {
         "name": "env_passthrough",
@@ -78,14 +95,14 @@
       {
         "name": "timeout_s",
         "type": "int",
-        "description": "The ceiling on one turn. On expiry the turn is cancelled and the node reports it."
+        "description": "How long one turn may work before it is stopped. Waiting for your answers does not count."
       }
     ],
     "outputs": [
       {
         "name": "response",
         "type": "str",
-        "description": "The agent's answer, exactly as it streamed."
+        "description": "The agent's answer. It streams while the agent writes."
       },
       {
         "name": "session_id",
@@ -95,22 +112,113 @@
       {
         "name": "events",
         "type": "events",
-        "description": "Every session/update the turn sent, in order: the agent's words, its tool calls and their results, and the turn's own summary last."
+        "description": "What happens while it works, in order: your messages, its tool calls and their results. Then a summary of the run."
+      },
+      {
+        "name": "done",
+        "type": "exec",
+        "description": "Pulses once, when the turn ends."
       }
     ]
   },
   "controls": [
     {
-      "kind": "text",
-      "name": "prompt",
-      "label": "Task",
+      "kind": "action",
+      "name": "btn_run",
+      "label": "Run",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Run",
+      "description": "Start a run; while one is going, stop it after the current action (press again to cut it now).",
+      "effect": "run",
+      "on_click": "btn_run"
+    },
+    {
+      "kind": "action",
+      "name": "btn_clear",
+      "label": "Clear",
+      "role": "ACTION",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Clear",
+      "description": "Start a new session: the agent forgets this conversation. Files it changed stay as they are.",
+      "effect": "clear",
+      "on_click": "btn_clear"
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Not connected.",
+      "description": "Latest status line from the external ACP agent connection.",
+      "lines": 2
+    },
+    {
+      "kind": "choice",
+      "name": "agent",
+      "label": "Agent",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
-      "default": "",
-      "multiline": true,
-      "placeholder": "What the external agent should do",
-      "description": "What to ask the external agent; one turn is run per distinct prompt."
+      "default": "claude-code",
+      "options": [
+        {
+          "label": "Claude Code",
+          "value": "claude-code",
+          "doc": "Needs Node.js: the first start downloads Claude Code's adapter with npx."
+        },
+        {
+          "label": "OpenCode",
+          "value": "opencode",
+          "doc": "Uses the installed OpenCode, or the one in its desktop app."
+        },
+        {
+          "label": "Silk",
+          "value": "silk",
+          "doc": "A second Silk, started with silk-cli."
+        },
+        {
+          "label": "Custom",
+          "value": "custom",
+          "doc": "Any other ACP agent: name its program under Program and limits."
+        }
+      ],
+      "description": "The program that does the work. Claude Code and OpenCode use the login you already have."
+    },
+    {
+      "kind": "choice",
+      "name": "approval",
+      "label": "Permissions",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "ask",
+      "options": [
+        {
+          "label": "Ask me first",
+          "value": "ask",
+          "doc": "It asks before it changes a file or runs a command that could change something."
+        },
+        {
+          "label": "Allow file edits",
+          "value": "accept-edits",
+          "doc": "It edits files without asking and asks before it runs a command."
+        },
+        {
+          "label": "Only plan",
+          "value": "plan",
+          "doc": "It reads and plans, and changes nothing."
+        },
+        {
+          "label": "The agent decides",
+          "value": "agent",
+          "doc": "It follows its own settings, which may allow everything."
+        }
+      ],
+      "description": "What the agent may do without asking you. Its questions appear in the Decisions panel."
     },
     {
       "kind": "path",
@@ -123,6 +231,18 @@
       "mode": "folder",
       "history": 10,
       "description": "The session's directory. Empty is this process's directory."
+    },
+    {
+      "kind": "text",
+      "name": "prompt",
+      "label": "Task",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "multiline": true,
+      "placeholder": "What the external agent should do",
+      "description": "What the agent should do when you press Run. A message from the Prompt panel goes first."
     },
     {
       "kind": "x-weave.section",
@@ -141,11 +261,11 @@
       "view": {
         "format": "weave-control-view-1",
         "ui": {
-          "open": true
+          "open": false
         },
         "root": {
           "section": {
-            "title": "Command",
+            "title": "Program and limits",
             "open": "ui:open",
             "children": [
               {
@@ -172,9 +292,9 @@
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
-      "default": "silk-cli",
-      "placeholder": "silk-cli",
-      "description": "Program name or path of the ACP agent to launch; empty uses silk-cli."
+      "default": "",
+      "placeholder": "my-agent",
+      "description": "The program to start, used by Custom only: a name on PATH, or a path."
     },
     {
       "kind": "text",
@@ -183,9 +303,9 @@
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
-      "default": "acp",
-      "placeholder": "acp",
-      "description": "Whitespace-separated arguments passed to the agent; empty uses 'acp'."
+      "default": "",
+      "placeholder": "acp --flag",
+      "description": "Its arguments, used by Custom only. Put one with spaces in double quotes."
     },
     {
       "kind": "text",
@@ -210,20 +330,10 @@
       "maximum": 86400,
       "step": 30,
       "suffix": "s",
-      "description": "The ceiling on one turn; on expiry the turn is cancelled."
-    },
-    {
-      "kind": "display",
-      "name": "status",
-      "role": "DISPLAY",
-      "datatype": "str",
-      "persisted": false,
-      "default": "Not connected.",
-      "description": "Latest status line from the external ACP agent connection.",
-      "lines": 2
+      "description": "How long one turn may work before it is stopped. Waiting for your answers does not count."
     }
   ],
   "state": {
-    "api": 2
+    "api": 3
   }
 }

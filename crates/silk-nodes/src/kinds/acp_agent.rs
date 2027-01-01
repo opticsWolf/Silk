@@ -4,119 +4,99 @@
 //! `silk.acp_agent` (§14, §20 M-S10): form **D** — a declaration and a kernel.
 //!
 //! One node for one **external** agent. Where `silk.agent` runs Silk's own
-//! `AgentLoop` over a model, this runs one turn on another ACP agent —
-//! `silk-cli acp`, Claude Code, Codex, a Zed external agent — through
-//! [`silk_acp::client::AcpClient`], which owns the child process, the
-//! handshake and the notifications. Everything the protocol adds is a port:
+//! `AgentLoop` over a model, this talks to another program that is an agent
+//! itself — Claude Code, OpenCode, a second Silk, or any program that speaks the
+//! Agent Client Protocol — through [`silk_acp::client::AcpClient`], which owns
+//! the child process, the handshake and the notifications.
 //!
-//! | port | what it carries |
-//! |---|---|
-//! | `prompt` | the turn's text |
-//! | `cwd` | the session's directory, and the root the agent's file tools get |
-//! | `command`, `args` | what to launch |
-//! | `env_passthrough` | the variable *names* the child inherits from here |
-//! | `timeout_s` | the ceiling on one turn |
-//! | `response`, `session_id` | what the agent said, and the session it said it in |
-//! | `events` | every `session/update` the turn sent, in order, then a summary |
+//! To a person it is used like `silk.agent`: it starts when Run is pressed or a
+//! message arrives on `run`, its words and its tool calls appear in the
+//! Transcript while it works, its questions in Decisions, and messages sent
+//! meanwhile are answered next. The run itself is in [`super::acp_run`], the
+//! programs and their permission modes are in [`super::acp_presets`], and
+//! [`super::acp_told`] says an ACP update in Silk's events.
 //!
-//! ## The permissions are Silk's, not the external agent's
+//! ## The permissions are the person's
 //!
-//! The agent's `session/request_permission` reaches this node as a
-//! [`DecisionRequest`](silk_core::DecisionRequest) and goes to
-//! `runtime.decisions` — the same inbox D59 gives every other run. So a
-//! person sees one list of questions whatever the agent, a `Deny` there is a
-//! refusal in the external agent too (the `reject` option goes back), and a
-//! node computed without a runtime says so rather than silently refusing every
-//! call the agent makes.
+//! The `approval` choice sets the agent's own mode before every turn, so the
+//! agent's private settings do not decide. What it asks then goes to
+//! `runtime.decisions`, the one inbox every run uses. A mode that cannot be set
+//! ends the run instead of letting the agent do more than was allowed.
 //!
-//! ## One connection, one session, one turn per prompt
+//! ## One connection, one session
 //!
-//! A turn takes minutes, and a graph re-evaluates for reasons a prompt has
-//! nothing to do with (`silk.agent` has the same problem and answers it with a
-//! pulse). The rule here is the prompt itself: **the same prompt, agent and
-//! directory answer with the turn they already ran** — no second child, no
-//! second turn, and no duplicate work in the external agent. A changed prompt
-//! runs; a changed `command` or `cwd` closes that connection and opens another. The
-//! connection is kept (not rebuilt per evaluation) because the agent's own
-//! session — its history, its files, its context — is what makes a second
-//! prompt cheap.
-//!
-//! The connection and its session are **not** saved with the node's state:
-//! `logic_state` outlives the child, and a saved handle to a process that has
-//! exited would be a session id nobody answers.
-//!
-//! ## Why the events are replayed rather than streamed into the node
-//!
-//! `compute` is synchronous and hands the host a borrowed sink, while the
-//! agent's updates arrive on the runtime's tasks. §15.2's one sync->async
-//! bridge is [`SilkCx::wait`], and M-S9a's lesson is that a kind which opens a
-//! second channel to stream *during* a blocking `compute` has built a second
-//! timeout policy. So the turn runs inside one `wait`, the collector keeps
-//! every update **as it arrives** (that is the live streaming, and the client
-//! streams it), and the frames are replayed onto `events` in order when the
-//! turn ends — the same shape `silk.agent`'s synchronous path uses.
+//! The child process and its session stay open between runs: the session is the
+//! agent's memory of the conversation. Clear opens a new one. The state saved
+//! with the graph has the conversation for the panel and the session's name, and
+//! the next start asks the agent to open that session again.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use silk_acp::client::{AcpClient, AgentSpec, Collector, Prompt, Turn, UpdateSink};
-use silk_core::Answerer;
+use silk_core::{Mode, StopLevel};
+use silk_runtime::{RunHandle, RunRegistration, RunSpec, SilkRuntime};
+use silk_wire::RunId;
 
-use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
+use crate::kernel::{
+    detached_error, ActionOutcome, ComputeOutcome, DetachedOutcome, NodeError, Outputs, PortValues, SilkCx,
+    SilkKernel,
+};
 use crate::registry::KindEntry;
+use crate::sinks::{Frame, RecordingDetachedLive};
 
-use super::controls;
-use super::parse_declaration;
+use super::acp_presets::{launch, Approval, Preset};
+use super::acp_run::{lock, AcpJob, Order, Resume, SharedMemory, LAUNCH_WAIT};
+use super::prompt::{self, ACTION_CLEAR, ACTION_STOP, MODE_INTERRUPT, MODE_STEER};
+use super::{controls, parse_declaration};
 
 /// The kind's declaration (`declarations/silk.acp_agent.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.acp_agent.json");
 
-/// The turn's text.
+/// A pulse here starts a run; a `silk.prompt`'s `chat` carries the message.
+pub const RUN_PORT: &str = super::agent::RUN_PORT;
+/// The turn's text, when no message came on `run`.
 pub const PROMPT_PORT: &str = "prompt";
 /// The session's directory, and the root the agent's file tools are granted.
 pub const CWD_PORT: &str = "cwd";
-/// The program to launch.
+/// Which program it is ([`Preset`]).
+pub const AGENT_CONTROL: &str = "agent";
+/// What it may do without asking ([`Approval`]).
+pub const APPROVAL_CONTROL: &str = "approval";
+/// The program a custom agent launches.
 pub const COMMAND_CONTROL: &str = "command";
-/// Its arguments, whitespace separated.
+/// Its arguments.
 pub const ARGS_CONTROL: &str = "args";
 /// The environment variable names the child inherits.
 pub const ENV_CONTROL: &str = "env_passthrough";
-/// The ceiling on one turn, in seconds.
+/// How long one turn may work, in seconds.
 pub const TIMEOUT_CONTROL: &str = "timeout_s";
 /// What the agent said.
 pub const RESPONSE_PORT: &str = "response";
 /// The ACP session this node keeps with that agent.
 pub const SESSION_PORT: &str = "session_id";
-/// Every `session/update` the turn sent, then its summary.
-pub const EVENTS_PORT: &str = "events";
+/// The run's events while it works, then its summary.
+pub const EVENTS_PORT: &str = super::agent::EVENTS_PORT;
+/// Pulses once, when the run ends.
+pub const DONE_PORT: &str = super::agent::DONE_PORT;
 /// The status line.
-pub const STATUS_CONTROL: &str = "status";
+pub const STATUS_CONTROL: &str = super::agent::STATUS_CONTROL;
 
-/// The command a blank `command` launches: Silk's own ACP server, which is what
-/// makes a second Silk a worker of the first.
-pub const DEFAULT_COMMAND: &str = silk_acp::client::DEFAULT_COMMAND;
-
-/// One turn's default ceiling: a long reflexion is minutes, and a wedged agent
-/// still has to end.
+/// One turn's default ceiling: a long task is minutes, and a wedged agent still
+/// has to end.
 pub const DEFAULT_TIMEOUT_S: i64 = 600;
 
-/// How long launching the child and opening a session may take. The handshake
-/// is two round trips on a pipe; a minute is a wedged process, not a slow one.
-pub const LAUNCH_WAIT: Duration = Duration::from_secs(60);
+/// What [`SilkCx::wait`] names in its errors.
+pub const ASKING: &str = "the external agent";
 
-/// How much longer the evaluation waits than the turn's own ceiling, so the
-/// client's timeout (which cancels the turn and says so) is the one that fires.
-pub const SLACK: Duration = Duration::from_secs(30);
+/// How much longer an evaluation in one call waits than the turn may work: a
+/// person may take this long to answer its questions.
+const ANSWER_WAIT: Duration = Duration::from_secs(1800);
 
-/// What [`SilkCx::wait`] names, in both of its errors.
-pub const CONNECTING: &str = "launching the external ACP agent";
-pub const OPENING: &str = "opening an ACP session";
-pub const ASKING: &str = "waiting for the external agent's turn";
-
-/// What the status line says before anything ran.
-pub const IDLE_STATUS: &str = "Not connected.";
+/// What a run without a prompt says.
+const NOTHING_TO_ASK: &str = "there is nothing to ask: write a message in the Prompt panel, or fill in Task";
 
 /// `silk.acp_agent`'s registry entry.
 pub const ENTRY: KindEntry = KindEntry { id: "silk.acp_agent", declaration: DECLARATION, make: new_kernel };
@@ -126,32 +106,41 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(AcpAgentKernel::default())
 }
 
-/// One live connection, with the session it holds and what it was launched for.
-struct Live {
-    client: Arc<AcpClient>,
-    session: String,
-    cwd: String,
-    command: String,
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The turn a prompt already ran: what a re-evaluation with the same prompt,
-/// the same agent and the same directory answers instead of asking twice.
-struct Answered {
-    prompt: String,
-    cwd: String,
-    command: String,
-    response: String,
-    session: String,
+/// The name of a conversation that starts now.
+pub fn new_conversation() -> String {
+    format!("acp-conv-{}", next_id())
 }
 
 /// The `silk.acp_agent` kernel.
-#[derive(Default)]
 pub struct AcpAgentKernel {
-    /// The connection kept between evaluations (§5's rule that a kind names a
-    /// resource rather than rebuilding one).
-    live: Option<Live>,
-    /// The prompt last answered, and what it answered.
-    answered: Option<Answered>,
+    /// The connection and the conversation, shared with the run.
+    memory: SharedMemory,
+    /// The run this node started, while it is live.
+    active: Option<RunId>,
+}
+
+impl Default for AcpAgentKernel {
+    fn default() -> Self {
+        let memory = SharedMemory::default();
+        lock(&memory).conv = new_conversation();
+        AcpAgentKernel { memory, active: None }
+    }
+}
+
+impl std::fmt::Debug for AcpAgentKernel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let memory = lock(&self.memory);
+        f.debug_struct("AcpAgentKernel")
+            .field("active", &self.active)
+            .field("connected", &memory.connection.is_some())
+            .field("turns", &memory.history.len())
+            .finish()
+    }
 }
 
 impl SilkKernel for AcpAgentKernel {
@@ -159,171 +148,263 @@ impl SilkKernel for AcpAgentKernel {
         parse_declaration(DECLARATION)
     }
 
+    /// The run in one call, for a host that cannot wait for a detached one: what
+    /// it told while it worked is told again when it ends.
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let prompt = inputs.text(PROMPT_PORT)?;
-        if prompt.is_empty() {
-            cx.display(STATUS_CONTROL, json!(format!("{IDLE_STATUS} Wire a prompt to '{PROMPT_PORT}'.")));
-            return Ok(quiet("none"));
-        }
-        let cwd = directory(inputs)?;
-        let cwd_key = cwd.to_string_lossy().into_owned();
-        let spec = spec_of(inputs)?;
-        // A different agent is a different question: only the same prompt, the
-        // same launch and the same directory answer with what already ran.
-        if let Some(answered) = &self.answered {
-            if answered.prompt == prompt && answered.cwd == cwd_key && answered.command == spec.command_line()
-            {
-                cx.display(
-                    STATUS_CONTROL,
-                    json!(format!("This prompt is answered already, in session {}.", answered.session)),
-                );
-                return Ok(body(
-                    &answered.response,
-                    &answered.session,
-                    json!({"updates": 0, "stop_reason": "answered", "cached": true}),
-                ));
+        let (job, registration) = self.open(inputs, cx)?;
+        let patience = LAUNCH_WAIT + job.order.limit + ANSWER_WAIT;
+        let heard = RecordingDetachedLive::shared();
+        let live = heard.clone();
+        let waited = cx.wait(ASKING, patience, async move { job.run(registration, live).await });
+        self.active = None;
+        for frame in heard.frames() {
+            match frame {
+                Frame::Display { name, value } => cx.display(&name, value),
+                Frame::Stream { port, value } => cx.stream(&port, value),
+                Frame::Progress { percent, message } => cx.progress(percent, message.as_deref()),
+                Frame::Pulse { port, value } => cx.pulse(&port, value),
             }
         }
-        let timeout_s = controls::int(inputs, TIMEOUT_CONTROL, DEFAULT_TIMEOUT_S)?;
-        if timeout_s < 1 {
-            return Err(NodeError::new(format!(
-                "'{TIMEOUT_CONTROL}' must be at least 1 second, got {timeout_s}"
-            )));
+        waited?;
+        match heard.outcome() {
+            Some(DetachedOutcome::Complete { outputs, pulses, displays, .. }) => {
+                for (name, value) in displays {
+                    cx.display(&name, value);
+                }
+                for (port, value) in pulses {
+                    cx.pulse(&port, value);
+                }
+                Ok(outputs)
+            }
+            Some(DetachedOutcome::Failed { message }) => Err(NodeError::new(message)),
+            None => Err(NodeError::new(format!("{ASKING} ended without an answer"))),
         }
-        let timeout = Duration::from_secs(timeout_s as u64);
-        // The agent's questions are the inbox's: D59 lists them, D36 denies
-        // when nobody answers, and the runtime owns both (§4.2).
-        let runtime = cx.runtime_arc().cloned().ok_or_else(|| {
-            NodeError::new(format!(
-                "'{PROMPT_PORT}' needs Silk's runtime to ask who may answer an external agent's \
-                 permissions, and this node was computed without one"
-            ))
-        })?;
+    }
 
-        // 1. the child and its session, launched once and kept.
-        let (client, session) = self.connection(cx, &spec, &cwd)?;
-        cx.display(STATUS_CONTROL, json!(format!("Asking {} in session {session}...", spec.command_line())));
-
-        // 2. the turn itself, inside the seam's one bridge.
-        let collector = Arc::new(Collector::new());
-        let sink: Arc<dyn UpdateSink> = collector.clone();
-        let answers: Arc<dyn Answerer> = Arc::new(runtime.decisions.clone());
-        let text = prompt.clone();
-        let asking = client.clone();
-        let turn_session = session.clone();
-        let asked = cx.wait(ASKING, timeout + SLACK, async move {
-            let prompt = Prompt::new(&turn_session, &text, answers).sink(sink).timeout(timeout);
-            asking.prompt(prompt).await.map_err(|error| error.message)
-        });
-        let turn = match asked {
-            // `wait` answered, but the turn did not: the child is either wedged
-            // or gone, so the next evaluation launches a fresh one.
-            Ok(Err(message)) => {
-                self.live = None;
-                cx.display(STATUS_CONTROL, json!(format!("The turn failed: {message}")));
-                return Err(NodeError::new(message));
-            }
-            Err(error) => {
-                self.live = None;
-                cx.display(STATUS_CONTROL, json!(format!("The turn failed: {error}")));
-                return Err(error);
-            }
-            Ok(Ok(turn)) => turn,
+    fn compute_or_detach(
+        &mut self,
+        inputs: &PortValues,
+        cx: &mut SilkCx<'_>,
+    ) -> Result<ComputeOutcome, NodeError> {
+        let Some(live) = cx.detached_live() else {
+            return self.compute(inputs, cx).map(ComputeOutcome::Done);
         };
+        let (job, registration) = self.open(inputs, cx)?;
+        let token = job.run_id.to_string();
+        job.runtime.clone().handle().spawn(job.run(registration, live));
+        Ok(ComputeOutcome::Detached { token })
+    }
 
-        // 3. what it said, in the order it said it.
-        let updates = collector.json();
-        for update in &updates {
-            cx.stream(EVENTS_PORT, update.clone());
+    fn on_pulse(
+        &mut self,
+        port: &str,
+        payload: &Value,
+        cx: &mut SilkCx<'_>,
+    ) -> Result<ActionOutcome, NodeError> {
+        if port != RUN_PORT {
+            return Ok(ActionOutcome::Continue);
         }
-        let summary = json!({
-            "updates": updates.len(),
-            "stop_reason": turn.stop_name(),
-            "cancelled": turn.cancelled(),
-        });
-        cx.stream(EVENTS_PORT, summary.clone());
-        cx.display(STATUS_CONTROL, json!(status_line(&turn, updates.len())));
-        self.answered = Some(Answered {
-            prompt,
-            cwd: cwd_key,
-            command: spec.command_line(),
-            response: turn.text.clone(),
-            session: turn.session_id.clone(),
-        });
-        Ok(body(&turn.text, &turn.session_id, summary))
+        match payload.get("action").and_then(Value::as_str) {
+            Some(ACTION_STOP) => {
+                self.stop(cx);
+                return Ok(ActionOutcome::Continue);
+            }
+            Some(ACTION_CLEAR) => {
+                self.clear(cx);
+                return Ok(ActionOutcome::Continue);
+            }
+            _ => {}
+        }
+        match prompt::text_of(payload)? {
+            Some(text) => Ok(self.message(&text, &prompt::mode_of(payload), cx)),
+            None if self.running(cx).is_some() => {
+                show(cx, "It is still working.");
+                Ok(ActionOutcome::Continue)
+            }
+            None => Ok(ActionOutcome::Reevaluate),
+        }
+    }
+
+    fn on_action(&mut self, action: &str, cx: &mut SilkCx<'_>) -> Result<ActionOutcome, NodeError> {
+        match action {
+            // Run on a live run is a stop, as on `silk.agent`.
+            "btn_run" | "run" if self.running(cx).is_some() => self.stop(cx),
+            "btn_run" | "run" => return Ok(ActionOutcome::Reevaluate),
+            "btn_clear" | "clear" => self.clear(cx),
+            _ => {}
+        }
+        Ok(ActionOutcome::Continue)
+    }
+
+    fn cancel_detached(&mut self, token: &str, cx: &mut SilkCx<'_>) {
+        let id = RunId::from(token);
+        // The run ends by itself: it asks the agent to stop first, so that the
+        // session stays usable, and closes the process when it does not listen.
+        if let Some(handle) = cx.runtime().and_then(|runtime| runtime.runs.get(&id)) {
+            handle.request_stop(true);
+        }
+        if self.active.as_ref() == Some(&id) {
+            self.active = None;
+            show(cx, "Cancelled.");
+        }
+    }
+
+    fn get_state(&self) -> Value {
+        lock(&self.memory).to_state()
+    }
+
+    fn set_state(&mut self, state: &Value) {
+        let text = |name: &str| state[name].as_str().filter(|text| !text.is_empty()).map(str::to_string);
+        let mut memory = lock(&self.memory);
+        let conv = text("conv_id").unwrap_or_else(new_conversation);
+        if memory.conv != conv {
+            // Another conversation: the open session belongs to the one before.
+            memory.forget(conv);
+        }
+        memory.history = state["history"].as_array().cloned().unwrap_or_default();
+        memory.resume = Resume::from_value(&state["acp"]);
+        memory.pending = text("pending_prompt");
     }
 }
 
 impl AcpAgentKernel {
-    /// The connection and session for *spec* in *cwd*, launching the agent when
-    /// there is none or the command or the directory changed.
-    fn connection(
+    /// Check everything the ports say, then register the run. Nothing is
+    /// started yet, so every refusal is an error here and never a run that
+    /// hangs.
+    fn open(
         &mut self,
+        inputs: &PortValues,
         cx: &mut SilkCx<'_>,
-        spec: &AgentSpec,
-        cwd: &Path,
-    ) -> Result<(Arc<AcpClient>, String), NodeError> {
-        let cwd_key = cwd.to_string_lossy().into_owned();
-        let command = spec.command_line();
-        let stale = match &self.live {
-            Some(live) => live.cwd != cwd_key || live.command != command,
-            None => true,
-        };
-        if stale {
-            // Dropping the client is the teardown: the transport closes the
-            // child's stdin, waits, and terminates it.
-            self.live = None;
-        } else if let Some(live) = &self.live {
-            return Ok((live.client.clone(), live.session.clone()));
+    ) -> Result<(AcpJob, RunRegistration), NodeError> {
+        let opened = self.try_open(inputs, cx);
+        if let Err(error) = &opened {
+            show(cx, &format!("Cannot run: {error}"));
         }
-        let launch = spec.clone();
-        let connected = cx.wait(CONNECTING, LAUNCH_WAIT, async move {
-            AcpClient::connect(launch).await.map_err(|error| error.message)
-        })?;
-        let client = match connected {
-            Ok(client) => Arc::new(client),
-            Err(message) => {
-                cx.display(STATUS_CONTROL, json!(format!("Launch failed: {message}")));
-                return Err(NodeError::new(message));
+        opened
+    }
+
+    fn try_open(
+        &mut self,
+        inputs: &PortValues,
+        cx: &SilkCx<'_>,
+    ) -> Result<(AcpJob, RunRegistration), NodeError> {
+        let pending = lock(&self.memory).pending.clone();
+        let order = order(inputs, pending)?;
+        let runtime: Arc<SilkRuntime> = cx.runtime_arc().cloned().ok_or_else(|| detached_error(ASKING))?;
+        let run_id = RunId::new(format!("acp-{}", next_id()));
+        let spec = RunSpec::new(run_id.clone()).node(cx.node_uid().to_string()).agent(order.preset.label());
+        let registration = runtime
+            .runs
+            .start(spec)
+            .map_err(|error| NodeError::new(format!("this agent cannot start a run: {error}")))?;
+        {
+            let mut memory = lock(&self.memory);
+            memory.run = Some(run_id.clone());
+            memory.pending = None;
+            memory.clear = false;
+        }
+        self.active = Some(run_id.clone());
+        Ok((AcpJob { runtime, order, memory: self.memory.clone(), run_id }, registration))
+    }
+
+    /// The live run, when there is one.
+    fn running(&mut self, cx: &SilkCx<'_>) -> Option<RunHandle> {
+        let handle = self.active.as_ref().and_then(|id| cx.runtime()?.runs.get(id));
+        if handle.is_none() {
+            self.active = None;
+        }
+        handle
+    }
+
+    fn stop(&mut self, cx: &mut SilkCx<'_>) {
+        match self.running(cx) {
+            Some(handle) if handle.control().stop_level() == StopLevel::None => {
+                handle.request_stop(false);
+                show(cx, "Stopping…");
             }
-        };
-        let asking = client.clone();
-        let where_ = cwd.to_path_buf();
-        let opened = cx.wait(OPENING, LAUNCH_WAIT, async move {
-            asking.new_session(&where_).await.map_err(|error| error.message)
-        })?;
-        let session = match opened {
-            Ok(session) => session,
-            Err(message) => {
-                cx.display(STATUS_CONTROL, json!(format!("No session: {message}")));
-                return Err(NodeError::new(message));
+            Some(handle) => handle.request_stop(true),
+            None => show(cx, "Nothing is running."),
+        }
+    }
+
+    /// Forget the conversation, now or as soon as the run ends.
+    fn clear(&mut self, cx: &mut SilkCx<'_>) {
+        if self.running(cx).is_some() {
+            lock(&self.memory).clear = true;
+            show(cx, "Clear queued: this happens when the run ends.");
+            return;
+        }
+        lock(&self.memory).forget(new_conversation());
+        cx.stream(EVENTS_PORT, json!({"type": "context_cleared"}));
+        show(cx, "Conversation cleared: the next run starts a new session.");
+    }
+
+    /// A message arrived: the next turn of the live run, or the next run.
+    fn message(&mut self, text: &str, mode: &str, cx: &mut SilkCx<'_>) -> ActionOutcome {
+        if let Some(handle) = self.running(cx) {
+            let (mode, line) = match mode {
+                MODE_INTERRUPT => (Mode::Interrupt, format!("Interrupting with: {text}")),
+                // The protocol cannot add to a running turn, so steering waits
+                // for the next one, and the line says so.
+                MODE_STEER => (Mode::Steer, format!("Answered next: {text}")),
+                _ => (Mode::Queue, format!("Answered next: {text}")),
+            };
+            if handle.control().post(text, mode).is_some() {
+                show(cx, &line);
+                return ActionOutcome::Continue;
             }
-        };
-        self.live = Some(Live { client: client.clone(), session: session.clone(), cwd: cwd_key, command });
-        Ok((client, session))
+        }
+        lock(&self.memory).wait_for_next(text);
+        ActionOutcome::Reevaluate
     }
 }
 
-impl std::fmt::Debug for AcpAgentKernel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AcpAgentKernel")
-            .field("session", &self.live.as_ref().map(|live| live.session.as_str()))
-            .field("answered", &self.answered.as_ref().map(|answered| answered.prompt.as_str()))
-            .finish()
-    }
+fn show(cx: &mut SilkCx<'_>, text: &str) {
+    cx.display(STATUS_CONTROL, json!(text));
 }
 
-/// The spec the `command`, `args` and `env_passthrough` controls describe.
-///
-/// A blank `command` is Silk's own ACP server; blank `args` are *no* arguments
-/// (the declaration's "acp" is what a person sees, and clearing it is how an
-/// agent that takes none is launched).
-pub fn spec_of(inputs: &PortValues) -> Result<AgentSpec, NodeError> {
-    let command = controls::text_trimmed(inputs, COMMAND_CONTROL, DEFAULT_COMMAND)?;
-    let command = if command.is_empty() { DEFAULT_COMMAND.to_string() } else { command };
-    let args = controls::text_trimmed(inputs, ARGS_CONTROL, "")?;
-    let passthrough = controls::text_trimmed(inputs, ENV_CONTROL, "")?;
-    Ok(AgentSpec::new(command).args(args.split_whitespace()).passthrough(AgentSpec::names(&passthrough)))
+/// What the ports ask for; *pending* is a message that waited for this run and
+/// goes before the `prompt` port.
+fn order(inputs: &PortValues, pending: Option<String>) -> Result<Order, NodeError> {
+    let preset = choice(inputs, AGENT_CONTROL, Preset::ClaudeCode, Preset::parse)?;
+    let approval = choice(inputs, APPROVAL_CONTROL, Approval::Ask, Approval::parse)?;
+    let prompt = match pending {
+        Some(text) => text,
+        None => inputs.text(PROMPT_PORT)?,
+    };
+    if prompt.trim().is_empty() {
+        return Err(NodeError::new(NOTHING_TO_ASK));
+    }
+    let limit = controls::int(inputs, TIMEOUT_CONTROL, DEFAULT_TIMEOUT_S)?;
+    if limit < 1 {
+        return Err(NodeError::new(format!("'{TIMEOUT_CONTROL}' must be at least 1 second, got {limit}")));
+    }
+    let text = |name: &str| controls::text_trimmed(inputs, name, "");
+    let spec = launch(preset, approval, &text(COMMAND_CONTROL)?, &text(ARGS_CONTROL)?, &text(ENV_CONTROL)?)
+        .map_err(NodeError::new)?;
+    Ok(Order {
+        prompt,
+        preset,
+        approval,
+        spec,
+        cwd: directory(inputs)?,
+        limit: Duration::from_secs(limit as u64),
+    })
+}
+
+/// The choice on *name*, or *default* when nothing is set. A word nobody knows
+/// is an error: guessing could start another program or allow too much.
+fn choice<T>(
+    inputs: &PortValues,
+    name: &str,
+    default: T,
+    parse: fn(&str) -> Option<T>,
+) -> Result<T, NodeError> {
+    let text = controls::text_trimmed(inputs, name, "")?;
+    if text.is_empty() {
+        return Ok(default);
+    }
+    parse(&text).ok_or_else(|| NodeError::new(format!("'{name}' has no choice '{text}'")))
 }
 
 /// The directory the session is opened in: the `cwd` control, or this process's.
@@ -341,33 +422,19 @@ fn directory(inputs: &PortValues) -> Result<PathBuf, NodeError> {
     Ok(cwd)
 }
 
-/// The status line under the node: what the turn ended with, and how much of it
-/// streamed.
-fn status_line(turn: &Turn, updates: usize) -> String {
-    let ending =
-        if turn.cancelled() { "cancelled".to_string() } else { format!("ended ({})", turn.stop_name()) };
-    let words = turn.text.split_whitespace().count();
-    format!("Session {}: {ending} after {updates} updates, {words} words.", turn.session_id)
-}
-
-/// The node's three outputs.
-fn body(response: &str, session: &str, events: Value) -> Outputs {
-    Outputs::new()
-        .with(RESPONSE_PORT, json!(response))
-        .with(SESSION_PORT, json!(session))
-        .with(EVENTS_PORT, events)
-}
-
-/// A node that has nothing to ask: no answer, no session, an empty summary.
-fn quiet(stop: &str) -> Outputs {
-    body("", "", json!({"updates": 0, "stop_reason": stop, "cancelled": false}))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sinks::RecordingSink;
-    use serde_json::json;
+
+    fn compute(inputs: PortValues) -> NodeError {
+        let mut sink = RecordingSink::new();
+        let mut cx = SilkCx::detached("uid-1", &mut sink);
+        let error = AcpAgentKernel::default().compute(&inputs, &mut cx).unwrap_err();
+        let shown = sink.last_display(STATUS_CONTROL).and_then(Value::as_str).unwrap_or_default();
+        assert!(shown.contains(&error.message), "the node says why: {shown}");
+        error
+    }
 
     #[test]
     fn the_declaration_is_the_kinds_own() {
@@ -376,95 +443,88 @@ mod tests {
         assert_eq!(declaration["ports"]["outputs"][0]["name"], "response");
         assert_eq!(declaration["ports"]["outputs"][1]["name"], "session_id");
         assert_eq!(declaration["ports"]["outputs"][2]["type"], "events", "the turn's stream events");
+        assert_eq!(declaration["ports"]["outputs"][3]["name"], "done");
+        assert_eq!(declaration["ports"]["outputs"][3]["type"], "exec", "the pulse when the turn ends");
         let inputs: Vec<&str> = declaration["ports"]["inputs"]
             .as_array()
             .unwrap()
             .iter()
             .map(|port| port["name"].as_str().unwrap())
             .collect();
-        assert_eq!(inputs, ["prompt", "cwd", "command", "args", "env_passthrough", "timeout_s"]);
+        assert_eq!(
+            inputs,
+            ["prompt", "cwd", "run", "agent", "approval", "command", "args", "env_passthrough", "timeout_s"]
+        );
     }
 
     #[test]
-    fn a_blank_command_is_silks_own_acp_server_and_blank_args_are_none() {
-        let spec = spec_of(&PortValues::new()).unwrap();
-        assert_eq!(spec.command, PathBuf::from(DEFAULT_COMMAND));
-        assert!(spec.args.is_empty(), "clearing 'args' launches an agent that takes none");
-        let spec = spec_of(
-            &PortValues::new()
-                .with(COMMAND_CONTROL, " npx ")
-                .with(ARGS_CONTROL, " claude-code-acp  --flag ")
-                .with(ENV_CONTROL, "ANTHROPIC_API_KEY, GH_TOKEN"),
-        )
-        .unwrap();
-        assert_eq!(spec.command_line(), "npx claude-code-acp --flag");
-        assert_eq!(spec.env_passthrough, ["ANTHROPIC_API_KEY", "GH_TOKEN"]);
-        assert!(spec.env.is_empty(), "a name is inherited, never a value");
+    fn an_untouched_node_asks_claude_code_and_asks_first() {
+        let order = order(&PortValues::new().with(PROMPT_PORT, "hi"), None).unwrap();
+        assert_eq!((order.preset, order.approval), (Preset::ClaudeCode, Approval::Ask));
+        assert_eq!(order.limit, Duration::from_secs(600));
+        assert_eq!(order.cwd, std::env::current_dir().unwrap());
     }
 
     #[test]
-    fn a_prompt_that_names_no_directory_uses_this_processes() {
-        let cwd = directory(&PortValues::new()).unwrap();
-        assert_eq!(cwd, std::env::current_dir().unwrap());
+    fn a_waiting_message_goes_before_the_task() {
+        let inputs = PortValues::new().with(PROMPT_PORT, "the task");
+        assert_eq!(order(&inputs, Some("the message".into())).unwrap().prompt, "the message");
+        assert_eq!(order(&inputs, None).unwrap().prompt, "the task");
+    }
+
+    #[test]
+    fn what_cannot_run_is_refused_before_anything_starts() {
+        let asks = || PortValues::new().with(PROMPT_PORT, "hello");
+        assert!(compute(PortValues::new()).message.contains("nothing to ask"));
+        assert!(compute(asks().with(TIMEOUT_CONTROL, 0)).message.contains("at least 1 second"));
+        assert!(compute(asks().with(AGENT_CONTROL, "codex")).message.contains("no choice 'codex'"));
+        assert!(compute(asks().with(APPROVAL_CONTROL, "all")).message.contains("no choice 'all'"));
+        let blank = compute(asks().with(AGENT_CONTROL, "custom"));
+        assert!(blank.message.contains("Choose the program"), "{blank}");
         let missing = std::env::temp_dir().join("silk-acp-agent-no-such-directory");
-        let error =
-            directory(&PortValues::new().with(CWD_PORT, missing.to_string_lossy().to_string())).unwrap_err();
+        let error = compute(asks().with(CWD_PORT, missing.to_string_lossy().to_string()));
         assert!(error.message.contains("is not a directory"), "{error}");
+        assert!(compute(asks()).message.contains("needs Silk's runtime"));
     }
 
     #[test]
-    fn an_empty_prompt_asks_nothing_and_says_so() {
+    fn a_message_with_no_run_waits_for_the_next_one() {
         let mut sink = RecordingSink::new();
-        let mut kernel = AcpAgentKernel::default();
         let mut cx = SilkCx::detached("uid-1", &mut sink);
-        let outputs = kernel.compute(&PortValues::new(), &mut cx).unwrap();
-        assert_eq!(outputs.get(RESPONSE_PORT), Some(&json!("")));
-        assert_eq!(outputs.get(SESSION_PORT), Some(&json!("")));
-        assert_eq!(outputs.get(EVENTS_PORT).unwrap()["updates"], 0);
-        assert!(sink.frames().iter().any(|frame| matches!(
-            frame,
-            crate::sinks::Frame::Display { name, .. } if name == STATUS_CONTROL
-        )));
+        let mut kernel = AcpAgentKernel::default();
+        for text in ["one", "two"] {
+            let asked = kernel.on_pulse(RUN_PORT, &json!({"text": text}), &mut cx).unwrap();
+            assert_eq!(asked, ActionOutcome::Reevaluate);
+        }
+        let state = kernel.get_state();
+        assert_eq!(state["pending_prompt"], "one\n\ntwo");
+        let mut again = AcpAgentKernel::default();
+        again.set_state(&state);
+        assert_eq!(again.get_state(), state, "a saved node has the same message and conversation");
     }
 
     #[test]
-    fn a_prompt_without_a_runtime_names_what_it_needs() {
+    fn clear_starts_another_conversation() {
         let mut sink = RecordingSink::new();
-        let mut kernel = AcpAgentKernel::default();
         let mut cx = SilkCx::detached("uid-1", &mut sink);
-        let error =
-            kernel.compute(&PortValues::new().with(PROMPT_PORT, "write a note"), &mut cx).unwrap_err();
-        assert!(error.message.contains("needs Silk's runtime"), "{error}");
+        let mut kernel = AcpAgentKernel::default();
+        kernel.set_state(&json!({
+            "conv_id": "c1",
+            "history": [{"role": "user", "content": "hi"}],
+            "acp": {"session": "s1", "agent": "opencode x", "cwd": "/w"},
+        }));
+        assert_eq!(kernel.get_state()["acp"]["session"], "s1");
+        kernel.on_action("btn_clear", &mut cx).unwrap();
+        let state = kernel.get_state();
+        assert_ne!(state["conv_id"], "c1");
+        assert_eq!((&state["history"], &state["acp"]), (&json!([]), &Value::Null));
     }
 
     #[test]
-    fn a_timeout_of_zero_is_refused_before_anything_is_launched() {
+    fn stop_without_a_run_says_so() {
         let mut sink = RecordingSink::new();
-        let mut kernel = AcpAgentKernel::default();
         let mut cx = SilkCx::detached("uid-1", &mut sink);
-        let error = kernel
-            .compute(
-                &PortValues::new()
-                    .with(PROMPT_PORT, "hello")
-                    .with(TIMEOUT_CONTROL, 0)
-                    .with(CWD_PORT, std::env::temp_dir().to_string_lossy().to_string()),
-                &mut cx,
-            )
-            .unwrap_err();
-        assert!(error.message.contains("at least 1 second"), "{error}");
-    }
-
-    #[test]
-    fn a_cancelled_turn_reads_as_cancelled() {
-        let turn = Turn {
-            session_id: "s1".into(),
-            stop_reason: silk_acp::client::StopReason::Cancelled,
-            text: "Thinking about it ".into(),
-            updates: 3,
-        };
-        assert_eq!(turn.stop_name(), "cancelled");
-        assert!(status_line(&turn, 3).contains("cancelled"), "{}", status_line(&turn, 3));
-        let quiet = quiet("none");
-        assert_eq!(quiet.get(EVENTS_PORT).unwrap()["stop_reason"], "none");
+        AcpAgentKernel::default().on_pulse(RUN_PORT, &json!({"action": "stop"}), &mut cx).unwrap();
+        assert_eq!(sink.last_display(STATUS_CONTROL), Some(&json!("Nothing is running.")));
     }
 }

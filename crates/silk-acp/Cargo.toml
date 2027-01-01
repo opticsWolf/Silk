@@ -18,6 +18,7 @@ silk-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 futures.workspace = true
 similar.workspace = true
 # `process`: the client half of §20 M-S10 launches an external ACP agent as a

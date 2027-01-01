@@ -13,9 +13,10 @@
 //! |---|---|
 //! | a launch command | [`AgentSpec`] → [`AcpAgent`], the child's stdin/stdout |
 //! | `initialize` | [`AcpClient::connect`], once per child |
-//! | `session/new {cwd}` | [`AcpClient::new_session`] |
+//! | `session/new {cwd}` | [`AcpClient::open_session`] — [`AcpClient::new_session`] answers with just the id |
 //! | `session/load {cwd}` | [`AcpClient::load_session`], replaying the old turns into the sink |
 //! | `session/prompt` | [`AcpClient::prompt`] — one turn, streamed to an [`UpdateSink`] |
+//! | `session/set_mode` | [`AcpClient::set_mode`], by `session/set_mode` or the mode's config option |
 //! | `session/update` | [`UpdateSink::update`], one call per notification |
 //! | `session/request_permission` | the prompt's [`Answerer`], through [`decision_request`] and [`outcome`] |
 //! | `session/cancel` | [`AcpClient::cancel`], which ends the turn `cancelled` |
@@ -51,29 +52,36 @@
 //! module does not fork a process itself). [`AcpClient::shutdown`] does the same
 //! thing and waits for it, so a test can prove the child is gone.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest, NewSessionRequest,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionNotification, SessionUpdate, ToolKind,
+    CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest, NewSessionRequest,
+    PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOption,
+    SessionConfigSelectOptions, SessionModeState, SessionNotification, SetSessionConfigOptionRequest,
+    SetSessionModeRequest, ToolKind,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
+use base64::Engine as _;
 use serde_json::Value as J;
 use silk_core::toolbox::Floor;
 use silk_core::{Answerer, Decision, DecisionRequest, DecisionScope, RunControl};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::{ALLOW_ALWAYS, ALLOW_ONCE, ALLOW_RUN, REJECT};
+use crate::ALLOW_RUN;
 
 /// The turn endings ACP names. Re-exported because [`Turn::stop_reason`] is one
 /// of them: a caller reads a `Turn` without depending on the schema crate.
 pub use agent_client_protocol::v1::schema::StopReason;
+
+/// What an [`UpdateSink`] receives, for the crates that write one.
+pub use agent_client_protocol::v1::schema::SessionUpdate;
 
 /// Who Silk says it is in `initialize` (`clientInfo`).
 pub const CLIENT_NAME: &str = "silk";
@@ -211,7 +219,7 @@ impl AgentSpec {
 
     /// The launch configuration, with the inherited names resolved.
     pub fn config(&self) -> AcpAgentConfig {
-        let mut config = AcpAgentConfig::new(self.command.clone()).args(self.args.clone());
+        let mut config = AcpAgentConfig::new(program(&self.command)).args(self.args.clone());
         for (name, value) in &self.env {
             config = config.env(name.clone(), value.clone());
         }
@@ -232,6 +240,72 @@ impl AgentSpec {
         }
         line
     }
+
+    /// The arguments in text a person typed: whitespace separates them, and
+    /// text between double quotes is one argument with the quotes removed, so
+    /// `--file "C:/My Files/a.js" ""` is three arguments, the last one empty.
+    /// A backslash is an ordinary character; an unclosed quote runs to the end.
+    pub fn split_args(text: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        let mut current = String::new();
+        let mut quoted = false;
+        // Whether the argument being built has begun: an empty quoted string
+        // is still an argument.
+        let mut started = false;
+        for c in text.chars() {
+            match c {
+                '"' => {
+                    quoted = !quoted;
+                    started = true;
+                }
+                c if quoted || !c.is_whitespace() => {
+                    current.push(c);
+                    started = true;
+                }
+                _ => {
+                    if started {
+                        args.push(std::mem::take(&mut current));
+                        started = false;
+                    }
+                }
+            }
+        }
+        if started {
+            args.push(current);
+        }
+        args
+    }
+}
+
+/// The command to launch. On Windows a bare name — no directory part, no
+/// extension — is resolved through `PATH` with the extensions
+/// `std::process::Command` does not try, so `npx` finds `npx.cmd`. Anything
+/// else, and every command on other systems, is returned unchanged.
+fn program(command: &Path) -> PathBuf {
+    if cfg!(windows) && command.components().count() == 1 && command.extension().is_none() {
+        let folders: Vec<PathBuf> =
+            std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+        if let Some(found) = search_program(&folders, command) {
+            return found;
+        }
+    }
+    command.to_path_buf()
+}
+
+/// The first `folder/command` with an extension of `.exe`, `.cmd`, `.bat` — in
+/// that order, folders in `PATH` order — that exists. Takes the folders as an
+/// argument and is compiled on every system so the search is testable
+/// everywhere; only [`program`] acts on the answer, on Windows.
+fn search_program(folders: &[PathBuf], command: &Path) -> Option<PathBuf> {
+    for folder in folders {
+        for extension in ["exe", "cmd", "bat"] {
+            let candidate = folder.join(command).with_extension(extension);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 /// Where a prompt's `session/update`s go.
@@ -298,6 +372,13 @@ impl UpdateSink for Collector {
     }
 }
 
+/// A picture that goes with a prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
 /// One prompt, as the caller asks it.
 pub struct Prompt<'a> {
     pub session: &'a str,
@@ -310,11 +391,24 @@ pub struct Prompt<'a> {
     /// error says so. `None` is a prompt with no bound of its own — the
     /// caller's own timeout still applies, and a person can cancel.
     pub timeout: Option<Duration>,
+    /// The run this prompt's questions belong to, when the caller names one;
+    /// the session id is used when it is `None`.
+    pub run_id: Option<String>,
+    /// The pictures that go with the text.
+    pub pictures: Vec<Picture>,
 }
 
 impl<'a> Prompt<'a> {
     pub fn new(session: &'a str, text: &'a str, answers: Arc<dyn Answerer>) -> Self {
-        Prompt { session, text, answers, sink: discarding(), timeout: None }
+        Prompt {
+            session,
+            text,
+            answers,
+            sink: discarding(),
+            timeout: None,
+            run_id: None,
+            pictures: Vec::new(),
+        }
     }
 
     #[must_use]
@@ -328,6 +422,50 @@ impl<'a> Prompt<'a> {
         self.timeout = Some(timeout);
         self
     }
+
+    #[must_use]
+    pub fn run_id(mut self, id: impl Into<String>) -> Self {
+        self.run_id = Some(id.into());
+        self
+    }
+
+    #[must_use]
+    pub fn pictures(mut self, pictures: Vec<Picture>) -> Self {
+        self.pictures = pictures;
+        self
+    }
+}
+
+/// A mode an agent offers for a session, such as Claude Code's "Manual".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeInfo {
+    pub id: String,
+    pub name: String,
+}
+
+/// A new session, with the modes the agent offers for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedSession {
+    pub id: String,
+    pub modes: Vec<ModeInfo>,
+    /// The mode it starts in.
+    pub mode: Option<String>,
+}
+
+/// How a session's mode is set: the request the agent answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ModeRoute {
+    /// `session/set_mode`: the agent sent its modes in `session/new`.
+    Modes,
+    /// `session/set_config_option`: the agent offered the modes as a config
+    /// option, under this option's id.
+    ConfigOption(String),
+}
+
+/// The modes one session offered and how a later `set_mode` reaches them.
+struct SessionModes {
+    route: ModeRoute,
+    offered: Vec<String>,
 }
 
 /// One turn's answer.
@@ -369,19 +507,41 @@ struct Live {
     answers: Arc<dyn Answerer>,
     /// Stops the questions this prompt asked when it ends (D36).
     control: RunControl,
+    /// Tools the person allowed for the rest of this prompt (`AllowRun`);
+    /// agents but Silk have no option for that, so the yes is kept here. The
+    /// set dies with the prompt.
+    run_allowed: Mutex<HashSet<String>>,
     text: Mutex<String>,
     updates: Mutex<usize>,
 }
 
 impl Live {
-    fn new(answers: Arc<dyn Answerer>, sink: Arc<dyn UpdateSink>, session: &str) -> Self {
+    fn new(
+        answers: Arc<dyn Answerer>,
+        sink: Arc<dyn UpdateSink>,
+        session: &str,
+        run_id: Option<String>,
+    ) -> Self {
         Live {
             sink,
             answers,
-            control: RunControl::new(session),
+            // The prompt's questions carry the caller's run id when it named
+            // one, else the session id, as before.
+            control: RunControl::new(run_id.unwrap_or_else(|| session.to_string())),
+            run_allowed: Mutex::new(HashSet::new()),
             text: Mutex::new(String::new()),
             updates: Mutex::new(0),
         }
+    }
+
+    /// Whether the person allowed *tool* for the rest of this prompt.
+    fn allowed_for_run(&self, tool: &str) -> bool {
+        lock(&self.run_allowed).contains(tool)
+    }
+
+    /// Remember *tool* as allowed for the rest of this prompt.
+    fn remember_for_run(&self, tool: String) {
+        lock(&self.run_allowed).insert(tool);
     }
 
     fn push(&self, session: &str, update: &SessionUpdate) {
@@ -412,6 +572,9 @@ struct Shared {
     /// The cancel switch of each running turn: `AcpClient::cancel` sets it and
     /// the driver's `select!` writes the notification.
     switches: Mutex<HashMap<String, watch::Sender<bool>>>,
+    /// How each session's mode is set, remembered from its `session/new`
+    /// answer: agents answer `session/set_mode` or only a config option.
+    modes: Mutex<HashMap<String, SessionModes>>,
 }
 
 impl Shared {
@@ -464,9 +627,10 @@ impl Shared {
 
 /// One command from the handle to the driver.
 enum Command {
-    New { cwd: PathBuf, reply: Reply<String> },
-    Load { session: String, cwd: PathBuf, reply: Reply<()> },
+    New { cwd: PathBuf, reply: Reply<OpenedSession> },
+    Load { session: String, cwd: PathBuf, reply: Reply<OpenedSession> },
     Prompt { prompt: Ask, cancel: watch::Receiver<bool>, reply: Reply<Turn> },
+    SetMode { session: String, mode: String, route: ModeRoute, reply: Reply<()> },
 }
 
 /// The prompt part of a [`Command::Prompt`], owned by the driver.
@@ -475,6 +639,8 @@ struct Ask {
     text: String,
     answers: Arc<dyn Answerer>,
     sink: Arc<dyn UpdateSink>,
+    run_id: Option<String>,
+    pictures: Vec<Picture>,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, AcpError>>;
@@ -563,6 +729,9 @@ fn preview(raw: &J) -> String {
     cut(&raw.to_string())
 }
 
+/// How a question's reason begins. Who knows the agent's name can put it here.
+pub const ASKS: &str = "an external ACP agent asks";
+
 /// The question an external agent's permission request becomes.
 ///
 /// `run_id` is the label of the [`RunControl`] the prompt was started with, so
@@ -577,11 +746,7 @@ pub fn decision_request(request: &RequestPermissionRequest, run_id: &str) -> Dec
         Some(raw) => preview(raw),
         None => cut(title.trim()),
     };
-    let reason = if title.trim().is_empty() {
-        "an external ACP agent asks".to_string()
-    } else {
-        format!("an external ACP agent asks: {title}")
-    };
+    let reason = if title.trim().is_empty() { ASKS.to_string() } else { format!("{ASKS}: {title}") };
     DecisionRequest {
         id: DecisionScope::next_id(),
         run_id: run_id.to_string(),
@@ -594,23 +759,122 @@ pub fn decision_request(request: &RequestPermissionRequest, run_id: &str) -> Dec
     }
 }
 
-/// The option a Silk decision answers an external agent with.
-pub fn outcome(decision: &Decision) -> RequestPermissionOutcome {
-    let option = match decision {
-        Decision::AllowOnce => ALLOW_ONCE,
-        Decision::AllowRun => ALLOW_RUN,
-        Decision::AllowAlways => ALLOW_ALWAYS,
-        Decision::Deny { .. } => REJECT,
+/// The option a Silk decision answers an external agent with, chosen from the
+/// options the agent offered: an agent refuses an id it did not offer, so
+/// Silk's own ids are never sent to another agent. An allow with no allow
+/// option offered, and a deny with no reject option offered, is `Cancelled`.
+/// An option is picked by its kind, never by position or name text, and an
+/// allow once or for the run is never answered with an `AllowAlways` option.
+pub fn outcome(decision: &Decision, options: &[PermissionOption]) -> RequestPermissionOutcome {
+    let of_kind = |kind: PermissionOptionKind| options.iter().find(|option| option.kind == kind);
+    let allow_once = || of_kind(PermissionOptionKind::AllowOnce);
+    let selected = |option: &PermissionOption| {
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.option_id.clone()))
     };
-    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option))
+    let option = match decision {
+        Decision::AllowOnce => allow_once(),
+        // `AllowRun` is Silk's own notion: the option whose id is exactly
+        // `allow_run` when the agent offered it (Silk's own server), else the
+        // once answer — the run's memory in `bridge` keeps the person's yes.
+        Decision::AllowRun => {
+            options.iter().find(|option| &*option.option_id.0 == ALLOW_RUN).or_else(allow_once)
+        }
+        Decision::AllowAlways => of_kind(PermissionOptionKind::AllowAlways).or_else(allow_once),
+        Decision::Deny { .. } => {
+            of_kind(PermissionOptionKind::RejectOnce).or_else(|| of_kind(PermissionOptionKind::RejectAlways))
+        }
+    };
+    option.map_or(RequestPermissionOutcome::Cancelled, selected)
 }
 
 /// Ask Silk's answerer, and answer the external agent with what it said.
 async fn bridge(live: Arc<Live>, request: &RequestPermissionRequest) -> RequestPermissionOutcome {
+    let tool = tool_name(request);
+    // The name may be a word of a title the agent wrote, so the kind counts
+    // too: a yes to an edit never lets a command through.
+    let remembered = format!("{} {tool}", kind_name(request.tool_call.fields.kind));
+    // A tool the person allowed for this prompt is not asked again; an
+    // unnamed call is never remembered, so it is always asked.
+    if tool != UNNAMED_TOOL && live.allowed_for_run(&remembered) {
+        return outcome(&Decision::AllowOnce, &request.options);
+    }
     let asked = decision_request(request, live.control.label());
     let scope = DecisionScope::new(live.answers.clone());
     let decision = scope.ask(&asked, &live.control).await;
-    outcome(&decision)
+    let answered = outcome(&decision, &request.options);
+    // The person's `AllowRun` yes is remembered here when the agent could be
+    // answered with an allow at all.
+    if decision == Decision::AllowRun
+        && tool != UNNAMED_TOOL
+        && matches!(answered, RequestPermissionOutcome::Selected(_))
+    {
+        live.remember_for_run(remembered);
+    }
+    answered
+}
+
+/// The values of a select config option, grouped or flat, as modes.
+fn select_values(options: &SessionConfigSelectOptions) -> Vec<ModeInfo> {
+    let value = |option: &SessionConfigSelectOption| ModeInfo {
+        id: option.value.0.to_string(),
+        name: option.name.clone(),
+    };
+    match options {
+        SessionConfigSelectOptions::Ungrouped(values) => values.iter().map(value).collect(),
+        SessionConfigSelectOptions::Grouped(groups) => {
+            groups.iter().flat_map(|group| group.options.iter()).map(value).collect()
+        }
+        // `SessionConfigSelectOptions` is non-exhaustive: a shape a later ACP
+        // adds offers no modes here rather than ones guessed at.
+        _ => Vec::new(),
+    }
+}
+
+/// The modes a `session/new` answer offers, the one it starts in, and how a
+/// later `set_mode` reaches them. The answer's `modes` win; when it has none,
+/// the mode category's select config option answers instead (OpenCode sends
+/// only that), its values flattened out of any groups.
+fn offered_modes(
+    state: Option<&SessionModeState>,
+    options: Option<&Vec<SessionConfigOption>>,
+) -> (Vec<ModeInfo>, Option<String>, Option<ModeRoute>) {
+    if let Some(state) = state {
+        let modes = state
+            .available_modes
+            .iter()
+            .map(|mode| ModeInfo { id: mode.id.0.to_string(), name: mode.name.clone() })
+            .collect();
+        return (modes, Some(state.current_mode_id.0.to_string()), Some(ModeRoute::Modes));
+    }
+    for option in options.into_iter().flatten() {
+        if option.category != Some(SessionConfigOptionCategory::Mode) {
+            continue;
+        }
+        let SessionConfigKind::Select(select) = &option.kind else {
+            continue;
+        };
+        let modes = select_values(&select.options);
+        let current = select.current_value.0.to_string();
+        let route = ModeRoute::ConfigOption(option.id.0.to_string());
+        return (modes, Some(current), Some(route));
+    }
+    (Vec::new(), None, None)
+}
+
+/// A `session/new` answer as an [`OpenedSession`], remembering in the shared
+/// state how that session's modes are set.
+fn opened(
+    shared: &Shared,
+    id: String,
+    state: Option<&SessionModeState>,
+    options: Option<&Vec<SessionConfigOption>>,
+) -> OpenedSession {
+    let (modes, mode, route) = offered_modes(state, options);
+    if let Some(route) = route {
+        let offered = modes.iter().map(|mode| mode.id.clone()).collect();
+        lock(&shared.modes).insert(id.clone(), SessionModes { route, offered });
+    }
+    OpenedSession { id, modes, mode }
 }
 
 /// Take the initialization waiter out of its cell, at most once.
@@ -626,19 +890,52 @@ async fn serve(cx: &ConnectionTo<Agent>, shared: &Shared, command: Command) {
         Command::New { cwd, reply } => {
             let asked = cx.send_request(NewSessionRequest::new(cwd)).block_task().await;
             let answer = asked
-                .map(|response| response.session_id.0.to_string())
+                .map(|response| {
+                    let id = response.session_id.0.to_string();
+                    opened(shared, id, response.modes.as_ref(), response.config_options.as_ref())
+                })
                 .map_err(|error| failed("session/new", error));
             let _ = reply.send(answer);
         }
         Command::Load { session, cwd, reply } => {
-            let asked = cx.send_request(LoadSessionRequest::new(session, cwd)).block_task().await;
-            let answer = asked.map(|_| ()).map_err(|error| failed("session/load", error));
+            let asked = cx.send_request(LoadSessionRequest::new(session.clone(), cwd)).block_task().await;
+            let answer = asked
+                .map(|response| {
+                    opened(shared, session, response.modes.as_ref(), response.config_options.as_ref())
+                })
+                .map_err(|error| failed("session/load", error));
+            let _ = reply.send(answer);
+        }
+        Command::SetMode { session, mode, route, reply } => {
+            let answer = match route {
+                ModeRoute::Modes => cx
+                    .send_request(SetSessionModeRequest::new(session, mode))
+                    .block_task()
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| failed("session/set_mode", error)),
+                ModeRoute::ConfigOption(id) => cx
+                    .send_request(SetSessionConfigOptionRequest::new(
+                        session,
+                        id,
+                        SessionConfigOptionValue::value_id(mode),
+                    ))
+                    .block_task()
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| failed("session/set_config_option", error)),
+            };
             let _ = reply.send(answer);
         }
         Command::Prompt { prompt: ask, mut cancel, reply } => {
-            let live = Arc::new(Live::new(ask.answers, ask.sink, &ask.session));
+            let live = Arc::new(Live::new(ask.answers, ask.sink, &ask.session, ask.run_id));
             shared.attach(&ask.session, live.clone());
-            let request = PromptRequest::new(ask.session.clone(), vec![ContentBlock::from(ask.text)]);
+            let mut blocks = vec![ContentBlock::from(ask.text)];
+            blocks.extend(ask.pictures.iter().map(|picture| {
+                let data = base64::engine::general_purpose::STANDARD.encode(&picture.bytes);
+                ContentBlock::Image(ImageContent::new(data, picture.mime.clone()))
+            }));
+            let request = PromptRequest::new(ask.session.clone(), blocks);
             let mut sending = std::pin::pin!(cx.send_request(request).block_task());
             // A cancel that arrived before the request did still answers this
             // turn: the switch is read before the first await, not after it.
@@ -706,7 +1003,9 @@ async fn drive(
                         Some(live) => bridge(live, &request).await,
                         // D36: nobody to ask is a deny, and the external agent
                         // is told so rather than left waiting.
-                        None => outcome(&Decision::deny("no prompt is running in this session")),
+                        None => {
+                            outcome(&Decision::deny("no prompt is running in this session"), &request.options)
+                        }
                     };
                     responder.respond(RequestPermissionResponse::new(answered))
                 })
@@ -766,6 +1065,18 @@ impl std::fmt::Debug for AcpClient {
     }
 }
 
+/// A program that has not answered yet. Dropping it, because the caller gave
+/// up waiting, ends the driver and the program with it.
+struct Starting(Option<tokio::task::JoinHandle<Result<(), AcpError>>>);
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Some(task) = &self.0 {
+            task.abort();
+        }
+    }
+}
+
 impl AcpClient {
     /// Launch *spec* and shake its hand: the child is spawned, `initialize`
     /// answered, and the connection is held by a driver task from here on.
@@ -780,8 +1091,10 @@ impl AcpClient {
         let (commands, inbox) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared::default());
         let (ready, started) = oneshot::channel();
-        let task = tokio::spawn(drive(spec.clone(), shared.clone(), inbox, ready));
-        match started.await {
+        let mut starting = Starting(Some(tokio::spawn(drive(spec.clone(), shared.clone(), inbox, ready))));
+        let answered = started.await;
+        let Some(task) = starting.0.take() else { return Err(gone()) };
+        match answered {
             Ok(Ok(())) => {
                 Ok(AcpClient { spec, shared, commands: Some(commands), driver: Mutex::new(Some(task)) })
             }
@@ -800,11 +1113,34 @@ impl AcpClient {
         &self.spec
     }
 
-    /// `session/new`: a fresh conversation in *cwd*.
-    pub async fn new_session(&self, cwd: impl AsRef<Path>) -> Result<String, AcpError> {
+    /// `session/new`: a fresh conversation in *cwd*, with the modes the agent
+    /// offers for it.
+    pub async fn open_session(&self, cwd: impl AsRef<Path>) -> Result<OpenedSession, AcpError> {
         let cwd = session_dir(cwd.as_ref())?;
         let (reply, answer) = oneshot::channel();
         self.send(Command::New { cwd, reply })?;
+        answer.await.map_err(|_| gone())?
+    }
+
+    /// `session/new`: a fresh conversation in *cwd*, answered with its id.
+    pub async fn new_session(&self, cwd: impl AsRef<Path>) -> Result<String, AcpError> {
+        Ok(self.open_session(cwd).await?.id)
+    }
+
+    /// Set the session's mode: `session/set_mode` for an agent that sent its
+    /// modes, or the mode's config option (`session/set_config_option`) for
+    /// one that sent only that. A mode the agent did not offer is refused
+    /// here, before anything is sent.
+    pub async fn set_mode(&self, session: &str, mode: &str) -> Result<(), AcpError> {
+        let route = {
+            let modes = lock(&self.shared.modes);
+            match modes.get(session) {
+                Some(found) if found.offered.iter().any(|offered| offered == mode) => found.route.clone(),
+                _ => return Err(AcpError::new(format!("the agent has no mode '{mode}'"))),
+            }
+        };
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::SetMode { session: session.to_string(), mode: mode.to_string(), route, reply })?;
         answer.await.map_err(|_| gone())?
     }
 
@@ -812,6 +1148,15 @@ impl AcpClient {
     /// as updates, so they reach no sink: this handle has not been told of a
     /// running prompt yet. A caller that wants them calls `new_session`.
     pub async fn load_session(&self, session: &str, cwd: impl AsRef<Path>) -> Result<(), AcpError> {
+        self.resume_session(session, cwd).await.map(|_| ())
+    }
+
+    /// `session/load`, answered with the modes the agent offers for it.
+    pub async fn resume_session(
+        &self,
+        session: &str,
+        cwd: impl AsRef<Path>,
+    ) -> Result<OpenedSession, AcpError> {
         let cwd = session_dir(cwd.as_ref())?;
         let (reply, answer) = oneshot::channel();
         self.send(Command::Load { session: session.to_string(), cwd, reply })?;
@@ -843,6 +1188,8 @@ impl AcpClient {
             text: prompt.text.to_string(),
             answers: prompt.answers,
             sink: prompt.sink,
+            run_id: prompt.run_id,
+            pictures: prompt.pictures,
         };
         let sent = self.send(Command::Prompt { prompt: ask, cancel, reply });
         if let Err(error) = sent {
@@ -879,9 +1226,10 @@ impl AcpClient {
         Err(AcpError::new(format!("no prompt is running in session '{session}'")))
     }
 
-    /// Whether this client is still connected.
+    /// Whether this client is still connected: not shut down, and its program
+    /// has not gone away.
     pub fn is_connected(&self) -> bool {
-        self.commands.is_some()
+        self.commands.as_ref().is_some_and(|commands| !commands.is_closed())
     }
 
     /// Close the connection and the child with it, and report how it ended.
@@ -922,8 +1270,10 @@ fn session_dir(cwd: &Path) -> Result<PathBuf, AcpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ALLOW_ALWAYS, ALLOW_ONCE, REJECT};
     use agent_client_protocol::v1::schema::{
-        PermissionOption, PermissionOptionKind, SessionId, ToolCallUpdate, ToolCallUpdateFields,
+        NewSessionResponse, SessionConfigSelectGroup, SessionId, SessionMode, ToolCallUpdate,
+        ToolCallUpdateFields,
     };
 
     fn ask(fields: ToolCallUpdateFields, call_id: &str) -> RequestPermissionRequest {
@@ -990,14 +1340,291 @@ mod tests {
 
     #[test]
     fn a_yes_is_the_option_it_asked_for_and_a_no_is_a_reject() {
-        let selected = |decision: Decision| match outcome(&decision) {
+        let options = crate::permission_options();
+        let selected = |decision: Decision| match outcome(&decision, &options) {
             RequestPermissionOutcome::Selected(selected) => selected.option_id.0.to_string(),
             other => panic!("a decision is an option, got {other:?}"),
         };
-        assert_eq!(selected(Decision::AllowOnce), ALLOW_ONCE);
+        assert_eq!(selected(Decision::AllowOnce), ALLOW_ONCE, "the first allow-once, not allow_run");
         assert_eq!(selected(Decision::AllowRun), ALLOW_RUN);
         assert_eq!(selected(Decision::AllowAlways), ALLOW_ALWAYS);
         assert_eq!(selected(Decision::deny("no")), REJECT);
+    }
+
+    /// Claude Code's options: ids Silk does not use, so the answer must be
+    /// one of these or the agent refuses it.
+    fn claude_options() -> Vec<PermissionOption> {
+        vec![
+            PermissionOption::new("allow-once", "Allow once", PermissionOptionKind::AllowOnce),
+            PermissionOption::new(
+                "allow-with-updates",
+                "Allow with updates",
+                PermissionOptionKind::AllowAlways,
+            ),
+            PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+        ]
+    }
+
+    /// OpenCode's options.
+    fn opencode_options() -> Vec<PermissionOption> {
+        vec![
+            PermissionOption::new("once", "Once", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("always", "Always", PermissionOptionKind::AllowAlways),
+            PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+        ]
+    }
+
+    fn selected_id(decision: Decision, options: &[PermissionOption]) -> String {
+        match outcome(&decision, options) {
+            RequestPermissionOutcome::Selected(selected) => selected.option_id.0.to_string(),
+            other => panic!("expected a selected option, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_answer_uses_the_options_the_agent_offered() {
+        let claude = claude_options();
+        assert_eq!(selected_id(Decision::AllowOnce, &claude), "allow-once");
+        assert_eq!(
+            selected_id(Decision::AllowRun, &claude),
+            "allow-once",
+            "no allow_run id was offered: the once option, never the always one"
+        );
+        assert_eq!(selected_id(Decision::AllowAlways, &claude), "allow-with-updates");
+        assert_eq!(selected_id(Decision::deny("no"), &claude), "reject");
+
+        let opencode = opencode_options();
+        assert_eq!(selected_id(Decision::AllowOnce, &opencode), "once");
+        assert_eq!(selected_id(Decision::AllowRun, &opencode), "once");
+        assert_eq!(selected_id(Decision::AllowAlways, &opencode), "always");
+        assert_eq!(selected_id(Decision::deny("no"), &opencode), "reject");
+
+        // Silk's own server offers two allow-once options; the first is the
+        // plain once, and allow_run is picked by its exact id.
+        let silk = crate::permission_options();
+        assert_eq!(selected_id(Decision::AllowOnce, &silk), ALLOW_ONCE);
+        assert_eq!(selected_id(Decision::AllowRun, &silk), ALLOW_RUN);
+        assert_eq!(selected_id(Decision::AllowAlways, &silk), ALLOW_ALWAYS);
+        assert_eq!(selected_id(Decision::deny("no"), &silk), REJECT);
+    }
+
+    #[test]
+    fn an_answer_without_a_matching_option_is_cancelled() {
+        let none: Vec<PermissionOption> = Vec::new();
+        for decision in [Decision::AllowOnce, Decision::AllowRun, Decision::AllowAlways, Decision::deny("no")]
+        {
+            assert_eq!(outcome(&decision, &none), RequestPermissionOutcome::Cancelled, "{decision:?}");
+        }
+        // An allow with no allow option offered is cancelled, never answered
+        // with a reject or with an always option.
+        let rejects = vec![PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce)];
+        assert_eq!(outcome(&Decision::AllowOnce, &rejects), RequestPermissionOutcome::Cancelled);
+        assert_eq!(outcome(&Decision::AllowRun, &rejects), RequestPermissionOutcome::Cancelled);
+        assert_eq!(outcome(&Decision::AllowAlways, &rejects), RequestPermissionOutcome::Cancelled);
+        let always = vec![PermissionOption::new("always", "Always", PermissionOptionKind::AllowAlways)];
+        assert_eq!(outcome(&Decision::AllowOnce, &always), RequestPermissionOutcome::Cancelled);
+        assert_eq!(outcome(&Decision::AllowRun, &always), RequestPermissionOutcome::Cancelled);
+        // A deny with no reject option offered is cancelled; a reject-always
+        // is taken when that is all the agent offered.
+        let allows = vec![PermissionOption::new("once", "Once", PermissionOptionKind::AllowOnce)];
+        assert_eq!(outcome(&Decision::deny("no"), &allows), RequestPermissionOutcome::Cancelled);
+        let reject_always =
+            vec![PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectAlways)];
+        assert_eq!(selected_id(Decision::deny("no"), &reject_always), "reject");
+        // An allow-always falls back to a once option when no always was offered.
+        assert_eq!(selected_id(Decision::AllowAlways, &allows), "once");
+    }
+
+    /// An answerer that says one thing and records what it was asked.
+    struct CountingAnswers {
+        decision: Decision,
+        asked: Mutex<Vec<DecisionRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Answerer for CountingAnswers {
+        async fn answer(&self, request: &DecisionRequest) -> Decision {
+            lock(&self.asked).push(request.clone());
+            self.decision.clone()
+        }
+
+        fn actor(&self) -> String {
+            "client-test".into()
+        }
+    }
+
+    fn counting(decision: Decision) -> Arc<CountingAnswers> {
+        Arc::new(CountingAnswers { decision, asked: Mutex::new(Vec::new()) })
+    }
+
+    #[test]
+    fn an_allow_for_the_run_is_asked_once_per_tool() {
+        let answers = counting(Decision::AllowRun);
+        let live = Arc::new(Live::new(answers.clone(), discarding(), "s1", None));
+        let options = crate::permission_options();
+        let call = |name: &str, id: &str| {
+            RequestPermissionRequest::new(
+                SessionId::new("s1"),
+                ToolCallUpdate::new(id.to_string(), ToolCallUpdateFields::new().name(name)),
+                options.clone(),
+            )
+        };
+        let unnamed = || {
+            RequestPermissionRequest::new(
+                SessionId::new("s1"),
+                ToolCallUpdate::new("c9", ToolCallUpdateFields::new()),
+                options.clone(),
+            )
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            // The first call is asked, and the yes is remembered for the prompt.
+            let first = bridge(live.clone(), &call("write_file", "c1")).await;
+            assert_eq!(first, RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(ALLOW_RUN)));
+            // The second call of the same tool is answered once, without asking.
+            let second = bridge(live.clone(), &call("write_file", "c2")).await;
+            assert_eq!(
+                second,
+                RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(ALLOW_ONCE))
+            );
+            // Another tool is still asked.
+            bridge(live.clone(), &call("read_file", "c3")).await;
+            // An unnamed call is never remembered: it is asked every time.
+            bridge(live.clone(), &unnamed()).await;
+            bridge(live.clone(), &unnamed()).await;
+        });
+        let asked = lock(&answers.asked);
+        assert_eq!(asked.len(), 4, "write_file once, read_file once, unnamed twice: {asked:?}");
+        assert_eq!(asked[0].tool, "write_file");
+        assert_eq!(asked[1].tool, "read_file");
+        assert_eq!(asked[2].tool, UNNAMED_TOOL);
+        assert_eq!(asked[3].tool, UNNAMED_TOOL);
+    }
+
+    #[test]
+    fn a_prompt_can_name_the_run_its_questions_belong_to() {
+        let answers = counting(Decision::AllowOnce);
+        let named = Live::new(answers.clone(), discarding(), "s1", Some("run-7".to_string()));
+        assert_eq!(named.control.label(), "run-7");
+        let unnamed = Live::new(answers.clone(), discarding(), "s1", None);
+        assert_eq!(unnamed.control.label(), "s1", "the session id when no run is named");
+        let prompt = Prompt::new("s1", "text", answers).run_id("run-9");
+        assert_eq!(prompt.run_id.as_deref(), Some("run-9"));
+        let plain = Prompt::new("s1", "text", counting(Decision::AllowOnce));
+        assert_eq!(plain.run_id, None);
+    }
+
+    #[test]
+    fn modes_come_from_the_answer_or_its_mode_config_option() {
+        // An agent that sent `modes` (Claude Code).
+        let response = NewSessionResponse::new("s1").modes(SessionModeState::new(
+            "manual",
+            vec![SessionMode::new("manual", "Manual"), SessionMode::new("auto", "Auto")],
+        ));
+        let (modes, current, route) =
+            offered_modes(response.modes.as_ref(), response.config_options.as_ref());
+        assert_eq!(
+            modes,
+            vec![
+                ModeInfo { id: "manual".to_string(), name: "Manual".to_string() },
+                ModeInfo { id: "auto".to_string(), name: "Auto".to_string() },
+            ]
+        );
+        assert_eq!(current.as_deref(), Some("manual"));
+        assert_eq!(route, Some(ModeRoute::Modes));
+
+        // An agent that sent only a config option (OpenCode), its grouped
+        // values flattened into the modes.
+        let option = SessionConfigOption::select(
+            "mode",
+            "Mode",
+            "build",
+            vec![SessionConfigSelectGroup::new(
+                "modes",
+                "Modes",
+                vec![
+                    SessionConfigSelectOption::new("build", "Build"),
+                    SessionConfigSelectOption::new("plan", "Plan"),
+                ],
+            )],
+        )
+        .category(SessionConfigOptionCategory::Mode);
+        let response = NewSessionResponse::new("s2").config_options(vec![option]);
+        let (modes, current, route) =
+            offered_modes(response.modes.as_ref(), response.config_options.as_ref());
+        assert_eq!(
+            modes,
+            vec![
+                ModeInfo { id: "build".to_string(), name: "Build".to_string() },
+                ModeInfo { id: "plan".to_string(), name: "Plan".to_string() },
+            ]
+        );
+        assert_eq!(current.as_deref(), Some("build"));
+        assert_eq!(route, Some(ModeRoute::ConfigOption("mode".to_string())));
+
+        // An agent that offered no modes at all.
+        assert_eq!(offered_modes(None, None), (Vec::new(), None, None));
+    }
+
+    #[test]
+    fn a_mode_the_agent_did_not_offer_is_refused() {
+        let client = AcpClient {
+            spec: AgentSpec::default(),
+            shared: Arc::new(Shared::default()),
+            commands: None,
+            driver: Mutex::new(None),
+        };
+        let refused = futures::executor::block_on(client.set_mode("s1", "plan")).unwrap_err();
+        assert_eq!(refused.message, "the agent has no mode 'plan'");
+        // A session that offered modes, but not this one.
+        lock(&client.shared.modes).insert(
+            "s1".to_string(),
+            SessionModes { route: ModeRoute::Modes, offered: vec!["build".to_string()] },
+        );
+        let refused = futures::executor::block_on(client.set_mode("s1", "plan")).unwrap_err();
+        assert_eq!(refused.message, "the agent has no mode 'plan'");
+    }
+
+    #[test]
+    fn a_bare_command_is_searched_with_its_windows_extensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = vec![dir.path().to_path_buf()];
+        assert_eq!(search_program(&folders, Path::new("npx")), None, "nothing there yet");
+        std::fs::write(dir.path().join("npx.cmd"), "").unwrap();
+        assert_eq!(search_program(&folders, Path::new("npx")), Some(dir.path().join("npx.cmd")));
+        // Within one folder .exe wins over .cmd, and .cmd over .bat.
+        std::fs::write(dir.path().join("npx.bat"), "").unwrap();
+        assert_eq!(search_program(&folders, Path::new("npx")), Some(dir.path().join("npx.cmd")));
+        std::fs::write(dir.path().join("npx.exe"), "").unwrap();
+        assert_eq!(search_program(&folders, Path::new("npx")), Some(dir.path().join("npx.exe")));
+        // The folders are tried in order.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join("npx.exe"), "").unwrap();
+        let both = vec![other.path().to_path_buf(), dir.path().to_path_buf()];
+        assert_eq!(search_program(&both, Path::new("npx")), Some(other.path().join("npx.exe")));
+    }
+
+    #[test]
+    fn a_command_that_is_not_bare_is_left_alone() {
+        assert_eq!(program(Path::new("some/dir/npx")), PathBuf::from("some/dir/npx"));
+        assert_eq!(program(Path::new("npx.cmd")), PathBuf::from("npx.cmd"));
+    }
+
+    #[test]
+    fn arguments_are_split_on_whitespace_and_quotes_keep_one_together() {
+        assert_eq!(
+            AgentSpec::split_args("--file \"C:/My Files/a.js\" \"\""),
+            vec!["--file".to_string(), "C:/My Files/a.js".to_string(), "".to_string()]
+        );
+        assert_eq!(
+            AgentSpec::split_args("a  b\tc\n"),
+            vec!["a".to_string(), "b".to_string(), "c".to_string()]
+        );
+        assert!(AgentSpec::split_args("").is_empty());
+        assert!(AgentSpec::split_args("   ").is_empty());
+        assert_eq!(AgentSpec::split_args("\"\""), vec!["".to_string()]);
+        // A backslash is an ordinary character; an unclosed quote runs to the end.
+        assert_eq!(AgentSpec::split_args("a\\b \"c d"), vec!["a\\b".to_string(), "c d".to_string()]);
     }
 
     #[test]

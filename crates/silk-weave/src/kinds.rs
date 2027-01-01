@@ -42,7 +42,7 @@ pub fn make(kind: &str) -> Option<Box<dyn SilkKernel>> {
 
 /// The kinds that run an agent for a person: they stream a transcript and raise
 /// decisions, so they get the weave-agent-ui surfaces.
-const AGENTS: &[&str] = &["silk.agent", "silk.orchestrator"];
+const AGENTS: &[&str] = &["silk.acp_agent", "silk.agent", "silk.orchestrator"];
 
 /// Whether *kind* is an agent kind.
 pub fn is_agent_kind(kind: &str) -> bool {
@@ -55,7 +55,6 @@ pub fn is_agent_kind(kind: &str) -> bool {
 /// line: the service runs these beside it and reports them as detached runs.
 /// (The agent kinds detach by themselves.)
 const SLOW: &[&str] = &[
-    "silk.acp_agent",
     "silk.classifier",
     "silk.contract_net",
     "silk.converter_settings",
@@ -170,7 +169,7 @@ mod tests {
 
     #[test]
     fn agent_kinds_gain_the_transcript_port() {
-        for kind in ["silk.agent", "silk.orchestrator"] {
+        for kind in ["silk.acp_agent", "silk.agent", "silk.orchestrator"] {
             assert!(is_agent_kind(kind), "{kind}");
             let decl = declaration(entry(kind).unwrap());
             let outputs = decl["ports"]["outputs"].as_array().unwrap();
