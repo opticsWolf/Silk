@@ -34,6 +34,9 @@
 - Programs installed by npm start on Windows, and arguments may have spaces
   when they are in double quotes.
 - A program that never answers is closed when the node gives up waiting.
+- **Chat Display shows the conversation.** Agents never sent it a finished turn,
+  so it stayed empty or showed a user without words. Clear on an agent now
+  empties it too.
 
 ## 0.7.3 (2027-01-01)
 

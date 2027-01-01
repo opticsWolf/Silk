@@ -30,6 +30,8 @@
 //!   but `to_wire` renames that field to `ts` — so every V6 log line carried the
 //!   moment the node rendered it, not the moment of the exchange. This reads
 //!   `timestamp` if a hand-written event has one and `ts` otherwise.
+//! * **An event without a type is a turn only when it has something to say**:
+//!   a user's text, an answer or steps.
 
 use serde_json::{json, Value};
 
@@ -97,12 +99,14 @@ impl ChatLog {
         // else on the one shared events port is somebody else's event.
         match event.get("type") {
             // The agent forgot the conversation: a new chat, a new page.
-            Some(Value::String(kind)) if kind == "context.cleared" => {
+            Some(Value::String(kind)) if kind == "context.cleared" || kind == "context_cleared" => {
                 self.markdown.clear();
                 self.last_turn_id = None;
                 return true;
             }
-            None | Some(Value::Null) => {}
+            None | Some(Value::Null)
+                if ["user", "ai", "turns"].iter().any(|key| event.contains_key(*key)) => {}
+            None | Some(Value::Null) => return false,
             Some(Value::String(kind)) if kind == "chat.turn" => {}
             Some(_) => return false,
         }
@@ -231,6 +235,10 @@ pub fn format_turn(turn: &serde_json::Map<String, Value>) -> String {
                     "**👤 User — {how}**:\n\n{}\n\n",
                     step.get("text").and_then(Value::as_str).unwrap_or_default()
                 ));
+            }
+            "assistant" => {
+                let said = step.get("text").and_then(Value::as_str).unwrap_or_default();
+                parts.push(format!("**🤖 AI**:\n\n{said}\n\n"));
             }
             _ => {}
         }
@@ -397,6 +405,30 @@ mod tests {
         let mut kernel = ChatDisplayKernel::default();
         let (displays, _outputs) = compute(&mut kernel, json!({"type": "tool.call"}));
         assert_eq!(displays, vec![WAITING.to_string()], "the page did not change");
+    }
+
+    #[test]
+    fn an_event_that_says_nothing_is_no_turn() {
+        let mut log = ChatLog::default();
+        assert!(!log.append(&json!({"ending": "final", "summary": {}})));
+        assert!(!log.append(&json!({})));
+        assert_eq!(log.show(), WAITING);
+    }
+
+    #[test]
+    fn what_an_agent_ends_with_is_a_turn_of_the_log() {
+        let mut turn = crate::kinds::chat_turn::ChatTurn::default();
+        turn.note("tool.call", &json!({"tool_name": "read", "tool_args": {"path": "a.md"}}));
+        turn.said("One moment.");
+        let mut log = ChatLog::default();
+        let end = turn.finish("r1", "What is it?", "A file.", json!({"ending": "final"}));
+        assert!(log.append(&end));
+        assert!(!log.append(&end), "the same run again is no new turn");
+        for part in ["What is it?", "`read(path='a.md')`", "One moment.", "A file."] {
+            assert!(log.show().contains(part), "{part}: {}", log.show());
+        }
+        assert!(log.append(&json!({"type": "context_cleared"})), "Clear on the agent starts a new page");
+        assert_eq!(log.show(), WAITING);
     }
 
     #[test]

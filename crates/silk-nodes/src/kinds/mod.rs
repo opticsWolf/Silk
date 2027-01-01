@@ -150,6 +150,7 @@ pub mod acp_run;
 pub mod acp_told;
 pub mod agent;
 pub mod chat_display;
+pub mod chat_turn;
 pub mod classifier;
 pub mod classifier_loader;
 pub mod clock;

@@ -104,6 +104,7 @@ use crate::kernel::{
 use crate::ports;
 use crate::registry::KindEntry;
 
+use super::chat_turn::ChatTurn;
 use super::controls;
 use super::model_wire;
 use super::parse_declaration;
@@ -931,8 +932,8 @@ impl AgentDelivery {
     }
 
     /// One run's outputs, from that answer and what it did.
-    fn outputs(&self, prepared: &Prepared, text: &str, outcome: &RunOutcome) -> Outputs {
-        final_outputs(prepared, text, outcome, &self.tally)
+    fn outputs(&self, run: &str, prepared: &Prepared, text: &str, outcome: &RunOutcome) -> Outputs {
+        final_outputs(run, prepared, text, outcome, &self.tally)
     }
 }
 
@@ -1117,7 +1118,7 @@ impl RunJob {
             line = format!("{line} {note}");
         }
         show_status(cx, line.clone());
-        let outputs = delivery.outputs(&prepared, &text, &outcome);
+        let outputs = delivery.outputs(&link, &prepared, &text, &outcome);
         cx.pulse(DONE_PORT, json!(true));
         Ok(Delivered { outputs, history, transcript, outcome: outcome_line, line, cleared: clear_pending })
     }
@@ -1204,7 +1205,7 @@ impl RunJob {
         }
         let text = self.delivery.answer(&outcome);
         live.finish(DetachedOutcome::Complete {
-            outputs: self.delivery.outputs(&self.prepared, &text, &outcome),
+            outputs: self.delivery.outputs(&link, &self.prepared, &text, &outcome),
             pulses: vec![(DONE_PORT.to_string(), json!(true))],
             displays: vec![(STATUS_CONTROL.to_string(), json!(line))],
             state: Some(state),
@@ -1865,6 +1866,10 @@ struct Tally {
     rounds: u32,
     tools: usize,
     decisions: usize,
+    /// The steps, for the turn the run ends as.
+    turn: ChatTurn,
+    /// What was said since the last step.
+    words: String,
 }
 
 impl Tally {
@@ -1872,10 +1877,25 @@ impl Tally {
         self.events += 1;
         match &event.event {
             StreamEvent::ModelRequest { round } => self.rounds = self.rounds.max(*round),
-            StreamEvent::ToolCall { .. } => self.tools += 1,
+            StreamEvent::Delta { delta, .. } => self.words.push_str(delta),
+            StreamEvent::ToolCall { .. } => {
+                self.tools += 1;
+                // What a model writes before a call may hold the call itself.
+                self.words.clear();
+                self.step(event);
+            }
+            StreamEvent::ToolResult { .. } => self.step(event),
+            StreamEvent::Steered { .. } => {
+                self.turn.said(&std::mem::take(&mut self.words));
+                self.step(event);
+            }
             StreamEvent::DecisionRequest { .. } => self.decisions += 1,
             _ => {}
         }
+    }
+
+    fn step(&mut self, event: &RunEvent) {
+        self.turn.note(event.kind(), &Value::Object(event.event.body()));
     }
 
     fn kind(&self) -> Value {
@@ -2020,12 +2040,13 @@ pub fn outbox(prepared: &Prepared, text: &str, ending: &str) -> Value {
 }
 
 /// One run's four outputs, as both paths build them.
-fn final_outputs(prepared: &Prepared, text: &str, outcome: &RunOutcome, tally: &Tally) -> Outputs {
+fn final_outputs(run: &str, prepared: &Prepared, text: &str, outcome: &RunOutcome, tally: &Tally) -> Outputs {
     let ending = ending_of(outcome);
+    let more = json!({"ending": ending, "summary": tally.kind()});
     Outputs::new()
         .with(RESPONSE_PORT, json!(text))
         .with(OUTBOX_PORT, outbox(prepared, text, &ending))
-        .with(EVENTS_PORT, json!({"ending": ending, "summary": tally.kind()}))
+        .with(EVENTS_PORT, tally.turn.finish(run, &prepared.prompt, text, more))
 }
 
 /// The runaway word for how a run ended: `final`, `stopped`, `limited`, `error`.

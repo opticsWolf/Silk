@@ -348,9 +348,9 @@ impl AcpJob {
         ears.asked(&self.order.prompt, true);
         let ended = self.converse(&ears, &control).await;
         let waiting = merge_texts(&control.end());
-        let (turns, tools) = {
+        let (turns, tools, steps) = {
             let told = lock(&ears.told);
-            (told.turns(), told.tools())
+            (told.turns(), told.tools(), told.turn().clone())
         };
         let (state, cleared) = self.keep(turns, &waiting);
         if cleared {
@@ -375,18 +375,22 @@ impl AcpJob {
                 }
                 let stop =
                     if ending.cut == Some(Cut::TimedOut) { "timeout" } else { ending.turn.stop_name() };
+                let more = json!({
+                    "updates": ending.turn.updates,
+                    "tool_calls": tools,
+                    "stop_reason": stop,
+                    "cancelled": ending.turn.cancelled(),
+                });
+                let run = self.run_id.to_string();
+                let said = if cleared {
+                    json!({"type": "context_cleared"})
+                } else {
+                    steps.finish(&run, &self.order.prompt, &ending.turn.text, more)
+                };
                 let outputs = Outputs::new()
                     .with(RESPONSE_PORT, json!(ending.turn.text))
                     .with(SESSION_PORT, json!(ending.session))
-                    .with(
-                        EVENTS_PORT,
-                        json!({
-                            "updates": ending.turn.updates,
-                            "tool_calls": tools,
-                            "stop_reason": stop,
-                            "cancelled": ending.turn.cancelled(),
-                        }),
-                    );
+                    .with(EVENTS_PORT, said);
                 live.finish(DetachedOutcome::Complete {
                     outputs,
                     pulses: vec![(DONE_PORT.to_string(), json!(true))],
@@ -456,6 +460,7 @@ impl AcpJob {
                 return Ok(Ending { turn, cut, session, note });
             }
             text = merge_texts(&next);
+            lock(&ears.told).answered(&turn.text);
             ears.asked(&text, false);
         }
     }

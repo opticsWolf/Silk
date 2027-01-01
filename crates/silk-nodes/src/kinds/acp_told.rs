@@ -22,6 +22,8 @@ use silk_acp::client::{update_json, SessionUpdate};
 use silk_core::Message;
 use silk_wire::ToolCall;
 
+use super::chat_turn::ChatTurn;
+
 /// How much of one tool's arguments or answer the node's state keeps. The live
 /// transcript shows all of it; the state is saved with the graph.
 pub const KEPT_CHARS: usize = 4_000;
@@ -96,6 +98,8 @@ pub struct Told {
     text: String,
     turns: Vec<Message>,
     tools: usize,
+    /// The steps of this run, for the turn it ends as.
+    turn: ChatTurn,
 }
 
 impl Told {
@@ -114,6 +118,16 @@ impl Told {
     pub fn turns(&self) -> Vec<Value> {
         let skip = self.turns.len().saturating_sub(KEPT_TURNS);
         self.turns[skip..].iter().filter_map(|turn| serde_json::to_value(turn).ok()).collect()
+    }
+
+    /// The steps of this run so far.
+    pub fn turn(&self) -> &ChatTurn {
+        &self.turn
+    }
+
+    /// An answer that another message follows in the same run.
+    pub fn answered(&mut self, text: &str) {
+        self.turn.said(text);
     }
 
     /// What the person asked: the run's prompt, or a message sent while it ran.
@@ -180,6 +194,7 @@ impl Told {
 
     fn event(&mut self, kind: &str, body: Value) -> Value {
         self.seq += 1;
+        self.turn.note(kind, &body);
         json!({"type": kind, "seq": self.seq, "ts": super::clock::now(), "body": body})
     }
 
