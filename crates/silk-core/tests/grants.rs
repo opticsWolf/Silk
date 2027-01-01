@@ -162,6 +162,89 @@ fn a_load_grant_written_by_hand_still_covers_nothing() {
     assert!(!store.covers_scoped(PROJECT, "run-a", "load_wasm", Floor::Mutating));
 }
 
+// ------------------------------------------------------- always-ask tools
+
+#[tokio::test]
+async fn a_saved_grant_still_does_not_cover_an_always_ask_tool() {
+    let store = store();
+    allow_always(&store, PROJECT, "git_push");
+    let (box_, ctx) =
+        toolbox(Arc::clone(&store), always_ask_echo("git_push", Floor::External), DecisionScope::none());
+    let results = box_.execute_batch(vec![call("git_push")], &ctx).await;
+    assert!(results[0].error, "{:?}", results[0]);
+    assert!(
+        results[0].error_message.as_deref().is_some_and(|m| m.contains("not approved")),
+        "a saved grant did not skip the ask: {:?}",
+        results[0]
+    );
+    assert_eq!(store.all_grants().len(), 1, "the hand-written record is left as it was");
+    assert!(
+        !store.covers_scoped(PROJECT, "run-a", "git_push", Floor::External),
+        "once seen, the tool is barred from grants"
+    );
+}
+
+#[tokio::test]
+async fn an_always_ask_tool_with_no_answerer_is_refused() {
+    let store = store();
+    let (box_, ctx) =
+        toolbox(Arc::clone(&store), always_ask_echo("git_push", Floor::External), DecisionScope::none());
+    let results = box_.execute_batch(vec![call("git_push")], &ctx).await;
+    assert!(results[0].error);
+    assert!(
+        results[0].error_message.as_deref().is_some_and(|m| m.contains("not approved")),
+        "{:?}",
+        results[0]
+    );
+    assert!(store.all_grants().is_empty());
+}
+
+#[tokio::test]
+async fn allow_always_and_allow_run_store_nothing_for_an_always_ask_tool() {
+    let store = store();
+    let (box_, ctx) = toolbox(
+        Arc::clone(&store),
+        always_ask_echo("git_push", Floor::External),
+        DecisionScope::new(Arc::new(AlwaysAllow)),
+    );
+    let results = box_.execute_batch(vec![call("git_push")], &ctx).await;
+    assert!(!results[0].error, "the approved call still goes through: {:?}", results[0]);
+    assert_eq!(results[0].result, "git_push ok");
+    assert!(store.all_grants().is_empty(), "AllowAlways stored no standing grant");
+    assert_eq!(store.active_run_count(), 0, "and no run grant");
+    assert!(!store.covers_scoped(PROJECT, "run-a", "git_push", Floor::External));
+
+    let answer = DecisionScope::new(Arc::new(AlwaysRun));
+    let (box_, ctx) = toolbox(Arc::clone(&store), always_ask_echo("git_push", Floor::External), answer);
+    let results = box_.execute_batch(vec![call("git_push")], &ctx).await;
+    assert!(!results[0].error, "{:?}", results[0]);
+    assert_eq!(store.active_run_count(), 0, "AllowRun stored no run grant either");
+    assert!(!store.covers_scoped(PROJECT, "run-a", "git_push", Floor::External));
+}
+
+#[tokio::test]
+async fn an_always_ask_tool_asks_every_call_and_other_tools_keep_normal_grants() {
+    let store = store();
+    let asked = Arc::new(Counted::default());
+    let answer = DecisionScope::new(Arc::new(CountedAnswer(asked.clone())));
+    let (box_, ctx) = toolbox(Arc::clone(&store), always_ask_echo("git_push", Floor::External), answer);
+    for _ in 0..2 {
+        let results = box_.execute_batch(vec![call("git_push")], &ctx).await;
+        assert!(!results[0].error, "{:?}", results[0]);
+    }
+    assert_eq!(asked.count(), 2, "every call is asked about");
+    assert!(store.all_grants().is_empty());
+
+    let (box_, ctx) = toolbox(
+        Arc::clone(&store),
+        echo("write_file", Floor::Mutating),
+        DecisionScope::new(Arc::new(AlwaysAllow)),
+    );
+    let results = box_.execute_batch(vec![call("write_file")], &ctx).await;
+    assert!(!results[0].error, "{:?}", results[0]);
+    assert_eq!(store.all_grants().len(), 1, "normal mutating tools still store grants");
+}
+
 // --------------------------------------------- run-scoped grants and guards
 
 #[test]
@@ -273,6 +356,17 @@ fn echo(name: &str, floor: Floor) -> Arc<dyn Tool> {
     .arc()
 }
 
+fn always_ask_echo(name: &str, floor: Floor) -> Arc<dyn Tool> {
+    let n = name.to_string();
+    FnTool::new(name, "echo", json!({"type": "object"}), move |_, _: ToolCtx| {
+        let n = n.clone();
+        async move { Ok(format!("{n} ok")) }
+    })
+    .floor(floor)
+    .always_ask()
+    .arc()
+}
+
 fn call(name: &str) -> ToolCall {
     ToolCall { call_id: format!("c-{name}"), tool_name: name.into(), tool_args: Default::default() }
 }
@@ -360,5 +454,33 @@ struct AlwaysAllow;
 impl silk_core::Answerer for AlwaysAllow {
     async fn answer(&self, _r: &silk_core::DecisionRequest) -> Decision {
         Decision::AllowAlways
+    }
+}
+
+struct AlwaysRun;
+
+#[async_trait::async_trait]
+impl silk_core::Answerer for AlwaysRun {
+    async fn answer(&self, _r: &silk_core::DecisionRequest) -> Decision {
+        Decision::AllowRun
+    }
+}
+
+#[derive(Default)]
+struct Counted(std::sync::atomic::AtomicUsize);
+
+impl Counted {
+    fn count(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+struct CountedAnswer(Arc<Counted>);
+
+#[async_trait::async_trait]
+impl silk_core::Answerer for CountedAnswer {
+    async fn answer(&self, _r: &silk_core::DecisionRequest) -> Decision {
+        self.0 .0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Decision::AllowOnce
     }
 }

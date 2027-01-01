@@ -10,7 +10,7 @@
   },
   "access": {
     "read": "Runs concurrently with every other call on the project.",
-    "write": "Serialized per project with other writes and reindexes; never blocks reads.",
+    "write": "Serialized per project with other writes and reindexes; never blocks reads. Git writes run the user's git without reading input and stop on cancel; commands are stopped after 60 s, and git commit after 10 minutes for hooks.",
     "reindex": "Serialized like write, on a tracked worker; reports progress (serve mode) and returns -32800 promptly when cancelled. A cancel before the worker acquires the write lock skips the build; once CodeRadar starts building (or computing embeddings), the background worker finishes and publishes atomically under its write lock and is joined within the shutdown budget.",
     "publish": "Can post outside the machine (GitHub filing through gh); takes no lock, so it blocks nothing. A cancel stops it before and while gh runs; if gh was already creating the issue or pull request, the call returns -32000 with data.kind FilingUnconfirmed because GitHub may already have it. Otherwise a cancel returns -32800 (Cancelled). Each gh call is bounded by [github] timeout_secs (default 60; 0 disables it).",
     "meta": "Touches no project."
@@ -20,7 +20,7 @@
     "-32602": "Invalid params, or CodeRadar's InvalidRequest (data.kind).",
     "-32603": "Internal error.",
     "-32000": "Any other CodeRadar error; data.kind names it (EngineError, RuntimeError, MissingDependency, ...).",
-    "-32800": "The call was cancelled (nothing was posted; an unconfirmed filing returns -32000 with data.kind FilingUnconfirmed)."
+    "-32800": "The call was cancelled (Cancelled). A filing cancelled before creating posted nothing; an unconfirmed filing returns -32000 with data.kind FilingUnconfirmed. A stopped Git command may have been interrupted mid-command."
   },
   "methods": [
     {
@@ -1103,6 +1103,107 @@
         "type": "array",
         "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
         "items": {}
+      }
+    },
+    {
+      "name": "craie.branch_create",
+      "api": "craie::git::branch_create",
+      "access": "write",
+      "summary": "Create a local branch from the current commit or a start point, and optionally switch to it (plan, or apply with dry_run false).",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "name": {
+            "type": "string",
+            "default": ""
+          },
+          "start_point": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "switch": {
+            "type": "boolean",
+            "default": true
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "root",
+          "name"
+        ]
+      },
+      "result": {
+        "type": "object",
+        "description": "Branch report: branch, commit, start_point, switch, switched, created (false on a dry run) and dry_run."
+      }
+    },
+    {
+      "name": "craie.commit",
+      "api": "craie::git::commit",
+      "access": "write",
+      "summary": "Commit the listed files or folders, or all changes in the project when all is true; runs Git hooks and uses the configured author (plan, or apply with dry_run false).",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "message": {
+            "type": "string",
+            "default": ""
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "default": null
+          },
+          "all": {
+            "type": "boolean",
+            "default": false
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "root",
+          "message"
+        ]
+      },
+      "result": {
+        "type": "object",
+        "description": "Commit report: commit (null on a dry run), branch, message, files, committed (false on a dry run) and dry_run."
       }
     },
     {

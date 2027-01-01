@@ -109,6 +109,10 @@ pub const OPS: &[CodeOp] = &[
     op("code_open_items", "craie.open_items", OpKind::Read, "Unchecked task items in annotations and comments."),
     op("code_history", "craie.history", OpKind::Read, "The Git content history of one file under the project root."),
     op("code_blame", "craie.blame", OpKind::Read, "Git blame rows ({line, count, author, commit}) for one file under the project root."),
+    op("code_git_diff", "craie.diff", OpKind::Read, "Files changed between two revisions (old and new are optional)."),
+    op("code_git_branches", "craie.branches", OpKind::Read, "Local and remote-tracking branches, optionally compared with a parent branch."),
+    op("code_git_head", "craie.head", OpKind::Read, "The checked-out branch and commit of the working root."),
+    op("code_git_is_clean", "craie.is_clean", OpKind::Read, "Whether the working tree is clean, with its changed files."),
     op("code_status", "craie.status", OpKind::Read, "Index and store status: whether the index is fresh enough to trust."),
     op("code_reindex", "craie.reindex", OpKind::Reindex, "Refresh the index after files changed outside the code tools. Changes the index only, never a source file."),
     op("code_plan_replace_body", "craie.replace_body", OpKind::Plan, "Plan replacing one function or method body. Shows the change; writes nothing. Apply it with code_replace_body and the same arguments."),
@@ -119,6 +123,10 @@ pub const OPS: &[CodeOp] = &[
     op("code_rename", "craie.rename", OpKind::Apply, "Apply a rename you planned with code_plan_rename, with exactly the same arguments. Asks the user first."),
     op("code_plan_create_entity", "craie.create_entity", OpKind::Plan, "Plan creating a new entity in a file. Shows the change; writes nothing. Apply it with code_create_entity and the same arguments."),
     op("code_create_entity", "craie.create_entity", OpKind::Apply, "Apply an entity creation you planned with code_plan_create_entity, with exactly the same arguments. Asks the user first."),
+    op("code_plan_branch_create", "craie.branch_create", OpKind::Plan, "Plan creating a local branch from the current commit or a start point, optionally switching to it. Shows what would be created; changes nothing. Apply it with code_branch_create and the same arguments."),
+    op("code_branch_create", "craie.branch_create", OpKind::Apply, "Apply a branch creation you planned with code_plan_branch_create, with exactly the same arguments. Asks the user first."),
+    op("code_plan_commit", "craie.commit", OpKind::Plan, "Plan committing the listed files or folders, or all changes when all is true. Shows what would be committed; changes nothing. Apply it with code_commit and the same arguments."),
+    op("code_commit", "craie.commit", OpKind::Apply, "Apply a commit you planned with code_plan_commit, with exactly the same arguments. Asks the user first."),
     op("code_update_file", "craie.update_file", OpKind::Sync, "Sync one file into the code graph after you changed it, or drop it from the graph when it is gone. Asks the user first."),
 ];
 
@@ -256,7 +264,13 @@ pub fn call_params(op: &CodeOp, env: &CodeEnv, run_id: &str, args: &Args) -> J {
     J::Object(params)
 }
 
-fn refusal(error: CraieError) -> String {
+fn refusal(op: &CodeOp, error: CraieError) -> String {
+    if error.code == Some(-32601) && matches!(op.method, "craie.branch_create" | "craie.commit") {
+        return format!(
+            "{} needs a newer Craie: this Craie does not offer {}; update the opticswolf/craie plugin.",
+            op.tool, op.method
+        );
+    }
     error.to_string()
 }
 
@@ -281,7 +295,7 @@ async fn run(
         ));
     }
     let params = call_params(&op, &env, &ctx.run_id, &args);
-    let result = client.call(op.method, params).await.map_err(refusal)?;
+    let result = client.call(op.method, params).await.map_err(|error| refusal(&op, error))?;
     let mut reply = json!({"tool": op.tool, "method": op.method, "result": result});
     match op.kind {
         OpKind::Plan => {

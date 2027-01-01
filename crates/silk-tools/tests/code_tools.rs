@@ -19,6 +19,7 @@
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -126,6 +127,16 @@ fn the_plan_s_methods_and_every_mutation_have_tools() {
         spec(&method);
         assert!(called.contains(method.as_str()), "{method} has a code tool");
         assert!(code::is_code_tool(&format!("code_{name}")), "code_{name}");
+    }
+    for (method, tool) in [
+        ("craie.diff", "code_git_diff"),
+        ("craie.branches", "code_git_branches"),
+        ("craie.head", "code_git_head"),
+        ("craie.is_clean", "code_git_is_clean"),
+    ] {
+        spec(method);
+        assert!(called.contains(method), "{method} has a code tool");
+        assert!(code::is_code_tool(tool), "{tool}");
     }
     for entry in code::contract()["methods"].as_array().unwrap() {
         if entry["access"] != "write" {
@@ -356,6 +367,8 @@ async fn a_refused_apply_never_reaches_craie() {
                 | "code_update_signature"
                 | "code_rename"
                 | "code_create_entity"
+                | "code_branch_create"
+                | "code_commit"
                 | "code_update_file"
         );
         assert_eq!(floor == Floor::Mutating, mutating, "{name}: {floor:?}");
@@ -369,6 +382,168 @@ async fn a_method_outside_the_namespace_is_refused_before_it_is_sent() {
     let error = client.call("graph.place", json!({})).await.unwrap_err();
     assert_eq!(error.code, Some(-32601));
     assert!(calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn git_branch_create_and_commit_are_planned_then_applied() {
+    let (weave, calls) = fake_weave();
+    let (tools, ctx) = boxed(CraieClient::over_weave(weave), DecisionScope::new(Arc::new(AlwaysAllow)));
+    for (plan_tool, apply_tool, method, args) in [
+        (
+            "code_plan_branch_create",
+            "code_branch_create",
+            "craie.branch_create",
+            json!({"name": "feature/git-tools", "switch": true}),
+        ),
+        ("code_plan_commit", "code_commit", "craie.commit", json!({"message": "Commit this", "all": true})),
+    ] {
+        let plan = one(&tools, &ctx, plan_tool, args.clone()).await;
+        assert!(!plan.error, "{plan:?}");
+        assert!(plan.result.contains(apply_tool), "the plan names its apply tool: {}", plan.result);
+        let planned: J = serde_json::from_str(&plan.result).unwrap();
+        assert_eq!(planned["method"], method);
+        assert_eq!(planned["dry_run"], true);
+
+        let applied = one(&tools, &ctx, apply_tool, args.clone()).await;
+        assert!(!applied.error, "{applied:?}");
+        let applied: J = serde_json::from_str(&applied.result).unwrap();
+        assert_eq!(applied["dry_run"], false);
+    }
+
+    let sent = calls.lock().unwrap().clone();
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    for (index, method) in
+        ["craie.branch_create", "craie.branch_create", "craie.commit", "craie.commit"].into_iter().enumerate()
+    {
+        assert_eq!(sent[index].0, method);
+        assert_eq!(sent[index].1["dry_run"], index % 2 == 0);
+        assert_eq!(sent[index].1["root"], "/repo");
+        assert_eq!(sent[index].1["session_id"], "conv-7");
+    }
+    assert_eq!(sent[0].1["name"], "feature/git-tools");
+    assert_eq!(sent[2].1["message"], "Commit this");
+    assert_eq!(sent[2].1["all"], true);
+}
+
+#[tokio::test]
+async fn an_older_craie_says_it_needs_a_newer_craie() {
+    let calls: Calls = Arc::default();
+    let seen = calls.clone();
+    let transport = Transport::in_memory(move |method, params| {
+        if method == "weave.handshake" {
+            return Ok(json!({"contract": "weave-control", "revision": "1.1", "methods": ["craie.search"]}));
+        }
+        seen.lock().unwrap().push((method.to_string(), params.clone()));
+        Err(silk_tools::ControlError {
+            code: Some(-32601),
+            message: format!("unknown method {method}"),
+            data: Some(json!({"kind": "UnknownMethod"})),
+        })
+    });
+    let client = CraieClient::over_weave(WeaveControlClient::connect(transport, "silk-test").unwrap());
+    let (tools, ctx) = boxed(client, DecisionScope::new(Arc::new(AlwaysAllow)));
+    for (tool, args) in [
+        ("code_plan_branch_create", json!({"name": "feature"})),
+        ("code_plan_commit", json!({"message": "Commit it", "all": true})),
+    ] {
+        let result = one(&tools, &ctx, tool, args).await;
+        assert!(result.error, "{result:?}");
+        let message = result.error_message.unwrap_or_default();
+        assert!(message.contains("needs a newer Craie"), "{message}");
+        assert!(!message.contains("Craie refused"), "{message}");
+    }
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+// ------------------------------------------------ the real Craie binary
+
+fn git_available() -> bool {
+    silk_tools::toolchain::which("git").is_some()
+}
+
+fn git_in(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("git runs")
+}
+
+fn git_ok(dir: &Path, args: &[&str]) -> String {
+    let output = git_in(dir, args);
+    assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_commit_in_a_linked_worktree_lands_on_its_branch_and_leaves_the_main_checkout_alone() {
+    if !git_available() {
+        eprintln!("skipped: no git on PATH");
+        return;
+    }
+    let config = CraieConfig::default();
+    if craie::find_binary(&config).is_err() {
+        eprintln!("skipped: no craie binary (set SILK_CRAIE to test against a recent one)");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    let worktree = tmp.path().join("worktree");
+    std::fs::create_dir_all(&project).unwrap();
+    git_ok(&project, &["init"]);
+    git_ok(&project, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    git_ok(&project, &["config", "user.name", "Silk Test"]);
+    git_ok(&project, &["config", "user.email", "silk@example.invalid"]);
+    std::fs::write(project.join("a.txt"), "base\n").unwrap();
+    git_ok(&project, &["add", "-A"]);
+    git_ok(&project, &["commit", "-m", "initial"]);
+    git_ok(&project, &["worktree", "add", "-b", "feature", &worktree.to_string_lossy(), "main"]);
+    std::fs::write(worktree.join("a.txt"), "changed in worktree\n").unwrap();
+
+    let main_head = git_ok(&project, &["rev-parse", "HEAD"]);
+    let client = CraieClient::standalone(config);
+    let mut tools = ToolBox::new().with_project(worktree.to_string_lossy());
+    for tool in code_tools(client.clone(), CodeEnv::new(&worktree).with_session("conv-wt")) {
+        tools.add(tool);
+    }
+    tools.approval = ApprovalPolicy::standard();
+    let (mut ctx, rx) = BatchCtx::detached();
+    ctx.run_id = "run-wt".into();
+    ctx.decisions = DecisionScope::new(Arc::new(AlwaysAllow));
+    drop(rx);
+    let args = json!({"message": "Worktree change", "all": true});
+
+    let plan = within("plan", one(&tools, &ctx, "code_plan_commit", args.clone())).await;
+    if plan.error
+        && plan.error_message.as_deref().is_some_and(|message| message.contains("needs a newer Craie"))
+    {
+        eprintln!("skipped: the installed craie is older; set SILK_CRAIE to a recent binary");
+        client.shutdown().await;
+        return;
+    }
+    assert!(!plan.error, "{plan:?}");
+    let applied = within("apply", one(&tools, &ctx, "code_commit", args)).await;
+    assert!(!applied.error, "{applied:?}");
+    let reply: J = serde_json::from_str(&applied.result).unwrap();
+    assert_eq!(reply["result"]["dry_run"], false);
+    assert_eq!(reply["result"]["branch"], "feature");
+    assert_eq!(reply["result"]["committed"], true);
+
+    let worktree_head = git_ok(&worktree, &["rev-parse", "HEAD"]);
+    assert_ne!(worktree_head, main_head, "the commit landed on the worktree's branch");
+    assert_eq!(git_ok(&worktree, &["symbolic-ref", "--short", "HEAD"]), "feature");
+    assert_eq!(git_ok(&project, &["rev-parse", "refs/heads/feature"]), worktree_head);
+    assert_eq!(git_ok(&project, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(git_ok(&project, &["rev-parse", "refs/heads/main"]), main_head);
+    assert_eq!(std::fs::read_to_string(project.join("a.txt")).unwrap(), "base\n");
+    assert_eq!(git_ok(&project, &["status", "--porcelain"]), "");
+    assert_eq!(git_ok(&worktree, &["status", "--porcelain"]), "");
+    assert!(git_ok(&worktree, &["log", "-1", "--format=%s"]).contains("Worktree change"));
+    client.shutdown().await;
 }
 
 // ------------------------------------------------ the fake `craie serve`

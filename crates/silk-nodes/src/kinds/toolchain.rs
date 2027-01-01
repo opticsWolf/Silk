@@ -67,6 +67,7 @@ pub const KNOWN: &[(&str, &[&str], &[&str])] = &[
     ("radon", &["radon"], &["--version"]),
     ("maturin", &["maturin"], &["--version"]),
     ("cargo", &["cargo"], &["--version"]),
+    ("git", &["git"], &["--version"]),
 ];
 
 /// Extensions Windows executes, in the order `PATHEXT` usually lists them.
@@ -502,9 +503,13 @@ mod tests {
 
     #[test]
     fn the_table_is_pythons_known_toolchains() {
-        assert_eq!(known_kinds(), ["cargo", "maturin", "mypy", "python", "radon", "ruff", "weave_lint"]);
+        assert_eq!(
+            known_kinds(),
+            ["cargo", "git", "maturin", "mypy", "python", "radon", "ruff", "weave_lint"]
+        );
         assert_eq!(spec("python"), Some((&["python", "python3"][..], &["--version"][..])));
         assert_eq!(spec("weave_lint"), Some((&["weave-lint", "weave_lint"][..], &["--help"][..])));
+        assert_eq!(spec("git"), Some((&["git"][..], &["--version"][..])));
         assert_eq!(spec("nonsense"), None);
     }
 
@@ -550,7 +555,7 @@ mod tests {
         assert!(probed.environments.is_empty());
         assert_eq!(
             probed.lines,
-            ["⚠ carrier-pigeon: Unknown toolchain 'carrier-pigeon'. Known: cargo, maturin, mypy, \
+            ["⚠ carrier-pigeon: Unknown toolchain 'carrier-pigeon'. Known: cargo, git, maturin, mypy, \
                  python, radon, ruff, weave_lint"]
         );
     }
