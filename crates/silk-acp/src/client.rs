@@ -12,12 +12,14 @@
 //! | ACP | What this crate does |
 //! |---|---|
 //! | a launch command | [`AgentSpec`] → [`AcpAgent`], the child's stdin/stdout |
-//! | `initialize` | [`AcpClient::connect`], once per child |
+//! | `initialize` | [`AcpClient::connect`], once per child; announces `session.cursors` and remembers `session.fork` |
 //! | `session/new {cwd}` | [`AcpClient::open_session`] — [`AcpClient::new_session`] answers with just the id |
 //! | `session/load {cwd}` | [`AcpClient::load_session`], replaying the old turns into the sink |
 //! | `session/prompt` | [`AcpClient::prompt`] — one turn, streamed to an [`UpdateSink`] |
 //! | `session/set_mode` | [`AcpClient::set_mode`], by `session/set_mode` or the mode's config option |
-//! | `session/update` | [`UpdateSink::update`], one call per notification |
+//! | `session/set_config_option` | [`AcpClient::set_choice`], for the model, effort and other select options |
+//! | `session/fork` | [`AcpClient::fork_session`], for the whole session or before a cursor |
+//! | `session/update` | [`UpdateSink::update`], one call per notification; choices are also remembered, and [`usage_of`] and [`cursor_of`] read usage and cursors |
 //! | `session/request_permission` | the prompt's [`Answerer`], through [`decision_request`] and [`outcome`] |
 //! | `session/cancel` | [`AcpClient::cancel`], which ends the turn `cancelled` |
 //! | the child process | closed by dropping the client (see *Teardown*) |
@@ -59,12 +61,13 @@ use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest, NewSessionRequest,
+    CancelNotification, ClientCapabilities, ClientSessionCapabilities, ContentBlock, CursorId,
+    ForkSessionRequest, ImageContent, InitializeRequest, LoadSessionRequest, NewSessionRequest,
     PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
     RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind,
     SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOption,
-    SessionConfigSelectOptions, SessionModeState, SessionNotification, SetSessionConfigOptionRequest,
-    SetSessionModeRequest, ToolKind,
+    SessionConfigSelectOptions, SessionCursorsCapabilities, SessionModeState, SessionNotification,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, ToolKind,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client};
@@ -443,13 +446,69 @@ pub struct ModeInfo {
     pub name: String,
 }
 
-/// A new session, with the modes the agent offers for it.
+/// One value of a [`Choice`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChoiceValue {
+    pub value: String,
+    pub name: String,
+    pub note: Option<String>,
+}
+
+/// Something the agent lets a person pick for a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// The agent's id for it, what `set_choice` takes.
+    pub id: String,
+    pub name: String,
+    pub kind: ChoiceKind,
+    pub value: String,
+    pub values: Vec<ChoiceValue>,
+}
+
+/// The kind of a [`Choice`], from its config option category.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChoiceKind {
+    Model,
+    Effort,
+    Other,
+}
+
+/// A new session, with the modes and choices the agent offers for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenedSession {
     pub id: String,
     pub modes: Vec<ModeInfo>,
     /// The mode it starts in.
     pub mode: Option<String>,
+    pub choices: Vec<Choice>,
+}
+
+/// How full the session is, from a `usage_update`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Usage {
+    pub used: u64,
+    pub size: Option<u64>,
+}
+
+/// The usage *update* tells, when it is one. A zero size means the agent does
+/// not know the context window's size.
+pub fn usage_of(update: &SessionUpdate) -> Option<Usage> {
+    match update {
+        SessionUpdate::UsageUpdate(update) => {
+            Some(Usage { used: update.used, size: (update.size != 0).then_some(update.size) })
+        }
+        _ => None,
+    }
+}
+
+/// The cursor *update* tells, when it is one and currently permits forking.
+pub fn cursor_of(update: &SessionUpdate) -> Option<String> {
+    let SessionUpdate::CursorUpdate(update) = update else {
+        return None;
+    };
+    let capabilities = update.capabilities.value()?;
+    capabilities.fork.as_ref()?;
+    Some(update.cursor_id.0.to_string())
 }
 
 /// How a session's mode is set: the request the agent answers.
@@ -575,6 +634,11 @@ struct Shared {
     /// How each session's mode is set, remembered from its `session/new`
     /// answer: agents answer `session/set_mode` or only a config option.
     modes: Mutex<HashMap<String, SessionModes>>,
+    /// The select config options each session last offered, including updates
+    /// that arrive while no prompt is running.
+    choices: Mutex<HashMap<String, Vec<Choice>>>,
+    /// Whether the initialize answer advertised `session.fork`.
+    can_fork: Mutex<bool>,
 }
 
 impl Shared {
@@ -616,9 +680,20 @@ impl Shared {
         }
     }
 
-    /// One `session/update`, to the sink of the turn that sent it.
+    /// Remember the full select-option list an agent sent for *session*.
+    fn remember_choices(&self, session: &str, options: &[SessionConfigOption]) -> Vec<Choice> {
+        let choices = choices_of(options);
+        lock(&self.choices).insert(session.to_string(), choices.clone());
+        choices
+    }
+
+    /// One `session/update`, to the sink of the turn that sent it. Config
+    /// options are remembered even when no turn is running.
     fn received(&self, notification: &SessionNotification) {
         let session = notification.session_id.0.to_string();
+        if let SessionUpdate::ConfigOptionUpdate(update) = &notification.update {
+            self.remember_choices(&session, &update.config_options);
+        }
         if let Some(live) = self.live(&session) {
             live.push(&session, &notification.update);
         }
@@ -629,8 +704,10 @@ impl Shared {
 enum Command {
     New { cwd: PathBuf, reply: Reply<OpenedSession> },
     Load { session: String, cwd: PathBuf, reply: Reply<OpenedSession> },
+    Fork { session: String, cursor: Option<String>, cwd: PathBuf, reply: Reply<OpenedSession> },
     Prompt { prompt: Ask, cancel: watch::Receiver<bool>, reply: Reply<Turn> },
     SetMode { session: String, mode: String, route: ModeRoute, reply: Reply<()> },
+    SetChoice { session: String, id: String, value: String, reply: Reply<Vec<Choice>> },
 }
 
 /// The prompt part of a [`Command::Prompt`], owned by the driver.
@@ -813,11 +890,12 @@ async fn bridge(live: Arc<Live>, request: &RequestPermissionRequest) -> RequestP
     answered
 }
 
-/// The values of a select config option, grouped or flat, as modes.
-fn select_values(options: &SessionConfigSelectOptions) -> Vec<ModeInfo> {
-    let value = |option: &SessionConfigSelectOption| ModeInfo {
-        id: option.value.0.to_string(),
+/// The values of a select config option, grouped or flat.
+fn select_values(options: &SessionConfigSelectOptions) -> Vec<ChoiceValue> {
+    let value = |option: &SessionConfigSelectOption| ChoiceValue {
+        value: option.value.0.to_string(),
         name: option.name.clone(),
+        note: option.description.clone(),
     };
     match options {
         SessionConfigSelectOptions::Ungrouped(values) => values.iter().map(value).collect(),
@@ -825,9 +903,35 @@ fn select_values(options: &SessionConfigSelectOptions) -> Vec<ModeInfo> {
             groups.iter().flat_map(|group| group.options.iter()).map(value).collect()
         }
         // `SessionConfigSelectOptions` is non-exhaustive: a shape a later ACP
-        // adds offers no modes here rather than ones guessed at.
+        // adds offers no values here rather than ones guessed at.
         _ => Vec::new(),
     }
+}
+
+/// The select config options a person can pick, excluding the mode option,
+/// which has its own [`ModeInfo`] API.
+fn choices_of(options: &[SessionConfigOption]) -> Vec<Choice> {
+    options
+        .iter()
+        .filter_map(|option| {
+            let kind = match option.category.as_ref() {
+                Some(SessionConfigOptionCategory::Mode) => return None,
+                Some(SessionConfigOptionCategory::Model) => ChoiceKind::Model,
+                Some(SessionConfigOptionCategory::ThoughtLevel) => ChoiceKind::Effort,
+                _ => ChoiceKind::Other,
+            };
+            let SessionConfigKind::Select(select) = &option.kind else {
+                return None;
+            };
+            Some(Choice {
+                id: option.id.0.to_string(),
+                name: option.name.clone(),
+                kind,
+                value: select.current_value.0.to_string(),
+                values: select_values(&select.options),
+            })
+        })
+        .collect()
 }
 
 /// The modes a `session/new` answer offers, the one it starts in, and how a
@@ -836,7 +940,7 @@ fn select_values(options: &SessionConfigSelectOptions) -> Vec<ModeInfo> {
 /// only that), its values flattened out of any groups.
 fn offered_modes(
     state: Option<&SessionModeState>,
-    options: Option<&Vec<SessionConfigOption>>,
+    options: Option<&[SessionConfigOption]>,
 ) -> (Vec<ModeInfo>, Option<String>, Option<ModeRoute>) {
     if let Some(state) = state {
         let modes = state
@@ -853,7 +957,10 @@ fn offered_modes(
         let SessionConfigKind::Select(select) = &option.kind else {
             continue;
         };
-        let modes = select_values(&select.options);
+        let modes = select_values(&select.options)
+            .into_iter()
+            .map(|value| ModeInfo { id: value.value, name: value.name })
+            .collect();
         let current = select.current_value.0.to_string();
         let route = ModeRoute::ConfigOption(option.id.0.to_string());
         return (modes, Some(current), Some(route));
@@ -861,20 +968,21 @@ fn offered_modes(
     (Vec::new(), None, None)
 }
 
-/// A `session/new` answer as an [`OpenedSession`], remembering in the shared
-/// state how that session's modes are set.
+/// A session answer as an [`OpenedSession`], remembering in the shared state
+/// how that session's modes are set and the choices it last offered.
 fn opened(
     shared: &Shared,
     id: String,
     state: Option<&SessionModeState>,
-    options: Option<&Vec<SessionConfigOption>>,
+    options: Option<&[SessionConfigOption]>,
 ) -> OpenedSession {
     let (modes, mode, route) = offered_modes(state, options);
     if let Some(route) = route {
         let offered = modes.iter().map(|mode| mode.id.clone()).collect();
         lock(&shared.modes).insert(id.clone(), SessionModes { route, offered });
     }
-    OpenedSession { id, modes, mode }
+    let choices = shared.remember_choices(&id, options.unwrap_or_default());
+    OpenedSession { id, modes, mode, choices }
 }
 
 /// Take the initialization waiter out of its cell, at most once.
@@ -892,7 +1000,7 @@ async fn serve(cx: &ConnectionTo<Agent>, shared: &Shared, command: Command) {
             let answer = asked
                 .map(|response| {
                     let id = response.session_id.0.to_string();
-                    opened(shared, id, response.modes.as_ref(), response.config_options.as_ref())
+                    opened(shared, id, response.modes.as_ref(), response.config_options.as_deref())
                 })
                 .map_err(|error| failed("session/new", error));
             let _ = reply.send(answer);
@@ -901,9 +1009,24 @@ async fn serve(cx: &ConnectionTo<Agent>, shared: &Shared, command: Command) {
             let asked = cx.send_request(LoadSessionRequest::new(session.clone(), cwd)).block_task().await;
             let answer = asked
                 .map(|response| {
-                    opened(shared, session, response.modes.as_ref(), response.config_options.as_ref())
+                    opened(shared, session, response.modes.as_ref(), response.config_options.as_deref())
                 })
                 .map_err(|error| failed("session/load", error));
+            let _ = reply.send(answer);
+        }
+        Command::Fork { session, cursor, cwd, reply } => {
+            let request = ForkSessionRequest::new(session, cwd);
+            let request = match cursor {
+                Some(cursor) => request.cursor_id(CursorId::new(cursor)),
+                None => request,
+            };
+            let asked = cx.send_request(request).block_task().await;
+            let answer = asked
+                .map(|response| {
+                    let id = response.session_id.0.to_string();
+                    opened(shared, id, response.modes.as_ref(), response.config_options.as_deref())
+                })
+                .map_err(|error| failed("session/fork", error));
             let _ = reply.send(answer);
         }
         Command::SetMode { session, mode, route, reply } => {
@@ -914,17 +1037,36 @@ async fn serve(cx: &ConnectionTo<Agent>, shared: &Shared, command: Command) {
                     .await
                     .map(|_| ())
                     .map_err(|error| failed("session/set_mode", error)),
-                ModeRoute::ConfigOption(id) => cx
-                    .send_request(SetSessionConfigOptionRequest::new(
-                        session,
-                        id,
-                        SessionConfigOptionValue::value_id(mode),
-                    ))
-                    .block_task()
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| failed("session/set_config_option", error)),
+                ModeRoute::ConfigOption(id) => {
+                    let asked = cx
+                        .send_request(SetSessionConfigOptionRequest::new(
+                            session.clone(),
+                            id,
+                            SessionConfigOptionValue::value_id(mode),
+                        ))
+                        .block_task()
+                        .await;
+                    asked
+                        .map(|response| {
+                            shared.remember_choices(&session, &response.config_options);
+                        })
+                        .map_err(|error| failed("session/set_config_option", error))
+                }
             };
+            let _ = reply.send(answer);
+        }
+        Command::SetChoice { session, id, value, reply } => {
+            let asked = cx
+                .send_request(SetSessionConfigOptionRequest::new(
+                    session.clone(),
+                    id,
+                    SessionConfigOptionValue::value_id(value),
+                ))
+                .block_task()
+                .await;
+            let answer = asked
+                .map(|response| shared.remember_choices(&session, &response.config_options))
+                .map_err(|error| failed("session/set_config_option", error));
             let _ = reply.send(answer);
         }
         Command::Prompt { prompt: ask, mut cancel, reply } => {
@@ -1013,8 +1155,12 @@ async fn drive(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(AcpAgent::new(spec.config()), async move |cx: ConnectionTo<Agent>| {
-            match cx.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await {
-                Ok(_) => {
+            let capabilities = ClientCapabilities::new()
+                .session(ClientSessionCapabilities::new().cursors(SessionCursorsCapabilities::new()));
+            let initialize = InitializeRequest::new(ProtocolVersion::V1).client_capabilities(capabilities);
+            match cx.send_request(initialize).block_task().await {
+                Ok(response) => {
+                    *lock(&served.can_fork) = response.agent_capabilities.session_capabilities.fork.is_some();
                     if let Some(ready) = take_ready(&started) {
                         let _ = ready.send(Ok(()));
                     }
@@ -1113,8 +1259,8 @@ impl AcpClient {
         &self.spec
     }
 
-    /// `session/new`: a fresh conversation in *cwd*, with the modes the agent
-    /// offers for it.
+    /// `session/new`: a fresh conversation in *cwd*, with the modes and choices
+    /// the agent offers for it.
     pub async fn open_session(&self, cwd: impl AsRef<Path>) -> Result<OpenedSession, AcpError> {
         let cwd = session_dir(cwd.as_ref())?;
         let (reply, answer) = oneshot::channel();
@@ -1144,6 +1290,32 @@ impl AcpClient {
         answer.await.map_err(|_| gone())?
     }
 
+    /// The choices of *session* as the agent last said them.
+    pub fn choices(&self, session: &str) -> Vec<Choice> {
+        lock(&self.shared.choices).get(session).cloned().unwrap_or_default()
+    }
+
+    /// Pick *value* for the choice *id*, answered with the choices afterwards.
+    /// A value or an id the agent did not offer is refused here, before
+    /// anything is sent.
+    pub async fn set_choice(&self, session: &str, id: &str, value: &str) -> Result<Vec<Choice>, AcpError> {
+        let choices = self.choices(session);
+        let Some(choice) = choices.iter().find(|choice| choice.id == id) else {
+            return Err(AcpError::new(format!("the agent has no choice '{id}'")));
+        };
+        if !choice.values.iter().any(|offered| offered.value == value) {
+            return Err(AcpError::new(format!("the agent has no value '{value}' for choice '{id}'")));
+        }
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::SetChoice {
+            session: session.to_string(),
+            id: id.to_string(),
+            value: value.to_string(),
+            reply,
+        })?;
+        answer.await.map_err(|_| gone())?
+    }
+
     /// `session/load`: reopen *session* in *cwd*. Its stored turns are replayed
     /// as updates, so they reach no sink: this handle has not been told of a
     /// running prompt yet. A caller that wants them calls `new_session`.
@@ -1151,7 +1323,7 @@ impl AcpClient {
         self.resume_session(session, cwd).await.map(|_| ())
     }
 
-    /// `session/load`, answered with the modes the agent offers for it.
+    /// `session/load`, answered with the modes and choices the agent offers.
     pub async fn resume_session(
         &self,
         session: &str,
@@ -1160,6 +1332,33 @@ impl AcpClient {
         let cwd = session_dir(cwd.as_ref())?;
         let (reply, answer) = oneshot::channel();
         self.send(Command::Load { session: session.to_string(), cwd, reply })?;
+        answer.await.map_err(|_| gone())?
+    }
+
+    /// Whether the agent said it can copy a session with `session/fork`.
+    pub fn can_fork(&self) -> bool {
+        *lock(&self.shared.can_fork)
+    }
+
+    /// `session/fork`: a new session that remembers *session*, either all of
+    /// it or what came before *cursor*.
+    pub async fn fork_session(
+        &self,
+        session: &str,
+        cursor: Option<&str>,
+        cwd: impl AsRef<Path>,
+    ) -> Result<OpenedSession, AcpError> {
+        let cwd = session_dir(cwd.as_ref())?;
+        if !self.can_fork() {
+            return Err(AcpError::new("the agent does not support 'session/fork'"));
+        }
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::Fork {
+            session: session.to_string(),
+            cursor: cursor.map(str::to_string),
+            cwd,
+            reply,
+        })?;
         answer.await.map_err(|_| gone())?
     }
 
@@ -1272,8 +1471,8 @@ mod tests {
     use super::*;
     use crate::{ALLOW_ALWAYS, ALLOW_ONCE, REJECT};
     use agent_client_protocol::v1::schema::{
-        NewSessionResponse, SessionConfigSelectGroup, SessionId, SessionMode, ToolCallUpdate,
-        ToolCallUpdateFields,
+        ConfigOptionUpdate, NewSessionResponse, SessionConfigSelectGroup, SessionId, SessionMode,
+        ToolCallUpdate, ToolCallUpdateFields,
     };
 
     fn ask(fields: ToolCallUpdateFields, call_id: &str) -> RequestPermissionRequest {
@@ -1522,7 +1721,7 @@ mod tests {
             vec![SessionMode::new("manual", "Manual"), SessionMode::new("auto", "Auto")],
         ));
         let (modes, current, route) =
-            offered_modes(response.modes.as_ref(), response.config_options.as_ref());
+            offered_modes(response.modes.as_ref(), response.config_options.as_deref());
         assert_eq!(
             modes,
             vec![
@@ -1551,7 +1750,7 @@ mod tests {
         .category(SessionConfigOptionCategory::Mode);
         let response = NewSessionResponse::new("s2").config_options(vec![option]);
         let (modes, current, route) =
-            offered_modes(response.modes.as_ref(), response.config_options.as_ref());
+            offered_modes(response.modes.as_ref(), response.config_options.as_deref());
         assert_eq!(
             modes,
             vec![
@@ -1564,6 +1763,148 @@ mod tests {
 
         // An agent that offered no modes at all.
         assert_eq!(offered_modes(None, None), (Vec::new(), None, None));
+    }
+
+    /// Select options in the shapes Claude Code and OpenCode send: grouped
+    /// and flat values, a mode, and an option with no category.
+    fn real_options() -> Vec<SessionConfigOption> {
+        serde_json::from_value(serde_json::json!([
+            {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "sonnet",
+                "options": [{
+                    "group": "anthropic",
+                    "name": "Anthropic",
+                    "options": [
+                        {"value": "sonnet", "name": "Sonnet", "description": "Everyday work"},
+                        {"value": "opus", "name": "Opus"}
+                    ]
+                }]
+            },
+            {
+                "id": "effort",
+                "name": "Effort",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": "high",
+                "options": [
+                    {"value": "low", "name": "Low"},
+                    {"value": "high", "name": "High", "description": "More reasoning"}
+                ]
+            },
+            {
+                "id": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "build",
+                "options": [{"value": "build", "name": "Build"}]
+            },
+            {
+                "id": "custom",
+                "name": "Custom",
+                "type": "select",
+                "currentValue": "one",
+                "options": [{"value": "one", "name": "One"}]
+            },
+            {
+                "id": "toggle",
+                "name": "Toggle",
+                "category": "model",
+                "type": "boolean",
+                "currentValue": true
+            }
+        ]))
+        .unwrap()
+    }
+
+    #[test]
+    fn choices_flatten_select_options_and_leave_modes_alone() {
+        let options = real_options();
+        let choices = choices_of(&options);
+        assert_eq!(choices.len(), 3, "the mode and boolean are not choices: {choices:?}");
+        assert_eq!(choices[0].id, "model");
+        assert_eq!(choices[0].kind, ChoiceKind::Model);
+        assert_eq!(choices[0].value, "sonnet");
+        assert_eq!(
+            choices[0].values,
+            vec![
+                ChoiceValue {
+                    value: "sonnet".to_string(),
+                    name: "Sonnet".to_string(),
+                    note: Some("Everyday work".to_string()),
+                },
+                ChoiceValue { value: "opus".to_string(), name: "Opus".to_string(), note: None },
+            ]
+        );
+        assert_eq!(choices[1].kind, ChoiceKind::Effort);
+        assert_eq!(choices[1].value, "high");
+        assert_eq!(choices[1].values.len(), 2, "flat values are kept in order");
+        assert_eq!(choices[2].kind, ChoiceKind::Other, "a missing category is still a choice");
+        assert_eq!(choices[2].id, "custom");
+
+        let shared = Shared::default();
+        let opened = opened(&shared, "s1".to_string(), None, Some(&options));
+        assert_eq!(opened.choices, choices);
+        assert_eq!(lock(&shared.choices).get("s1"), Some(&choices));
+    }
+
+    #[test]
+    fn config_option_updates_replace_choices_with_or_without_a_prompt() {
+        let shared = Shared::default();
+        let options = real_options();
+        shared.received(&SessionNotification::new(
+            "s1",
+            SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options.clone())),
+        ));
+        assert_eq!(
+            lock(&shared.choices).get("s1").cloned(),
+            Some(choices_of(&options)),
+            "an update outside a prompt is not lost"
+        );
+
+        let collector = Arc::new(Collector::new());
+        let sink: Arc<dyn UpdateSink> = collector.clone();
+        let live = Live::new(counting(Decision::AllowOnce), sink, "s1", None);
+        shared.attach("s1", Arc::new(live));
+        let replacement = vec![SessionConfigOption::select(
+            "model",
+            "Model",
+            "opus",
+            vec![SessionConfigSelectOption::new("opus", "Opus")],
+        )
+        .category(SessionConfigOptionCategory::Model)];
+        shared.received(&SessionNotification::new(
+            "s1",
+            SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(replacement.clone())),
+        ));
+        assert_eq!(
+            lock(&shared.choices).get("s1").cloned(),
+            Some(choices_of(&replacement)),
+            "the full new list replaces the old one rather than merging with it"
+        );
+        assert_eq!(collector.len(), 1, "the same update still reaches the prompt's sink");
+        assert_eq!(collector.json()[0]["sessionUpdate"], "config_option_update");
+    }
+
+    #[test]
+    fn a_choice_the_agent_did_not_offer_is_refused_before_sending() {
+        let client = AcpClient {
+            spec: AgentSpec::default(),
+            shared: Arc::new(Shared::default()),
+            commands: None,
+            driver: Mutex::new(None),
+        };
+        lock(&client.shared.choices).insert("s1".to_string(), choices_of(&real_options()));
+        let refused = futures::executor::block_on(client.set_choice("s1", "missing", "one")).unwrap_err();
+        assert_eq!(refused.message, "the agent has no choice 'missing'");
+        let refused =
+            futures::executor::block_on(client.set_choice("s1", "model", "not-offered")).unwrap_err();
+        assert_eq!(refused.message, "the agent has no value 'not-offered' for choice 'model'");
+        assert!(client.choices("unknown").is_empty());
     }
 
     #[test]
@@ -1678,6 +2019,77 @@ mod tests {
         assert_eq!(json[0]["sessionUpdate"], "agent_message_chunk");
         assert_eq!(json[0]["content"]["text"], "hello");
         assert!(collector.is_empty(), "take empties the collector");
+    }
+
+    #[test]
+    fn usage_comes_from_an_update_and_a_zero_size_is_unknown() {
+        let update: SessionUpdate = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "usage_update",
+            "used": 1234,
+            "size": 200000,
+            "cost": {"amount": 1.25, "currency": "USD"}
+        }))
+        .unwrap();
+        assert_eq!(usage_of(&update), Some(Usage { used: 1234, size: Some(200000) }));
+        assert_eq!(cursor_of(&update), None);
+
+        let unknown: SessionUpdate = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "usage_update",
+            "used": 1234,
+            "size": 0
+        }))
+        .unwrap();
+        assert_eq!(usage_of(&unknown), Some(Usage { used: 1234, size: None }));
+    }
+
+    #[test]
+    fn only_a_cursor_that_can_fork_is_returned() {
+        let update: SessionUpdate = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "cursor_update",
+            "cursorId": "cur_1",
+            "capabilities": {"fork": {}, "rewind": {}},
+            "anchor": {"type": "user_message", "messageId": "msg_1", "position": "before"}
+        }))
+        .unwrap();
+        assert_eq!(cursor_of(&update).as_deref(), Some("cur_1"));
+        assert_eq!(usage_of(&update), None);
+
+        for capabilities in
+            [serde_json::json!({}), serde_json::json!({"rewind": {}}), serde_json::json!(null)]
+        {
+            let update: SessionUpdate = serde_json::from_value(serde_json::json!({
+                "sessionUpdate": "cursor_update",
+                "cursorId": "cur_2",
+                "capabilities": capabilities,
+                "anchor": {
+                    "type": "user_message",
+                    "messageId": "msg_2",
+                    "position": "before"
+                }
+            }))
+            .unwrap();
+            assert_eq!(cursor_of(&update), None, "capabilities: {capabilities}");
+        }
+        let omitted: SessionUpdate = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "cursor_update",
+            "cursorId": "cur_3"
+        }))
+        .unwrap();
+        assert_eq!(cursor_of(&omitted), None, "an omitted patch proves no fork capability");
+    }
+
+    #[test]
+    fn a_fork_the_agent_did_not_advertise_is_refused_before_sending() {
+        let client = AcpClient {
+            spec: AgentSpec::default(),
+            shared: Arc::new(Shared::default()),
+            commands: None,
+            driver: Mutex::new(None),
+        };
+        assert!(!client.can_fork());
+        let dir = tempfile::tempdir().unwrap();
+        let refused = futures::executor::block_on(client.fork_session("s1", None, dir.path())).unwrap_err();
+        assert_eq!(refused.message, "the agent does not support 'session/fork'");
     }
 
     #[test]
