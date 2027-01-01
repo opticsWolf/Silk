@@ -56,17 +56,9 @@
   },
   "controls": [
     {
-      "kind": "x-silk.preset",
-      "name": "preset",
-      "description": "V6's PresetBarWidget: the named specs `silk_classifiers` stores.",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": ""
-    },
-    {
       "kind": "choice",
       "name": "mode",
+      "label": "Mode",
       "description": "Triage mode: off decides everything by person, shadow records only, live may skip triage questions.",
       "role": "INTERNAL",
       "datatype": "str",
@@ -91,7 +83,41 @@
       ]
     },
     {
-      "kind": "separator"
+      "kind": "x-weave.section",
+      "name": "section_limits_and_models",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "egress_allowed",
+        "tool_calls_per_run",
+        "bands"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Limits and models",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "egress_allowed"
+              },
+              {
+                "field": "tool_calls_per_run"
+              },
+              {
+                "field": "bands"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "bool",
@@ -106,6 +132,7 @@
     {
       "kind": "int",
       "name": "tool_calls_per_run",
+      "label": "Tool calls per run",
       "description": "Tool-call threshold counted per run before triage asks a person.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -117,13 +144,16 @@
       "suffix": ""
     },
     {
-      "kind": "x-silk.bands",
+      "kind": "list",
       "name": "bands",
-      "description": "V6's BandsTableWidget: per-model calibration, a model id to its thresholds. An uncalibrated model never skips the human.",
+      "label": "Calibrated models",
+      "label_above": true,
+      "description": "One model to a line, as model = low, high: below low the answer is a sure no, above high a sure yes, and a person decides between them. A model that is not listed always asks the person.",
       "role": "INTERNAL",
-      "datatype": "dict",
+      "datatype": "list",
       "persisted": true,
-      "default": {}
+      "default": [],
+      "placeholder": "model = 0.2, 0.8"
     }
   ],
   "state": {

@@ -23,12 +23,14 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use silk_core::fake::{FakeEngine, Reply};
+use silk_core::Decision;
 use silk_nodes::kernel::{ComputeOutcome, DetachedOutcome, NodeError, PortValues, SilkCx, SilkKernel};
 use silk_nodes::kinds::agent::{AgentKernel, EngineFactory, OUTBOX_PORT, RESPONSE_PORT, STATUS_CONTROL};
 use silk_nodes::kinds::orchestrator::OrchestratorKernel;
 use silk_nodes::kinds::{model_wire, prompt::PromptKernel};
 use silk_nodes::sinks::{Frame, RecordingDetachedLive, RecordingSink};
 use silk_runtime::{RuntimeConfig, SilkRuntime};
+use silk_wire::ToolCall;
 
 /// A Silk runtime on a temporary root; `environment_only` keeps it off
 /// `~/.weave/silk` and off the network's defaults.
@@ -478,4 +480,126 @@ fn the_prompt_sends_stops_and_clears_on_one_wire() {
         agent.on_pulse("run", &json!({"text": 7}), &mut cx).unwrap_err(),
         NodeError::new("a message's 'text' must be text, got an integer")
     );
+}
+
+/// A run nobody blocks on asks the runtime's open decisions about a write, and
+/// goes on with the answer it gets.
+#[test]
+fn a_detached_run_asks_before_it_writes_and_takes_the_answer() {
+    for (decision, written) in [(Decision::AllowOnce, true), (Decision::deny("not now"), false)] {
+        let (state, runtime) = runtime();
+        let project = tempfile::tempdir().expect("a project folder");
+        let root = project.path().display().to_string();
+        let write = ToolCall {
+            call_id: "c1".into(),
+            tool_name: "write_file".into(),
+            tool_args: json!({"path": "NOTES.md", "content": "hello"}).as_object().unwrap().clone(),
+        };
+        let live = RecordingDetachedLive::shared();
+        let mut sink = RecordingSink::new();
+        let mut kernel =
+            AgentKernel::new().with_engine_factory(Arc::new(move |_model, _session, _system| {
+                let mut engine =
+                    FakeEngine::new([Reply::Native("saving".into(), vec![write.clone()]), Reply::text("ok")]);
+                engine.native = true;
+                Ok(engine.boxed())
+            }));
+        let inputs = agent_inputs("save it")
+            .with("toolset", json!({"recipe": [], "roots": [root], "selection": ["write_file"]}))
+            .with(
+                "permissions",
+                json!({"root": root, "roots": [root], "entries": [{"path": root, "mode": "read_write"}]}),
+            )
+            .with("transcript_ledger", false);
+        {
+            let mut cx = SilkCx::new(&runtime, "uid-agent", &mut sink).with_detached_live(live.clone());
+            kernel.compute_or_detach(&inputs, &mut cx).expect("a run starts");
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while runtime.decisions.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let asked = runtime.decisions.list();
+        assert_eq!(asked.len(), 1, "one question for one write: {asked:?}");
+        assert_eq!(asked[0].tool, "write_file");
+        assert!(!project.path().join("NOTES.md").exists(), "nothing is written before the answer");
+        assert!(runtime.decisions.answer(&asked[0].id, decision));
+
+        live.wait_outcome(Duration::from_secs(30)).expect("the run finished");
+        assert_eq!(project.path().join("NOTES.md").exists(), written);
+        runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
+        drop(state);
+    }
+}
+
+/// A run that waits at its start until the sender says go.
+fn gated(replies: Vec<Reply>) -> (EngineFactory, std::sync::mpsc::Sender<()>) {
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let factory: EngineFactory = Arc::new(move |_model, _session, _system| {
+        let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        let mut engine = FakeEngine::new(replies.clone());
+        engine.prompt_tokens = Some(4);
+        Ok(engine.boxed())
+    });
+    (factory, go)
+}
+
+/// What the person said, in order, as a finished run's state keeps it.
+fn said(state: &Value) -> Vec<String> {
+    let turns = state["history"].as_array().cloned().unwrap_or_default();
+    let users = turns.iter().filter(|turn| turn["role"] == "user");
+    users.map(|turn| turn["content"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+#[test]
+fn a_message_queued_during_a_run_is_answered_before_it_ends() {
+    let (_state, runtime) = runtime();
+    let live = RecordingDetachedLive::shared();
+    let mut sink = RecordingSink::new();
+    let (factory, go) = gated(vec![Reply::Text("one".into()), Reply::Text("two".into())]);
+    let mut kernel = AgentKernel::new().with_engine_factory(factory);
+    {
+        let mut cx = SilkCx::new(&runtime, "uid-agent", &mut sink).with_detached_live(live.clone());
+        kernel.compute_or_detach(&agent_inputs("own prompt"), &mut cx).expect("a run");
+    }
+    let (outcome, _) = pulse(&mut kernel, &runtime, json!("my question"));
+    assert_eq!(outcome, silk_nodes::kernel::ActionOutcome::Continue);
+    go.send(()).unwrap();
+
+    let outcome = live.wait_outcome(Duration::from_secs(30)).expect("the run ends");
+    let DetachedOutcome::Complete { outputs, state, .. } = outcome else { panic!("{outcome:?}") };
+    let state = state.expect("the conversation");
+    assert_eq!(said(&state), ["own prompt", "my question"]);
+    assert!(state.get("pending_prompt").is_none(), "{state}");
+    assert_eq!(outputs.to_value()["response"], "two", "the answer is the one to the last message");
+    let _ = runtime.shutdown_blocking();
+}
+
+#[test]
+fn a_message_behind_a_stopped_run_waits_for_the_next_one() {
+    let (_state, runtime) = runtime();
+    let live = RecordingDetachedLive::shared();
+    let mut sink = RecordingSink::new();
+    let (factory, go) = gated(vec![Reply::Hang("busy".into())]);
+    let mut kernel = AgentKernel::new().with_engine_factory(factory);
+    {
+        let mut cx = SilkCx::new(&runtime, "uid-agent", &mut sink).with_detached_live(live.clone());
+        kernel.compute_or_detach(&agent_inputs("own prompt"), &mut cx).expect("a run");
+    }
+    pulse(&mut kernel, &runtime, json!("later"));
+    go.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    pulse(&mut kernel, &runtime, json!({"action": "stop", "force": true}));
+
+    let outcome = live.wait_outcome(Duration::from_secs(30)).expect("the run ends");
+    let DetachedOutcome::Complete { state, .. } = outcome else { panic!("{outcome:?}") };
+    let state = state.expect("the conversation");
+    assert_eq!(said(&state), ["own prompt"]);
+    assert_eq!(state["pending_prompt"], "later");
+    // The next message joins it instead of replacing it.
+    kernel.set_state(&state);
+    pulse(&mut kernel, &runtime, json!("and this"));
+    assert_eq!(kernel.get_state()["pending_prompt"], "later\n\nand this");
+    let _ = runtime.shutdown_blocking();
 }

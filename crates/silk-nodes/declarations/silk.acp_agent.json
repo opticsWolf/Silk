@@ -103,6 +103,7 @@
     {
       "kind": "text",
       "name": "prompt",
+      "label": "Task",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -114,6 +115,7 @@
     {
       "kind": "path",
       "name": "cwd",
+      "label": "Folder",
       "role": "BIDIRECTIONAL",
       "datatype": "dirpath",
       "persisted": true,
@@ -123,11 +125,50 @@
       "description": "The session's directory. Empty is this process's directory."
     },
     {
-      "kind": "separator"
+      "kind": "x-weave.section",
+      "name": "section_command",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "command",
+        "args",
+        "env_passthrough",
+        "timeout_s"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Command",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "command"
+              },
+              {
+                "field": "args"
+              },
+              {
+                "field": "env_passthrough"
+              },
+              {
+                "field": "timeout_s"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "text",
       "name": "command",
+      "label": "Command",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -138,6 +179,7 @@
     {
       "kind": "text",
       "name": "args",
+      "label": "Arguments",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -148,6 +190,7 @@
     {
       "kind": "text",
       "name": "env_passthrough",
+      "label": "Environment",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -158,6 +201,7 @@
     {
       "kind": "int",
       "name": "timeout_s",
+      "label": "Time limit (s)",
       "role": "BIDIRECTIONAL",
       "datatype": "int",
       "persisted": true,
@@ -175,7 +219,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "Not connected.",
-      "description": "Latest status line from the external ACP agent connection."
+      "description": "Latest status line from the external ACP agent connection.",
+      "lines": 2
     }
   ],
   "state": {

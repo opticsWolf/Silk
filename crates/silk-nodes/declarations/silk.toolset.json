@@ -56,20 +56,9 @@
   },
   "controls": [
     {
-      "kind": "x-silk.preset",
-      "name": "preset",
-      "description": "V6's PresetBarWidget: the named selections `silk_toolsets` stores.",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": ""
-    },
-    {
-      "kind": "separator"
-    },
-    {
       "kind": "choice",
       "name": "knowledge_level",
+      "label": "Knowledge",
       "description": "Knowledge access for this toolset: inherit from the toolbox, read, write or curate.",
       "role": "INTERNAL",
       "datatype": "string",
@@ -99,8 +88,46 @@
       ]
     },
     {
+      "kind": "x-weave.section",
+      "name": "section_tools",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "category_filter",
+        "allow_all",
+        "checked_tools"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Tools",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "category_filter"
+              },
+              {
+                "field": "allow_all"
+              },
+              {
+                "field": "checked_tools"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "kind": "choice",
       "name": "category_filter",
+      "label": "Category",
       "description": "Restrict the tool tree to one category or all categories.",
       "role": "INTERNAL",
       "datatype": "string",
@@ -122,29 +149,255 @@
       "datatype": "bool",
       "persisted": true,
       "default": false,
-      "text": ""
+      "text": "Every tool of the ToolBox"
     },
     {
-      "kind": "separator"
-    },
-    {
-      "kind": "x-silk.tool_tree",
+      "kind": "tree",
       "name": "checked_tools",
-      "description": "V6's ToolTreeWidget (checkable): only the ticked tools reach the emitted `silk_toolset`.",
+      "label": "Tools",
+      "label_above": true,
+      "description": "The tools handed on, out of those the ToolBox holds. A tick the ToolBox does not hold is kept, and has no effect.",
       "role": "INTERNAL",
       "datatype": "list",
       "persisted": true,
       "default": [],
+      "options": [
+        {
+          "label": "Read files",
+          "value": "group:read",
+          "children": [
+            {
+              "label": "directory_tree",
+              "value": "directory_tree"
+            },
+            {
+              "label": "list_directory",
+              "value": "list_directory"
+            },
+            {
+              "label": "find_files",
+              "value": "find_files"
+            },
+            {
+              "label": "file_info",
+              "value": "file_info"
+            },
+            {
+              "label": "read_file",
+              "value": "read_file"
+            },
+            {
+              "label": "view_file",
+              "value": "view_file"
+            },
+            {
+              "label": "search_files",
+              "value": "search_files"
+            },
+            {
+              "label": "ripgrep_search",
+              "value": "ripgrep_search"
+            },
+            {
+              "label": "diff_files",
+              "value": "diff_files"
+            }
+          ]
+        },
+        {
+          "label": "Change files",
+          "value": "group:write",
+          "children": [
+            {
+              "label": "write_file",
+              "value": "write_file"
+            },
+            {
+              "label": "edit_file",
+              "value": "edit_file"
+            },
+            {
+              "label": "insert_text",
+              "value": "insert_text"
+            },
+            {
+              "label": "append_file",
+              "value": "append_file"
+            },
+            {
+              "label": "create_directory",
+              "value": "create_directory"
+            },
+            {
+              "label": "copy_file",
+              "value": "copy_file"
+            },
+            {
+              "label": "move_file",
+              "value": "move_file"
+            },
+            {
+              "label": "delete_file",
+              "value": "delete_file"
+            }
+          ]
+        },
+        {
+          "label": "Web",
+          "value": "group:web",
+          "children": [
+            {
+              "label": "web_search",
+              "value": "web_search"
+            },
+            {
+              "label": "research_by_category",
+              "value": "research_by_category"
+            },
+            {
+              "label": "check_sources",
+              "value": "check_sources"
+            },
+            {
+              "label": "inspect_html_page",
+              "value": "inspect_html_page"
+            },
+            {
+              "label": "extract_document",
+              "value": "extract_document"
+            },
+            {
+              "label": "web_download",
+              "value": "web_download"
+            }
+          ]
+        },
+        {
+          "label": "Read code (Craie)",
+          "value": "group:code",
+          "children": [
+            {
+              "label": "code_search",
+              "value": "code_search"
+            },
+            {
+              "label": "code_explore",
+              "value": "code_explore"
+            },
+            {
+              "label": "code_node",
+              "value": "code_node"
+            },
+            {
+              "label": "code_resolve",
+              "value": "code_resolve"
+            },
+            {
+              "label": "code_callers",
+              "value": "code_callers"
+            },
+            {
+              "label": "code_callees",
+              "value": "code_callees"
+            },
+            {
+              "label": "code_affected",
+              "value": "code_affected"
+            },
+            {
+              "label": "code_traverse",
+              "value": "code_traverse"
+            },
+            {
+              "label": "code_smells",
+              "value": "code_smells"
+            },
+            {
+              "label": "code_dead_code",
+              "value": "code_dead_code"
+            },
+            {
+              "label": "code_clones",
+              "value": "code_clones"
+            },
+            {
+              "label": "code_cycles",
+              "value": "code_cycles"
+            },
+            {
+              "label": "code_coupling",
+              "value": "code_coupling"
+            },
+            {
+              "label": "code_annotations",
+              "value": "code_annotations"
+            },
+            {
+              "label": "code_open_items",
+              "value": "code_open_items"
+            },
+            {
+              "label": "code_history",
+              "value": "code_history"
+            },
+            {
+              "label": "code_blame",
+              "value": "code_blame"
+            },
+            {
+              "label": "code_status",
+              "value": "code_status"
+            },
+            {
+              "label": "code_reindex",
+              "value": "code_reindex"
+            },
+            {
+              "label": "code_plan_replace_body",
+              "value": "code_plan_replace_body"
+            },
+            {
+              "label": "code_plan_update_signature",
+              "value": "code_plan_update_signature"
+            },
+            {
+              "label": "code_plan_rename",
+              "value": "code_plan_rename"
+            },
+            {
+              "label": "code_plan_create_entity",
+              "value": "code_plan_create_entity"
+            }
+          ]
+        },
+        {
+          "label": "Change code (Craie)",
+          "value": "group:code-write",
+          "children": [
+            {
+              "label": "code_replace_body",
+              "value": "code_replace_body"
+            },
+            {
+              "label": "code_update_signature",
+              "value": "code_update_signature"
+            },
+            {
+              "label": "code_rename",
+              "value": "code_rename"
+            },
+            {
+              "label": "code_create_entity",
+              "value": "code_create_entity"
+            },
+            {
+              "label": "code_update_file",
+              "value": "code_update_file"
+            }
+          ]
+        }
+      ],
       "checkable": true
-    },
-    {
-      "kind": "display",
-      "name": "tool_detail",
-      "description": "V6's ToolDetailWidget (DISPLAY role): the focused tool's preview.",
-      "role": "DISPLAY",
-      "datatype": "str",
-      "persisted": false,
-      "default": null
     },
     {
       "kind": "display",
@@ -153,7 +406,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "No toolbox connected."
+      "default": "No toolbox connected.",
+      "lines": 4
     }
   ],
   "state": {

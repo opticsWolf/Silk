@@ -84,11 +84,12 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use silk_core::agent_loop::{AgentLoop, RunEvent, RunIds, RunInput, DEFAULT_MAX_ROUNDS};
-use silk_core::control::{Mode, RunControl, StopLevel};
+use silk_core::control::{merge_texts, Mode, RunControl, StopLevel};
 use silk_core::message::Message;
 use silk_core::outcome::RunOutcome;
+use silk_core::pictures;
 use silk_core::toolbox::{ApprovalPolicy, Tool, ToolBox, ToolSet};
-use silk_core::{AgentEngine, Caps, RoleSpec, UsageLimits};
+use silk_core::{AgentEngine, Caps, DecisionScope, RoleSpec, UsageLimits};
 use silk_ledger::registry::{LedgerKind, LedgerRegistry};
 use silk_ledger::transcript::{Links, TranscriptLedger};
 use silk_models::ModelHandle;
@@ -625,19 +626,31 @@ impl AgentKernel {
                 let (mode, line) = match mode {
                     MODE_STEER => (Mode::Steer, format!("Steering: {trimmed}")),
                     MODE_INTERRUPT => (Mode::Interrupt, format!("Interrupting with: {trimmed}")),
-                    _ => (Mode::Queue, format!("Queued for the next run: {trimmed}")),
+                    _ => (Mode::Queue, format!("Answered next: {trimmed}")),
                 };
-                handle.control().post(trimmed, mode);
+                if handle.control().post(trimmed, mode).is_none() {
+                    // The run has given its last answer and is being saved.
+                    self.wait_for_next(trimmed);
+                    return ActionOutcome::Reevaluate;
+                }
                 self.show_status(cx, line);
                 ActionOutcome::Continue
             }
             None => {
                 // Nothing to steer: the message becomes the next run's prompt,
                 // which is what a queued send means when the agent is idle.
-                self.pending_prompt = Some(trimmed.to_string());
+                self.wait_for_next(trimmed);
                 ActionOutcome::Reevaluate
             }
         }
+    }
+
+    /// Keep *text* for the next run, after what already waits for it.
+    fn wait_for_next(&mut self, text: &str) {
+        self.pending_prompt = Some(match self.pending_prompt.take() {
+            Some(before) if !before.trim().is_empty() => format!("{before}\n\n{text}"),
+            _ => text.to_string(),
+        });
     }
 
     /// A pulse with no payload: start a run, or queue one behind the live run.
@@ -1062,7 +1075,8 @@ impl RunJob {
                 .runs
                 .start(spec)
                 .map_err(|error| format!("this agent cannot start a run: {error}"))?;
-            let (task, events) = spawn_run(registration, engine, toolbox, &context, limits);
+            let (task, events) =
+                spawn_run(registration, engine, toolbox, &context, limits, DecisionScope::none());
             let mut collected = Vec::new();
             let (lp, outcome) = drive(task, events, |event| collected.push(event)).await?;
             let history = serde_json::to_value(lp.engine.history()).unwrap_or(Value::Null);
@@ -1078,6 +1092,7 @@ impl RunJob {
         for event in &events {
             delivery.note(event);
         }
+        cx.stream(EVENTS_PORT, prompt_event(&prepared.prompt));
         delivery.replay(&events, cx);
         let text = delivery.answer(&outcome);
         let mut history: Vec<Value> = match &history {
@@ -1122,6 +1137,9 @@ impl RunJob {
             }
         };
         show_status(cx, format!("Running ({})…", self.prepared.source.as_str()));
+        // What was asked, before anything the run answers: a person reading along
+        // sees their own words, and still does when no model resolves.
+        live.stream(EVENTS_PORT, prompt_event(&self.prepared.prompt));
         let run_id = self.run_id.clone();
         let link = run_id.to_string();
         let runtime = self.runtime.clone();
@@ -1166,6 +1184,9 @@ impl RunJob {
             }
         };
         let (lp, outcome) = ended;
+        // A run that was stopped or hit a limit does not go on with what waited
+        // behind it; the node keeps that for its next run.
+        let waiting = merge_texts(&lp.control.end());
         let turns = match serde_json::to_value(lp.engine.history()) {
             Ok(Value::Array(turns)) => turns,
             _ => Vec::new(),
@@ -1176,7 +1197,11 @@ impl RunJob {
         }
         // The ledger's own cursor travels with the turns: the host applies
         // both, and the next run appends rather than starts.
-        let state = run_state(&self.conv, &self.session, turns, &transcript);
+        let mut state = run_state(&self.conv, &self.session, turns, &transcript);
+        if !waiting.is_empty() {
+            state["pending_prompt"] = json!(waiting);
+            line = format!("{line} Your waiting message goes out with the next run.");
+        }
         let text = self.delivery.answer(&outcome);
         live.finish(DetachedOutcome::Complete {
             outputs: self.delivery.outputs(&self.prepared, &text, &outcome),
@@ -1190,6 +1215,9 @@ impl RunJob {
     /// conversation's id but not the turns themselves.
     async fn resume(&mut self, live: &Arc<dyn DetachedLive>, transcript: &mut TranscriptState) {
         if !self.history.is_empty() {
+            if let Some(root) = &self.ledger_root {
+                recall_pictures(&LedgerKind::Transcript.path_in(root), &self.history);
+            }
             return;
         }
         let (Some(root), Some(conv_id)) = (self.ledger_root.clone(), transcript.conv_id.clone()) else {
@@ -1214,7 +1242,11 @@ impl RunJob {
         // The loop takes the toolbox; nothing on this side of the spawn reads it.
         let toolbox = std::mem::take(&mut self.toolbox);
         let context = RunContext { prepared: &self.prepared, conv: &self.conv, history: &self.history };
-        let (task, events) = spawn_run(registration, engine, toolbox, &context, self.limits.clone());
+        // A detached run can wait for a person: a call that needs approval goes
+        // to the runtime's open decisions, which the Decisions panel shows.
+        let decisions = DecisionScope::new(Arc::new(self.runtime.decisions.clone()));
+        let (task, events) =
+            spawn_run(registration, engine, toolbox, &context, self.limits.clone(), decisions);
         drive(task, events, |event| self.delivery.take(live, &event)).await
     }
 
@@ -1375,10 +1407,11 @@ fn restore_ledger(
     cx: &SilkCx<'_>,
 ) -> Option<String> {
     let root = root?;
-    let conv = transcript.conv_id.clone()?;
     if !history.is_empty() {
+        recall_pictures(&LedgerKind::Transcript.path_in(&root), history);
         return None;
     }
+    let conv = transcript.conv_id.clone()?;
     let mut cursor = transcript.clone();
     let runtime = cx.runtime_arc()?.clone();
     let waited = cx.wait(RESTORING, LEDGER_WAIT, async move {
@@ -1440,13 +1473,16 @@ fn save_turns(
 }
 
 /// Register *spec* and spawn *loop* on the runtime, with the registry's control.
-/// The one place a run starts, so both paths agree.
+/// The one place a run starts, so both paths agree. *decisions* is who answers
+/// a call that needs approval; a blocking run has nobody (its frames are only
+/// shown when it returns), so there every such call is refused.
 fn spawn_run(
     registration: silk_runtime::RunRegistration,
     engine: Box<dyn AgentEngine>,
     toolbox: ToolBox,
     context: &RunContext<'_>,
     shared: Option<Arc<UsageLimits>>,
+    decisions: DecisionScope,
 ) -> (silk_runtime::RunTask, tokio::sync::mpsc::UnboundedReceiver<RunEvent>) {
     let prepared = context.prepared;
     let mut engine = engine;
@@ -1455,7 +1491,9 @@ fn spawn_run(
     }
     let mut lp = AgentLoop::new(engine)
         .role(prepared.role.clone())
-        .max_rounds(prepared.role.max_rounds.unwrap_or(DEFAULT_MAX_ROUNDS));
+        .decisions(decisions)
+        .max_rounds(prepared.role.max_rounds.unwrap_or(DEFAULT_MAX_ROUNDS))
+        .follow_ups(true);
     if !toolbox.names().is_empty() {
         lp = lp.tools(Arc::new(toolbox));
     }
@@ -1723,20 +1761,55 @@ async fn persist_transcript(
             id
         }
     };
+    // A picture that cannot be kept costs the picture, never the turns.
+    let mut lost: Option<String> = None;
     for (index, turn) in history.iter().enumerate().skip(cursor.persisted_turns) {
         // Only a turn the loop can read back is a turn: a saved blob may carry
         // something that is not a message, and it must not stall the offset.
-        let Some(message) = turn.as_object().cloned() else {
+        let Some(mut message) = turn.as_object().cloned() else {
             cursor.persisted_turns = index + 1;
             continue;
         };
+        // The pictures first, so a turn never refers to bytes that are not
+        // there. The turn also lists them: its text may be moved into a blob
+        // of its own, and a viewer shows them without reading that.
+        let shown = pictures::find(message.get("content").and_then(Value::as_str).unwrap_or_default());
+        if !shown.is_empty() {
+            for picture in &shown {
+                if let Err(why) = pictures::save(&path, picture) {
+                    lost.get_or_insert(format!("the picture {} was not kept: {why}", picture.name));
+                }
+            }
+            let list: Vec<String> = shown.iter().map(pictures::Picture::reference).collect();
+            message.insert(PICTURES_KEY.to_string(), json!(list));
+        }
         transcript
             .append(&conv, message, Links { run_id: Some(wire.run_id), files: &[] })
             .await
             .map_err(|error| at(&path, error))?;
         cursor.persisted_turns = index + 1;
     }
-    Ok(())
+    lost.map_or(Ok(()), Err)
+}
+
+/// The key a saved turn lists its picture references under.
+pub const PICTURES_KEY: &str = "pictures";
+
+/// How many of the newest pictures are read back before a run.
+const RECALLED: usize = 12;
+
+/// Read the newest pictures *turns* refer to back into memory from beside
+/// *database*, so the next request can carry them. One that cannot be read is
+/// told to the model as "no longer stored"; it stops nothing.
+fn recall_pictures(database: &Path, turns: &[Value]) {
+    turns
+        .iter()
+        .rev()
+        .flat_map(|turn| pictures::find(turn.get("content").and_then(Value::as_str).unwrap_or_default()))
+        .take(RECALLED)
+        .for_each(|picture| {
+            pictures::load(&pictures::file_of(database, &picture), &picture.blob);
+        });
 }
 
 /// The turns *conv* already holds in *root*'s transcript ledger.
@@ -1764,8 +1837,12 @@ async fn restore_transcript(
         .await
         .map_err(|error| at(&path, error))?
         .into_iter()
-        .map(Value::Object)
+        .map(|mut turn| {
+            turn.remove(PICTURES_KEY);
+            Value::Object(turn)
+        })
         .collect();
+    recall_pictures(&path, &turns);
     cursor.persisted_turns = turns.len();
     Ok(turns)
 }
@@ -1821,6 +1898,12 @@ pub fn wire_of(event: &RunEvent) -> Value {
     })
 }
 
+/// What a run was asked, as the first thing `events` says about it. The loop
+/// itself never says it: its `run.start` carries no content.
+fn prompt_event(prompt: &str) -> Value {
+    json!({"type": "run.prompt", "ts": super::clock::now(), "body": {"text": prompt}})
+}
+
 /// A delta's text, when the event is one.
 fn delta_of(event: &RunEvent) -> Option<String> {
     match &event.event {
@@ -1843,11 +1926,17 @@ fn forward(live: &Arc<dyn DetachedLive>, event: &RunEvent, streamed: &mut String
             live.stream(RESPONSE_PORT, json!(delta));
             live.display(CHAT_CONTROL, json!(delta));
         }
-        StreamEvent::ModelRequest { round } => {
-            live.progress((f64::from(*round) * 10.0).min(90.0), Some("generating"));
+        StreamEvent::ModelRequest { .. } => {
+            // How many rounds a run takes is not known, so no share of it is claimed.
+            live.progress(0.0, Some("generating"));
+            live.stream(EVENTS_PORT, wire_of(event));
+        }
+        StreamEvent::ToolCall { tool_name, .. } => {
+            live.progress(0.0, Some(&format!("using {tool_name}")));
             live.stream(EVENTS_PORT, wire_of(event));
         }
         StreamEvent::DecisionRequest { decision_id, kind, prompt: question, tool_name, tool_args } => {
+            live.progress(0.0, Some("waiting for an answer"));
             live.display(
                 DECISION_CONTROL,
                 json!({

@@ -107,7 +107,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "No model connected.",
-      "description": "Why this worker was accepted or rejected into the roster."
+      "description": "Why this worker was accepted or rejected into the roster.",
+      "lines": 2
     }
   ],
   "state": {

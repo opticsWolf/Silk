@@ -80,7 +80,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "Not configured.",
-      "description": "Hosted Jev model readiness and credential resolution."
+      "description": "Hosted Jev model readiness and credential resolution.",
+      "lines": 2
     }
   ],
   "state": {

@@ -238,9 +238,14 @@ fn the_run_queue_lists_and_takes_actions() {
         serde_json::from_value(rpc(&fixture, "silk.run.list", json!({"uid": "1"}))).unwrap();
     assert_eq!(stopping.runs[0].state, RunState::Stopping);
 
-    let unknown =
-        rpc_error(&fixture, "silk.prompt.submit", json!({"uid": "9", "text": "hi", "mode": "send"}));
-    assert_eq!(unknown.code, RpcError::NOT_FOUND);
+    // A node that has not run yet is unknown here: its message waits for it,
+    // and the empty answer asks the window to start it.
+    let first = rpc(&fixture, "silk.prompt.submit", json!({"uid": "9", "text": "hi", "mode": "send"}));
+    assert!(first["run"].is_null() && first["queued"].is_null(), "{first}");
+    rpc(&fixture, "silk.prompt.submit", json!({"uid": "9", "text": "there", "mode": "send"}));
+    let ui = fixture.service.agent_ui();
+    assert_eq!(ui.first_prompt("9").unwrap()["text"], "hi\n\nthere");
+    assert_eq!(ui.first_prompt("9"), None, "it is taken once");
 }
 
 #[test]
@@ -304,6 +309,71 @@ fn prompt_submit_without_doc_uid_emits_set_state_and_skips_node_trigger() {
     assert!(state_text.contains("hello idle"), "state should persist the queued prompt: {state_text}");
 }
 
+/// Weave drops a `set_state` that comes while the node computes nothing, so
+/// the next compute brings the state from before the prompt.
+#[test]
+fn a_submitted_prompt_survives_a_host_that_still_has_the_old_state() {
+    let fixture = fixture();
+    let node = agent(&fixture, &json!({}));
+    let old = node.state().to_string();
+    drop(node.prepare(Some(&old)));
+
+    rpc(&fixture, "silk.prompt.submit", json!({"uid": "1", "text": "second message", "mode": "send"}));
+
+    let state = node.prepare(Some(&old)).kernel.get_state().to_string();
+    assert!(state.contains("second message"), "{state}");
+}
+
+/// A picture goes up in pieces, into the prompt as a reference, and back to
+/// the window as a row it can load.
+#[test]
+fn a_picture_travels_from_the_composer_to_the_transcript() {
+    let fixture = fixture();
+    let node = agent(&fixture, &json!({}));
+    let mut bytes = silk_core::pictures::ONE_PIXEL.to_vec();
+    bytes.extend(vec![3u8; MAX_BLOB_CHUNK as usize]);
+    let put = |offset: u64| {
+        serde_json::to_value(weave_contracts::agent_ui::BlobPut::piece("u1", "image/png", &bytes, offset))
+            .unwrap()
+    };
+    let early = rpc_error(&fixture, "silk.blob.put", put(MAX_BLOB_CHUNK));
+    assert_eq!(early.code, RpcError::LIMIT, "a piece with no beginning");
+    let first = rpc(&fixture, "silk.blob.put", put(0));
+    assert_eq!((&first["received"], &first["blob"]), (&json!(MAX_BLOB_CHUNK), &J::Null));
+    let last = rpc(&fixture, "silk.blob.put", put(MAX_BLOB_CHUNK));
+    let hash = last["blob"].as_str().expect("the hash").to_string();
+
+    let attachment = json!({"name": "cat.png", "content":
+        {"kind": "blob", "preview": "", "size": bytes.len(), "mime": "image/png", "blob": hash}});
+    rpc(
+        &fixture,
+        "silk.prompt.submit",
+        json!({"uid": "1", "text": "", "mode": "send", "attachments": [attachment]}),
+    );
+    let state = node.state().to_string();
+    assert!(state.contains(&format!("![cat.png](blob:{hash}?type=image/png")), "{state}");
+
+    // As the turn it becomes, it is a row and no text.
+    let said = silk_core::pictures::put("cat.png", &bytes).unwrap().reference();
+    agent(&fixture, &json!({"conv_id": "c", "history": [{"role": "user", "content": said}]}));
+    let page: HistoryPage =
+        serde_json::from_value(rpc(&fixture, "silk.history.page", json!({"uid": "1"}))).unwrap();
+    let entry = page.entries.last().expect("the message");
+    assert!(matches!(&entry.body, EntryBody::Message { content, .. } if content.shown().is_empty()));
+    assert_eq!(entry.pictures[0].blob.as_str(), hash);
+    let chunk: BlobChunk = serde_json::from_value(rpc(
+        &fixture,
+        "silk.blob.get",
+        json!({"hash": hash, "offset": 0, "len": MAX_BLOB_CHUNK}),
+    ))
+    .unwrap();
+    assert_eq!(chunk.size, bytes.len() as u64);
+
+    let wrong = weave_contracts::agent_ui::BlobPut::piece("u2", "image/png", b"no picture", 0);
+    let refused = rpc_error(&fixture, "silk.blob.put", serde_json::to_value(wrong).unwrap());
+    assert_eq!(refused.code, RpcError::REFUSED);
+}
+
 #[test]
 fn prompt_submit_with_doc_uid_triggers_document_node_and_propagates_errors() {
     let fixture = fixture();
@@ -365,6 +435,15 @@ fn prompt_submit_with_doc_uid_triggers_document_node_and_propagates_errors() {
     err_responder.join().unwrap();
     assert_eq!(err.code, -32000);
     assert!(err.message.contains("boom"), "{err:?}");
+
+    let refused = answer_next(
+        &fixture,
+        json!({"jsonrpc": "2.0", "id": 3, "error": {"code": -32001, "message": "not granted"}}),
+    );
+    let submitted =
+        rpc(&fixture, "silk.prompt.submit", json!({"uid": "node-abc", "text": "third", "mode": "send"}));
+    refused.join().unwrap();
+    assert_eq!(submitted, json!({}), "a host that lets no plugin run nodes is asked to start it itself");
 }
 
 #[test]

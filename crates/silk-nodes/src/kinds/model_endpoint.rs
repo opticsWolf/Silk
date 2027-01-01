@@ -100,7 +100,7 @@ mod tests {
         assert_eq!(
             status,
             "Connected: openai/gpt-4o @ https://openrouter.ai/api/v1  ·  key \
-             'OPENROUTER_API_KEY' ✓  ·  context 128,000  ·  native tools"
+             'OPENROUTER_API_KEY' ✓  ·  context 128,000  ·  native tools  ·  reads pictures"
         );
     }
 

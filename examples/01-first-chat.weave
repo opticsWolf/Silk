@@ -1,0 +1,387 @@
+{
+ "format": "weave-document-1",
+ "panels": {
+  "dynamic": [
+   {
+    "title": "Inspector",
+    "name": "inspector:Inspector",
+    "hidden": false,
+    "pinned": false
+   }
+  ],
+  "static": [],
+  "gpui_layout": {
+   "version": 1,
+   "center": {
+    "panel_name": "StackPanel",
+    "children": [
+     {
+      "panel_name": "TabPanel",
+      "children": [
+       {
+        "panel_name": "WeaveCanvas",
+        "children": [],
+        "info": {
+         "panel": {
+          "key": "canvas"
+         }
+        }
+       }
+      ],
+      "info": {
+       "tabs": {
+        "active_index": 0
+       }
+      }
+     }
+    ],
+    "info": {
+     "stack": {
+      "sizes": [
+       1100.0
+      ],
+      "axis": 0
+     }
+    }
+   },
+   "right_dock": {
+    "panel": {
+     "panel_name": "StackPanel",
+     "children": [
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/decisions"
+          }
+         }
+        },
+        {
+         "panel_name": "WeaveNodePanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "inspector:Inspector"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      },
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/transcript"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      }
+     ],
+     "info": {
+      "stack": {
+       "sizes": [
+        300.0,
+        700.0
+       ],
+       "axis": 1
+      }
+     }
+    },
+    "placement": "right",
+    "size": 480.0,
+    "open": true
+   },
+   "bottom_dock": {
+    "panel": {
+     "panel_name": "TabPanel",
+     "children": [
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/composer"
+        }
+       }
+      },
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/run_queue"
+        }
+       }
+      }
+     ],
+     "info": {
+      "tabs": {
+       "active_index": 0
+      }
+     }
+    },
+    "placement": "bottom",
+    "size": 230.0,
+    "open": true
+   }
+  }
+ },
+ "groups": [],
+ "nodes": [
+  {
+   "id": "46650cf1-91eb-4ecc-a202-bb699a8d3cdb",
+   "class": "silk.model_endpoint",
+   "document": {
+    "uid": "46650cf1-91eb-4ecc-a202-bb699a8d3cdb",
+    "class": "silk.model_endpoint",
+    "title": "Demo Model",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "provider",
+      "string"
+     ],
+     [
+      "base_url",
+      "string"
+     ],
+     [
+      "credential",
+      "string"
+     ],
+     [
+      "model",
+      "string"
+     ],
+     [
+      "context_max",
+      "int"
+     ],
+     [
+      "context_length",
+      "int"
+     ],
+     [
+      "supports_tools",
+      "bool"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "params": {
+     "provider": "custom",
+     "base_url": "http://127.0.0.1:8765/v1",
+     "credential": "",
+     "model": "demo-chat",
+     "context_max": 32768,
+     "context_length": 16384,
+     "supports_tools": true
+    }
+   }
+  },
+  {
+   "id": "37bd0ab4-e422-4017-b422-8f8e7955a7d9",
+   "class": "silk.prompt",
+   "document": {
+    "uid": "37bd0ab4-e422-4017-b422-8f8e7955a7d9",
+    "class": "silk.prompt",
+    "title": "Silk Prompt",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      460.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [],
+    "outputs": [
+     [
+      "prompt",
+      "string"
+     ],
+     [
+      "chat",
+      "exec"
+     ]
+    ],
+    "params": {}
+   }
+  },
+  {
+   "id": "1808aeb9-16a4-4553-8980-9224213bf3ed",
+   "class": "silk.agent",
+   "document": {
+    "uid": "1808aeb9-16a4-4553-8980-9224213bf3ed",
+    "class": "silk.agent",
+    "title": "Chat Agent",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      460.0,
+      270.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "system_prompt",
+      "string"
+     ],
+     [
+      "user_prompt",
+      "string"
+     ],
+     [
+      "inbox",
+      "agent_message"
+     ],
+     [
+      "run",
+      "exec"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ],
+     [
+      "budget",
+      "string"
+     ],
+     [
+      "classifier",
+      "silk_classifier"
+     ]
+    ],
+    "outputs": [
+     [
+      "response",
+      "string"
+     ],
+     [
+      "outbox",
+      "agent_message"
+     ],
+     [
+      "events",
+      "events"
+     ],
+     [
+      "done",
+      "exec"
+     ],
+     [
+      "transcript",
+      "any"
+     ]
+    ],
+    "params": {
+     "budget": "",
+     "transcript_ledger": true
+    }
+   }
+  },
+  {
+   "id": "976244c9-4079-4d62-a9e0-35960b38a1cd",
+   "class": "silk.chat_display",
+   "document": {
+    "uid": "976244c9-4079-4d62-a9e0-35960b38a1cd",
+    "class": "silk.chat_display",
+    "title": "Chat Log Display",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1011.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "event",
+      "events"
+     ]
+    ],
+    "outputs": [],
+    "params": {}
+   }
+  }
+ ],
+ "connections": [
+  {
+   "source_node_id": "1808aeb9-16a4-4553-8980-9224213bf3ed",
+   "target_node_id": "976244c9-4079-4d62-a9e0-35960b38a1cd",
+   "source_port_name": "events",
+   "target_port_name": "event",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "37bd0ab4-e422-4017-b422-8f8e7955a7d9",
+   "target_node_id": "1808aeb9-16a4-4553-8980-9224213bf3ed",
+   "source_port_name": "chat",
+   "target_port_name": "run",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "46650cf1-91eb-4ecc-a202-bb699a8d3cdb",
+   "target_node_id": "1808aeb9-16a4-4553-8980-9224213bf3ed",
+   "source_port_name": "model_obj",
+   "target_port_name": "model_obj",
+   "type": "NodeTrace"
+  }
+ ]
+}

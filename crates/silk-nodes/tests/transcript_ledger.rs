@@ -264,6 +264,31 @@ fn a_wired_root_gets_the_turns_lazily_and_only_once() {
 }
 
 #[test]
+fn a_picture_is_kept_beside_the_turns_that_refer_to_it() {
+    let (_state, runtime) = runtime();
+    let project = tempfile::tempdir().expect("a temporary project");
+    // A picture of its own size, so no other test has it in memory.
+    let mut bytes = silk_core::pictures::ONE_PIXEL.to_vec();
+    bytes.extend(vec![7u8; 2 * 1024 * 1024]);
+    let picture = silk_core::pictures::put("cat.png", &bytes).expect("a picture");
+    let asked = format!("What is this?\n\n{}", picture.reference());
+    let inputs = agent_inputs(Some(project.path())).with("user_prompt", asked.clone());
+
+    let mut sink = RecordingSink::new();
+    let mut kernel = AgentKernel::new().with_engine_factory(scripted([Reply::text("a cat")]));
+    run_sync(&mut kernel, &runtime, &inputs, &mut sink);
+    assert_eq!(ledger_notes(&sink), Vec::<String>::new());
+
+    let state = kernel.get_state();
+    let conv = state["ledger_conv_id"].as_str().expect("a conversation").to_string();
+    let turns = context(&runtime, project.path(), &conv);
+    assert_eq!(text_of(&turns[0]), asked);
+    assert_eq!(turns[0]["pictures"], json!([picture.reference()]));
+    let file = silk_core::pictures::file_of(&LedgerKind::Transcript.path_in(project.path()), &picture);
+    assert!(std::fs::read(&file).expect("the picture's file") == bytes, "the bytes as they were");
+}
+
+#[test]
 fn clear_opens_a_new_conversation_and_leaves_the_old_one_in_the_file() {
     let (state, runtime) = runtime();
     let project = tempfile::tempdir().expect("a temporary project");

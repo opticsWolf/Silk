@@ -22,11 +22,13 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use base64::Engine as _;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as J};
 use silk_core::engine::{CancelToken, GenParams, ModelError};
 use silk_core::message::Message;
+use silk_core::pictures;
 use silk_core::tools::ToolSchema;
 use silk_wire::ToolCall;
 
@@ -78,6 +80,9 @@ impl Capabilities {
     }
 }
 
+/// What a tool's answer starts with on the fence transport.
+const FENCED_TOOL: &str = "Tool Output:\n";
+
 /// One message as a wire wants it. Roles keep Python's names so the fence
 /// path renders exactly as it did.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -90,6 +95,24 @@ pub struct WireMessage {
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Pictures that travel with the text, for a model that reads them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<WireImage>,
+}
+
+/// One picture on its way to a model.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WireImage {
+    pub mime: String,
+    /// The bytes, base64.
+    pub data: String,
+}
+
+impl WireImage {
+    /// The `data:` address OpenAI's shape wants.
+    pub fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.mime, self.data)
+    }
 }
 
 impl WireMessage {
@@ -110,7 +133,7 @@ impl WireMessage {
         match message.role {
             silk_core::message::Role::Tool if !native => {
                 wire.role = "user".into();
-                wire.content = format!("Tool Output:\n{}", message.content);
+                wire.content = format!("{FENCED_TOOL}{}", message.content);
             }
             silk_core::message::Role::Tool => {
                 wire.tool_call_id = message.tool_call_id.clone();
@@ -270,9 +293,189 @@ pub fn wire_messages(history: &[Message], system: Option<&str>, native: bool) ->
     messages
 }
 
+/// The newest pictures of a history a request carries; older ones are named.
+const MAX_IMAGES: usize = 10;
+/// The most picture bytes one request carries.
+const MAX_IMAGE_TOTAL: usize = 20 * 1024 * 1024;
+/// The largest single picture a hosted model takes: 5 MB once it is base64.
+const MAX_IMAGE_BYTES: usize = 3_750_000;
+/// The longest side a hosted model takes.
+const MAX_IMAGE_SIDE: u32 = 8_000;
+/// The most of a drawing's source a message carries as text.
+const MAX_DRAWING_BYTES: usize = 64 * 1024;
+
+/// Turn the history's picture references into what this model can use: the
+/// picture itself, or a note in its place. No reference ever leaves Silk.
+///
+/// Newest first, because the limits are per request and the picture a person
+/// just sent is the one they ask about. A picture is only attached to what a
+/// person or a tool said; a model that repeats a reference gets its name back.
+pub fn attach_pictures(messages: &mut [WireMessage], vision: bool) {
+    let mut left = MAX_IMAGES;
+    let mut room = MAX_IMAGE_TOTAL;
+    for message in messages.iter_mut().rev() {
+        let found = pictures::find(&message.content);
+        if found.is_empty() {
+            continue;
+        }
+        let takes = matches!(message.role.as_str(), "user" | "tool");
+        // A tool's answer has the drawing's text already.
+        let tool = message.role == "tool" || message.content.starts_with(FENCED_TOOL);
+        let mut images = Vec::new();
+        message.content = pictures::replace(&message.content, |picture| {
+            if !takes {
+                return format!("[picture: {}]", picture.name);
+            }
+            if !picture.is_raster() {
+                return drawing(picture, tool);
+            }
+            let note = |why: &str| format!("[picture: {}, {}; {why}]", picture.name, picture.facts());
+            if !vision {
+                return note("not attached, this model is not set up to read pictures");
+            }
+            if picture.width.max(picture.height) > MAX_IMAGE_SIDE {
+                return note("not attached, it is too large for a model");
+            }
+            let Some(bytes) = pictures::bytes(&picture.blob) else {
+                return note("no longer stored");
+            };
+            if bytes.len() > MAX_IMAGE_BYTES {
+                return note("not attached, it is too large for a model");
+            }
+            if left == 0 || bytes.len() > room {
+                return note("not attached again, newer pictures took its place");
+            }
+            left -= 1;
+            room -= bytes.len();
+            images.push(WireImage {
+                mime: picture.mime.clone(),
+                data: base64::engine::general_purpose::STANDARD.encode(bytes.as_slice()),
+            });
+            format!("[picture: {}, attached]", picture.name)
+        });
+        message.images = images;
+    }
+}
+
+/// A drawing (SVG) in words a model reads: its source, when that is short.
+fn drawing(picture: &pictures::Picture, tool: bool) -> String {
+    if tool {
+        return format!("[picture: {}]", picture.name);
+    }
+    let source = pictures::bytes(&picture.blob).filter(|bytes| bytes.len() <= MAX_DRAWING_BYTES);
+    match source.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok()) {
+        Some(source) => format!("[drawing: {}]\n{source}", picture.name),
+        None => format!("[drawing: {}, {}; its source is not included]", picture.name, picture.facts()),
+    }
+}
+
+/// Whether a model called *name* reads pictures, as far as its name says. An
+/// unknown name is "no": a server that cannot take a picture refuses the whole
+/// request, and a person can always answer the question on the node.
+pub fn reads_pictures(name: &str) -> bool {
+    static KNOWN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"^(gpt-4o|gpt-4\.[1-9]|gpt-4-turbo|gpt-([5-9]|[1-9]\d)|chatgpt-4o|o1$|o1-pro|o3|o4)",
+            r"|^claude-(3|opus|sonnet|haiku|fable)",
+            r"|^gemini-|^gemma-?[34]|^llama-?4|^grok-[4-9]|^pixtral|^mistral-(small|medium)-[3-9]",
+            r"|llava|bakllava|moondream|minicpm-?v|internvl|molmo|smolvlm|glm-4\.?\d?v",
+            r"|(^|[-_.])(vl|vlm|vision|omni)($|[-_.:\d])|\dvl($|[-_.:])",
+        ))
+        .expect("the names of models that read pictures")
+    });
+    let lower = name.trim().to_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    let text_only = ["embed", "rerank", "tts", "audio", "transcribe", "realtime", "codex-spark", "o3-mini"];
+    !text_only.iter().any(|word| bare.contains(word)) && KNOWN.is_match(bare)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_goes_to_a_model_that_reads_it_and_a_note_to_the_others() {
+        let picture = pictures::put("cat.png", pictures::ONE_PIXEL).unwrap();
+        let history = [Message::user(format!("What is this?\n{}", picture.reference()))];
+        let mut wire = wire_messages(&history, None, true);
+        attach_pictures(&mut wire, true);
+        assert_eq!(wire[0].content, "What is this?\n[picture: cat.png, attached]");
+        assert_eq!(wire[0].images.len(), 1);
+        assert!(wire[0].images[0].data_url().starts_with("data:image/png;base64,iVBOR"));
+
+        let mut wire = wire_messages(&history, None, true);
+        attach_pictures(&mut wire, false);
+        assert!(wire[0].images.is_empty());
+        assert!(wire[0].content.contains("cat.png, image/png, 1 × 1; not attached"), "{}", wire[0].content);
+    }
+
+    #[test]
+    fn only_the_newest_pictures_travel_and_a_lost_one_is_named() {
+        let picture = pictures::put("a.png", pictures::ONE_PIXEL).unwrap();
+        let lost = pictures::Picture { blob: "0".repeat(64), ..picture.clone() };
+        let mut history = vec![Message::user(lost.reference())];
+        history.extend((0..MAX_IMAGES + 1).map(|_| Message::tool("view_file", "c", picture.reference())));
+        history.push(Message::assistant(picture.reference()));
+        let mut wire = wire_messages(&history, None, true);
+        attach_pictures(&mut wire, true);
+        assert!(wire[0].content.contains("no longer stored"));
+        assert!(wire[1].content.contains("newer pictures"));
+        assert_eq!(wire.iter().map(|m| m.images.len()).sum::<usize>(), MAX_IMAGES);
+        assert_eq!(wire.last().unwrap().content, "[picture: a.png]");
+    }
+
+    #[test]
+    fn a_drawing_is_its_source() {
+        let picture = pictures::put("a.svg", b"<svg width='4' height='4'/>").unwrap();
+        let mut wire = wire_messages(
+            &[Message::user(picture.reference()), Message::tool("view_file", "c", picture.reference())],
+            None,
+            false,
+        );
+        attach_pictures(&mut wire, false);
+        assert_eq!(wire[0].content, "[drawing: a.svg]\n<svg width='4' height='4'/>");
+        assert_eq!(wire[1].content, "Tool Output:\n[picture: a.svg]");
+    }
+
+    #[test]
+    fn a_models_name_says_whether_it_reads_pictures() {
+        for name in [
+            "openai/gpt-4o",
+            "gpt-4.1-mini",
+            "gpt-5.5",
+            "claude-opus-5-5",
+            "anthropic/claude-3-haiku",
+            "gemini-3.8-flash",
+            "google/gemma-3-27b-it",
+            "qwen2.5vl:7b",
+            "Qwen/Qwen3-VL-8B",
+            "llava:13b",
+            "llama-4-scout",
+            "llama3.2-vision",
+            "pixtral-12b",
+            "nemotron-3.5-super-vl-free",
+            "grok-4.7",
+        ] {
+            assert!(reads_pictures(name), "{name}");
+        }
+        for name in [
+            "",
+            "gpt-3.5-turbo",
+            "gpt-4",
+            "gpt-oss-120b",
+            "gpt-5.3-codex-spark",
+            "claude-2.1",
+            "qwen3-8b",
+            "deepseek-v4-pro",
+            "mistral-7b",
+            "llama-3.3-70b",
+            "gemini-embedding-001",
+            "o3-mini",
+            "revlm2x",
+        ] {
+            assert!(!reads_pictures(name), "{name}");
+        }
+    }
     use silk_core::message::Role;
 
     #[test]

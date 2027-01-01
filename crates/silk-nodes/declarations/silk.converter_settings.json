@@ -71,12 +71,50 @@
   },
   "controls": [
     {
-      "kind": "heading",
-      "text": "Models"
+      "kind": "x-weave.section",
+      "name": "section_models",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "routing",
+        "device",
+        "precision",
+        "table_backend"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Models",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "routing"
+              },
+              {
+                "field": "device"
+              },
+              {
+                "field": "precision"
+              },
+              {
+                "field": "table_backend"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "choice",
       "name": "routing",
+      "label": "PDF pages",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -108,6 +146,7 @@
     {
       "kind": "choice",
       "name": "device",
+      "label": "Runs on",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -134,6 +173,7 @@
     {
       "kind": "choice",
       "name": "precision",
+      "label": "Precision",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -165,6 +205,7 @@
     {
       "kind": "choice",
       "name": "table_backend",
+      "label": "Table finder",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -189,12 +230,46 @@
       "description": "Model backend used to detect tables in documents."
     },
     {
-      "kind": "heading",
-      "text": "Content"
+      "kind": "x-weave.section",
+      "name": "section_content",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "image_mode",
+        "extract_images",
+        "detect_headings"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Content",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "image_mode"
+              },
+              {
+                "field": "extract_images"
+              },
+              {
+                "field": "detect_headings"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "choice",
       "name": "image_mode",
+      "label": "Images",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -234,12 +309,46 @@
       "description": "Detect headings while converting documents."
     },
     {
-      "kind": "heading",
-      "text": "OCR"
+      "kind": "x-weave.section",
+      "name": "section_ocr",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "formula_dpi",
+        "render_dpi",
+        "ocr_lang"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "OCR",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "formula_dpi"
+              },
+              {
+                "field": "render_dpi"
+              },
+              {
+                "field": "ocr_lang"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "int",
       "name": "formula_dpi",
+      "label": "Formula DPI",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -253,6 +362,7 @@
     {
       "kind": "int",
       "name": "render_dpi",
+      "label": "Page DPI",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -266,6 +376,7 @@
     {
       "kind": "text",
       "name": "ocr_lang",
+      "label": "Language",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -274,12 +385,38 @@
       "description": "OCR language code passed to bobine, such as en or deu."
     },
     {
-      "kind": "heading",
-      "text": "Cache"
+      "kind": "x-weave.section",
+      "name": "section_cache",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "cache_dir"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Cache",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "cache_dir"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "path",
       "name": "cache_dir",
+      "label": "Cache folder",
       "role": "BIDIRECTIONAL",
       "datatype": "dirpath",
       "persisted": true,

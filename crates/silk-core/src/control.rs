@@ -82,6 +82,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 struct State {
     items: Vec<PendingItem>,
     stop: StopLevel,
+    /// The run took its last message: it takes no more.
+    ended: bool,
     abort: Option<CancelToken>,
     children: Vec<RunControl>,
 }
@@ -184,7 +186,8 @@ impl RunControl {
         self.state().children.clone()
     }
 
-    /// Add a message; its id, or `None` for blank text.
+    /// Add a message; its id, or `None` for blank text and for a run that has
+    /// taken its last message (nobody would read this one).
     pub fn post(&self, text: &str, mode: Mode) -> Option<ItemId> {
         let text = text.trim();
         if text.is_empty() {
@@ -193,6 +196,9 @@ impl RunControl {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let abort = {
             let mut s = self.state();
+            if s.ended {
+                return None;
+            }
             s.items.push(PendingItem { id, text: text.to_string(), mode });
             if mode == Mode::Interrupt {
                 s.abort.clone()
@@ -309,6 +315,7 @@ impl RunControl {
         {
             let mut s = self.state();
             s.stop = StopLevel::None;
+            s.ended = false;
             for item in &mut s.items {
                 item.mode = Mode::Queue;
             }
@@ -346,6 +353,28 @@ impl RunControl {
             self.changed();
         }
         taken
+    }
+
+    /// Everything waiting, as the run's next message. With nothing waiting the
+    /// run is over, in the same step: a message sent later is refused by
+    /// [`post`](Self::post) instead of being lost.
+    pub fn next_or_end(&self) -> Vec<PendingItem> {
+        let taken = {
+            let mut s = self.state();
+            s.ended = s.items.is_empty();
+            std::mem::take(&mut s.items)
+        };
+        if !taken.is_empty() {
+            self.changed();
+        }
+        taken
+    }
+
+    /// The run is over: take no more messages, and hand back those it did not
+    /// get to.
+    pub fn end(&self) -> Vec<PendingItem> {
+        self.state().ended = true;
+        self.take_queued()
     }
 
     /// The toolbox's predicate: start no further call in this batch (G8).

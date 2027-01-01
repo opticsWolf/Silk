@@ -87,21 +87,42 @@
   },
   "controls": [
     {
-      "kind": "x-silk.preset",
-      "name": "preset",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": "",
-      "description": "V6's PresetBarWidget: the named ensembles `silk_ensembles` stores. A form C kind renders the bar; the value is the selected preset's name."
-    },
-    {
-      "kind": "heading",
-      "text": "Combining"
+      "kind": "x-weave.section",
+      "name": "section_combining",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "policy",
+        "agreement"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Combining",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "policy"
+              },
+              {
+                "field": "agreement"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "choice",
       "name": "policy",
+      "label": "Combine by",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -128,6 +149,7 @@
     {
       "kind": "float",
       "name": "agreement",
+      "label": "Agreement",
       "role": "BIDIRECTIONAL",
       "datatype": "float",
       "persisted": true,
@@ -140,12 +162,46 @@
       "description": "Fraction of members that must agree before a consensus verdict counts."
     },
     {
-      "kind": "heading",
-      "text": "Triage"
+      "kind": "x-weave.section",
+      "name": "section_triage",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "mode",
+        "tool_calls_per_run",
+        "bands"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Triage",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "mode"
+              },
+              {
+                "field": "tool_calls_per_run"
+              },
+              {
+                "field": "bands"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "choice",
       "name": "mode",
+      "label": "Mode",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -172,6 +228,7 @@
     {
       "kind": "int",
       "name": "tool_calls_per_run",
+      "label": "Tool calls per run",
       "role": "BIDIRECTIONAL",
       "datatype": "int",
       "persisted": true,
@@ -183,13 +240,16 @@
       "description": "Tool-call threshold counted per run before triage asks a person."
     },
     {
-      "kind": "x-silk.bands",
+      "kind": "list",
       "name": "bands",
+      "label": "Calibrated models",
+      "label_above": true,
+      "description": "One model to a line, as model = low, high: below low the answer is a sure no, above high a sure yes, and a person decides between them. A model that is not listed always asks the person.",
       "role": "INTERNAL",
-      "datatype": "dict",
+      "datatype": "list",
       "persisted": true,
-      "default": {},
-      "description": "V6's BandsTableWidget: per-model calibration, a model id to its thresholds. A row that is not a map is skipped by compute."
+      "default": [],
+      "placeholder": "model = 0.2, 0.8"
     },
     {
       "kind": "display",
@@ -198,7 +258,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "No members wired.",
-      "description": "Latest status of the ensemble configuration."
+      "description": "Latest status of the ensemble configuration.",
+      "lines": 2
     }
   ],
   "state": {

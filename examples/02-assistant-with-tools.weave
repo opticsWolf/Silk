@@ -1,0 +1,739 @@
+{
+ "format": "weave-document-1",
+ "panels": {
+  "dynamic": [
+   {
+    "title": "Inspector",
+    "name": "inspector:Inspector",
+    "hidden": false,
+    "pinned": false
+   }
+  ],
+  "static": [],
+  "gpui_layout": {
+   "version": 1,
+   "center": {
+    "panel_name": "StackPanel",
+    "children": [
+     {
+      "panel_name": "TabPanel",
+      "children": [
+       {
+        "panel_name": "WeaveCanvas",
+        "children": [],
+        "info": {
+         "panel": {
+          "key": "canvas"
+         }
+        }
+       }
+      ],
+      "info": {
+       "tabs": {
+        "active_index": 0
+       }
+      }
+     }
+    ],
+    "info": {
+     "stack": {
+      "sizes": [
+       1100.0
+      ],
+      "axis": 0
+     }
+    }
+   },
+   "right_dock": {
+    "panel": {
+     "panel_name": "StackPanel",
+     "children": [
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/decisions"
+          }
+         }
+        },
+        {
+         "panel_name": "WeaveNodePanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "inspector:Inspector"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      },
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/transcript"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      }
+     ],
+     "info": {
+      "stack": {
+       "sizes": [
+        300.0,
+        700.0
+       ],
+       "axis": 1
+      }
+     }
+    },
+    "placement": "right",
+    "size": 480.0,
+    "open": true
+   },
+   "bottom_dock": {
+    "panel": {
+     "panel_name": "TabPanel",
+     "children": [
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/composer"
+        }
+       }
+      },
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/run_queue"
+        }
+       }
+      }
+     ],
+     "info": {
+      "tabs": {
+       "active_index": 0
+      }
+     }
+    },
+    "placement": "bottom",
+    "size": 230.0,
+    "open": true
+   }
+  }
+ },
+ "groups": [],
+ "nodes": [
+  {
+   "id": "73ee6f6d-9be7-42c6-b0ff-ca142cdfcfe5",
+   "class": "silk.model_endpoint",
+   "document": {
+    "uid": "73ee6f6d-9be7-42c6-b0ff-ca142cdfcfe5",
+    "class": "silk.model_endpoint",
+    "title": "Demo Model",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "provider",
+      "string"
+     ],
+     [
+      "base_url",
+      "string"
+     ],
+     [
+      "credential",
+      "string"
+     ],
+     [
+      "model",
+      "string"
+     ],
+     [
+      "context_max",
+      "int"
+     ],
+     [
+      "context_length",
+      "int"
+     ],
+     [
+      "supports_tools",
+      "bool"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "params": {
+     "provider": "custom",
+     "base_url": "http://127.0.0.1:8765/v1",
+     "credential": "",
+     "model": "demo-coder",
+     "context_max": 32768,
+     "context_length": 16384,
+     "supports_tools": true
+    }
+   }
+  },
+  {
+   "id": "6278e07b-5bee-4b3f-bae6-35dc7ba0d8f5",
+   "class": "FolderList",
+   "document": {
+    "uid": "6278e07b-5bee-4b3f-bae6-35dc7ba0d8f5",
+    "class": "FolderList",
+    "title": "Project Folder",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      620.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [],
+    "outputs": [
+     [
+      "folders",
+      "dirpath_list"
+     ]
+    ],
+    "params": {
+     "folder_paths": [
+      "C:/silk/examples/demo-project"
+     ]
+    }
+   }
+  },
+  {
+   "id": "87485e3e-6c63-4f17-8318-917910cfc7fd",
+   "class": "silk.toolbox",
+   "document": {
+    "uid": "87485e3e-6c63-4f17-8318-917910cfc7fd",
+    "class": "silk.toolbox",
+    "title": "Silk ToolBox",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      460.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "sandbox_roots",
+      "dirpath_list"
+     ],
+     [
+      "toolchains",
+      "toolchains"
+     ],
+     [
+      "mcp",
+      "mcp_servers"
+     ],
+     [
+      "plan",
+      "silk_plan"
+     ],
+     [
+      "embedding_model",
+      "model_handle"
+     ],
+     [
+      "knowledge",
+      "okf_graph"
+     ]
+    ],
+    "outputs": [
+     [
+      "toolbox",
+      "silk_toolbox"
+     ],
+     [
+      "root_paths",
+      "dirpath_list"
+     ]
+    ],
+    "params": {
+     "max_read_kib": 512,
+     "placeable_nodes": [],
+     "knowledge_level": "write",
+     "node_dev_promote_root": "",
+     "context_ingest_before": "ask",
+     "hooks_config": [
+      "auto_compact",
+      "classify_ingest",
+      "findings_gate",
+      "log_tool_calls",
+      "prose_question",
+      "redact_secrets",
+      "remember",
+      "spill",
+      "task_drift",
+      "timing",
+      "usage_meter"
+     ],
+     "category_filter": "all_categories",
+     "enabled_tools": [
+      "directory_tree",
+      "file_info",
+      "find_files",
+      "list_directory",
+      "read_file",
+      "search_files",
+      "view_file",
+      "write_file",
+      "edit_file"
+     ]
+    }
+   }
+  },
+  {
+   "id": "72c4a32d-0734-463c-84ab-315c31aa6117",
+   "class": "silk.toolset",
+   "document": {
+    "uid": "72c4a32d-0734-463c-84ab-315c31aa6117",
+    "class": "silk.toolset",
+    "title": "Silk ToolSet",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      920.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "toolbox",
+      "silk_toolbox"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ]
+    ],
+    "outputs": [
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ]
+    ],
+    "params": {
+     "knowledge_level": "as_toolbox",
+     "category_filter": "all_categories",
+     "allow_all": true,
+     "checked_tools": []
+    }
+   }
+  },
+  {
+   "id": "112be1b5-238d-40f2-870e-d5046d421eb0",
+   "class": "silk.role",
+   "document": {
+    "uid": "112be1b5-238d-40f2-870e-d5046d421eb0",
+    "class": "silk.role",
+    "title": "Silk Role",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1380.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "instructions",
+      "string"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ]
+    ],
+    "outputs": [
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ]
+    ],
+    "params": {
+     "role_id": "assistant",
+     "instructions": "You help with the files in this project. Read before you write.",
+     "max_rounds": 12,
+     "hooks_config": [],
+     "category_filter": "all_categories",
+     "allow_all": true,
+     "max_risk": "no_ceiling",
+     "checked_tools": []
+    }
+   }
+  },
+  {
+   "id": "8e094f52-c4ad-4952-aabc-289c01836463",
+   "class": "FileTree",
+   "document": {
+    "uid": "8e094f52-c4ad-4952-aabc-289c01836463",
+    "class": "FileTree",
+    "title": "What it may write",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1380.0,
+      905.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "root_paths",
+      "dirpath_list"
+     ]
+    ],
+    "outputs": [
+     [
+      "permissions",
+      "file_permissions"
+     ],
+     [
+      "selected_files",
+      "List"
+     ]
+    ],
+    "params": {
+     "root_path": "",
+     "path_modes": [
+      {
+       "path": "C:/silk/examples/demo-project",
+       "mode": "read_write"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "a43cf6c6-27f9-41b3-a288-880a57f5d512",
+   "class": "TextInput",
+   "document": {
+    "uid": "a43cf6c6-27f9-41b3-a288-880a57f5d512",
+    "class": "TextInput",
+    "title": "Question",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1840.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [],
+    "outputs": [
+     [
+      "text",
+      "String"
+     ]
+    ],
+    "params": {
+     "internal_text": "Look at the project folder and save what you find."
+    }
+   }
+  },
+  {
+   "id": "68ac8e15-60e2-421a-bb57-4592492acc77",
+   "class": "silk.agent",
+   "document": {
+    "uid": "68ac8e15-60e2-421a-bb57-4592492acc77",
+    "class": "silk.agent",
+    "title": "Assistant",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1840.0,
+      180.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "system_prompt",
+      "string"
+     ],
+     [
+      "user_prompt",
+      "string"
+     ],
+     [
+      "inbox",
+      "agent_message"
+     ],
+     [
+      "run",
+      "exec"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ],
+     [
+      "budget",
+      "string"
+     ],
+     [
+      "classifier",
+      "silk_classifier"
+     ]
+    ],
+    "outputs": [
+     [
+      "response",
+      "string"
+     ],
+     [
+      "outbox",
+      "agent_message"
+     ],
+     [
+      "events",
+      "events"
+     ],
+     [
+      "done",
+      "exec"
+     ],
+     [
+      "transcript",
+      "any"
+     ]
+    ],
+    "params": {
+     "budget": "",
+     "transcript_ledger": true
+    }
+   }
+  },
+  {
+   "id": "1d472f4a-7219-48db-80e8-ac3d47333571",
+   "class": "silk.chat_display",
+   "document": {
+    "uid": "1d472f4a-7219-48db-80e8-ac3d47333571",
+    "class": "silk.chat_display",
+    "title": "Chat Log Display",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      2391.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "event",
+      "events"
+     ]
+    ],
+    "outputs": [],
+    "params": {}
+   }
+  },
+  {
+   "id": "b4821cfb-de8b-4430-96ea-1adaaf6197b3",
+   "class": "silk.hook_monitor",
+   "document": {
+    "uid": "b4821cfb-de8b-4430-96ea-1adaaf6197b3",
+    "class": "silk.hook_monitor",
+    "title": "Hook Monitor",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      2391.0,
+      340.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "event",
+      "events"
+     ]
+    ],
+    "outputs": [
+     [
+      "counts",
+      "dict"
+     ]
+    ],
+    "params": {}
+   }
+  }
+ ],
+ "connections": [
+  {
+   "source_node_id": "112be1b5-238d-40f2-870e-d5046d421eb0",
+   "target_node_id": "68ac8e15-60e2-421a-bb57-4592492acc77",
+   "source_port_name": "role",
+   "target_port_name": "role",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "6278e07b-5bee-4b3f-bae6-35dc7ba0d8f5",
+   "target_node_id": "87485e3e-6c63-4f17-8318-917910cfc7fd",
+   "source_port_name": "folders",
+   "target_port_name": "sandbox_roots",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "6278e07b-5bee-4b3f-bae6-35dc7ba0d8f5",
+   "target_node_id": "8e094f52-c4ad-4952-aabc-289c01836463",
+   "source_port_name": "folders",
+   "target_port_name": "root_paths",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "68ac8e15-60e2-421a-bb57-4592492acc77",
+   "target_node_id": "1d472f4a-7219-48db-80e8-ac3d47333571",
+   "source_port_name": "events",
+   "target_port_name": "event",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "68ac8e15-60e2-421a-bb57-4592492acc77",
+   "target_node_id": "b4821cfb-de8b-4430-96ea-1adaaf6197b3",
+   "source_port_name": "events",
+   "target_port_name": "event",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "72c4a32d-0734-463c-84ab-315c31aa6117",
+   "target_node_id": "112be1b5-238d-40f2-870e-d5046d421eb0",
+   "source_port_name": "toolset",
+   "target_port_name": "toolset",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "72c4a32d-0734-463c-84ab-315c31aa6117",
+   "target_node_id": "68ac8e15-60e2-421a-bb57-4592492acc77",
+   "source_port_name": "toolset",
+   "target_port_name": "toolset",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "73ee6f6d-9be7-42c6-b0ff-ca142cdfcfe5",
+   "target_node_id": "68ac8e15-60e2-421a-bb57-4592492acc77",
+   "source_port_name": "model_obj",
+   "target_port_name": "model_obj",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "87485e3e-6c63-4f17-8318-917910cfc7fd",
+   "target_node_id": "72c4a32d-0734-463c-84ab-315c31aa6117",
+   "source_port_name": "toolbox",
+   "target_port_name": "toolbox",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "8e094f52-c4ad-4952-aabc-289c01836463",
+   "target_node_id": "68ac8e15-60e2-421a-bb57-4592492acc77",
+   "source_port_name": "permissions",
+   "target_port_name": "permissions",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "a43cf6c6-27f9-41b3-a288-880a57f5d512",
+   "target_node_id": "68ac8e15-60e2-421a-bb57-4592492acc77",
+   "source_port_name": "text",
+   "target_port_name": "user_prompt",
+   "type": "NodeTrace"
+  }
+ ]
+}

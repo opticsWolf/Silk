@@ -40,21 +40,50 @@
   },
   "controls": [
     {
-      "kind": "x-silk.preset",
-      "name": "preset",
-      "description": "V6's PresetBarWidget: the named sampling configurations `silk_inference_presets` stores.",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": ""
-    },
-    {
-      "kind": "heading",
-      "text": "Generation"
+      "kind": "x-weave.section",
+      "name": "section_generation",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "temperature",
+        "use_max_tokens",
+        "max_tokens",
+        "stop_strings"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Generation",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "temperature"
+              },
+              {
+                "field": "use_max_tokens"
+              },
+              {
+                "field": "max_tokens"
+              },
+              {
+                "field": "stop_strings"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "float",
       "name": "temperature",
+      "label": "Temperature",
       "description": "Sampling temperature; higher values make output more varied.",
       "role": "INTERNAL",
       "datatype": "float",
@@ -79,6 +108,7 @@
     {
       "kind": "int",
       "name": "max_tokens",
+      "label": "Most tokens",
       "description": "Maximum number of tokens to generate when the cap is enabled.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -92,20 +122,63 @@
     {
       "kind": "text",
       "name": "stop_strings",
+      "label": "Stop at",
       "description": "Comma-separated stop strings that end generation.",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
       "default": "",
-      "placeholder": "Enter comma-separated stop strings\u2026"
+      "placeholder": "Enter comma-separated stop strings…"
     },
     {
-      "kind": "heading",
-      "text": "Sampling"
+      "kind": "x-weave.section",
+      "name": "section_sampling",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "top_k",
+        "use_top_p",
+        "top_p",
+        "use_min_p",
+        "min_p"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Sampling",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "top_k"
+              },
+              {
+                "field": "use_top_p"
+              },
+              {
+                "field": "top_p"
+              },
+              {
+                "field": "use_min_p"
+              },
+              {
+                "field": "min_p"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "int",
       "name": "top_k",
+      "label": "Top K",
       "description": "Limit sampling to the k most likely tokens; 0 disables the limit.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -129,6 +202,7 @@
     {
       "kind": "float",
       "name": "top_p",
+      "label": "Top P",
       "description": "Nucleus sampling probability mass.",
       "role": "INTERNAL",
       "datatype": "float",
@@ -153,6 +227,7 @@
     {
       "kind": "float",
       "name": "min_p",
+      "label": "Min P",
       "description": "Minimum token probability relative to the most likely token.",
       "role": "INTERNAL",
       "datatype": "float",
@@ -165,8 +240,53 @@
       "suffix": ""
     },
     {
-      "kind": "heading",
-      "text": "Penalties"
+      "kind": "x-weave.section",
+      "name": "section_penalties",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "use_repeat_penalty",
+        "repeat_penalty",
+        "use_presence_penalty",
+        "presence_penalty",
+        "use_frequency_penalty",
+        "frequency_penalty"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Penalties",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "use_repeat_penalty"
+              },
+              {
+                "field": "repeat_penalty"
+              },
+              {
+                "field": "use_presence_penalty"
+              },
+              {
+                "field": "presence_penalty"
+              },
+              {
+                "field": "use_frequency_penalty"
+              },
+              {
+                "field": "frequency_penalty"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "bool",
@@ -181,6 +301,7 @@
     {
       "kind": "float",
       "name": "repeat_penalty",
+      "label": "Repeat",
       "description": "Penalty applied to tokens already present in the prompt or output.",
       "role": "INTERNAL",
       "datatype": "float",
@@ -205,6 +326,7 @@
     {
       "kind": "float",
       "name": "presence_penalty",
+      "label": "Presence",
       "description": "Penalty for tokens that have appeared at all.",
       "role": "INTERNAL",
       "datatype": "float",
@@ -229,6 +351,7 @@
     {
       "kind": "float",
       "name": "frequency_penalty",
+      "label": "Frequency",
       "description": "Penalty proportional to how often a token has appeared.",
       "role": "INTERNAL",
       "datatype": "float",

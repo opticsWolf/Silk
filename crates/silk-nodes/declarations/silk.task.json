@@ -9,7 +9,7 @@
     "class": "Silk AI",
     "subclass": "Agents",
     "summary": "Names the agent plan and root other graph nodes should share.",
-    "description": "Names the plan agents work on \u2014 the plan file and its id \u2014 so the store never has to guess which plan a root means.",
+    "description": "Names the plan agents work on — the plan file and its id — so the store never has to guess which plan a root means.",
     "tags": [
       "silk",
       "agent",
@@ -106,7 +106,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "Connect a root to name a plan.",
-      "description": "Chosen plan label, goal and open-task count."
+      "description": "Chosen plan label, goal and open-task count.",
+      "lines": 2
     }
   ],
   "state": {

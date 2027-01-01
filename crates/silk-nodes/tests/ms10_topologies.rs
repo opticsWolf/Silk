@@ -610,6 +610,32 @@ fn answer_next(decisions: &DecisionRegistry, decision: Decision) -> std::thread:
     })
 }
 
+/// On load the nodes above have not run: no judge is called and no person is
+/// asked about an empty text.
+#[test]
+fn the_gates_wait_for_a_text_to_judge() {
+    let (_state, runtime) = runtime();
+    let mut verify = verify_gate::VerifyGateKernel::new();
+    let checked = compute_with(
+        &mut verify,
+        &runtime,
+        PortValues::new()
+            .with(verify_gate::CANDIDATE_PORT, "")
+            .with(verify_gate::CRITERIA_PORT, "be good")
+            .with(verify_gate::MODEL_PORT, handle("gguf:a", 8192))
+            .with(verify_gate::MODE_CONTROL, json!("model")),
+    );
+    assert_eq!(checked.port(verify_gate::PASSED_PORT), json!(false));
+    assert_eq!(checked.port(verify_gate::ATTEMPTS_PORT), json!(0), "the judge was not asked");
+    assert_eq!(checked.shown("status"), Some(json!(verify_gate::NOTHING_YET)));
+
+    let mut human = human_gate::HumanGateKernel;
+    let asked = compute_with(&mut human, &runtime, PortValues::new().with(human_gate::PAYLOAD_PORT, " "));
+    assert_eq!(asked.port(human_gate::APPROVED_PORT), json!(false));
+    assert_eq!(asked.shown("status"), Some(json!(human_gate::NOTHING_YET)));
+    assert!(runtime.decisions.is_empty(), "nobody was asked");
+}
+
 #[test]
 fn a_human_gate_passes_what_a_person_approved() {
     let (_state, runtime) = runtime();

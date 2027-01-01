@@ -19,6 +19,13 @@ pub fn now_timestamp() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
+/// *secs* since the epoch as RFC 3339 with milliseconds, or `None` for a time
+/// the calendar has no name for.
+pub fn iso_at(secs: f64) -> Option<String> {
+    DateTime::<Utc>::from_timestamp_millis((secs * 1000.0) as i64)
+        .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
 /// Seconds since the epoch as a float.
 pub(crate) fn epoch_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())

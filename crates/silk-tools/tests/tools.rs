@@ -52,6 +52,32 @@ fn rig() -> (tempfile::TempDir, Arc<Sandbox>) {
 }
 
 #[tokio::test]
+async fn a_picture_is_referred_to_and_a_drawing_is_still_text() {
+    use silk_core::pictures::{find, ONE_PIXEL};
+    let (tmp, sb) = rig();
+    let tools = file_tools(sb.clone());
+    // By its bytes, whatever the file is called.
+    std::fs::write(tmp.path().join("src/photo.dat"), ONE_PIXEL).unwrap();
+    std::fs::write(tmp.path().join("src/a.svg"), "<svg width='4' height='3'/>").unwrap();
+    std::fs::write(tmp.path().join("src/b.svg"), "not a drawing").unwrap();
+    for tool in ["read_file", "view_file"] {
+        let r = call(&tools, tool, json!({"path": "src/photo.dat"})).await;
+        assert_eq!(r["content"], "This file is a picture (image/png, 1 × 1).");
+        assert!(r["error"].is_null());
+        let found = find(r["picture"].as_str().unwrap());
+        assert_eq!((found[0].name.as_str(), found[0].width), ("photo.dat", 1));
+
+        let r = call(&tools, tool, json!({"path": "src/a.svg"})).await;
+        assert!(r["content"].as_str().unwrap().contains("<svg width='4'"), "{r}");
+        assert_eq!(find(r["picture"].as_str().unwrap())[0].mime, "image/svg+xml");
+
+        let r = call(&tools, tool, json!({"path": "src/b.svg"})).await;
+        assert!(r["content"].as_str().unwrap().contains("not a drawing"));
+        assert!(r.get("picture").is_none());
+    }
+}
+
+#[tokio::test]
 async fn the_file_tools_read_write_and_edit_inside_the_grant() {
     let (tmp, sb) = rig();
     let tools = file_tools(sb.clone());

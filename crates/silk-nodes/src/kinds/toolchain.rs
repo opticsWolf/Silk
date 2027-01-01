@@ -326,6 +326,10 @@ pub fn entries(value: Option<&Value>) -> Vec<Entry> {
     items
         .iter()
         .filter_map(|item| {
+            // The control is a tick list of kinds; older graphs saved maps.
+            if let Some(kind) = item.as_str().map(str::trim).filter(|kind| !kind.is_empty()) {
+                return Some(Entry { kind: kind.to_string(), executable: String::new(), enabled: true });
+            }
             let map = item.as_object()?;
             let kind = map.get("kind").and_then(Value::as_str)?.trim().to_string();
             if kind.is_empty() {
@@ -338,6 +342,22 @@ pub fn entries(value: Option<&Value>) -> Vec<Entry> {
             })
         })
         .collect()
+}
+
+/// The entries a node probes: those of the list, and the program named for one
+/// kind by the node's own `kind` and `executable` rows, ticked or not.
+pub fn wanted(inputs: &PortValues) -> Vec<Entry> {
+    let mut entries = entries(inputs.get("toolchain_entries"));
+    let text = |name: &str| inputs.get(name).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let (kind, executable) = (text("kind"), text("executable"));
+    if kind.is_empty() || executable.is_empty() {
+        return entries;
+    }
+    match entries.iter_mut().find(|entry| entry.kind == kind) {
+        Some(entry) => entry.executable = executable,
+        None => entries.push(Entry { kind, executable, enabled: true }),
+    }
+    entries
 }
 
 /// What one evaluation produced: the probed entries, and the lines to show.
@@ -395,7 +415,7 @@ impl SilkKernel for ToolchainKernel {
             },
         };
 
-        let probed = probe_all(&entries(inputs.get("toolchain_entries")), PROBE_TIMEOUT);
+        let probed = probe_all(&wanted(inputs), PROBE_TIMEOUT);
         let mut toolchains = upstream;
         toolchains.extend(probed.environments.iter().map(Env::value));
         cx.display("status", json!(status(&probed.lines)));
@@ -434,6 +454,19 @@ mod tests {
         args.push(word);
         let located = locate(program, None).expect("a shell on this machine");
         run(&located, &args, timeout)
+    }
+
+    #[test]
+    fn the_ticked_kinds_are_probed_and_one_may_have_its_own_program() {
+        let at = |kind: &str, path: &str| Entry { kind: kind.into(), executable: path.into(), enabled: true };
+        let ticked = PortValues::new().with("toolchain_entries", json!(["ruff", "python"]));
+        assert_eq!(wanted(&ticked), [at("ruff", ""), at("python", "")]);
+        let own = ticked.with("kind", json!("python")).with("executable", json!(" C:/py.exe "));
+        assert_eq!(wanted(&own), [at("ruff", ""), at("python", "C:/py.exe")]);
+        let unticked =
+            PortValues::new().with("kind", json!("cargo")).with("executable", json!("C:/cargo.exe"));
+        assert_eq!(wanted(&unticked), [at("cargo", "C:/cargo.exe")], "a named program is wanted");
+        assert!(wanted(&PortValues::new().with("kind", json!("cargo"))).is_empty());
     }
 
     /// E3: a probe is a scrubbed child now, so a credential-shaped variable in
@@ -483,7 +516,7 @@ mod tests {
             {"executable": "C:/y.exe"},
             {"kind": "ruff", "enabled": false},
             {"kind": "cargo", "enabled": true},
-            "nonsense",
+            7,
         ])));
         assert_eq!(
             parsed,

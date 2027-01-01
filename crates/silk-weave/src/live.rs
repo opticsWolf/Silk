@@ -133,6 +133,28 @@ impl LiveSink for InlineFrames {
     }
 }
 
+/// A slow kind's sink while it computes beside the line: what it shows goes out
+/// as the frames of a detached run.
+pub struct TargetSink(pub Arc<dyn LiveTarget>);
+
+impl LiveSink for TargetSink {
+    fn display(&mut self, name: &str, value: J) {
+        self.0.display(name, value);
+    }
+
+    fn stream(&mut self, port: &str, value: J) {
+        self.0.stream(port, value);
+    }
+
+    fn progress(&mut self, percent: f64, message: Option<&str>) {
+        self.0.progress(percent, message);
+    }
+
+    fn pulse(&mut self, port: &str, value: J) {
+        self.0.pulse(port, value);
+    }
+}
+
 /// A sink that keeps what a hook showed, for `hook_result.effects`.
 #[derive(Debug, Default)]
 pub struct RecordingLive {

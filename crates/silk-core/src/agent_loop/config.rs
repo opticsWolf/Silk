@@ -84,6 +84,7 @@ impl AgentLoop {
             validator: None,
             reflection: ReflectionConfig::default(),
             max_rounds: DEFAULT_MAX_ROUNDS,
+            follow_ups: false,
             retry: RetryPolicy::default(),
             ids: RunIds::default(),
             signals: SignalBox::default(),
@@ -96,6 +97,11 @@ impl AgentLoop {
     }
     pub fn role(mut self, role: RoleSpec) -> Self {
         self.role = role;
+        self
+    }
+    /// Answer the messages queued during the run before it ends.
+    pub fn follow_ups(mut self, on: bool) -> Self {
+        self.follow_ups = on;
         self
     }
     pub fn hooks(mut self, hooks: HookChain) -> Self {

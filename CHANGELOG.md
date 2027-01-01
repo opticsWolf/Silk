@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.7.3 (2027-01-01)
+
+### Added
+
+- **Pictures.** A person can send pictures and text files with a prompt, and
+  `read_file`, `view_file` and MCP tools answer with the picture a file holds.
+  The transcript shows them. The bytes are files in the project's
+  `.silk/pictures`, never in the text or the graph.
+- **Pictures** on Model, Model Endpoint and the OpenCode nodes: whether the
+  model gets them. Automatic goes by the model's name; a model that does not
+  read pictures is told their name and size. A request carries at most the ten
+  newest. An SVG goes to every model as its text.
 
 ### Changed
 
@@ -9,8 +20,17 @@
   "Resources" and "KV cache" in the GGUF loader, for example. Saved graphs open
   as before.
 
+- **The agent node says what the agent does**, and the raw data under it is gone:
+  the call that waits for an answer from Agent and Orchestrator, the tools'
+  details from ToolBox, ToolSet and MCP Aggregator.
+
 ### Fixed
 
+- **The first message to an agent is answered.** An agent with a prompt of
+  its own ran that prompt instead, and the message stayed in the queue.
+- **A message queued during a run is answered** when the current answer is
+  done, in the same run. After a stop or a limit it goes out with the next
+  run.
 - **Three nodes no longer hide an error.** The document, Excel and JATS
   converters say which result file they could not read instead of giving an
   empty text. MCP Server refuses a value on `mcp_in` that is no MCP bundle

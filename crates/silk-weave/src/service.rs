@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value as J};
 use silk_nodes::kernel::SilkShape;
-use silk_nodes::{ActionOutcome, ComputeOutcome, SilkCx};
+use silk_nodes::{ActionOutcome, ComputeOutcome, DetachedOutcome, PortValues, SilkCx};
 use silk_runtime::SilkRuntime;
 use weave_node::wire::{self, Outgoing};
 
@@ -40,7 +40,9 @@ use crate::agent_ui::{AgentUi, AgentUiView};
 use crate::blobs::BlobStore;
 use crate::channel::ControlChannel;
 use crate::kinds;
-use crate::live::{CoalescingDetachedLive, FrameTarget, InlineFrames, LiveTarget, NullLive, RecordingLive};
+use crate::live::{
+    CoalescingDetachedLive, FrameTarget, InlineFrames, LiveTarget, NullLive, RecordingLive, TargetSink,
+};
 use crate::nodes::{state_text, Nodes, SilkNode};
 use crate::out::Out;
 use crate::rpc::RpcError;
@@ -291,6 +293,12 @@ impl Service {
                     self.inner.channel.event(header["event"].clone());
                     continue;
                 }
+                "rpc" => {
+                    // Not behind the computes: a Human Gate's compute waits
+                    // for a person, whose answer is such a call.
+                    self.start_rpc(&header);
+                    continue;
+                }
                 "cancel" => {
                     // A tagged cancel is a detached run's; an untagged one is
                     // the ordinary compute's, and Silk's in-line computes do
@@ -361,10 +369,6 @@ impl Service {
                 Ok((frame, payload)) => out.send(&frame, &payload),
                 Err(message) => out.error(&message),
             },
-            "rpc" => {
-                self.start_rpc(header);
-                true
-            }
             other => out.error(&format!("silk-weave-plugin does not answer {other:?}")),
         }
     }
@@ -401,8 +405,22 @@ impl Service {
         let mut slot = node.prepare(header["state"].as_str());
         let mut sink = InlineFrames::new(out.clone());
         let uid = node.uid.clone();
+        if kinds::is_agent_kind(kind) {
+            // What a person wrote before this node ever ran is what it runs with.
+            if let Some(prompt) = self.inner.agent_ui.first_prompt(&uid) {
+                let mut cx = SilkCx::new(runtime, &uid, &mut sink);
+                slot.kernel
+                    .on_pulse(silk_nodes::kinds::agent::RUN_PORT, &prompt, &mut cx)
+                    .map_err(|error| error.message)?;
+            }
+        }
 
         let detachable = header["can_detach"] == true && instance.is_some();
+        if detachable && kinds::is_slow_kind(kind) {
+            drop(slot);
+            self.compute_beside(node, inputs)?;
+            return Ok(None);
+        }
         let outcome = if detachable {
             let weak = Arc::downgrade(&node);
             let target =
@@ -475,6 +493,70 @@ impl Service {
         Ok(Some((json!({"op": "result", "outputs": values}), outgoing.payload)))
     }
 
+    /// Compute a slow kind on a thread of its own and report it as a detached
+    /// run, so the line stays free while it waits.
+    fn compute_beside(&self, node: Arc<SilkNode>, inputs: PortValues) -> Result<(), String> {
+        let ended = Arc::downgrade(&node);
+        let target = Arc::new(FrameTarget::new(self.inner.out.clone(), node.instance).on_finish(Box::new(
+            move |state| {
+                if let Some(node) = ended.upgrade() {
+                    let mut live = node.live();
+                    live.token = None;
+                    live.target = None;
+                    live.stop = None;
+                    live.finished_state = state;
+                }
+            },
+        )));
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let mut live = node.live();
+            live.token = Some("compute".to_string());
+            live.target = Some(Arc::clone(&target));
+            live.stop = Some(Arc::clone(&stop));
+        }
+        let instance = node.instance;
+        let runtime = Arc::clone(&self.inner.runtime);
+        let run = Arc::clone(&target);
+        let worker = Arc::clone(&node);
+        let started = std::thread::Builder::new().name(format!("silk-{}", node.kind)).spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut slot = worker.kernel();
+                let mut sink = TargetSink(run.clone());
+                let mut cx = SilkCx::new(&runtime, &worker.uid, &mut sink).with_stop(stop);
+                let outputs = slot.kernel.compute(&inputs, &mut cx);
+                let now = state_text(slot.kernel.as_ref());
+                // Only a run that ends well reports its state.
+                let changed = outputs.is_ok() && now != slot.host_state;
+                let state = changed.then(|| slot.kernel.get_state());
+                if changed {
+                    slot.host_state = now;
+                }
+                // The kernel is free again before the host hears of the end.
+                drop(slot);
+                match outputs {
+                    Ok(outputs) => {
+                        DetachedOutcome::Complete { outputs, pulses: Vec::new(), displays: Vec::new(), state }
+                    }
+                    Err(error) => DetachedOutcome::failed(&error),
+                }
+            }))
+            .unwrap_or_else(|_| DetachedOutcome::Failed { message: format!("{} panicked", worker.kind) });
+            run.finish(outcome);
+        });
+        if let Err(error) = started {
+            target.discard();
+            let mut live = node.live();
+            live.token = None;
+            live.target = None;
+            live.stop = None;
+            return Err(format!("{} could not start: {error}", node.kind));
+        }
+        self.inner.out.send(&json!({"op": "detached", "instance": instance}), &[]);
+        target.open();
+        Ok(())
+    }
+
     fn cancel_detached(&self, instance: u64) {
         let Some(node) = self.inner.nodes.get(instance) else { return };
         let service = self.clone();
@@ -482,12 +564,16 @@ impl Service {
     }
 
     fn cancel_node(&self, node: &SilkNode) {
-        let (token, target) = {
+        let (token, target, stop) = {
             let live = node.live();
-            (live.token.clone(), live.target.clone())
+            (live.token.clone(), live.target.clone(), live.stop.clone())
         };
         if let Some(target) = &target {
             target.mark_cancelled();
+        }
+        if let Some(stop) = stop {
+            stop.store(true, Ordering::Release);
+            return;
         }
         if let Some(token) = token {
             let mut slot = node.kernel();
@@ -548,13 +634,14 @@ impl Service {
     fn structure(&self, header: &J) -> Result<J, String> {
         let kind = header["kind"].as_str().ok_or("structure without a kind")?;
         let kernel = self.fresh_kernel(kind, header["state"].as_str())?;
-        let shape = match kernel.shape(&header["facts"]) {
-            Some(shape) => shape,
-            None => {
-                let entry = kinds::entry(kind).ok_or_else(|| format!("silk has no kind {kind:?}"))?;
-                SilkShape::from_declaration(&entry.declaration())
-            }
-        };
+        // A kernel reports its whole shape; the host adds what it gets to the
+        // declaration, so only what the declaration does not have goes out.
+        let Some(mut shape) = kernel.shape(&header["facts"]) else { return Ok(json!({})) };
+        let entry = kinds::entry(kind).ok_or_else(|| format!("silk has no kind {kind:?}"))?;
+        let declared = SilkShape::from_declaration(&entry.declaration());
+        shape.inputs.retain(|port| !declared.input_names().contains(&port.name.as_str()));
+        shape.outputs.retain(|port| !declared.output_names().contains(&port.name.as_str()));
+        shape.controls.retain(|control| !declared.controls.contains(control));
         Ok(kinds::structure_json(&shape))
     }
 
@@ -566,7 +653,12 @@ impl Service {
     fn hook(&self, op: &str, header: &J) -> Result<(J, Vec<u8>), String> {
         let kind = header["kind"].as_str().ok_or("a hook without a kind")?;
         let node = self.node_for(kind, header["instance"].as_u64(), &header["params"])?;
-        let mut slot = node.prepare(header["state"].as_str());
+        let host = header["state"].as_str();
+        let mut slot = if kinds::is_slow_kind(kind) {
+            node.try_prepare(host).ok_or("this node is still working; stop it first")?
+        } else {
+            node.prepare(host)
+        };
         let mut sink = RecordingLive::default();
         let mut execute = false;
         if op == "on_action" {

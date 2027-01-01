@@ -283,3 +283,103 @@ fn a_detached_agent_run_streams_coalesced_and_byte_exact() {
 
     plugin.finish_by_eof();
 }
+
+/// A person writes to an agent that never ran and has a prompt of its own: the
+/// agent runs with what the person wrote.
+#[test]
+fn the_first_message_goes_before_the_agents_own_prompt() {
+    let url = fake_endpoint(vec!["Hello.".to_string()]);
+    let handle = silk_models::ModelHandle::endpoint(silk_models::EndpointSpec::openai(url), "fake");
+    let model = serde_json::to_string(&handle).unwrap();
+    let mut plugin = Plugin::start();
+    plugin.next_op("hello");
+    let sent =
+        plugin.rpc(1, "silk.prompt.submit", json!({"uid": "n1", "text": "My question", "mode": "send"}));
+    assert!(sent["result"].is_object(), "{sent}");
+    assert!(sent["result"]["queued"].is_null(), "the window starts the node: {sent}");
+    plugin.send(json!({
+        "op": "compute", "kind": "silk.agent", "instance": 1, "can_detach": true, "state": null,
+        "inputs": [["model_obj", {"json": model}], ["user_prompt", {"text": "Its own prompt."}]],
+        "params": {"$uid": "n1"},
+    }));
+    loop {
+        let (frame, _) = plugin.next();
+        assert_ne!(frame["op"], "error", "{frame}");
+        if frame["op"] == "finished" {
+            assert!(frame.get("error").is_none(), "{frame}");
+            break;
+        }
+    }
+    let page = plugin.rpc(2, "silk.history.page", json!({"uid": "n1"})).to_string();
+    assert!(page.contains("My question"), "{page}");
+    assert!(!page.contains("Its own prompt."), "{page}");
+    plugin.finish_by_eof();
+}
+
+/// The gate's compute waits for a person, and the answer comes in on the same
+/// pipe: a call must not queue behind the compute it would end.
+#[test]
+fn a_waiting_human_gate_is_answered_by_a_call() {
+    let mut plugin = Plugin::start();
+    plugin.next_op("hello");
+    plugin.send(json!({
+        "op": "compute", "kind": "silk.human_gate", "instance": 1, "can_detach": true, "state": null,
+        "inputs": [["payload", {"text": "the text"}]], "params": {"$uid": "gate", "timeout_s": 30},
+    }));
+    let asked = Instant::now();
+    let id = loop {
+        let open = plugin.rpc(1, "silk.decision.list", json!({}));
+        if let Some(id) = open["result"]["decisions"][0]["id"].as_str() {
+            break id.to_string();
+        }
+        assert!(asked.elapsed() < Duration::from_secs(20), "the gate never asked");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    plugin.send(json!({"op": "rpc", "id": 2, "method": "silk.decision.resolve",
+                       "params": {"id": id, "verdict": "allow"}}));
+    let (result, _) = plugin.next_op("finished");
+    assert!(result.to_string().contains("approved"), "{result}");
+    assert!(asked.elapsed() < Duration::from_secs(25), "answered, not timed out");
+}
+
+/// The host adds a structure to the declaration, so a port the declaration
+/// already has would be there twice.
+#[test]
+fn a_grown_node_reports_only_its_added_ports() {
+    let mut plugin = Plugin::start();
+    plugin.next_op("hello");
+    for (extra, added) in [(0, json!([])), (1, json!([{"name": "model_1", "type": "model_handle"}]))] {
+        plugin.send(json!({"op": "structure", "kind": "silk.model_fallback", "state": null,
+                           "facts": {"extra": extra}}));
+        let (answer, _) = plugin.next_op("structure_result");
+        assert_eq!(answer["structure"], json!({"inputs": added, "outputs": [], "controls": []}));
+    }
+}
+
+/// The host sends its ordinary requests one at a time, some of them from the
+/// window's own thread: a gate that waits must not keep them waiting, and
+/// stopping it takes its question back.
+#[test]
+fn a_waiting_human_gate_does_not_hold_up_other_nodes() {
+    let mut plugin = Plugin::start();
+    plugin.next_op("hello");
+    let started = Instant::now();
+    plugin.send(json!({
+        "op": "compute", "kind": "silk.human_gate", "instance": 1, "can_detach": true, "state": null,
+        "inputs": [["payload", {"text": "the text"}]], "params": {"$uid": "gate", "timeout_s": 60},
+    }));
+    plugin.next_op("detached");
+    plugin.send(json!({"op": "on_finished", "kind": "silk.task", "instance": 2, "state": null,
+                       "params": {"$uid": "task"}, "cached": []}));
+    plugin.next_op("hook_result");
+    while plugin.rpc(1, "silk.decision.list", json!({}))["result"]["decisions"][0].is_null() {
+        assert!(started.elapsed() < Duration::from_secs(20), "the gate never asked");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    plugin.send(json!({"op": "cancel", "instance": 1}));
+    let (ended, _) = plugin.next_op("finished");
+    assert_eq!(ended["error"]["code"], "cancelled", "{ended}");
+    let open = plugin.rpc(2, "silk.decision.list", json!({}));
+    assert_eq!(open["result"]["decisions"], json!([]), "the question is withdrawn");
+    assert!(started.elapsed() < Duration::from_secs(30));
+}

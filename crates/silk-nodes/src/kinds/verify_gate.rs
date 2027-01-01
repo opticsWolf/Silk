@@ -142,6 +142,15 @@ impl SilkKernel for VerifyGateKernel {
                 MODES.join(", ")
             )));
         }
+        // A node above that has not run yet: no judge is asked about nothing.
+        if mode == MODE_MODEL && candidate.trim().is_empty() {
+            cx.display(STATUS_CONTROL, json!(NOTHING_YET));
+            return Ok(Outputs::new()
+                .with(PASSED_PORT, json!(false))
+                .with(RESULT_PORT, json!(""))
+                .with(FEEDBACK_PORT, json!(""))
+                .with(ATTEMPTS_PORT, json!(0)));
+        }
         let (passed, result, feedback, attempts) = match mode.as_str() {
             MODE_MODEL => self.judge(inputs, cx, &criteria, &candidate)?,
             _ => {
@@ -167,6 +176,9 @@ impl SilkKernel for VerifyGateKernel {
             .with(ATTEMPTS_PORT, json!(attempts)))
     }
 }
+
+/// The status while a judge has no candidate to look at.
+pub const NOTHING_YET: &str = "Nothing to check yet.";
 
 impl VerifyGateKernel {
     /// The judge: check, and on a fail ask for a rewritten candidate, up to the

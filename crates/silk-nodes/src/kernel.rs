@@ -54,6 +54,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -551,12 +552,14 @@ pub struct SilkCx<'a> {
     /// `None` is a plain synchronous evaluation: a kind that answers in
     /// `compute` never looks at it.
     detached_live: Option<Arc<dyn DetachedLive>>,
+    /// Set when somebody stops the node: ends every [`wait`](SilkCx::wait).
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl<'a> SilkCx<'a> {
     /// The context a node in a running app gets: §15.2's three fields.
     pub fn new(runtime: &'a Arc<SilkRuntime>, node_uid: &'a str, live: &'a mut dyn LiveSink) -> Self {
-        Self { runtime: Some(runtime), node_uid, live, detached_live: None }
+        Self { runtime: Some(runtime), node_uid, live, detached_live: None, stop: None }
     }
 
     /// The context a kind that holds no resource needs: no runtime attached.
@@ -566,7 +569,7 @@ impl<'a> SilkCx<'a> {
     /// force a `SilkRuntime` — or its pools and ledgers — into existence in
     /// order to be tested or run in a CLI that has none.
     pub fn detached(node_uid: &'a str, live: &'a mut dyn LiveSink) -> Self {
-        Self { runtime: None, node_uid, live, detached_live: None }
+        Self { runtime: None, node_uid, live, detached_live: None, stop: None }
     }
 
     /// This context plus the sink a detached run forwards to (`weave-silk` sets
@@ -574,6 +577,14 @@ impl<'a> SilkCx<'a> {
     #[must_use]
     pub fn with_detached_live(mut self, live: Arc<dyn DetachedLive>) -> Self {
         self.detached_live = Some(live);
+        self
+    }
+
+    /// This context plus the flag that stops it: once set, a
+    /// [`wait`](SilkCx::wait) gives up, and what it waited for is dropped.
+    #[must_use]
+    pub fn with_stop(mut self, stop: Arc<AtomicBool>) -> Self {
+        self.stop = Some(stop);
         self
     }
 
@@ -656,11 +667,15 @@ impl<'a> SilkCx<'a> {
         let is_multi_thread = tokio::runtime::Handle::try_current()
             .is_ok_and(|current| current.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
         let received = if is_multi_thread {
-            tokio::task::block_in_place(|| rx.recv_timeout(timeout))
+            tokio::task::block_in_place(|| self.receive(&rx, timeout))
         } else {
-            rx.recv_timeout(timeout)
+            self.receive(&rx, timeout)
         };
         received.map_err(|error| match error {
+            std::sync::mpsc::RecvTimeoutError::Timeout if self.stopped() => {
+                handle.abort();
+                NodeError::new(format!("{what} was stopped"))
+            }
             std::sync::mpsc::RecvTimeoutError::Timeout => {
                 // Nothing is waiting for the answer any more, so the task that
                 // would produce it is cancelled rather than left to finish.
@@ -671,6 +686,31 @@ impl<'a> SilkCx<'a> {
                 NodeError::new(format!("{what} stopped before answering (runtime task aborted or panicked)"))
             }
         })
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.as_ref().is_some_and(|stop| stop.load(Ordering::Acquire))
+    }
+
+    /// `rx.recv_timeout(timeout)`, looking up now and then when the node can
+    /// be stopped.
+    fn receive<T>(
+        &self,
+        rx: &std::sync::mpsc::Receiver<T>,
+        timeout: Duration,
+    ) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+        const LOOK_UP: Duration = Duration::from_millis(50);
+        if self.stop.is_none() {
+            return rx.recv_timeout(timeout);
+        }
+        let started = std::time::Instant::now();
+        loop {
+            let left = timeout.saturating_sub(started.elapsed());
+            match rx.recv_timeout(left.min(LOOK_UP)) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if left > LOOK_UP && !self.stopped() => {}
+                other => return other,
+            }
+        }
     }
 
     /// [`LiveSink::display`], through the context.

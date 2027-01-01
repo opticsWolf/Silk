@@ -276,7 +276,11 @@ fn control_line(kind: &str, f: &Fields<'_>) -> Option<String> {
             f.text("error_type")
         ),
         "run.steered" => {
-            let mark = if f.flag("interrupted") { "⚡ interrupted" } else { "↪ steered" };
+            let mark = match f.text("mode").as_str() {
+                _ if f.flag("interrupted") => "⚡ interrupted",
+                "queue" => "↪ next message",
+                _ => "↪ steered",
+            };
             let said: String = f.text("text").chars().take(ARGS_DIGEST).collect();
             format!("{mark}: {said}")
         }
@@ -553,6 +557,7 @@ mod tests {
                 "↺ retry 1/2 — schema",
             ),
             (json!({"type": "run.steered", "text": "stop"}), "↪ steered: stop"),
+            (json!({"type": "run.steered", "text": "and now?", "mode": "queue"}), "↪ next message: and now?"),
             (json!({"type": "run.steered", "text": "stop", "interrupted": true}), "⚡ interrupted: stop"),
             (
                 json!({"type": "worker.event", "worker": "w1", "event_type": "tool.call", "digest": "read"}),

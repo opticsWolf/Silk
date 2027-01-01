@@ -53,6 +53,7 @@
     {
       "kind": "path",
       "name": "db_path",
+      "label": "Database",
       "role": "INTERNAL",
       "datatype": "filepath",
       "persisted": true,
@@ -66,7 +67,45 @@
       "description": "The database the tools act on when no graph is wired."
     },
     {
-      "kind": "separator"
+      "kind": "x-weave.section",
+      "name": "section_what_it_may_do",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "allow_search",
+        "allow_read",
+        "allow_ingest",
+        "approval_floor"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "What it may do",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "allow_search"
+              },
+              {
+                "field": "allow_read"
+              },
+              {
+                "field": "allow_ingest"
+              },
+              {
+                "field": "approval_floor"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "bool",
@@ -101,6 +140,7 @@
     {
       "kind": "choice",
       "name": "approval_floor",
+      "label": "Ask from",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -125,8 +165,9 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014",
-      "description": "Offered knowledge tools, database and effective approval floor."
+      "default": "—",
+      "description": "Offered knowledge tools, database and effective approval floor.",
+      "lines": 2
     }
   ],
   "state": {

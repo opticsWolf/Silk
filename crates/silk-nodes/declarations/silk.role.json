@@ -61,20 +61,9 @@
   },
   "controls": [
     {
-      "kind": "x-silk.preset",
-      "name": "preset",
-      "description": "V6's PresetBarWidget: the named roles `silk_roles` stores.",
-      "role": "INTERNAL",
-      "datatype": "str",
-      "persisted": true,
-      "default": ""
-    },
-    {
-      "kind": "separator"
-    },
-    {
       "kind": "text",
       "name": "role_id",
+      "label": "Name",
       "description": "Identifier for this role, shown in statuses and saved with the role.",
       "role": "INTERNAL",
       "datatype": "string",
@@ -93,12 +82,42 @@
       "placeholder": "Role instructions / system prompt (Markdown)..."
     },
     {
-      "kind": "heading",
-      "text": "Runtime"
+      "kind": "x-weave.section",
+      "name": "section_runtime",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "max_rounds",
+        "hooks_config"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Runtime",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "max_rounds"
+              },
+              {
+                "field": "hooks_config"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "int",
       "name": "max_rounds",
+      "label": "Most rounds",
       "description": "Maximum agent loop rounds a run may take under this role.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -110,21 +129,129 @@
       "suffix": ""
     },
     {
-      "kind": "x-silk.hooks",
+      "kind": "tree",
       "name": "hooks_config",
-      "description": "V6's HookSelectWidget: `{names, configs}`; the ToolBox-only hooks are reported and dropped, because a Role has no box to give them.",
+      "label": "Hooks (not run yet)",
+      "label_above": true,
+      "description": "What should happen around every tool call. The ticks are saved and handed on, but no agent acts on them yet.",
       "role": "INTERNAL",
-      "datatype": "dict",
+      "datatype": "list",
       "persisted": true,
-      "default": {}
+      "default": [],
+      "options": [
+        {
+          "label": "auto_compact",
+          "value": "auto_compact",
+          "doc": "Shorten the conversation when it nears the model's window."
+        },
+        {
+          "label": "classify_ingest",
+          "value": "classify_ingest",
+          "doc": "Have the classifier look at a text before it enters the knowledge graph."
+        },
+        {
+          "label": "findings_gate",
+          "value": "findings_gate",
+          "doc": "File the classifier's findings with the wired gate."
+        },
+        {
+          "label": "log_tool_calls",
+          "value": "log_tool_calls",
+          "doc": "Log every tool call, its result and every refusal."
+        },
+        {
+          "label": "prose_question",
+          "value": "prose_question",
+          "doc": "Notice a question the agent asked in plain text."
+        },
+        {
+          "label": "redact_secrets",
+          "value": "redact_secrets",
+          "doc": "Mask keys and tokens in tool results before the model sees them."
+        },
+        {
+          "label": "signoff",
+          "value": "signoff",
+          "doc": "Ask before a change to the task plan takes effect."
+        },
+        {
+          "label": "task_audit",
+          "value": "task_audit",
+          "doc": "Hold the reasons in the task plan to a standard."
+        },
+        {
+          "label": "task_drift",
+          "value": "task_drift",
+          "doc": "Notice when the work leaves the plan."
+        },
+        {
+          "label": "timing",
+          "value": "timing",
+          "doc": "Log how long each tool call took."
+        },
+        {
+          "label": "tool_approval",
+          "value": "tool_approval",
+          "doc": "Ask before a tool runs, by its risk or its name."
+        },
+        {
+          "label": "tool_budget",
+          "value": "tool_budget",
+          "doc": "Refuse tool calls past a number for each run."
+        },
+        {
+          "label": "usage_meter",
+          "value": "usage_meter",
+          "doc": "Count the tool calls and refusals of each run."
+        }
+      ],
+      "checkable": true
     },
     {
-      "kind": "heading",
-      "text": "Tools"
+      "kind": "x-weave.section",
+      "name": "section_tools",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "category_filter",
+        "allow_all",
+        "max_risk",
+        "checked_tools"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Tools",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "category_filter"
+              },
+              {
+                "field": "allow_all"
+              },
+              {
+                "field": "max_risk"
+              },
+              {
+                "field": "checked_tools"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "choice",
       "name": "category_filter",
+      "label": "Category",
       "description": "Restrict the offered tool tree to one tool category or all categories.",
       "role": "INTERNAL",
       "datatype": "string",
@@ -146,11 +273,12 @@
       "datatype": "bool",
       "persisted": true,
       "default": false,
-      "text": ""
+      "text": "Every tool of the ToolSet"
     },
     {
       "kind": "choice",
       "name": "max_risk",
+      "label": "Highest risk",
       "description": "Highest tool risk level this role may select.",
       "role": "INTERNAL",
       "datatype": "str",
@@ -180,13 +308,251 @@
       ]
     },
     {
-      "kind": "x-silk.tool_tree",
+      "kind": "tree",
       "name": "checked_tools",
-      "description": "V6's ToolTreeWidget (checkable): the hard tool selection, narrowed from the wired toolset.",
+      "label": "Tools",
+      "label_above": true,
+      "description": "The tools the role may use, out of those of the wired ToolSet. A tick the ToolSet does not hold has no effect.",
       "role": "INTERNAL",
       "datatype": "list",
       "persisted": true,
       "default": [],
+      "options": [
+        {
+          "label": "Read files",
+          "value": "group:read",
+          "children": [
+            {
+              "label": "directory_tree",
+              "value": "directory_tree"
+            },
+            {
+              "label": "list_directory",
+              "value": "list_directory"
+            },
+            {
+              "label": "find_files",
+              "value": "find_files"
+            },
+            {
+              "label": "file_info",
+              "value": "file_info"
+            },
+            {
+              "label": "read_file",
+              "value": "read_file"
+            },
+            {
+              "label": "view_file",
+              "value": "view_file"
+            },
+            {
+              "label": "search_files",
+              "value": "search_files"
+            },
+            {
+              "label": "ripgrep_search",
+              "value": "ripgrep_search"
+            },
+            {
+              "label": "diff_files",
+              "value": "diff_files"
+            }
+          ]
+        },
+        {
+          "label": "Change files",
+          "value": "group:write",
+          "children": [
+            {
+              "label": "write_file",
+              "value": "write_file"
+            },
+            {
+              "label": "edit_file",
+              "value": "edit_file"
+            },
+            {
+              "label": "insert_text",
+              "value": "insert_text"
+            },
+            {
+              "label": "append_file",
+              "value": "append_file"
+            },
+            {
+              "label": "create_directory",
+              "value": "create_directory"
+            },
+            {
+              "label": "copy_file",
+              "value": "copy_file"
+            },
+            {
+              "label": "move_file",
+              "value": "move_file"
+            },
+            {
+              "label": "delete_file",
+              "value": "delete_file"
+            }
+          ]
+        },
+        {
+          "label": "Web",
+          "value": "group:web",
+          "children": [
+            {
+              "label": "web_search",
+              "value": "web_search"
+            },
+            {
+              "label": "research_by_category",
+              "value": "research_by_category"
+            },
+            {
+              "label": "check_sources",
+              "value": "check_sources"
+            },
+            {
+              "label": "inspect_html_page",
+              "value": "inspect_html_page"
+            },
+            {
+              "label": "extract_document",
+              "value": "extract_document"
+            },
+            {
+              "label": "web_download",
+              "value": "web_download"
+            }
+          ]
+        },
+        {
+          "label": "Read code (Craie)",
+          "value": "group:code",
+          "children": [
+            {
+              "label": "code_search",
+              "value": "code_search"
+            },
+            {
+              "label": "code_explore",
+              "value": "code_explore"
+            },
+            {
+              "label": "code_node",
+              "value": "code_node"
+            },
+            {
+              "label": "code_resolve",
+              "value": "code_resolve"
+            },
+            {
+              "label": "code_callers",
+              "value": "code_callers"
+            },
+            {
+              "label": "code_callees",
+              "value": "code_callees"
+            },
+            {
+              "label": "code_affected",
+              "value": "code_affected"
+            },
+            {
+              "label": "code_traverse",
+              "value": "code_traverse"
+            },
+            {
+              "label": "code_smells",
+              "value": "code_smells"
+            },
+            {
+              "label": "code_dead_code",
+              "value": "code_dead_code"
+            },
+            {
+              "label": "code_clones",
+              "value": "code_clones"
+            },
+            {
+              "label": "code_cycles",
+              "value": "code_cycles"
+            },
+            {
+              "label": "code_coupling",
+              "value": "code_coupling"
+            },
+            {
+              "label": "code_annotations",
+              "value": "code_annotations"
+            },
+            {
+              "label": "code_open_items",
+              "value": "code_open_items"
+            },
+            {
+              "label": "code_history",
+              "value": "code_history"
+            },
+            {
+              "label": "code_blame",
+              "value": "code_blame"
+            },
+            {
+              "label": "code_status",
+              "value": "code_status"
+            },
+            {
+              "label": "code_reindex",
+              "value": "code_reindex"
+            },
+            {
+              "label": "code_plan_replace_body",
+              "value": "code_plan_replace_body"
+            },
+            {
+              "label": "code_plan_update_signature",
+              "value": "code_plan_update_signature"
+            },
+            {
+              "label": "code_plan_rename",
+              "value": "code_plan_rename"
+            },
+            {
+              "label": "code_plan_create_entity",
+              "value": "code_plan_create_entity"
+            }
+          ]
+        },
+        {
+          "label": "Change code (Craie)",
+          "value": "group:code-write",
+          "children": [
+            {
+              "label": "code_replace_body",
+              "value": "code_replace_body"
+            },
+            {
+              "label": "code_update_signature",
+              "value": "code_update_signature"
+            },
+            {
+              "label": "code_rename",
+              "value": "code_rename"
+            },
+            {
+              "label": "code_create_entity",
+              "value": "code_create_entity"
+            },
+            {
+              "label": "code_update_file",
+              "value": "code_update_file"
+            }
+          ]
+        }
+      ],
       "checkable": true
     }
   ],

@@ -46,23 +46,16 @@
   },
   "controls": [
     {
-      "kind": "x-silk.tool_tree",
+      "kind": "list",
       "name": "checked_tools",
-      "description": "V6's ToolTreeWidget (checkable): a server is a category row, a tool a leaf; unticking records an exclusion and never closes a session.",
+      "label": "Only these tools",
+      "label_above": true,
+      "description": "The tools to let through, one to a line, as server__tool. An empty list lets every tool through; a server none of whose tools is listed is switched off.",
       "role": "INTERNAL",
       "datatype": "list",
       "persisted": true,
       "default": [],
-      "checkable": true
-    },
-    {
-      "kind": "display",
-      "name": "tool_detail",
-      "description": "V6's ToolDetailWidget (DISPLAY role): the focused tool's preview.",
-      "role": "DISPLAY",
-      "datatype": "str",
-      "persisted": false,
-      "default": null
+      "placeholder": "server__tool"
     },
     {
       "kind": "display",
@@ -71,7 +64,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "No MCP servers connected."
+      "default": "No MCP servers connected.",
+      "lines": 2
     }
   ],
   "state": {

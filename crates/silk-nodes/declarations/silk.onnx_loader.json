@@ -78,6 +78,7 @@
     {
       "kind": "choice",
       "name": "role",
+      "label": "Used for",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -109,6 +110,7 @@
     {
       "kind": "choice",
       "name": "model_id",
+      "label": "Model",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -183,11 +185,50 @@
       "description": "ONNX model id; empty uses the role's default model."
     },
     {
-      "kind": "separator"
+      "kind": "x-weave.section",
+      "name": "section_loading",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "device",
+        "precision",
+        "dim",
+        "cache_dir"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Loading",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "device"
+              },
+              {
+                "field": "precision"
+              },
+              {
+                "field": "dim"
+              },
+              {
+                "field": "cache_dir"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "choice",
       "name": "device",
+      "label": "Runs on",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -214,6 +255,7 @@
     {
       "kind": "choice",
       "name": "precision",
+      "label": "Precision",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -250,6 +292,7 @@
     {
       "kind": "choice",
       "name": "dim",
+      "label": "Vector width",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -301,6 +344,7 @@
     {
       "kind": "path",
       "name": "cache_dir",
+      "label": "Cache folder",
       "role": "INTERNAL",
       "datatype": "dirpath",
       "persisted": true,
@@ -316,7 +360,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "Runs in its own process; starts when a node uses the model.",
-      "description": "ONNX model role, device and pending load state."
+      "description": "ONNX model role, device and pending load state.",
+      "lines": 2
     },
     {
       "kind": "action",

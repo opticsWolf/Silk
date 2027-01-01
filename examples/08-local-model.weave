@@ -1,0 +1,631 @@
+{
+ "format": "weave-document-1",
+ "panels": {
+  "dynamic": [
+   {
+    "title": "Inspector",
+    "name": "inspector:Inspector",
+    "hidden": false,
+    "pinned": false
+   }
+  ],
+  "static": [],
+  "gpui_layout": {
+   "version": 1,
+   "center": {
+    "panel_name": "StackPanel",
+    "children": [
+     {
+      "panel_name": "TabPanel",
+      "children": [
+       {
+        "panel_name": "WeaveCanvas",
+        "children": [],
+        "info": {
+         "panel": {
+          "key": "canvas"
+         }
+        }
+       }
+      ],
+      "info": {
+       "tabs": {
+        "active_index": 0
+       }
+      }
+     }
+    ],
+    "info": {
+     "stack": {
+      "sizes": [
+       1100.0
+      ],
+      "axis": 0
+     }
+    }
+   },
+   "right_dock": {
+    "panel": {
+     "panel_name": "StackPanel",
+     "children": [
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/decisions"
+          }
+         }
+        },
+        {
+         "panel_name": "WeaveNodePanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "inspector:Inspector"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      },
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/transcript"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      }
+     ],
+     "info": {
+      "stack": {
+       "sizes": [
+        300.0,
+        700.0
+       ],
+       "axis": 1
+      }
+     }
+    },
+    "placement": "right",
+    "size": 480.0,
+    "open": true
+   },
+   "bottom_dock": {
+    "panel": {
+     "panel_name": "TabPanel",
+     "children": [
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/composer"
+        }
+       }
+      },
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/run_queue"
+        }
+       }
+      }
+     ],
+     "info": {
+      "tabs": {
+       "active_index": 0
+      }
+     }
+    },
+    "placement": "bottom",
+    "size": 230.0,
+    "open": true
+   }
+  }
+ },
+ "groups": [],
+ "nodes": [
+  {
+   "id": "891c09e0-aa12-405f-99a3-0097011daad2",
+   "class": "silk.hf_download",
+   "document": {
+    "uid": "891c09e0-aa12-405f-99a3-0097011daad2",
+    "class": "silk.hf_download",
+    "title": "HF Download",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "repo",
+      "string"
+     ],
+     [
+      "revision",
+      "string"
+     ],
+     [
+      "file",
+      "string"
+     ],
+     [
+      "target",
+      "string"
+     ],
+     [
+      "target_folder",
+      "dirpath"
+     ]
+    ],
+    "outputs": [
+     [
+      "file_path",
+      "filepath"
+     ],
+     [
+      "download_info",
+      "dict"
+     ]
+    ],
+    "params": {
+     "search": "",
+     "sort": "downloads",
+     "kind": "any",
+     "repo": "",
+     "revision": "",
+     "file_filter": "",
+     "file": "",
+     "credential": "HF_TOKEN",
+     "target": "hub",
+     "target_folder": "",
+     "download_all": false,
+     "include_config": true
+    }
+   }
+  },
+  {
+   "id": "ebd1ed70-fe99-4d87-9254-1f136f4868e0",
+   "class": "silk.hf_cache",
+   "document": {
+    "uid": "ebd1ed70-fe99-4d87-9254-1f136f4868e0",
+    "class": "silk.hf_cache",
+    "title": "HF Cache",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      970.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "cache_path",
+      "dirpath"
+     ],
+     [
+      "model",
+      "string"
+     ],
+     [
+      "file",
+      "string"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_path",
+      "filepath"
+     ],
+     [
+      "cache_dir",
+      "dirpath"
+     ],
+     [
+      "file_info",
+      "dict"
+     ]
+    ],
+    "params": {
+     "cache_path": "",
+     "search": "",
+     "model": "cross_encoder_mmarco_mminilmv2_l12_h384_v1",
+     "file": "model_safetensors"
+    }
+   }
+  },
+  {
+   "id": "9049c420-3b2a-447f-bb72-61adf0794309",
+   "class": "silk.gguf_loader",
+   "document": {
+    "uid": "9049c420-3b2a-447f-bb72-61adf0794309",
+    "class": "silk.gguf_loader",
+    "title": "GGUF Loader",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      525.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_path",
+      "filepath"
+     ],
+     [
+      "prompt_cache",
+      "filepath"
+     ],
+     [
+      "inference_settings",
+      "dict"
+     ],
+     [
+      "mmproj_path",
+      "filepath"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "pool_info",
+      "dict"
+     ]
+    ],
+    "params": {
+     "model_path": "",
+     "mode": "simple",
+     "gpu_layers_slider": 256,
+     "gpu_layers": -1,
+     "n_ctx_slider": 4096,
+     "n_ctx": 4096,
+     "pool_size": 2,
+     "n_threads_slider": 32,
+     "n_threads": -1,
+     "seed": -1,
+     "n_batch": 512,
+     "embedding": false,
+     "enable_mmproj": false,
+     "mmproj_path": "",
+     "enable_mtp": false,
+     "mtp_draft_tokens": 2,
+     "flash_attn": false,
+     "use_mmap": true,
+     "type_k": "f16",
+     "type_v": "f16",
+     "prompt_cache": "",
+     "prompt_cache_all": false,
+     "prompt_cache_ro": false,
+     "clear_on_return": true,
+     "session_affinity": true,
+     "cram": 0
+    }
+   }
+  },
+  {
+   "id": "b1759ac6-7a26-4799-80b0-1eef74a20a3b",
+   "class": "TextInput",
+   "document": {
+    "uid": "b1759ac6-7a26-4799-80b0-1eef74a20a3b",
+    "class": "TextInput",
+    "title": "Question",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      985.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [],
+    "outputs": [
+     [
+      "text",
+      "String"
+     ]
+    ],
+    "params": {
+     "internal_text": "Say hello in one sentence."
+    }
+   }
+  },
+  {
+   "id": "70218b44-31ce-4689-ad58-b9b4d8405786",
+   "class": "silk.agent",
+   "document": {
+    "uid": "70218b44-31ce-4689-ad58-b9b4d8405786",
+    "class": "silk.agent",
+    "title": "Local Agent",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      985.0,
+      180.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "system_prompt",
+      "string"
+     ],
+     [
+      "user_prompt",
+      "string"
+     ],
+     [
+      "inbox",
+      "agent_message"
+     ],
+     [
+      "run",
+      "exec"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ],
+     [
+      "budget",
+      "string"
+     ],
+     [
+      "classifier",
+      "silk_classifier"
+     ]
+    ],
+    "outputs": [
+     [
+      "response",
+      "string"
+     ],
+     [
+      "outbox",
+      "agent_message"
+     ],
+     [
+      "events",
+      "events"
+     ],
+     [
+      "done",
+      "exec"
+     ],
+     [
+      "transcript",
+      "any"
+     ]
+    ],
+    "params": {
+     "budget": "",
+     "transcript_ledger": true
+    }
+   }
+  },
+  {
+   "id": "688d7641-f729-4377-b96a-217d487e2a3c",
+   "class": "silk.pool_monitor",
+   "document": {
+    "uid": "688d7641-f729-4377-b96a-217d487e2a3c",
+    "class": "silk.pool_monitor",
+    "title": "Pool Monitor",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1536.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "refresh",
+      "exec"
+     ]
+    ],
+    "outputs": [
+     [
+      "pool_status",
+      "dict"
+     ]
+    ],
+    "params": {}
+   }
+  },
+  {
+   "id": "22fac45c-5fd0-45f2-bff0-fd16adcbcde2",
+   "class": "silk.vram_manager",
+   "document": {
+    "uid": "22fac45c-5fd0-45f2-bff0-fd16adcbcde2",
+    "class": "silk.vram_manager",
+    "title": "VRAM Manager",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1536.0,
+      330.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "embedder",
+      "embedder_model"
+     ],
+     [
+      "reranker",
+      "reranker_model"
+     ],
+     [
+      "classifier",
+      "classifier_model"
+     ],
+     [
+      "exec_in",
+      "exec"
+     ]
+    ],
+    "outputs": [
+     [
+      "vram_report",
+      "dict"
+     ],
+     [
+      "total_vram_mb",
+      "int"
+     ]
+    ],
+    "params": {
+     "vram_budget_mb": 0,
+     "policy_mode": "observe",
+     "auto_enforce": false
+    }
+   }
+  },
+  {
+   "id": "3bb881d6-bc56-440e-a12e-ab979fbbbc43",
+   "class": "silk.chat_display",
+   "document": {
+    "uid": "3bb881d6-bc56-440e-a12e-ab979fbbbc43",
+    "class": "silk.chat_display",
+    "title": "Chat Log Display",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1536.0,
+      790.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "event",
+      "events"
+     ]
+    ],
+    "outputs": [],
+    "params": {}
+   }
+  }
+ ],
+ "connections": [
+  {
+   "source_node_id": "70218b44-31ce-4689-ad58-b9b4d8405786",
+   "target_node_id": "3bb881d6-bc56-440e-a12e-ab979fbbbc43",
+   "source_port_name": "events",
+   "target_port_name": "event",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "9049c420-3b2a-447f-bb72-61adf0794309",
+   "target_node_id": "22fac45c-5fd0-45f2-bff0-fd16adcbcde2",
+   "source_port_name": "model_obj",
+   "target_port_name": "model_obj",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "9049c420-3b2a-447f-bb72-61adf0794309",
+   "target_node_id": "688d7641-f729-4377-b96a-217d487e2a3c",
+   "source_port_name": "model_obj",
+   "target_port_name": "model_obj",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "9049c420-3b2a-447f-bb72-61adf0794309",
+   "target_node_id": "70218b44-31ce-4689-ad58-b9b4d8405786",
+   "source_port_name": "model_obj",
+   "target_port_name": "model_obj",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "b1759ac6-7a26-4799-80b0-1eef74a20a3b",
+   "target_node_id": "70218b44-31ce-4689-ad58-b9b4d8405786",
+   "source_port_name": "text",
+   "target_port_name": "user_prompt",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "ebd1ed70-fe99-4d87-9254-1f136f4868e0",
+   "target_node_id": "9049c420-3b2a-447f-bb72-61adf0794309",
+   "source_port_name": "model_path",
+   "target_port_name": "model_path",
+   "type": "NodeTrace"
+  }
+ ]
+}

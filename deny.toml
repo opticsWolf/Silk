@@ -75,6 +75,6 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-git = [
   "https://github.com/opticsWolf/Lace-gpui",
-  # weave-node and weave-contracts (and what they bring), at one release tag.
+  # weave-node and weave-contracts (and what they bring), at one commit.
   "https://github.com/opticsWolf/Weave",
 ]

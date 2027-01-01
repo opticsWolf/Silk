@@ -75,6 +75,11 @@
         "name": "supports_tools",
         "type": "bool",
         "description": "Whether the model accepts native tool calling."
+      },
+      {
+        "name": "pictures",
+        "type": "string",
+        "description": "Whether pictures are sent to this model. Automatic goes by the model's name."
       }
     ],
     "outputs": [
@@ -89,6 +94,7 @@
     {
       "kind": "choice",
       "name": "provider",
+      "label": "Provider",
       "description": "Provider preset for the endpoint, or custom for any OpenAI-compatible URL.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
@@ -145,6 +151,7 @@
     {
       "kind": "text",
       "name": "base_url",
+      "label": "Address",
       "description": "Base URL of the OpenAI-compatible service.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
@@ -155,6 +162,7 @@
     {
       "kind": "text",
       "name": "credential",
+      "label": "Key name",
       "description": "Name of the environment variable or secret holding the API key, never its value.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
@@ -163,11 +171,50 @@
       "placeholder": "OPENROUTER_API_KEY (a name, never a value)"
     },
     {
-      "kind": "separator"
+      "kind": "x-weave.section",
+      "name": "section_model",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "model",
+        "context_max",
+        "context_length",
+        "context_label"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Model",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "model"
+              },
+              {
+                "field": "context_max"
+              },
+              {
+                "field": "context_length"
+              },
+              {
+                "field": "context_label"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "text",
       "name": "model",
+      "label": "Model",
       "description": "Model id served by the endpoint, as the service spells it.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
@@ -178,6 +225,7 @@
     {
       "kind": "int",
       "name": "context_max",
+      "label": "Largest context",
       "description": "Upper bound for the context window in tokens; 0 means no ceiling.",
       "role": "BIDIRECTIONAL",
       "datatype": "int",
@@ -191,6 +239,7 @@
     {
       "kind": "int",
       "name": "context_length",
+      "label": "Context (tokens)",
       "role": "BIDIRECTIONAL",
       "datatype": "int",
       "persisted": true,
@@ -223,6 +272,33 @@
       "text": "Native tool calling"
     },
     {
+      "kind": "choice",
+      "name": "pictures",
+      "label": "Pictures",
+      "description": "Whether pictures are sent to this model. Automatic goes by the model's name.",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "auto",
+      "options": [
+        {
+          "label": "Automatic",
+          "value": "auto",
+          "doc": "Send pictures when the model's name says it reads them."
+        },
+        {
+          "label": "Yes",
+          "value": "yes",
+          "doc": "Send pictures to this model."
+        },
+        {
+          "label": "No",
+          "value": "no",
+          "doc": "Tell the model about a picture, but do not send it."
+        }
+      ]
+    },
+    {
       "kind": "display",
       "name": "models_status",
       "description": "Model picker status; this node does not probe /models.",
@@ -238,7 +314,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Anything that serves /v1/chat/completions -- a hosted gateway, a colleague's box, your own proxy."
+      "default": "Anything that serves /v1/chat/completions -- a hosted gateway, a colleague's box, your own proxy.",
+      "lines": 3
     }
   ],
   "state": {

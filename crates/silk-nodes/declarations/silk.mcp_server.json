@@ -9,7 +9,7 @@
     "class": "Silk AI",
     "subclass": "Agents",
     "summary": "Opens one shared MCP server session for downstream agents.",
-    "description": "Connects to one MCP server and shares the live session with every downstream agent \u2014 one handshake per server, not per agent.",
+    "description": "Connects to one MCP server and shares the live session with every downstream agent — one handshake per server, not per agent.",
     "tags": [
       "silk",
       "agent",
@@ -94,6 +94,7 @@
     {
       "kind": "text",
       "name": "server_id",
+      "label": "Name",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -104,6 +105,7 @@
     {
       "kind": "choice",
       "name": "transport",
+      "label": "Connection",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -128,12 +130,42 @@
       "description": "How to reach the server: stdio, http or sse."
     },
     {
-      "kind": "heading",
-      "text": "Stdio"
+      "kind": "x-weave.section",
+      "name": "section_local_program",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "command",
+        "args"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Local program",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "command"
+              },
+              {
+                "field": "args"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "text",
       "name": "command",
+      "label": "Command",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -144,6 +176,7 @@
     {
       "kind": "text",
       "name": "args",
+      "label": "Arguments",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -152,12 +185,42 @@
       "description": "Whitespace-separated arguments for a stdio MCP server."
     },
     {
-      "kind": "heading",
-      "text": "Remote"
+      "kind": "x-weave.section",
+      "name": "section_remote_server",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "url",
+        "credential"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Remote server",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "url"
+              },
+              {
+                "field": "credential"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "text",
       "name": "url",
+      "label": "Address",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -168,6 +231,7 @@
     {
       "kind": "text",
       "name": "credential",
+      "label": "Key name",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -182,7 +246,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "Not connected.",
-      "description": "Connection state of the MCP server session."
+      "description": "Connection state of the MCP server session.",
+      "lines": 2
     }
   ],
   "state": {

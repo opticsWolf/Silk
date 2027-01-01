@@ -33,6 +33,7 @@ blake3.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+silk-core = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]

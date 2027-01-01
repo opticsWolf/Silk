@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="170" viewBox="0 0 560 170">
+  <rect width="560" height="170" rx="10" fill="#f7f8fa"/>
+  <g fill="none" stroke="#6b7686" stroke-width="3">
+    <path d="M160 85 C 185 85 185 85 205 85"/>
+    <path d="M355 85 C 380 85 380 85 400 85"/>
+  </g>
+  <g fill="#6b7686"><path d="M200 78 l12 7 l-12 7z"/><path d="M395 78 l12 7 l-12 7z"/></g>
+  <g fill="#3f7cc4"><rect x="20" y="50" width="140" height="70" rx="12"/><rect x="410" y="50" width="130" height="70" rx="12"/></g>
+  <rect x="215" y="50" width="140" height="70" rx="12" fill="#e8743b"/>
+  <g fill="#ffffff" font-family="Segoe UI, Arial, sans-serif" font-size="20" text-anchor="middle">
+    <text x="90" y="92">Prompt</text><text x="285" y="92">Agent</text><text x="475" y="92">Answer</text>
+  </g>
+</svg>

@@ -8,6 +8,7 @@
 //! |---|---|
 //! | `silk.history.page` | the node's transcript ledger (`ledger_root` + `ledger_conv_id` in its state), else its in-memory history |
 //! | `silk.blob.get` | the plugin's blob store, then the ledger blob a page named (≤ 256 KiB per call) |
+//! | `silk.blob.put` | a file the composer sends in pieces, kept for the next prompt |
 //! | `silk.prompt.submit` | the live run's queue, else the agent's `run` pulse |
 //! | `silk.prompt.cancel` | the live run's stop |
 //! | `silk.decision.list` / `silk.decision.resolve` | the runtime's decision registry |
@@ -26,18 +27,20 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value as J};
+use silk_core::pictures;
 use silk_ledger::{LedgerKind, PreviewCache};
 use silk_nodes::{ActionOutcome, DetachedLive, SilkCx};
 use silk_runtime::SilkRuntime;
 use silk_wire::NodeUid;
 use weave_contracts::agent_ui::{
-    self as ui, Ack, BlobChunk, BlobGet, BlobHash, BlobRef, Content, DecisionList, DecisionListParams,
-    DecisionResolve, DecisionsEvent, Entry, EntryBody, GrantKind, GrantList, GrantListParams, GrantRow,
-    GrantSet, HistoryPage, HistoryPageParams, Method, PromptCancel, PromptSubmit, QueueItem, QueueMode, Role,
-    RunAction, RunActionParams, RunList, RunListParams, RunRow, RunState, SubmitMode, Submitted,
-    TranscriptEvent, Verdict, WorkerItem, WorkerState,
+    self as ui, Ack, BlobChunk, BlobGet, BlobHash, BlobPut, BlobRef, BlobStored, Content, DecisionList,
+    DecisionListParams, DecisionResolve, DecisionsEvent, Entry, EntryBody, GrantKind, GrantList,
+    GrantListParams, GrantRow, GrantSet, HistoryPage, HistoryPageParams, Method, PromptCancel, PromptSubmit,
+    QueueItem, QueueMode, Role, RunAction, RunActionParams, RunList, RunListParams, RunRow, RunState,
+    SubmitMode, Submitted, TranscriptEvent, Verdict, WorkerItem, WorkerState,
 };
 
 use crate::blobs::BlobStore;
@@ -50,6 +53,42 @@ use crate::rpc::{parse, reply, wait, RpcError};
 
 /// Maximum hash → ledger-path entries retained by [`AgentUi::homes`].
 const HOMES_LIMIT: usize = 1024;
+
+/// Files on their way in at one time; the oldest unfinished one goes first.
+const UPLOADS_LIMIT: usize = 16;
+
+/// Nodes whose first message can wait at one time; the oldest goes first.
+const FIRST_PROMPTS_LIMIT: usize = 32;
+
+/// How long a message waits for a run that is being saved.
+const SETTLE: Duration = Duration::from_secs(5);
+
+/// A file the composer is still sending.
+#[derive(Debug)]
+struct Upload {
+    id: String,
+    mime: String,
+    size: u64,
+    bytes: Vec<u8>,
+}
+
+/// The contract's row for a picture a turn refers to.
+fn picture_row(picture: &pictures::Picture) -> Option<ui::Picture> {
+    Some(ui::Picture {
+        name: picture.name.clone(),
+        mime: picture.mime.clone(),
+        size: picture.size,
+        width: picture.width,
+        height: picture.height,
+        blob: BlobHash::parse(&picture.blob).ok()?,
+    })
+}
+
+/// A turn's words without its picture references, and the pictures as rows.
+fn shown(role: Role, text: &str) -> (String, Vec<ui::Picture>) {
+    let (text, found) = if role == Role::User { pictures::take(text) } else { pictures::named(text) };
+    (text, found.iter().filter_map(picture_row).collect())
+}
 
 #[derive(Debug)]
 struct HomeCache {
@@ -97,6 +136,13 @@ pub struct AgentUi {
     pub previews: Arc<PreviewCache>,
     /// Where a ledger blob a page named lives: hash → ledger path (bounded FIFO).
     homes: Mutex<HomeCache>,
+    /// Where a picture a page named is kept: hash → file (bounded FIFO).
+    picture_files: Mutex<HomeCache>,
+    /// The first message to a node that has not called this plugin yet, by its
+    /// uid: the node takes it when the host runs it.
+    first_prompts: Mutex<VecDeque<(String, J)>>,
+    /// Files the composer has not finished sending.
+    uploads: Mutex<VecDeque<Upload>>,
     /// The host, for `node.trigger` when a real document `$uid` is known.
     pub channel: Option<Arc<ControlChannel>>,
     /// The protocol frame writer, for emitting `set_state` when `pulse_run`
@@ -113,6 +159,9 @@ impl AgentUi {
             blobs,
             previews: Arc::new(PreviewCache::new()),
             homes: Mutex::new(HomeCache::new(HOMES_LIMIT)),
+            picture_files: Mutex::new(HomeCache::new(HOMES_LIMIT)),
+            first_prompts: Mutex::default(),
+            uploads: Mutex::default(),
             channel: None,
             out: None,
         }
@@ -140,6 +189,7 @@ impl AgentUi {
                 parse(&name, params).and_then(|p| self.history_page(p)).and_then(|r| reply(&r))
             }
             Method::BlobGet => parse(&name, params).and_then(|p| self.blob_get(p)).and_then(|r| reply(&r)),
+            Method::BlobPut => parse(&name, params).and_then(|p| self.blob_put(p)).and_then(|r| reply(&r)),
             Method::PromptSubmit => {
                 parse(&name, params).and_then(|p| self.prompt_submit(p)).and_then(|r| reply(&r))
             }
@@ -219,6 +269,14 @@ impl AgentUi {
                 Some(hash) => Some(self.ledger_blob(&ledger, path, hash, &message)?),
                 None => None,
             };
+            // A picture that is no longer in memory is read from its file.
+            for picture in listed(&message) {
+                let file = pictures::file_of(std::path::Path::new(path), &picture);
+                self.picture_files
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(picture.blob, file.display().to_string());
+            }
             entries.extend(self.message_entries(&row.id, Some(row.at.clone()), &message, blob));
         }
         Ok(entries)
@@ -263,11 +321,27 @@ impl AgentUi {
             "tool" => Role::Tool,
             _ => Role::Assistant,
         };
-        let content = blob.unwrap_or_else(|| match message.get("content") {
-            Some(J::String(text)) => Content::for_text(text, "text/plain", self.store()),
-            Some(J::Null) | None => Content::inline(""),
-            Some(other) => Content::for_text(&other.to_string(), "application/json", self.store()),
-        });
+        // A saved turn lists its pictures; one in memory has them in its text.
+        let mut rows: Vec<ui::Picture> = listed(message).iter().filter_map(picture_row).collect();
+        let content = match (blob, message.get("content")) {
+            // A body the preview holds whole is shown like any short text.
+            (Some(Content::Blob(blob)), _) if blob.preview.len() as u64 == blob.size => {
+                Content::Inline { text: shown(role, &blob.preview).0, mime: Some(blob.mime) }
+            }
+            (Some(Content::Blob(blob)), _) => {
+                Content::Blob(BlobRef { preview: shown(role, &blob.preview).0, ..blob })
+            }
+            (Some(content), _) => content,
+            (None, Some(J::String(text))) => {
+                let (text, found) = shown(role, text);
+                if rows.is_empty() {
+                    rows = found;
+                }
+                Content::for_text(&text, "text/plain", self.store())
+            }
+            (None, Some(J::Null) | None) => Content::inline(""),
+            (None, Some(other)) => Content::for_text(&other.to_string(), "application/json", self.store()),
+        };
         let mut out = Vec::new();
         if role == Role::Tool {
             out.push(Entry {
@@ -280,16 +354,18 @@ impl AgentUi {
                     is_error: false,
                     content,
                 },
+                pictures: rows,
             });
             return out;
         }
         let calls = message.get("tool_calls").and_then(J::as_array).cloned().unwrap_or_default();
-        if !content.shown().is_empty() || calls.is_empty() {
+        if !content.shown().is_empty() || !rows.is_empty() || calls.is_empty() {
             out.push(Entry {
                 id: id.to_string(),
                 role,
                 at: at.clone(),
                 body: EntryBody::Message { content, citations: Vec::new() },
+                pictures: rows,
             });
         }
         for (i, call) in calls.iter().enumerate() {
@@ -303,16 +379,23 @@ impl AgentUi {
                     tool: call.get("tool_name").and_then(J::as_str).unwrap_or_default().to_string(),
                     args: Content::for_text(&args.to_string(), "application/json", self.store()),
                 },
+                pictures: Vec::new(),
             });
         }
         out
+    }
+
+    /// A picture's bytes: from memory, or from the file a page named.
+    fn picture(&self, hash: &str) -> Option<Arc<Vec<u8>>> {
+        let file = self.picture_files.lock().unwrap_or_else(|e| e.into_inner()).get(hash).map(str::to_string);
+        file.map_or_else(|| pictures::bytes(hash), |file| pictures::load(std::path::Path::new(&file), hash))
     }
 
     /// `silk.blob.get`: one range of at most 256 KiB.
     pub fn blob_get(&self, params: BlobGet) -> Result<BlobChunk, RpcError> {
         params.check().map_err(|e| RpcError::new(RpcError::LIMIT, e.to_string()))?;
         let hash = params.hash.as_str().to_string();
-        if let Some(bytes) = self.blobs.get(&hash) {
+        if let Some(bytes) = self.blobs.get(&hash).or_else(|| self.picture(&hash)) {
             let size = bytes.len() as u64;
             if params.offset > size {
                 return Err(RpcError::new(
@@ -349,12 +432,92 @@ impl AgentUi {
 
     // ── composer ─────────────────────────────────────────────────────────
 
+    /// `silk.blob.put`: one piece of a file the next prompt will name.
+    ///
+    /// Pieces come in order; the last one is answered with the file's hash.
+    /// What the file is, is read from its bytes: the caller's word for it only
+    /// has to agree.
+    pub fn blob_put(&self, params: BlobPut) -> Result<BlobStored, RpcError> {
+        let piece = params.bytes().map_err(|e| RpcError::new(RpcError::LIMIT, e.to_string()))?;
+        let mut uploads = self.uploads.lock().unwrap_or_else(|e| e.into_inner());
+        if params.offset == 0 {
+            uploads.retain(|upload| upload.id != params.upload);
+            while uploads.len() >= UPLOADS_LIMIT {
+                uploads.pop_front();
+            }
+            uploads.push_back(Upload {
+                id: params.upload.clone(),
+                mime: params.mime.clone(),
+                size: params.size,
+                bytes: Vec::new(),
+            });
+        }
+        let Some(at) = uploads.iter().position(|upload| upload.id == params.upload) else {
+            return Err(RpcError::new(RpcError::LIMIT, "the first piece of this file is missing"));
+        };
+        let upload = &mut uploads[at];
+        if upload.bytes.len() as u64 != params.offset || upload.size != params.size {
+            uploads.remove(at);
+            return Err(RpcError::new(RpcError::LIMIT, "the pieces of this file are out of order"));
+        }
+        upload.bytes.extend_from_slice(&piece);
+        let received = upload.bytes.len() as u64;
+        if received < upload.size {
+            return Ok(BlobStored { received, blob: None });
+        }
+        let Some(upload) = uploads.remove(at) else {
+            return Err(RpcError::internal("the file was lost"));
+        };
+        drop(uploads);
+        let refused = |why: String| RpcError::new(RpcError::REFUSED, why);
+        let blob = if upload.mime.starts_with("image/") {
+            let picture = pictures::put("picture", &upload.bytes).map_err(refused)?;
+            if picture.mime != upload.mime {
+                return Err(refused(format!("this file is {}, not {}", picture.mime, upload.mime)));
+            }
+            BlobHash::parse(&picture.blob).map_err(|e| RpcError::internal(e.to_string()))?
+        } else if upload.mime.starts_with("text/") && std::str::from_utf8(&upload.bytes).is_ok() {
+            self.blobs.put(&upload.bytes)
+        } else {
+            return Err(refused(format!("an agent takes pictures and text files, not {}", upload.mime)));
+        };
+        Ok(BlobStored { received, blob: Some(blob) })
+    }
+
+    /// What an attachment adds to the prompt: a picture's reference, or the
+    /// file's name and its text.
+    fn attached(&self, attachment: &ui::Attachment) -> Result<String, RpcError> {
+        let Content::Blob(blob) = &attachment.content else {
+            return Ok(format!("[{}]\n{}", attachment.name, attachment.content.shown()));
+        };
+        let hash = blob.blob.as_str();
+        if let Some(bytes) = pictures::bytes(hash) {
+            let picture = pictures::put(&attachment.name, &bytes)
+                .map_err(|why| RpcError::new(RpcError::REFUSED, why))?;
+            return Ok(picture.reference());
+        }
+        let Some(bytes) = self.blobs.get(hash) else {
+            return Err(RpcError::new(
+                RpcError::UNKNOWN_BLOB,
+                format!("{} is no longer here; attach it again", attachment.name),
+            ));
+        };
+        Ok(format!("[{}]\n{}", attachment.name, String::from_utf8_lossy(&bytes)))
+    }
+
     /// `silk.prompt.submit`: into the live run's queue, or the agent's next run.
+    ///
+    /// Weave names a node to this plugin only when it runs. A message to one
+    /// that has not run yet waits here, and the empty answer asks the window to
+    /// start the node, which then runs with this message and not with its own
+    /// prompt.
     pub fn prompt_submit(&self, params: PromptSubmit) -> Result<Submitted, RpcError> {
-        let node = self.node(&params.uid)?;
         let mut text = params.text.clone();
         for attachment in &params.attachments {
-            text.push_str(&format!("\n\n[{}]\n{}", attachment.name, attachment.content.shown()));
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&self.attached(attachment)?);
         }
         if text.trim().is_empty() {
             return Err(RpcError::params("silk.prompt.submit needs text"));
@@ -364,21 +527,66 @@ impl AgentUi {
             SubmitMode::Steer => silk_core::Mode::Steer,
             SubmitMode::Interrupt => silk_core::Mode::Interrupt,
         };
+        let prompt = json!({"text": text, "mode": mode.as_str()});
+        let node = match self.nodes.by_uid(&params.uid) {
+            Some(node) => node,
+            None => {
+                self.hold_first(&params.uid, prompt.clone());
+                // The node may have run for the first time just now. Then either
+                // it took the message, or the message is still here.
+                match self.nodes.by_uid(&params.uid) {
+                    Some(node) if self.first_prompt(&params.uid).is_some() => node,
+                    _ => return Ok(Submitted::default()),
+                }
+            }
+        };
         let runs = self.runtime.runs.by_node(&NodeUid::from(node.uid.as_str()));
         if let Some(run) = runs.first() {
-            let item = run.control().post(&text, mode);
-            return Ok(Submitted {
-                run: Some(run.run_id().to_string()),
-                queued: item.map(|id| id.to_string()),
-            });
+            if let Some(item) = run.control().post(&text, mode) {
+                return Ok(Submitted { run: Some(run.run_id().to_string()), queued: Some(item.to_string()) });
+            }
         }
-        let outcome = self.pulse_run(&node, json!({"text": text, "mode": mode.as_str()}))?;
+        // A run that gave its last answer is still being saved, and its state
+        // would replace this message: wait for that first.
+        let patience = Instant::now() + SETTLE;
+        while node.live().token.is_some() && Instant::now() < patience {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let outcome = self.pulse_run(&node, prompt)?;
         if outcome == ActionOutcome::Reevaluate {
             if let Some(doc_uid) = node.doc_uid() {
-                self.trigger(doc_uid)?;
+                match self.trigger(doc_uid) {
+                    Ok(()) => {}
+                    // Weave does not let a plugin run nodes. The prompt waits
+                    // in the agent; no run and no queue item in the answer
+                    // asks the window to start the node.
+                    Err(e) if e.code == RpcError::NOT_GRANTED => return Ok(Submitted::default()),
+                    Err(e) => return Err(e),
+                }
             }
         }
         Ok(Submitted { run: None, queued: Some("next".to_string()) })
+    }
+
+    /// Keep *prompt* for node *uid*; a newer one joins it.
+    fn hold_first(&self, uid: &str, prompt: J) {
+        let mut held = self.first_prompts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, before)) = held.iter_mut().find(|(of, _)| of == uid) {
+            let text = |p: &J| p["text"].as_str().unwrap_or_default().to_string();
+            before["text"] = json!(format!("{}\n\n{}", text(before), text(&prompt)));
+            return;
+        }
+        if held.len() >= FIRST_PROMPTS_LIMIT {
+            held.pop_front();
+        }
+        held.push_back((uid.to_string(), prompt));
+    }
+
+    /// The message waiting for node *uid*'s first run, as its `run` pulse.
+    pub fn first_prompt(&self, uid: &str) -> Option<J> {
+        let mut held = self.first_prompts.lock().unwrap_or_else(|e| e.into_inner());
+        let at = held.iter().position(|(of, _)| of == uid)?;
+        held.remove(at).map(|(_, prompt)| prompt)
     }
 
     fn pulse_run(&self, node: &SilkNode, payload: J) -> Result<ActionOutcome, RpcError> {
@@ -393,10 +601,10 @@ impl AgentUi {
         let now = state_text(slot.kernel.as_ref());
         if now != slot.host_state {
             if let (Some(out), Some(text)) = (&self.out, &now) {
-                let frame = json!({"op": "set_state", "instance": node.instance, "state": text});
-                if out.send(&frame, &[]) {
-                    slot.host_state = now;
-                }
+                // `host_state` stays as it was: a host with no compute running
+                // for this node may drop the frame, and its next compute then
+                // brings the old state, which must not wipe the new prompt.
+                out.send(&json!({"op": "set_state", "instance": node.instance, "state": text}), &[]);
             }
         }
         Ok(outcome)
@@ -526,7 +734,7 @@ impl AgentUi {
             .iter()
             .map(|item| QueueItem {
                 id: item.id.to_string(),
-                text: item.text.clone(),
+                text: pictures::named(&item.text).0,
                 mode: match item.mode {
                     silk_core::Mode::Queue => QueueMode::Queue,
                     silk_core::Mode::Steer => QueueMode::Steer,
@@ -693,6 +901,18 @@ impl AgentUi {
     }
 }
 
+/// The pictures a saved turn lists beside its text.
+fn listed(message: &J) -> Vec<pictures::Picture> {
+    message
+        .get(silk_nodes::kinds::agent::PICTURES_KEY)
+        .and_then(J::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(J::as_str)
+        .flat_map(pictures::find)
+        .collect()
+}
+
 /// The open decisions as the contract's rows; only *uid*'s when given.
 pub fn decisions_of(runtime: &SilkRuntime, blobs: &BlobStore, uid: Option<&str>) -> Vec<ui::DecisionRequest> {
     runtime
@@ -769,18 +989,35 @@ impl AgentUiView {
         AgentUiView { inner, uid: uid.to_string(), runtime, blobs }
     }
 
-    /// A tool event on `events` as a transcript entry.
+    /// What `events` says that belongs in a transcript: the person's own words
+    /// and the tool calls. The answer itself streams as text.
     pub fn entry_of(event: &J, blobs: &BlobStore) -> Option<Entry> {
         let kind = event.get("type").and_then(J::as_str)?;
         let body = event.get("body").cloned().unwrap_or(J::Null);
         let text = |key: &str| body.get(key).and_then(J::as_str).unwrap_or_default().to_string();
         let id = format!("ev{}", event.get("seq").map(J::to_string).unwrap_or_default());
-        let at = event.get("ts").map(|ts| match ts {
-            J::String(text) => text.clone(),
-            other => other.to_string(),
+        // The loop's clock is epoch seconds; the contract's is RFC 3339.
+        let at = event.get("ts").and_then(|ts| match ts {
+            J::String(text) => Some(text.clone()),
+            other => other.as_f64().and_then(silk_ledger::time::iso_at),
         });
         let store = |bytes: &[u8]| blobs.put(bytes);
         match kind {
+            // What the person said: the run's prompt, and what they put in
+            // while it ran.
+            "run.prompt" | "run.steered" => {
+                let (said, pictures) = shown(Role::User, &text("text"));
+                Some(Entry {
+                    id: if kind == "run.prompt" { "prompt".to_string() } else { id },
+                    role: Role::User,
+                    at,
+                    body: EntryBody::Message {
+                        content: Content::for_text(&said, "text/plain", store),
+                        citations: Vec::new(),
+                    },
+                    pictures,
+                })
+            }
             "tool.call" => {
                 let args = body.get("tool_args").cloned().unwrap_or_else(|| json!({}));
                 Some(Entry {
@@ -792,6 +1029,7 @@ impl AgentUiView {
                         tool: text("tool_name"),
                         args: Content::for_text(&args.to_string(), "application/json", store),
                     },
+                    pictures: Vec::new(),
                 })
             }
             "tool.result" => {
@@ -801,6 +1039,7 @@ impl AgentUiView {
                     Some(J::Null) | None => text("error_message"),
                     Some(other) => other.to_string(),
                 };
+                let (result, pictures) = shown(Role::Tool, &result);
                 Some(Entry {
                     id,
                     role: Role::Tool,
@@ -811,6 +1050,7 @@ impl AgentUiView {
                         is_error,
                         content: Content::for_text(&result, "text/plain", store),
                     },
+                    pictures,
                 })
             }
             _ => None,
@@ -876,6 +1116,7 @@ mod tests {
             role: Role::User,
             at: None,
             body: EntryBody::Message { content: Content::inline(text), citations: Vec::new() },
+            pictures: Vec::new(),
         }
     }
 
@@ -913,6 +1154,7 @@ mod tests {
                 content: Content::Inline { text: big, mime: None },
                 citations: Vec::new(),
             },
+            pictures: Vec::new(),
         };
         let err = page("s".into(), vec![entry("e0", "ok"), oversized], None, None).unwrap_err();
         assert_eq!(err.code, RpcError::LIMIT);
@@ -925,6 +1167,7 @@ mod tests {
         let call = json!({"type": "tool.call", "seq": 3, "ts": 1.5,
             "body": {"tool_name": "read_file", "tool_args": {"path": "a"}, "call_id": "c1"}});
         let entry = AgentUiView::entry_of(&call, &blobs).unwrap();
+        assert_eq!(entry.at.as_deref(), Some("1970-01-01T00:00:01.500Z"), "the contract's RFC 3339");
         assert!(matches!(entry.body, EntryBody::ToolCall { ref tool, .. } if tool == "read_file"));
         let big = "z".repeat(10_000);
         let result = json!({"type": "tool.result", "seq": 4,
@@ -939,6 +1182,47 @@ mod tests {
             other => panic!("expected an offloaded result, got {other:?}"),
         }
         assert!(AgentUiView::entry_of(&json!({"type": "model.request"}), &blobs).is_none());
+    }
+
+    #[test]
+    fn what_the_person_said_becomes_their_message() {
+        let blobs = BlobStore::new();
+        for kind in ["run.prompt", "run.steered"] {
+            let event = json!({"type": kind, "seq": 7, "ts": 2.0, "body": {"text": "Look again"}});
+            let entry = AgentUiView::entry_of(&event, &blobs).unwrap();
+            assert_eq!(entry.role, Role::User);
+            assert!(
+                matches!(entry.body, EntryBody::Message { ref content, .. } if content.shown() == "Look again")
+            );
+            assert!(entry.at.is_some());
+        }
+    }
+
+    #[test]
+    fn a_picture_is_a_row_beside_the_words() {
+        let blobs = BlobStore::new();
+        let picture = pictures::put("cat.png", pictures::ONE_PIXEL).unwrap();
+        let said = format!("What is this?\n\n{}", picture.reference());
+        let event = json!({"type": "run.prompt", "seq": 1, "body": {"text": said}});
+        let entry = AgentUiView::entry_of(&event, &blobs).unwrap();
+        assert!(
+            matches!(entry.body, EntryBody::Message { ref content, .. } if content.shown() == "What is this?")
+        );
+        assert_eq!((entry.pictures[0].name.as_str(), entry.pictures[0].width), ("cat.png", 1));
+        assert_eq!(entry.pictures[0].blob.as_str(), picture.blob);
+
+        let answer =
+            json!({"content": "This file is a picture.", "picture": picture.reference()}).to_string();
+        let event =
+            json!({"type": "tool.result", "seq": 2, "body": {"tool_name": "view_file", "result": answer}});
+        let entry = AgentUiView::entry_of(&event, &blobs).unwrap();
+        assert_eq!(entry.pictures.len(), 1);
+        match entry.body {
+            EntryBody::ToolResult { content, .. } => {
+                assert!(content.shown().contains("[cat.png]") && !content.shown().contains("blob:"));
+            }
+            other => panic!("expected a result, got {other:?}"),
+        }
     }
 
     #[test]

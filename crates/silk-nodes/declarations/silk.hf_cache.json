@@ -104,7 +104,7 @@
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "filter models\u2026"
+      "placeholder": "filter models…"
     },
     {
       "kind": "choice",
@@ -280,7 +280,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "28 repos, 36 weight files (default). Picked cross-encoder/mmarco-mMiniLMv2-L12-H384-v1 > model.safetensors."
+      "default": "28 repos, 36 weight files (default). Picked cross-encoder/mmarco-mMiniLMv2-L12-H384-v1 > model.safetensors.",
+      "lines": 2
     }
   ],
   "state": {

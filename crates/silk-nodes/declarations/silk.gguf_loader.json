@@ -78,12 +78,42 @@
   },
   "controls": [
     {
-      "kind": "heading",
-      "text": "Model"
+      "kind": "x-weave.section",
+      "name": "section_model",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "model_path",
+        "mode"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Model",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "model_path"
+              },
+              {
+                "field": "mode"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "path",
       "name": "model_path",
+      "label": "Model file",
       "role": "BIDIRECTIONAL",
       "datatype": "filepath",
       "persisted": true,
@@ -98,6 +128,7 @@
     {
       "kind": "choice",
       "name": "mode",
+      "label": "Show",
       "description": "Show only the basic load rows or all advanced llama.cpp options.",
       "role": "INTERNAL",
       "datatype": "str",
@@ -117,12 +148,54 @@
       ]
     },
     {
-      "kind": "heading",
-      "text": "Resources"
+      "kind": "x-weave.section",
+      "name": "section_resources",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "gpu_layers_slider",
+        "gpu_layers",
+        "n_ctx_slider",
+        "n_ctx",
+        "pool_size"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Resources",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "gpu_layers_slider"
+              },
+              {
+                "field": "gpu_layers"
+              },
+              {
+                "field": "n_ctx_slider"
+              },
+              {
+                "field": "n_ctx"
+              },
+              {
+                "field": "pool_size"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "int",
       "name": "gpu_layers_slider",
+      "label": "GPU layers",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -135,6 +208,7 @@
     {
       "kind": "int",
       "name": "gpu_layers",
+      "label": "Exact GPU layers",
       "description": "Model layers to offload to the GPU; -1 offloads all supported layers.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -148,6 +222,7 @@
     {
       "kind": "int",
       "name": "n_ctx_slider",
+      "label": "Context (tokens)",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -160,6 +235,7 @@
     {
       "kind": "int",
       "name": "n_ctx",
+      "label": "Exact context",
       "description": "Context window in tokens the llama-server pool is started with.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -173,6 +249,7 @@
     {
       "kind": "int",
       "name": "pool_size",
+      "label": "Slots",
       "description": "Number of concurrent sequence slots in the KV pool.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -184,12 +261,50 @@
       "suffix": ""
     },
     {
-      "kind": "heading",
-      "text": "Runtime"
+      "kind": "x-weave.section",
+      "name": "section_runtime",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "n_threads_slider",
+        "n_threads",
+        "seed",
+        "n_batch"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Runtime",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "n_threads_slider"
+              },
+              {
+                "field": "n_threads"
+              },
+              {
+                "field": "seed"
+              },
+              {
+                "field": "n_batch"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "int",
       "name": "n_threads_slider",
+      "label": "CPU threads",
       "description": "Python took the top of this range from the machine's CPU count; a declaration cannot, so it states the ceiling `n_threads` itself holds and `compute` keeps the value inside the file's own limits.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -202,6 +317,7 @@
     {
       "kind": "int",
       "name": "n_threads",
+      "label": "Exact CPU threads",
       "description": "CPU threads for inference; -1 lets llama.cpp choose.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -215,6 +331,7 @@
     {
       "kind": "int",
       "name": "seed",
+      "label": "Seed",
       "description": "Sampling seed; -1 uses a random seed.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -228,6 +345,7 @@
     {
       "kind": "int",
       "name": "n_batch",
+      "label": "Batch (tokens)",
       "description": "Prompt batch size in tokens.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -239,8 +357,49 @@
       "suffix": ""
     },
     {
-      "kind": "heading",
-      "text": "Features"
+      "kind": "x-weave.section",
+      "name": "section_features",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "embedding",
+        "enable_mmproj",
+        "mmproj_path",
+        "enable_mtp",
+        "mtp_draft_tokens"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Features",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "embedding"
+              },
+              {
+                "field": "enable_mmproj"
+              },
+              {
+                "field": "mmproj_path"
+              },
+              {
+                "field": "enable_mtp"
+              },
+              {
+                "field": "mtp_draft_tokens"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "bool",
@@ -250,7 +409,7 @@
       "datatype": "bool",
       "persisted": true,
       "default": false,
-      "text": ""
+      "text": "Embeddings instead of chat"
     },
     {
       "kind": "bool",
@@ -260,11 +419,12 @@
       "datatype": "bool",
       "persisted": true,
       "default": false,
-      "text": ""
+      "text": "Vision"
     },
     {
       "kind": "path",
       "name": "mmproj_path",
+      "label": "Vision file",
       "role": "BIDIRECTIONAL",
       "datatype": "filepath",
       "persisted": true,
@@ -284,11 +444,12 @@
       "datatype": "bool",
       "persisted": true,
       "default": false,
-      "text": ""
+      "text": "Predict several tokens at once"
     },
     {
       "kind": "int",
       "name": "mtp_draft_tokens",
+      "label": "Draft tokens",
       "description": "Number of draft tokens to predict per step when MTP is enabled.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -300,8 +461,37 @@
       "suffix": ""
     },
     {
-      "kind": "heading",
-      "text": "Performance"
+      "kind": "x-weave.section",
+      "name": "section_performance",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "flash_attn",
+        "use_mmap"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Performance",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "flash_attn"
+              },
+              {
+                "field": "use_mmap"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "bool",
@@ -311,7 +501,7 @@
       "datatype": "bool",
       "persisted": true,
       "default": false,
-      "text": ""
+      "text": "Flash attention"
     },
     {
       "kind": "bool",
@@ -321,15 +511,45 @@
       "datatype": "bool",
       "persisted": true,
       "default": true,
-      "text": ""
+      "text": "Read the model file on demand"
     },
     {
-      "kind": "heading",
-      "text": "KV cache"
+      "kind": "x-weave.section",
+      "name": "section_kv_cache",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "type_k",
+        "type_v"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "KV cache",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "type_k"
+              },
+              {
+                "field": "type_v"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "choice",
       "name": "type_k",
+      "label": "Keys",
       "description": "KV cache type for keys.",
       "role": "INTERNAL",
       "datatype": "str",
@@ -361,6 +581,7 @@
     {
       "kind": "choice",
       "name": "type_v",
+      "label": "Values",
       "description": "KV cache type for values.",
       "role": "INTERNAL",
       "datatype": "str",
@@ -390,12 +611,50 @@
       ]
     },
     {
-      "kind": "heading",
-      "text": "Prompt cache"
+      "kind": "x-weave.section",
+      "name": "section_prompt_cache",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "prompt_cache",
+        "prompt_cache_all",
+        "prompt_cache_ro",
+        "clear_on_return"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Prompt cache",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "prompt_cache"
+              },
+              {
+                "field": "prompt_cache_all"
+              },
+              {
+                "field": "prompt_cache_ro"
+              },
+              {
+                "field": "clear_on_return"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "path",
       "name": "prompt_cache",
+      "label": "Cache file",
       "role": "BIDIRECTIONAL",
       "datatype": "filepath",
       "persisted": true,
@@ -415,7 +674,7 @@
       "datatype": "bool",
       "persisted": true,
       "default": false,
-      "text": ""
+      "text": "Keep every request"
     },
     {
       "kind": "bool",
@@ -425,7 +684,7 @@
       "datatype": "bool",
       "persisted": true,
       "default": false,
-      "text": ""
+      "text": "Only read the cache"
     },
     {
       "kind": "bool",
@@ -435,11 +694,40 @@
       "datatype": "bool",
       "persisted": true,
       "default": true,
-      "text": ""
+      "text": "Clear when a slot comes back"
     },
     {
-      "kind": "heading",
-      "text": "Slots"
+      "kind": "x-weave.section",
+      "name": "section_slots",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "session_affinity",
+        "cram"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Slots",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "session_affinity"
+              },
+              {
+                "field": "cram"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "bool",
@@ -449,11 +737,12 @@
       "datatype": "bool",
       "persisted": true,
       "default": true,
-      "text": ""
+      "text": "Same slot for a conversation"
     },
     {
       "kind": "int",
       "name": "cram",
+      "label": "Extra tokens per slot",
       "description": "Maximum crammed tokens per slot; 0 disables cramming.",
       "role": "INTERNAL",
       "datatype": "int",
@@ -471,7 +760,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Select a model to estimate VRAM."
+      "default": "Select a model to estimate VRAM.",
+      "lines": 3
     },
     {
       "kind": "progress",

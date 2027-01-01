@@ -23,6 +23,9 @@ tokio = { workspace = true, features = ["sync", "time", "macros", "rt"] }
 futures.workspace = true
 async-trait.workspace = true
 regex.workspace = true
+# `pictures`: a picture's address is its hash.
+blake3.workspace = true
+imagesize.workspace = true
 # D10: `Role`'s word is a derive (`serialize_all = "snake_case"`) rather than a
 # match arm per variant, so serde and `as_str` say the same thing by
 # construction.

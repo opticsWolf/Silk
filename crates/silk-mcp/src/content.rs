@@ -9,14 +9,16 @@
 //! * **Structured content wins** when the server sent it: it is the
 //!   server's own machine-readable answer, and re-joining text blocks would
 //!   lose its shape.
-//! * **Binary content is described, not inlined.** An image block is
+//! * **Binary content is referred to, not inlined.** An image block is
 //!   base64 in the protocol and a hundred kilobytes in the transcript; the
-//!   model gets `[image: png, 4 MiB]`, and a run that wants the bytes reads
-//!   the resource (M-S10).
+//!   answer carries a [picture reference](silk_core::pictures) and the bytes
+//!   are kept beside it. What is no picture is described
+//!   (`[audio: audio/wav, 4 MiB]`).
 //! * **One budget for the whole result.** A server can send megabytes; the
 //!   [cap](CONTENT_CAP) keeps one call from turning into a context
 //!   explosion, and the truncation says so.
 
+use base64::Engine as _;
 use rmcp::model::{CallToolResult, ContentBlock, ResourceContents};
 
 /// The most text one MCP call may put in front of the model.
@@ -77,11 +79,14 @@ pub fn render(result: &CallToolResult) -> Rendered {
 pub fn resource_text(contents: &ResourceContents) -> String {
     match contents {
         ResourceContents::TextResourceContents { text, .. } => text.clone(),
-        ResourceContents::BlobResourceContents { blob, mime_type, uri, .. } => format!(
-            "[{} resource {uri}: {} bytes of base64]",
-            mime_type.as_deref().unwrap_or("binary"),
-            blob.len()
-        ),
+        ResourceContents::BlobResourceContents { blob, mime_type, uri, .. } => picture_text(uri, blob)
+            .unwrap_or_else(|| {
+                format!(
+                    "[{} resource {uri}: {} bytes of base64]",
+                    mime_type.as_deref().unwrap_or("binary"),
+                    blob.len()
+                )
+            }),
         // A protocol version newer than this build's: say what it is rather
         // than pretend it is empty.
         _ => "[a resource kind this build does not know]".to_string(),
@@ -95,11 +100,26 @@ pub fn render_prompt_content(block: &ContentBlock) -> String {
     block_text(block)
 }
 
+/// Keep a picture a server sent; the reference that stands for it. `None` when
+/// the bytes are no picture Silk shows, or too large a one.
+fn picture_text(name: &str, encoded: &str) -> Option<String> {
+    // Checked before decoding: a server's megabytes are its own idea.
+    if encoded.len() / 4 * 3 > silk_core::pictures::MAX_BYTES + 3 {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded.trim()).ok()?;
+    silk_core::pictures::put(name, &bytes).ok().map(|picture| picture.reference())
+}
+
 fn block_text(block: &ContentBlock) -> String {
     match block {
         ContentBlock::Text(text) => text.text.clone(),
         ContentBlock::Image(image) => {
-            format!("[image: {}{}]", image.mime_type, size_hint(image.data.len(), 4, 3))
+            let kind = image.mime_type.rsplit('/').next().unwrap_or("png");
+            let kind = if kind.starts_with("svg") { "svg" } else { kind };
+            picture_text(&format!("picture.{kind}"), &image.data).unwrap_or_else(|| {
+                format!("[image: {}{}]", image.mime_type, size_hint(image.data.len(), 4, 3))
+            })
         }
         ContentBlock::Audio(audio) => {
             format!("[audio: {}{}]", audio.mime_type, size_hint(audio.data.len(), 4, 3))
@@ -203,6 +223,19 @@ mod tests {
         assert_eq!(rendered.text, "[image: image/png, 3 B]");
         let audio = ContentBlock::Audio(rmcp::model::AudioContent::new("AAAA", "audio/wav"));
         assert_eq!(render(&text_result(vec![audio])).text, "[audio: audio/wav, 3 B]");
+    }
+
+    #[test]
+    fn a_picture_is_kept_and_referred_to() {
+        let data = base64::engine::general_purpose::STANDARD.encode(silk_core::pictures::ONE_PIXEL);
+        let image = ContentBlock::Image(rmcp::model::ImageContent::new(data, "image/png"));
+        let text = render(&text_result(vec![image])).text;
+        let found = silk_core::pictures::find(&text);
+        assert_eq!((found[0].name.as_str(), found[0].mime.as_str()), ("picture.png", "image/png"));
+        assert_eq!(
+            silk_core::pictures::bytes(&found[0].blob).unwrap().as_slice(),
+            silk_core::pictures::ONE_PIXEL
+        );
     }
 
     #[test]

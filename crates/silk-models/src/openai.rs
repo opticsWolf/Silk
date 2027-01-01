@@ -386,39 +386,74 @@ impl OpenAiCompat {
     }
 }
 
+/// A history as `chat/completions` rows.
+///
+/// A `tool` row takes text only in this shape, so the pictures tools answered
+/// with follow in one user row — after the last answer of the batch, because
+/// every call must be answered before anybody else speaks.
 fn messages_json(messages: &[crate::client::WireMessage]) -> Vec<J> {
-    messages
-        .iter()
-        .map(|m| {
-            let mut row = serde_json::Map::new();
-            row.insert("role".into(), json!(m.role));
-            row.insert("content".into(), json!(m.content));
-            if !m.tool_calls.is_empty() {
-                let calls: Vec<J> = m
-                    .tool_calls
-                    .iter()
-                    .map(|c| {
-                        json!({
-                            "id": c.call_id,
-                            "type": "function",
-                            "function": {
-                                "name": c.tool_name,
-                                "arguments": serde_json::to_string(&c.tool_args).unwrap_or_else(|_| "{}".into()),
-                            }
-                        })
-                    })
-                    .collect();
-                row.insert("tool_calls".into(), json!(calls));
-            }
-            if let Some(id) = &m.tool_call_id {
-                row.insert("tool_call_id".into(), json!(id));
-            }
-            if let Some(name) = &m.name {
-                row.insert("name".into(), json!(name));
-            }
-            J::Object(row)
-        })
-        .collect()
+    let mut rows = Vec::with_capacity(messages.len());
+    let mut waiting: Vec<J> = Vec::new();
+    for message in messages {
+        let tool = message.role == "tool";
+        if !tool && !waiting.is_empty() {
+            rows.push(pictures_row(std::mem::take(&mut waiting)));
+        }
+        rows.push(message_json(message));
+        if tool {
+            waiting.extend(message.images.iter().map(image_part));
+        }
+    }
+    if !waiting.is_empty() {
+        rows.push(pictures_row(waiting));
+    }
+    rows
+}
+
+fn image_part(image: &crate::client::WireImage) -> J {
+    json!({"type": "image_url", "image_url": {"url": image.data_url()}})
+}
+
+fn pictures_row(images: Vec<J>) -> J {
+    let mut parts = vec![json!({"type": "text", "text": "The pictures from the tool results above:"})];
+    parts.extend(images);
+    json!({"role": "user", "content": parts})
+}
+
+fn message_json(m: &crate::client::WireMessage) -> J {
+    let mut row = serde_json::Map::new();
+    row.insert("role".into(), json!(m.role));
+    if m.images.is_empty() || m.role == "tool" {
+        row.insert("content".into(), json!(m.content));
+    } else {
+        let mut parts = vec![json!({"type": "text", "text": m.content})];
+        parts.extend(m.images.iter().map(image_part));
+        row.insert("content".into(), json!(parts));
+    }
+    if !m.tool_calls.is_empty() {
+        let calls: Vec<J> = m
+            .tool_calls
+            .iter()
+            .map(|c| {
+                json!({
+                    "id": c.call_id,
+                    "type": "function",
+                    "function": {
+                        "name": c.tool_name,
+                        "arguments": serde_json::to_string(&c.tool_args).unwrap_or_else(|_| "{}".into()),
+                    }
+                })
+            })
+            .collect();
+        row.insert("tool_calls".into(), json!(calls));
+    }
+    if let Some(id) = &m.tool_call_id {
+        row.insert("tool_call_id".into(), json!(id));
+    }
+    if let Some(name) = &m.name {
+        row.insert("name".into(), json!(name));
+    }
+    J::Object(row)
 }
 
 /// The question a causal reranker answers, in the shape Qwen3 expects.

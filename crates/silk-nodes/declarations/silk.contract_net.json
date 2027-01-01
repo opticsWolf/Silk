@@ -9,7 +9,7 @@
     "class": "Silk AI",
     "subclass": "Topology",
     "summary": "Announces a task to bidders, collects bids and awards the contract.",
-    "description": "Announces a task to the bidders, collects one bid from each and awards the contract: with a model wired every bidder's offer is written by it, and without one a capability score decides \u2014 the bidders whose skills the task names, minus what they cost.",
+    "description": "Announces a task to the bidders, collects one bid from each and awards the contract: with a model wired every bidder's offer is written by it, and without one a capability score decides — the bidders whose skills the task names, minus what they cost.",
     "tags": [
       "silk",
       "contract-net",
@@ -102,8 +102,9 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014",
-      "description": "Winner, winning score and whether the model or score awarded bids."
+      "default": "—",
+      "description": "Winner, winning score and whether the model or score awarded bids.",
+      "lines": 2
     }
   ],
   "state": {

@@ -9,7 +9,7 @@
 //! * a declaration is served as `silk-nodes` wrote it, with its
 //!   `state.signature` computed by [`weave_node::finalize_declaration`], so the
 //!   host checks the same shape it will receive values for;
-//! * an agent kind (one with a `decision` display) gains the weave-agent-ui
+//! * an agent kind ([`AGENTS`]) gains the weave-agent-ui
 //!   `transcript` output, which carries [`TranscriptDelta`] stream frames
 //!   (plan §9.3) — text as it streams, and one entry per tool call and result;
 //! * values cross as JSON: a `weave_node::Value` becomes a `serde_json::Value`
@@ -40,23 +40,50 @@ pub fn make(kind: &str) -> Option<Box<dyn SilkKernel>> {
     entry(kind).map(|entry| (entry.make)())
 }
 
-/// Whether *declaration* is an agent's: it shows decisions, so it gets the
-/// weave-agent-ui surfaces.
-pub fn is_agent_declaration(declaration: &J) -> bool {
-    declaration.get("controls").and_then(J::as_array).is_some_and(|controls| {
-        controls.iter().any(|c| c.get("name").and_then(J::as_str) == Some("decision"))
-    })
-}
+/// The kinds that run an agent for a person: they stream a transcript and raise
+/// decisions, so they get the weave-agent-ui surfaces.
+const AGENTS: &[&str] = &["silk.agent", "silk.orchestrator"];
 
 /// Whether *kind* is an agent kind.
 pub fn is_agent_kind(kind: &str) -> bool {
-    entry(kind).is_some_and(|entry| is_agent_declaration(&entry.declaration()))
+    AGENTS.contains(&kind)
+}
+
+/// The kinds that wait for a person, a model, a download or another program,
+/// and answer in `compute`. The host sends one ordinary request at a time and
+/// some of them from its window's thread, so such a compute must not hold the
+/// line: the service runs these beside it and reports them as detached runs.
+/// (The agent kinds detach by themselves.)
+const SLOW: &[&str] = &[
+    "silk.acp_agent",
+    "silk.classifier",
+    "silk.contract_net",
+    "silk.converter_settings",
+    "silk.debate",
+    "silk.document_converter",
+    "silk.excel_converter",
+    "silk.gguf_loader",
+    "silk.graph_invoke",
+    "silk.hf_download",
+    "silk.human_gate",
+    "silk.jats_converter",
+    "silk.map",
+    "silk.mcp_server",
+    "silk.sub_agent",
+    "silk.toolchain",
+    "silk.verify_gate",
+    "silk.vram_manager",
+];
+
+/// Whether *kind* may take long enough that it must not hold the line.
+pub fn is_slow_kind(kind: &str) -> bool {
+    SLOW.contains(&kind)
 }
 
 /// *entry*'s declaration as this plugin serves it.
 pub fn declaration(entry: &KindEntry) -> J {
     let mut decl = entry.declaration();
-    if is_agent_declaration(&decl) {
+    if is_agent_kind(entry.id) {
         if let Some(outputs) = decl.pointer_mut("/ports/outputs").and_then(J::as_array_mut) {
             if !outputs.iter().any(|p| p.get("name").and_then(J::as_str) == Some(TRANSCRIPT_PORT)) {
                 outputs.push(json!({
@@ -150,6 +177,14 @@ mod tests {
             assert!(outputs.iter().any(|p| p["name"] == TRANSCRIPT_PORT), "{kind}");
         }
         assert!(!is_agent_kind("silk.chat_display"));
+    }
+
+    #[test]
+    fn every_slow_kind_exists_and_is_no_agent() {
+        for kind in SLOW {
+            assert!(entry(kind).is_some(), "{kind}");
+            assert!(!is_agent_kind(kind), "{kind} detaches by itself");
+        }
     }
 
     #[test]

@@ -1,0 +1,2739 @@
+{
+ "format": "weave-document-1",
+ "groups": [
+  {
+   "uuid": "743cda47-d1b5-4069-93c3-7a420aee3f03",
+   "members": [
+    "5b8e86c1-c205-4293-b5c1-4461bd50e5e9",
+    "1bb7f473-2999-455f-928b-e5787bf1f522",
+    "d2067ab9-1afc-4bd9-8ae2-65102f44b3cb",
+    "ad080a34-6a23-4501-aa03-952bc8d12dc3",
+    "ff41b19f-50a0-41f7-b1ae-cc8e1b01e53e",
+    "6eea6b66-6009-4d8c-afe9-c17087e39c9e",
+    "a36e9a5c-a85a-497f-937e-0a257facd21e",
+    "48ec808d-8c80-4659-bf4a-77b2431572ff",
+    "f28e2dea-7604-486b-a21b-6c7a2d5bf68d",
+    "b5e8dfa1-a3fb-4442-b60d-3d20ab3e78e0",
+    "2eaa6640-d421-47c7-9d92-316555e54321",
+    "1dbe40ba-60eb-46e0-a23d-5f53c9cbd4c6",
+    "57915c4e-f553-4faf-a125-2199fef5bd58",
+    "e7b6b320-bda0-4c40-a6f8-d9aff4c89bf1",
+    "2ea73bfb-6325-42b7-89a3-52052046e13a"
+   ],
+   "title": "Agents"
+  },
+  {
+   "uuid": "1e302169-be7d-41b1-893c-135b3e2596fd",
+   "members": [
+    "682f104d-a9fb-4837-b976-6abde3d2a35e",
+    "89eb4a91-2cd6-4ec8-b4b6-8f4d98760152",
+    "fd8d80cb-651c-44d1-8719-1af2209a2b22",
+    "0816a44b-d565-4761-9233-973579b8745e",
+    "3da4b36b-6e57-4a59-b834-feb8b3564429",
+    "f4f000e4-fe08-452a-86e3-b072c7ac2926"
+   ],
+   "title": "Topology"
+  },
+  {
+   "uuid": "a1c55bbc-9b61-4e43-ae89-26c525195470",
+   "members": [
+    "fe33cdc5-7bff-45bc-af0c-1478aec8448d",
+    "6220ee9e-5021-40b7-a44c-582af2c55cd2",
+    "fd5e5ac4-8c34-4b24-9ddb-2ac7c0d62fa1",
+    "b0278027-58ee-43dd-9a8d-b42b0bb542e2",
+    "a1dc8a24-6f45-4c09-b0fc-69ca4b7dd55e",
+    "3200f202-6db3-4af8-8281-835e020eec40",
+    "3093b2c4-57ca-4fb1-ac80-9c4becd38e82",
+    "27c1a366-0651-454b-8744-e3ee5d59d726",
+    "159c9ea1-75c4-465d-9e85-488e6114b201",
+    "90d1d283-0833-43d2-981b-f840ef381f49",
+    "1e5ab687-0f08-4dce-83b9-a9f1f7f4d8ea",
+    "7de3a92b-a1ad-41c3-add0-99c3d43f9a1d",
+    "9b6c8b36-b78f-4f44-9355-44fd540a5a10",
+    "ccd01a49-3cb9-4660-a6af-7537cd0effc6"
+   ],
+   "title": "Loaders"
+  },
+  {
+   "uuid": "92471c11-2596-48ac-8037-62306ab0e3a3",
+   "members": [
+    "fa99b467-de10-42c2-92a5-54321b40f50a",
+    "42052080-6727-4a94-b5c2-e5f14b644c29",
+    "08624261-f9ef-4501-952b-3060e7fb2529",
+    "3ef3e8ca-32e7-416e-8103-6b65eacf7e09",
+    "bdad672f-a092-4aca-a8c6-2998adb2f986"
+   ],
+   "title": "Display"
+  },
+  {
+   "uuid": "2be4d346-96fb-4299-aefd-5ebcc89054a3",
+   "members": [
+    "afa39833-63ae-4515-a88e-1a9db7ca928f",
+    "b789ae5f-c10b-402f-a7d5-cf2b3241c427",
+    "bad3b595-ede8-428d-b7f8-b853e7513427",
+    "fca1ecbd-4fce-49ca-8969-1015781bdc7c"
+   ],
+   "title": "Documents"
+  },
+  {
+   "uuid": "c77cd1eb-9788-4b0c-82fb-6b62046f8005",
+   "members": [
+    "407edf14-0b1f-4976-8915-bb76dd34a285",
+    "c7f00108-e193-41ed-a78c-28abdbaf073e",
+    "fb93865c-96b7-41c6-8624-0536114973c2",
+    "1395587c-7b69-43a3-8f7c-2cbc809f6733",
+    "ae62569f-e06b-4a5d-bbbb-a05993965a66",
+    "ac768d4d-c964-4641-a6b7-682914c1b9db"
+   ],
+   "title": "Memory, knowledge, tools"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "5b8e86c1-c205-4293-b5c1-4461bd50e5e9",
+   "class": "silk.toolbox",
+   "document": {
+    "uid": "5b8e86c1-c205-4293-b5c1-4461bd50e5e9",
+    "class": "silk.toolbox",
+    "title": "Silk ToolBox",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "sandbox_roots",
+      "dirpath_list"
+     ],
+     [
+      "toolchains",
+      "toolchains"
+     ],
+     [
+      "mcp",
+      "mcp_servers"
+     ],
+     [
+      "plan",
+      "silk_plan"
+     ],
+     [
+      "embedding_model",
+      "model_handle"
+     ],
+     [
+      "knowledge",
+      "okf_graph"
+     ]
+    ],
+    "outputs": [
+     [
+      "toolbox",
+      "silk_toolbox"
+     ],
+     [
+      "root_paths",
+      "dirpath_list"
+     ]
+    ],
+    "params": {
+     "max_read_kib": 512,
+     "placeable_nodes": [],
+     "knowledge_level": "write",
+     "node_dev_promote_root": "",
+     "context_ingest_before": "ask",
+     "hooks_config": [
+      "auto_compact",
+      "classify_ingest",
+      "findings_gate",
+      "log_tool_calls",
+      "prose_question",
+      "redact_secrets",
+      "remember",
+      "spill",
+      "task_drift",
+      "timing",
+      "usage_meter"
+     ],
+     "category_filter": "all_categories",
+     "enabled_tools": [
+      "directory_tree",
+      "file_info",
+      "find_files",
+      "list_directory",
+      "read_file",
+      "ripgrep_search",
+      "search_files",
+      "view_file"
+     ]
+    }
+   }
+  },
+  {
+   "id": "1bb7f473-2999-455f-928b-e5787bf1f522",
+   "class": "silk.role",
+   "document": {
+    "uid": "1bb7f473-2999-455f-928b-e5787bf1f522",
+    "class": "silk.role",
+    "title": "Silk Role",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      500.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "instructions",
+      "string"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ]
+    ],
+    "outputs": [
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ]
+    ],
+    "params": {
+     "role_id": "role",
+     "instructions": "",
+     "max_rounds": 16,
+     "hooks_config": [],
+     "category_filter": "all_categories",
+     "allow_all": false,
+     "max_risk": "no_ceiling",
+     "checked_tools": []
+    }
+   }
+  },
+  {
+   "id": "d2067ab9-1afc-4bd9-8ae2-65102f44b3cb",
+   "class": "silk.ensemble",
+   "document": {
+    "uid": "d2067ab9-1afc-4bd9-8ae2-65102f44b3cb",
+    "class": "silk.ensemble",
+    "title": "Classifier Ensemble",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      2000.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "classifier_a",
+      "classifier_model"
+     ],
+     [
+      "classifier_b",
+      "classifier_model"
+     ],
+     [
+      "classifier_c",
+      "classifier_model"
+     ],
+     [
+      "judge_model",
+      "model_handle"
+     ],
+     [
+      "policy",
+      "string"
+     ],
+     [
+      "agreement",
+      "float"
+     ],
+     [
+      "mode",
+      "string"
+     ],
+     [
+      "tool_calls_per_run",
+      "int"
+     ]
+    ],
+    "outputs": [
+     [
+      "classifier",
+      "silk_classifier"
+     ],
+     [
+      "stats",
+      "dict"
+     ]
+    ],
+    "params": {
+     "policy": "cascade",
+     "agreement": 0.7,
+     "mode": "shadow",
+     "tool_calls_per_run": 100,
+     "bands": []
+    }
+   }
+  },
+  {
+   "id": "ad080a34-6a23-4501-aa03-952bc8d12dc3",
+   "class": "silk.orchestrator",
+   "document": {
+    "uid": "ad080a34-6a23-4501-aa03-952bc8d12dc3",
+    "class": "silk.orchestrator",
+    "title": "Silk Orchestrator",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1000.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "system_prompt",
+      "string"
+     ],
+     [
+      "user_prompt",
+      "string"
+     ],
+     [
+      "inbox",
+      "agent_message"
+     ],
+     [
+      "run",
+      "exec"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ],
+     [
+      "budget",
+      "string"
+     ],
+     [
+      "classifier",
+      "silk_classifier"
+     ],
+     [
+      "workers",
+      "silk_workers"
+     ],
+     [
+      "max_depth",
+      "int"
+     ]
+    ],
+    "outputs": [
+     [
+      "response",
+      "string"
+     ],
+     [
+      "outbox",
+      "agent_message"
+     ],
+     [
+      "events",
+      "events"
+     ],
+     [
+      "done",
+      "exec"
+     ],
+     [
+      "transcript",
+      "any"
+     ]
+    ],
+    "params": {
+     "budget": "",
+     "max_depth": 2,
+     "transcript_ledger": true
+    }
+   }
+  },
+  {
+   "id": "ff41b19f-50a0-41f7-b1ae-cc8e1b01e53e",
+   "class": "silk.agent",
+   "document": {
+    "uid": "ff41b19f-50a0-41f7-b1ae-cc8e1b01e53e",
+    "class": "silk.agent",
+    "title": "Silk Agent",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1000.0,
+      785.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "system_prompt",
+      "string"
+     ],
+     [
+      "user_prompt",
+      "string"
+     ],
+     [
+      "inbox",
+      "agent_message"
+     ],
+     [
+      "run",
+      "exec"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ],
+     [
+      "budget",
+      "string"
+     ],
+     [
+      "classifier",
+      "silk_classifier"
+     ]
+    ],
+    "outputs": [
+     [
+      "response",
+      "string"
+     ],
+     [
+      "outbox",
+      "agent_message"
+     ],
+     [
+      "events",
+      "events"
+     ],
+     [
+      "done",
+      "exec"
+     ],
+     [
+      "transcript",
+      "any"
+     ]
+    ],
+    "params": {
+     "budget": "",
+     "transcript_ledger": true
+    }
+   }
+  },
+  {
+   "id": "6eea6b66-6009-4d8c-afe9-c17087e39c9e",
+   "class": "silk.toolset",
+   "document": {
+    "uid": "6eea6b66-6009-4d8c-afe9-c17087e39c9e",
+    "class": "silk.toolset",
+    "title": "Silk ToolSet",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      650.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "toolbox",
+      "silk_toolbox"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ]
+    ],
+    "outputs": [
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ]
+    ],
+    "params": {
+     "knowledge_level": "as_toolbox",
+     "category_filter": "all_categories",
+     "allow_all": false,
+     "checked_tools": []
+    }
+   }
+  },
+  {
+   "id": "a36e9a5c-a85a-497f-937e-0a257facd21e",
+   "class": "silk.mcp_server",
+   "document": {
+    "uid": "a36e9a5c-a85a-497f-937e-0a257facd21e",
+    "class": "silk.mcp_server",
+    "title": "Silk MCP Server",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      2000.0,
+      700.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "mcp_in",
+      "mcp_servers"
+     ],
+     [
+      "server_id",
+      "string"
+     ],
+     [
+      "transport",
+      "string"
+     ],
+     [
+      "command",
+      "string"
+     ],
+     [
+      "args",
+      "string"
+     ],
+     [
+      "url",
+      "string"
+     ],
+     [
+      "credential",
+      "string"
+     ]
+    ],
+    "outputs": [
+     [
+      "mcp",
+      "mcp_servers"
+     ]
+    ],
+    "params": {
+     "server_id": "mcp",
+     "transport": "stdio",
+     "command": "",
+     "args": "",
+     "url": "",
+     "credential": ""
+    }
+   }
+  },
+  {
+   "id": "48ec808d-8c80-4659-bf4a-77b2431572ff",
+   "class": "silk.acp_agent",
+   "document": {
+    "uid": "48ec808d-8c80-4659-bf4a-77b2431572ff",
+    "class": "silk.acp_agent",
+    "title": "Silk ACP Agent",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1500.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "prompt",
+      "string"
+     ],
+     [
+      "cwd",
+      "dirpath"
+     ],
+     [
+      "command",
+      "string"
+     ],
+     [
+      "args",
+      "string"
+     ],
+     [
+      "env_passthrough",
+      "string"
+     ],
+     [
+      "timeout_s",
+      "int"
+     ]
+    ],
+    "outputs": [
+     [
+      "response",
+      "str"
+     ],
+     [
+      "session_id",
+      "str"
+     ],
+     [
+      "events",
+      "events"
+     ]
+    ],
+    "params": {
+     "prompt": "",
+     "cwd": "",
+     "command": "silk-cli",
+     "args": "acp",
+     "env_passthrough": "",
+     "timeout_s": 600
+    }
+   }
+  },
+  {
+   "id": "f28e2dea-7604-486b-a21b-6c7a2d5bf68d",
+   "class": "silk.worker",
+   "document": {
+    "uid": "f28e2dea-7604-486b-a21b-6c7a2d5bf68d",
+    "class": "silk.worker",
+    "title": "Silk Worker",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      500.0,
+      673.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "description",
+      "string"
+     ],
+     [
+      "budget",
+      "string"
+     ],
+     [
+      "workers_in",
+      "silk_workers"
+     ]
+    ],
+    "outputs": [
+     [
+      "workers",
+      "silk_workers"
+     ]
+    ],
+    "params": {
+     "worker_name": "",
+     "description": "",
+     "budget": ""
+    }
+   }
+  },
+  {
+   "id": "b5e8dfa1-a3fb-4442-b60d-3d20ab3e78e0",
+   "class": "silk.classifier",
+   "document": {
+    "uid": "b5e8dfa1-a3fb-4442-b60d-3d20ab3e78e0",
+    "class": "silk.classifier",
+    "title": "Silk Classifier",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      2000.0,
+      1282.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "classifier_model",
+      "classifier_model"
+     ],
+     [
+      "judge_model",
+      "model_handle"
+     ]
+    ],
+    "outputs": [
+     [
+      "classifier",
+      "silk_classifier"
+     ],
+     [
+      "stats",
+      "dict"
+     ]
+    ],
+    "params": {
+     "mode": "shadow",
+     "egress_allowed": false,
+     "tool_calls_per_run": 100,
+     "bands": []
+    }
+   }
+  },
+  {
+   "id": "2eaa6640-d421-47c7-9d92-316555e54321",
+   "class": "silk.sub_agent",
+   "document": {
+    "uid": "2eaa6640-d421-47c7-9d92-316555e54321",
+    "class": "silk.sub_agent",
+    "title": "Sub-Agent",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1500.0,
+      630.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "prompt",
+      "str"
+     ],
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "session",
+      "str"
+     ]
+    ],
+    "outputs": [
+     [
+      "response",
+      "str"
+     ],
+     [
+      "session_id",
+      "str"
+     ],
+     [
+      "transcript",
+      "list"
+     ]
+    ],
+    "params": {
+     "session": "",
+     "system_prompt": "",
+     "max_rounds": 4,
+     "reset": false
+    }
+   }
+  },
+  {
+   "id": "1dbe40ba-60eb-46e0-a23d-5f53c9cbd4c6",
+   "class": "silk.mcp_aggregator",
+   "document": {
+    "uid": "1dbe40ba-60eb-46e0-a23d-5f53c9cbd4c6",
+    "class": "silk.mcp_aggregator",
+    "title": "Silk MCP Aggregator",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      1220.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "mcp_in",
+      "mcp_servers"
+     ]
+    ],
+    "outputs": [
+     [
+      "mcp",
+      "mcp_servers"
+     ]
+    ],
+    "params": {
+     "checked_tools": []
+    }
+   }
+  },
+  {
+   "id": "57915c4e-f553-4faf-a125-2199fef5bd58",
+   "class": "silk.toolchain",
+   "document": {
+    "uid": "57915c4e-f553-4faf-a125-2199fef5bd58",
+    "class": "silk.toolchain",
+    "title": "Toolchain",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1500.0,
+      1400.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "toolchains",
+      "toolchains"
+     ]
+    ],
+    "outputs": [
+     [
+      "toolchains",
+      "toolchains"
+     ]
+    ],
+    "params": {
+     "kind": "python",
+     "executable": "",
+     "toolchain_entries": []
+    }
+   }
+  },
+  {
+   "id": "e7b6b320-bda0-4c40-a6f8-d9aff4c89bf1",
+   "class": "silk.task",
+   "document": {
+    "uid": "e7b6b320-bda0-4c40-a6f8-d9aff4c89bf1",
+    "class": "silk.task",
+    "title": "Silk Plan",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      500.0,
+      1197.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "root",
+      "string"
+     ],
+     [
+      "root_paths",
+      "dirpath_list"
+     ],
+     [
+      "plan_choice",
+      "string"
+     ],
+     [
+      "plan_name",
+      "string"
+     ]
+    ],
+    "outputs": [
+     [
+      "plan",
+      "silk_plan"
+     ]
+    ],
+    "params": {
+     "plan_choice": "new_plan",
+     "plan_name": ""
+    }
+   }
+  },
+  {
+   "id": "2ea73bfb-6325-42b7-89a3-52052046e13a",
+   "class": "silk.prompt",
+   "document": {
+    "uid": "2ea73bfb-6325-42b7-89a3-52052046e13a",
+    "class": "silk.prompt",
+    "title": "Silk Prompt",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1000.0,
+      1485.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [],
+    "outputs": [
+     [
+      "prompt",
+      "string"
+     ],
+     [
+      "chat",
+      "exec"
+     ]
+    ],
+    "params": {}
+   }
+  },
+  {
+   "id": "682f104d-a9fb-4837-b976-6abde3d2a35e",
+   "class": "silk.verify_gate",
+   "document": {
+    "uid": "682f104d-a9fb-4837-b976-6abde3d2a35e",
+    "class": "silk.verify_gate",
+    "title": "Verify Gate",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      1900.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "candidate",
+      "any"
+     ],
+     [
+      "criteria",
+      "str"
+     ],
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "exec_in",
+      "exec"
+     ]
+    ],
+    "outputs": [
+     [
+      "passed",
+      "bool"
+     ],
+     [
+      "result",
+      "str"
+     ],
+     [
+      "feedback",
+      "str"
+     ],
+     [
+      "attempts",
+      "int"
+     ]
+    ],
+    "params": {
+     "mode": "non_empty",
+     "pattern": "",
+     "max_retries": 2,
+     "system_prompt": ""
+    }
+   }
+  },
+  {
+   "id": "89eb4a91-2cd6-4ec8-b4b6-8f4d98760152",
+   "class": "silk.human_gate",
+   "document": {
+    "uid": "89eb4a91-2cd6-4ec8-b4b6-8f4d98760152",
+    "class": "silk.human_gate",
+    "title": "Human Gate",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      2470.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "payload",
+      "any"
+     ],
+     [
+      "trigger",
+      "exec"
+     ]
+    ],
+    "outputs": [
+     [
+      "approved",
+      "bool"
+     ],
+     [
+      "value",
+      "any"
+     ],
+     [
+      "comment",
+      "str"
+     ]
+    ],
+    "params": {
+     "title": "Approve this step",
+     "prompt": "",
+     "timeout_s": 300
+    }
+   }
+  },
+  {
+   "id": "fd8d80cb-651c-44d1-8719-1af2209a2b22",
+   "class": "silk.debate",
+   "document": {
+    "uid": "fd8d80cb-651c-44d1-8719-1af2209a2b22",
+    "class": "silk.debate",
+    "title": "Debate",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1000.0,
+      1900.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "topic",
+      "str"
+     ],
+     [
+      "proposer",
+      "model_handle"
+     ],
+     [
+      "critic",
+      "model_handle"
+     ],
+     [
+      "judge",
+      "model_handle"
+     ]
+    ],
+    "outputs": [
+     [
+      "verdict",
+      "str"
+     ],
+     [
+      "transcript",
+      "list"
+     ]
+    ],
+    "params": {
+     "rounds": 2,
+     "system_prompt": ""
+    }
+   }
+  },
+  {
+   "id": "0816a44b-d565-4761-9233-973579b8745e",
+   "class": "silk.graph_invoke",
+   "document": {
+    "uid": "0816a44b-d565-4761-9233-973579b8745e",
+    "class": "silk.graph_invoke",
+    "title": "Graph Invoke",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1000.0,
+      2520.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "graph",
+      "filepath"
+     ],
+     [
+      "inputs",
+      "dict"
+     ],
+     [
+      "trigger",
+      "exec"
+     ]
+    ],
+    "outputs": [
+     [
+      "outputs",
+      "dict"
+     ],
+     [
+      "status",
+      "str"
+     ]
+    ],
+    "params": {
+     "graph_path": "",
+     "timeout_s": 300
+    }
+   }
+  },
+  {
+   "id": "3da4b36b-6e57-4a59-b834-feb8b3564429",
+   "class": "silk.map",
+   "document": {
+    "uid": "3da4b36b-6e57-4a59-b834-feb8b3564429",
+    "class": "silk.map",
+    "title": "Map",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      500.0,
+      1900.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "items",
+      "list"
+     ],
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "outputs": [
+     [
+      "results",
+      "list"
+     ],
+     [
+      "errors",
+      "list"
+     ]
+    ],
+    "params": {
+     "prompt_template": "Answer this in one line:\n{item}",
+     "max_concurrency": 4,
+     "system_prompt": ""
+    }
+   }
+  },
+  {
+   "id": "f4f000e4-fe08-452a-86e3-b072c7ac2926",
+   "class": "silk.contract_net",
+   "document": {
+    "uid": "f4f000e4-fe08-452a-86e3-b072c7ac2926",
+    "class": "silk.contract_net",
+    "title": "Contract Net",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      500.0,
+      2441.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "task",
+      "str"
+     ],
+     [
+      "bidders",
+      "list"
+     ],
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "outputs": [
+     [
+      "winner",
+      "str"
+     ],
+     [
+      "bids",
+      "list"
+     ],
+     [
+      "result",
+      "str"
+     ]
+    ],
+    "params": {
+     "max_bidders": 8,
+     "system_prompt": ""
+    }
+   }
+  },
+  {
+   "id": "fe33cdc5-7bff-45bc-af0c-1478aec8448d",
+   "class": "silk.gguf_loader",
+   "document": {
+    "uid": "fe33cdc5-7bff-45bc-af0c-1478aec8448d",
+    "class": "silk.gguf_loader",
+    "title": "GGUF Loader",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      3060.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_path",
+      "filepath"
+     ],
+     [
+      "prompt_cache",
+      "filepath"
+     ],
+     [
+      "inference_settings",
+      "dict"
+     ],
+     [
+      "mmproj_path",
+      "filepath"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "pool_info",
+      "dict"
+     ]
+    ],
+    "params": {
+     "model_path": "",
+     "mode": "simple",
+     "gpu_layers_slider": 256,
+     "gpu_layers": -1,
+     "n_ctx_slider": 4096,
+     "n_ctx": 4096,
+     "pool_size": 2,
+     "n_threads_slider": 32,
+     "n_threads": -1,
+     "seed": -1,
+     "n_batch": 512,
+     "embedding": false,
+     "enable_mmproj": false,
+     "mmproj_path": "",
+     "enable_mtp": false,
+     "mtp_draft_tokens": 2,
+     "flash_attn": false,
+     "use_mmap": true,
+     "type_k": "f16",
+     "type_v": "f16",
+     "prompt_cache": "",
+     "prompt_cache_all": false,
+     "prompt_cache_ro": false,
+     "clear_on_return": true,
+     "session_affinity": true,
+     "cram": 0
+    }
+   }
+  },
+  {
+   "id": "6220ee9e-5021-40b7-a44c-582af2c55cd2",
+   "class": "silk.hf_download",
+   "document": {
+    "uid": "6220ee9e-5021-40b7-a44c-582af2c55cd2",
+    "class": "silk.hf_download",
+    "title": "HF Download",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      500.0,
+      3060.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "repo",
+      "string"
+     ],
+     [
+      "revision",
+      "string"
+     ],
+     [
+      "file",
+      "string"
+     ],
+     [
+      "target",
+      "string"
+     ],
+     [
+      "target_folder",
+      "dirpath"
+     ]
+    ],
+    "outputs": [
+     [
+      "file_path",
+      "filepath"
+     ],
+     [
+      "download_info",
+      "dict"
+     ]
+    ],
+    "params": {
+     "search": "",
+     "sort": "downloads",
+     "kind": "any",
+     "repo": "",
+     "revision": "",
+     "file_filter": "",
+     "file": "",
+     "credential": "HF_TOKEN",
+     "target": "hub",
+     "target_folder": "",
+     "download_all": false,
+     "include_config": true
+    }
+   }
+  },
+  {
+   "id": "fd5e5ac4-8c34-4b24-9ddb-2ac7c0d62fa1",
+   "class": "silk.model_endpoint",
+   "document": {
+    "uid": "fd5e5ac4-8c34-4b24-9ddb-2ac7c0d62fa1",
+    "class": "silk.model_endpoint",
+    "title": "Model Endpoint",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1000.0,
+      3830.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "provider",
+      "string"
+     ],
+     [
+      "base_url",
+      "string"
+     ],
+     [
+      "credential",
+      "string"
+     ],
+     [
+      "model",
+      "string"
+     ],
+     [
+      "context_max",
+      "int"
+     ],
+     [
+      "context_length",
+      "int"
+     ],
+     [
+      "supports_tools",
+      "bool"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "params": {
+     "provider": "custom",
+     "base_url": "",
+     "credential": "",
+     "model": "",
+     "context_max": 0,
+     "context_length": 0,
+     "supports_tools": false
+    }
+   }
+  },
+  {
+   "id": "b0278027-58ee-43dd-9a8d-b42b0bb542e2",
+   "class": "silk.model",
+   "document": {
+    "uid": "b0278027-58ee-43dd-9a8d-b42b0bb542e2",
+    "class": "silk.model",
+    "title": "Model",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1000.0,
+      3380.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "endpoint",
+      "endpoint"
+     ],
+     [
+      "model",
+      "string"
+     ],
+     [
+      "context_max",
+      "int"
+     ],
+     [
+      "context_length",
+      "int"
+     ],
+     [
+      "supports_tools",
+      "bool"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "params": {
+     "model": null,
+     "context_max": 0,
+     "context_length": 0,
+     "supports_tools": false
+    }
+   }
+  },
+  {
+   "id": "a1dc8a24-6f45-4c09-b0fc-69ca4b7dd55e",
+   "class": "silk.onnx_loader",
+   "document": {
+    "uid": "a1dc8a24-6f45-4c09-b0fc-69ca4b7dd55e",
+    "class": "silk.onnx_loader",
+    "title": "ONNX Loader",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      2000.0,
+      3060.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_id",
+      "string"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "embedder_model"
+     ],
+     [
+      "reranker",
+      "reranker_model"
+     ],
+     [
+      "image_model",
+      "image_model"
+     ],
+     [
+      "classifier",
+      "classifier_model"
+     ]
+    ],
+    "params": {
+     "role": "embedding",
+     "model_id": "google_embeddinggemma_2",
+     "device": "cpu",
+     "precision": "auto",
+     "dim": "native",
+     "cache_dir": ""
+    }
+   }
+  },
+  {
+   "id": "3200f202-6db3-4af8-8281-835e020eec40",
+   "class": "silk.embedder_loader",
+   "document": {
+    "uid": "3200f202-6db3-4af8-8281-835e020eec40",
+    "class": "silk.embedder_loader",
+    "title": "Embedder Loader",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      2000.0,
+      3555.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_path",
+      "filepath"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "embedder_model"
+     ],
+     [
+      "pool_info",
+      "dict"
+     ]
+    ],
+    "params": {
+     "model_path": "",
+     "device": "cpu",
+     "prefixes": "auto",
+     "n_ctx": 2048,
+     "n_threads": 8,
+     "n_batch": 512,
+     "use_mmap": true
+    }
+   }
+  },
+  {
+   "id": "3093b2c4-57ca-4fb1-ac80-9c4becd38e82",
+   "class": "silk.opencode_go",
+   "document": {
+    "uid": "3093b2c4-57ca-4fb1-ac80-9c4becd38e82",
+    "class": "silk.opencode_go",
+    "title": "OpenCode Go",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1500.0,
+      3060.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model",
+      "string"
+     ],
+     [
+      "context_length",
+      "int"
+     ],
+     [
+      "credential",
+      "string"
+     ],
+     [
+      "supports_tools",
+      "bool"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "params": {
+     "model": "muse_spark_1_3_contributor",
+     "context_length": 0,
+     "credential": "OPENCODE_API_KEY",
+     "supports_tools": false
+    }
+   }
+  },
+  {
+   "id": "27c1a366-0651-454b-8744-e3ee5d59d726",
+   "class": "silk.opencode_zen",
+   "document": {
+    "uid": "27c1a366-0651-454b-8744-e3ee5d59d726",
+    "class": "silk.opencode_zen",
+    "title": "OpenCode Zen",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1500.0,
+      3482.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model",
+      "string"
+     ],
+     [
+      "context_length",
+      "int"
+     ],
+     [
+      "credential",
+      "string"
+     ],
+     [
+      "supports_tools",
+      "bool"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "params": {
+     "model": "beam_free",
+     "context_length": 0,
+     "credential": "OPENCODE_API_KEY",
+     "supports_tools": false
+    }
+   }
+  },
+  {
+   "id": "159c9ea1-75c4-465d-9e85-488e6114b201",
+   "class": "silk.classifier_loader",
+   "document": {
+    "uid": "159c9ea1-75c4-465d-9e85-488e6114b201",
+    "class": "silk.classifier_loader",
+    "title": "Classifier Loader",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      2500.0,
+      3468.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_path",
+      "filepath"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "classifier_model"
+     ],
+     [
+      "pool_info",
+      "dict"
+     ]
+    ],
+    "params": {
+     "model_path": "",
+     "device": "cpu",
+     "n_ctx": 2048,
+     "n_threads": 8,
+     "n_batch": 512,
+     "use_mmap": true
+    }
+   }
+  },
+  {
+   "id": "90d1d283-0833-43d2-981b-f840ef381f49",
+   "class": "silk.hf_cache",
+   "document": {
+    "uid": "90d1d283-0833-43d2-981b-f840ef381f49",
+    "class": "silk.hf_cache",
+    "title": "HF Cache",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      500.0,
+      4065.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "cache_path",
+      "dirpath"
+     ],
+     [
+      "model",
+      "string"
+     ],
+     [
+      "file",
+      "string"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_path",
+      "filepath"
+     ],
+     [
+      "cache_dir",
+      "dirpath"
+     ],
+     [
+      "file_info",
+      "dict"
+     ]
+    ],
+    "params": {
+     "cache_path": "",
+     "search": "",
+     "model": "cross_encoder_mmarco_mminilmv2_l12_h384_v1",
+     "file": "model_safetensors"
+    }
+   }
+  },
+  {
+   "id": "1e5ab687-0f08-4dce-83b9-a9f1f7f4d8ea",
+   "class": "silk.reranker_loader",
+   "document": {
+    "uid": "1e5ab687-0f08-4dce-83b9-a9f1f7f4d8ea",
+    "class": "silk.reranker_loader",
+    "title": "Reranker Loader",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      2500.0,
+      3060.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_path",
+      "filepath"
+     ]
+    ],
+    "outputs": [
+     [
+      "reranker",
+      "reranker_model"
+     ]
+    ],
+    "params": {
+     "model_path": "",
+     "device": "cpu",
+     "n_ctx": 2048,
+     "n_threads": 8,
+     "use_mmap": true
+    }
+   }
+  },
+  {
+   "id": "7de3a92b-a1ad-41c3-add0-99c3d43f9a1d",
+   "class": "silk.endpoint",
+   "document": {
+    "uid": "7de3a92b-a1ad-41c3-add0-99c3d43f9a1d",
+    "class": "silk.endpoint",
+    "title": "Endpoint",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1000.0,
+      3060.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "provider",
+      "string"
+     ],
+     [
+      "base_url",
+      "string"
+     ],
+     [
+      "credential",
+      "string"
+     ]
+    ],
+    "outputs": [
+     [
+      "endpoint",
+      "endpoint"
+     ]
+    ],
+    "params": {
+     "provider": "custom",
+     "base_url": "",
+     "credential": ""
+    }
+   }
+  },
+  {
+   "id": "9b6c8b36-b78f-4f44-9355-44fd540a5a10",
+   "class": "silk.model_fallback",
+   "document": {
+    "uid": "9b6c8b36-b78f-4f44-9355-44fd540a5a10",
+    "class": "silk.model_fallback",
+    "title": "Model Fallback",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1500.0,
+      3904.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "primary",
+      "model_handle"
+     ],
+     [
+      "fallback",
+      "model_handle"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "params": {
+     "extra": 0
+    }
+   }
+  },
+  {
+   "id": "ccd01a49-3cb9-4660-a6af-7537cd0effc6",
+   "class": "silk.jev_loader",
+   "document": {
+    "uid": "ccd01a49-3cb9-4660-a6af-7537cd0effc6",
+    "class": "silk.jev_loader",
+    "title": "Jev Loader",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1500.0,
+      4156.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "endpoint",
+      "endpoint"
+     ],
+     [
+      "model",
+      "string"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "classifier_model"
+     ]
+    ],
+    "params": {
+     "model": "jev/jev-1.13.0"
+    }
+   }
+  },
+  {
+   "id": "fa99b467-de10-42c2-92a5-54321b40f50a",
+   "class": "silk.pool_monitor",
+   "document": {
+    "uid": "fa99b467-de10-42c2-92a5-54321b40f50a",
+    "class": "silk.pool_monitor",
+    "title": "Pool Monitor",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1500.0,
+      4660.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "refresh",
+      "exec"
+     ]
+    ],
+    "outputs": [
+     [
+      "pool_status",
+      "dict"
+     ]
+    ],
+    "params": {}
+   }
+  },
+  {
+   "id": "42052080-6727-4a94-b5c2-e5f14b644c29",
+   "class": "silk.task_hub",
+   "document": {
+    "uid": "42052080-6727-4a94-b5c2-e5f14b644c29",
+    "class": "silk.task_hub",
+    "title": "Task Hub",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      500.0,
+      4660.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "roots",
+      "dirpath_list"
+     ],
+     [
+      "event",
+      "events"
+     ],
+     [
+      "refresh",
+      "exec"
+     ]
+    ],
+    "outputs": [
+     [
+      "plans_json",
+      "dict"
+     ],
+     [
+      "pending",
+      "int"
+     ]
+    ],
+    "params": {}
+   }
+  },
+  {
+   "id": "08624261-f9ef-4501-952b-3060e7fb2529",
+   "class": "silk.plan_viewer",
+   "document": {
+    "uid": "08624261-f9ef-4501-952b-3060e7fb2529",
+    "class": "silk.plan_viewer",
+    "title": "Plan Viewer",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1000.0,
+      4660.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "root",
+      "string"
+     ],
+     [
+      "plan_ref",
+      "silk_plan"
+     ],
+     [
+      "plan",
+      "dict"
+     ],
+     [
+      "event",
+      "events"
+     ]
+    ],
+    "outputs": [
+     [
+      "plan_json",
+      "dict"
+     ],
+     [
+      "plan_text",
+      "string"
+     ],
+     [
+      "plan_html",
+      "string"
+     ]
+    ],
+    "params": {}
+   }
+  },
+  {
+   "id": "3ef3e8ca-32e7-416e-8103-6b65eacf7e09",
+   "class": "silk.hook_monitor",
+   "document": {
+    "uid": "3ef3e8ca-32e7-416e-8103-6b65eacf7e09",
+    "class": "silk.hook_monitor",
+    "title": "Hook Monitor",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      4990.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "event",
+      "events"
+     ]
+    ],
+    "outputs": [
+     [
+      "counts",
+      "dict"
+     ]
+    ],
+    "params": {}
+   }
+  },
+  {
+   "id": "bdad672f-a092-4aca-a8c6-2998adb2f986",
+   "class": "silk.chat_display",
+   "document": {
+    "uid": "bdad672f-a092-4aca-a8c6-2998adb2f986",
+    "class": "silk.chat_display",
+    "title": "Chat Log Display",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      4660.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "event",
+      "events"
+     ]
+    ],
+    "outputs": [],
+    "params": {}
+   }
+  },
+  {
+   "id": "afa39833-63ae-4515-a88e-1a9db7ca928f",
+   "class": "silk.converter_settings",
+   "document": {
+    "uid": "afa39833-63ae-4515-a88e-1a9db7ca928f",
+    "class": "silk.converter_settings",
+    "title": "Converter Settings",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      5500.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "routing",
+      "string"
+     ],
+     [
+      "device",
+      "string"
+     ],
+     [
+      "precision",
+      "string"
+     ],
+     [
+      "table_backend",
+      "string"
+     ],
+     [
+      "image_mode",
+      "string"
+     ],
+     [
+      "cache_dir",
+      "dirpath"
+     ]
+    ],
+    "outputs": [
+     [
+      "settings",
+      "bobine_settings"
+     ]
+    ],
+    "params": {
+     "routing": "auto",
+     "device": "auto",
+     "precision": "auto",
+     "table_backend": "slanet",
+     "image_mode": "link",
+     "extract_images": true,
+     "detect_headings": true,
+     "formula_dpi": 200,
+     "render_dpi": 300,
+     "ocr_lang": "en",
+     "cache_dir": ""
+    }
+   }
+  },
+  {
+   "id": "b789ae5f-c10b-402f-a7d5-cf2b3241c427",
+   "class": "silk.document_converter",
+   "document": {
+    "uid": "b789ae5f-c10b-402f-a7d5-cf2b3241c427",
+    "class": "silk.document_converter",
+    "title": "Document Converter",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      500.0,
+      5500.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "settings",
+      "bobine_settings"
+     ],
+     [
+      "source",
+      "filepath"
+     ],
+     [
+      "folder",
+      "dirpath"
+     ],
+     [
+      "out_dir",
+      "dirpath"
+     ]
+    ],
+    "outputs": [
+     [
+      "markdown",
+      "string"
+     ],
+     [
+      "md_path",
+      "filepath"
+     ],
+     [
+      "output_dir",
+      "dirpath"
+     ],
+     [
+      "report",
+      "dict"
+     ]
+    ],
+    "params": {
+     "source": "",
+     "folder": "",
+     "recursive": false,
+     "out_dir": ""
+    }
+   }
+  },
+  {
+   "id": "bad3b595-ede8-428d-b7f8-b853e7513427",
+   "class": "silk.jats_converter",
+   "document": {
+    "uid": "bad3b595-ede8-428d-b7f8-b853e7513427",
+    "class": "silk.jats_converter",
+    "title": "JATS Converter",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1000.0,
+      5500.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "source",
+      "filepath"
+     ],
+     [
+      "settings",
+      "bobine_settings"
+     ],
+     [
+      "out_dir",
+      "dirpath"
+     ]
+    ],
+    "outputs": [
+     [
+      "markdown",
+      "string"
+     ],
+     [
+      "md_path",
+      "filepath"
+     ],
+     [
+      "title",
+      "string"
+     ],
+     [
+      "info",
+      "dict"
+     ]
+    ],
+    "params": {
+     "source": "",
+     "out_dir": ""
+    }
+   }
+  },
+  {
+   "id": "fca1ecbd-4fce-49ca-8969-1015781bdc7c",
+   "class": "silk.excel_converter",
+   "document": {
+    "uid": "fca1ecbd-4fce-49ca-8969-1015781bdc7c",
+    "class": "silk.excel_converter",
+    "title": "Excel Converter",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1000.0,
+      5813.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "source",
+      "filepath"
+     ]
+    ],
+    "outputs": [
+     [
+      "markdown",
+      "string"
+     ],
+     [
+      "sheets",
+      "list"
+     ],
+     [
+      "csv_by_sheet",
+      "dict"
+     ],
+     [
+      "json",
+      "string"
+     ]
+    ],
+    "params": {
+     "source": ""
+    }
+   }
+  },
+  {
+   "id": "407edf14-0b1f-4976-8915-bb76dd34a285",
+   "class": "silk.inference_settings",
+   "document": {
+    "uid": "407edf14-0b1f-4976-8915-bb76dd34a285",
+    "class": "silk.inference_settings",
+    "title": "Inference Settings",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      6440.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [],
+    "outputs": [
+     [
+      "gen_params",
+      "dict"
+     ]
+    ],
+    "params": {
+     "temperature": 0.7,
+     "use_max_tokens": false,
+     "max_tokens": 1024,
+     "stop_strings": "",
+     "top_k": 40,
+     "use_top_p": true,
+     "top_p": 0.95,
+     "use_min_p": false,
+     "min_p": 0.0,
+     "use_repeat_penalty": false,
+     "repeat_penalty": 1.0,
+     "use_presence_penalty": false,
+     "presence_penalty": 0.0,
+     "use_frequency_penalty": false,
+     "frequency_penalty": 0.0
+    }
+   }
+  },
+  {
+   "id": "c7f00108-e193-41ed-a78c-28abdbaf073e",
+   "class": "silk.vram_manager",
+   "document": {
+    "uid": "c7f00108-e193-41ed-a78c-28abdbaf073e",
+    "class": "silk.vram_manager",
+    "title": "VRAM Manager",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      500.0,
+      6440.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "embedder",
+      "embedder_model"
+     ],
+     [
+      "reranker",
+      "reranker_model"
+     ],
+     [
+      "classifier",
+      "classifier_model"
+     ],
+     [
+      "exec_in",
+      "exec"
+     ]
+    ],
+    "outputs": [
+     [
+      "vram_report",
+      "dict"
+     ],
+     [
+      "total_vram_mb",
+      "int"
+     ]
+    ],
+    "params": {
+     "vram_budget_mb": 0,
+     "policy_mode": "observe",
+     "auto_enforce": false
+    }
+   }
+  },
+  {
+   "id": "fb93865c-96b7-41c6-8624-0536114973c2",
+   "class": "silk.model_router",
+   "document": {
+    "uid": "fb93865c-96b7-41c6-8624-0536114973c2",
+    "class": "silk.model_router",
+    "title": "Model Router",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1000.0,
+      6440.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "prompt",
+      "str"
+     ],
+     [
+      "primary",
+      "model_handle"
+     ],
+     [
+      "fast",
+      "model_handle"
+     ],
+     [
+      "reasoning",
+      "model_handle"
+     ],
+     [
+      "models",
+      "list"
+     ]
+    ],
+    "outputs": [
+     [
+      "model",
+      "model_handle"
+     ],
+     [
+      "selected_route",
+      "str"
+     ]
+    ],
+    "params": {
+     "strategy": "rule",
+     "long_prompt_chars": 2000,
+     "keywords": "prove,analyse,analyze,derive,debug,design",
+     "cost_cap": 0.0
+    }
+   }
+  },
+  {
+   "id": "1395587c-7b69-43a3-8f7c-2cbc809f6733",
+   "class": "silk.tool_loader",
+   "document": {
+    "uid": "1395587c-7b69-43a3-8f7c-2cbc809f6733",
+    "class": "silk.tool_loader",
+    "title": "WASM Tool Loader",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1500.0,
+      6440.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "permissions",
+      "file_permissions"
+     ],
+     [
+      "exec_in",
+      "exec"
+     ]
+    ],
+    "outputs": [
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "tools",
+      "list"
+     ],
+     [
+      "status",
+      "str"
+     ]
+    ],
+    "params": {
+     "component_path": "",
+     "approval_floor": "exec",
+     "require_pin": true,
+     "expected_sha256": ""
+    }
+   }
+  },
+  {
+   "id": "ae62569f-e06b-4a5d-bbbb-a05993965a66",
+   "class": "silk.okf_tools",
+   "document": {
+    "uid": "ae62569f-e06b-4a5d-bbbb-a05993965a66",
+    "class": "silk.okf_tools",
+    "title": "Knowledge Tools",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      2000.0,
+      6440.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "knowledge_graph",
+      "okf_graph"
+     ]
+    ],
+    "outputs": [
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "tools",
+      "list"
+     ]
+    ],
+    "params": {
+     "db_path": "",
+     "allow_search": true,
+     "allow_read": true,
+     "allow_ingest": false,
+     "approval_floor": "read"
+    }
+   }
+  },
+  {
+   "id": "ac768d4d-c964-4641-a6b7-682914c1b9db",
+   "class": "silk.memory",
+   "document": {
+    "uid": "ac768d4d-c964-4641-a6b7-682914c1b9db",
+    "class": "silk.memory",
+    "title": "Memory",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      2000.0,
+      6780.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "write_entries",
+      "json"
+     ],
+     [
+      "query",
+      "string"
+     ]
+    ],
+    "outputs": [
+     [
+      "memories",
+      "list"
+     ],
+     [
+      "context_text",
+      "string"
+     ],
+     [
+      "toolset",
+      "silk_toolset"
+     ]
+    ],
+    "params": {
+     "db_path": "",
+     "namespace": "default",
+     "max_entries": 1000
+    }
+   }
+  }
+ ],
+ "connections": []
+}

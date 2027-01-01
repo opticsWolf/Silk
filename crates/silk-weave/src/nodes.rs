@@ -19,7 +19,8 @@
 //! method that takes a `uid` takes this one.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use serde_json::Value as J;
 use silk_nodes::SilkKernel;
@@ -45,6 +46,8 @@ pub struct LiveSlot {
     pub coalescer: Option<Arc<CoalescingDetachedLive>>,
     /// The agent-ui view of that target, for decision updates between events.
     pub view: Option<Arc<dyn LiveTarget>>,
+    /// Stops a slow kind's compute that runs beside the line.
+    pub stop: Option<Arc<AtomicBool>>,
     /// The state a finished run left, not yet applied to the kernel.
     pub finished_state: Option<J>,
 }
@@ -111,7 +114,23 @@ impl SilkNode {
     /// The kernel for a request that carries the host's *state*: the host's
     /// state is restored when it differs from what the instance last had.
     pub fn prepare(&self, state: Option<&str>) -> MutexGuard<'_, KernelSlot> {
-        let mut slot = self.kernel.lock().unwrap_or_else(|e| e.into_inner());
+        self.restore(self.kernel.lock().unwrap_or_else(|e| e.into_inner()), state)
+    }
+
+    /// [`prepare`](Self::prepare), or `None` while a compute holds the kernel.
+    pub fn try_prepare(&self, state: Option<&str>) -> Option<MutexGuard<'_, KernelSlot>> {
+        match self.kernel.try_lock() {
+            Ok(slot) => Some(self.restore(slot, state)),
+            Err(TryLockError::Poisoned(e)) => Some(self.restore(e.into_inner(), state)),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    fn restore<'a>(
+        &self,
+        mut slot: MutexGuard<'a, KernelSlot>,
+        state: Option<&str>,
+    ) -> MutexGuard<'a, KernelSlot> {
         let finished = self.live().finished_state.take();
         let host_differs = state.is_some() && state != slot.host_state.as_deref();
         if host_differs {
@@ -140,6 +159,7 @@ impl SilkNode {
         live.target = None;
         live.coalescer = None;
         live.view = None;
+        live.stop = None;
     }
 }
 

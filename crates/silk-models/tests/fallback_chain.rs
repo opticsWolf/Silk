@@ -130,10 +130,8 @@ async fn handle_connection(
             .map(|_| ("".into(), 0));
     }
 
-    // The client labels itself `custom:<model>`, so the mock keys on the
-    // bare model name.
-    let model = body.get("model").and_then(|m| m.as_str()).unwrap_or("");
-    let model = model.rsplit(':').next().unwrap_or(model).to_string();
+    // The name as sent: a server knows `good`, not the label `custom:good`.
+    let model = body.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string();
     {
         let mut seen = seen.lock().unwrap();
         seen.models.push(model.clone());

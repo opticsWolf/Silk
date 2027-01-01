@@ -33,6 +33,7 @@ chrono.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+silk-core = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "macros", "process", "io-util"] }
 tempfile.workspace = true
 # `tests/code_tools.rs` drives a `ToolBox` with `ToolCall`s.

@@ -86,6 +86,7 @@ impl Message {
         if !self.tool_calls.is_empty() {
             size += serde_json::to_string(&self.tool_calls).map_or(0, |s| s.len());
         }
-        (size / 4).max(1) as u64
+        let pictures = crate::pictures::find(&self.content).iter().filter(|p| p.is_raster()).count() as u64;
+        (size / 4).max(1) as u64 + pictures * crate::pictures::TOKENS
     }
 }

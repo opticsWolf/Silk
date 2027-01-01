@@ -26,6 +26,8 @@ impl RpcError {
     pub const INVALID_PARAMS: i64 = -32602;
     /// JSON-RPC's "the server failed".
     pub const INTERNAL: i64 = -32603;
+    /// Weave's own "this plugin is not granted that control call".
+    pub const NOT_GRANTED: i64 = -32001;
     /// weave-agent-ui's "the request names nothing that exists".
     pub const NOT_FOUND: i64 = codes::NOT_FOUND;
     /// weave-agent-ui's "the blob is not known".

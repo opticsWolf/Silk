@@ -1,0 +1,666 @@
+{
+ "format": "weave-document-1",
+ "panels": {
+  "dynamic": [
+   {
+    "title": "Inspector",
+    "name": "inspector:Inspector",
+    "hidden": false,
+    "pinned": false
+   }
+  ],
+  "static": [],
+  "gpui_layout": {
+   "version": 1,
+   "center": {
+    "panel_name": "StackPanel",
+    "children": [
+     {
+      "panel_name": "TabPanel",
+      "children": [
+       {
+        "panel_name": "WeaveCanvas",
+        "children": [],
+        "info": {
+         "panel": {
+          "key": "canvas"
+         }
+        }
+       }
+      ],
+      "info": {
+       "tabs": {
+        "active_index": 0
+       }
+      }
+     }
+    ],
+    "info": {
+     "stack": {
+      "sizes": [
+       1100.0
+      ],
+      "axis": 0
+     }
+    }
+   },
+   "right_dock": {
+    "panel": {
+     "panel_name": "StackPanel",
+     "children": [
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/decisions"
+          }
+         }
+        },
+        {
+         "panel_name": "WeaveNodePanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "inspector:Inspector"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      },
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/transcript"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      }
+     ],
+     "info": {
+      "stack": {
+       "sizes": [
+        300.0,
+        700.0
+       ],
+       "axis": 1
+      }
+     }
+    },
+    "placement": "right",
+    "size": 480.0,
+    "open": true
+   },
+   "bottom_dock": {
+    "panel": {
+     "panel_name": "TabPanel",
+     "children": [
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/composer"
+        }
+       }
+      },
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/run_queue"
+        }
+       }
+      }
+     ],
+     "info": {
+      "tabs": {
+       "active_index": 0
+      }
+     }
+    },
+    "placement": "bottom",
+    "size": 230.0,
+    "open": true
+   }
+  }
+ },
+ "groups": [],
+ "nodes": [
+  {
+   "id": "9f770598-5486-4d25-b2d2-613cca2ebbd9",
+   "class": "silk.model_endpoint",
+   "document": {
+    "uid": "9f770598-5486-4d25-b2d2-613cca2ebbd9",
+    "class": "silk.model_endpoint",
+    "title": "Writing Model",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "provider",
+      "string"
+     ],
+     [
+      "base_url",
+      "string"
+     ],
+     [
+      "credential",
+      "string"
+     ],
+     [
+      "model",
+      "string"
+     ],
+     [
+      "context_max",
+      "int"
+     ],
+     [
+      "context_length",
+      "int"
+     ],
+     [
+      "supports_tools",
+      "bool"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "params": {
+     "provider": "custom",
+     "base_url": "http://127.0.0.1:8765/v1",
+     "credential": "",
+     "model": "demo-writer",
+     "context_max": 32768,
+     "context_length": 16384,
+     "supports_tools": true
+    }
+   }
+  },
+  {
+   "id": "0fd4b545-e928-4e3f-bae9-3df11a0334e3",
+   "class": "silk.model_endpoint",
+   "document": {
+    "uid": "0fd4b545-e928-4e3f-bae9-3df11a0334e3",
+    "class": "silk.model_endpoint",
+    "title": "Judge Model",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      620.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "provider",
+      "string"
+     ],
+     [
+      "base_url",
+      "string"
+     ],
+     [
+      "credential",
+      "string"
+     ],
+     [
+      "model",
+      "string"
+     ],
+     [
+      "context_max",
+      "int"
+     ],
+     [
+      "context_length",
+      "int"
+     ],
+     [
+      "supports_tools",
+      "bool"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "params": {
+     "provider": "custom",
+     "base_url": "http://127.0.0.1:8765/v1",
+     "credential": "",
+     "model": "demo-judge",
+     "context_max": 32768,
+     "context_length": 16384,
+     "supports_tools": true
+    }
+   }
+  },
+  {
+   "id": "4e1e6b11-3371-4f96-bbbf-a1867f07d04d",
+   "class": "TextInput",
+   "document": {
+    "uid": "4e1e6b11-3371-4f96-bbbf-a1867f07d04d",
+    "class": "TextInput",
+    "title": "Criteria",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      1240.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [],
+    "outputs": [
+     [
+      "text",
+      "String"
+     ]
+    ],
+    "params": {
+     "internal_text": "Clear, short, no jargon."
+    }
+   }
+  },
+  {
+   "id": "6abe6f5e-4f85-4def-bce2-51b24d2927d4",
+   "class": "TextInput",
+   "document": {
+    "uid": "6abe6f5e-4f85-4def-bce2-51b24d2927d4",
+    "class": "TextInput",
+    "title": "Question",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      460.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [],
+    "outputs": [
+     [
+      "text",
+      "String"
+     ]
+    ],
+    "params": {
+     "internal_text": "Write a short text about calm tools."
+    }
+   }
+  },
+  {
+   "id": "f1651133-4461-4908-8cda-3c581a2e3814",
+   "class": "silk.agent",
+   "document": {
+    "uid": "f1651133-4461-4908-8cda-3c581a2e3814",
+    "class": "silk.agent",
+    "title": "Writer",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      460.0,
+      180.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "system_prompt",
+      "string"
+     ],
+     [
+      "user_prompt",
+      "string"
+     ],
+     [
+      "inbox",
+      "agent_message"
+     ],
+     [
+      "run",
+      "exec"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ],
+     [
+      "budget",
+      "string"
+     ],
+     [
+      "classifier",
+      "silk_classifier"
+     ]
+    ],
+    "outputs": [
+     [
+      "response",
+      "string"
+     ],
+     [
+      "outbox",
+      "agent_message"
+     ],
+     [
+      "events",
+      "events"
+     ],
+     [
+      "done",
+      "exec"
+     ],
+     [
+      "transcript",
+      "any"
+     ]
+    ],
+    "params": {
+     "budget": "",
+     "transcript_ledger": true
+    }
+   }
+  },
+  {
+   "id": "479a5c61-9430-4fd1-b4fa-f5fb4ce7e9db",
+   "class": "silk.verify_gate",
+   "document": {
+    "uid": "479a5c61-9430-4fd1-b4fa-f5fb4ce7e9db",
+    "class": "silk.verify_gate",
+    "title": "Verify Gate",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1011.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "candidate",
+      "any"
+     ],
+     [
+      "criteria",
+      "str"
+     ],
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "exec_in",
+      "exec"
+     ]
+    ],
+    "outputs": [
+     [
+      "passed",
+      "bool"
+     ],
+     [
+      "result",
+      "str"
+     ],
+     [
+      "feedback",
+      "str"
+     ],
+     [
+      "attempts",
+      "int"
+     ]
+    ],
+    "params": {
+     "mode": "model",
+     "pattern": "",
+     "max_retries": 1,
+     "system_prompt": ""
+    }
+   }
+  },
+  {
+   "id": "078b4356-57d9-47f2-886f-ee5e666a83a2",
+   "class": "silk.human_gate",
+   "document": {
+    "uid": "078b4356-57d9-47f2-886f-ee5e666a83a2",
+    "class": "silk.human_gate",
+    "title": "Human Gate",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1011.0,
+      525.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "payload",
+      "any"
+     ],
+     [
+      "trigger",
+      "exec"
+     ]
+    ],
+    "outputs": [
+     [
+      "approved",
+      "bool"
+     ],
+     [
+      "value",
+      "any"
+     ],
+     [
+      "comment",
+      "str"
+     ]
+    ],
+    "params": {
+     "title": "Publish this text?",
+     "prompt": "The judge passed it. Is it good enough?",
+     "timeout_s": 300
+    }
+   }
+  },
+  {
+   "id": "2c578a1f-d8b5-4dbc-b646-5b180374693c",
+   "class": "MarkdownDisplay",
+   "document": {
+    "uid": "2c578a1f-d8b5-4dbc-b646-5b180374693c",
+    "class": "MarkdownDisplay",
+    "title": "Approved Text",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1471.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "markdown",
+      "String"
+     ]
+    ],
+    "outputs": [
+     [
+      "html",
+      "String"
+     ]
+    ],
+    "params": {}
+   }
+  },
+  {
+   "id": "1bf12b84-b494-413b-a03c-5a1314daa8e9",
+   "class": "GenericDisplay",
+   "document": {
+    "uid": "1bf12b84-b494-413b-a03c-5a1314daa8e9",
+    "class": "GenericDisplay",
+    "title": "Approved?",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1471.0,
+      320.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "data",
+      "Generic"
+     ]
+    ],
+    "outputs": [],
+    "params": {}
+   }
+  }
+ ],
+ "connections": [
+  {
+   "source_node_id": "078b4356-57d9-47f2-886f-ee5e666a83a2",
+   "target_node_id": "1bf12b84-b494-413b-a03c-5a1314daa8e9",
+   "source_port_name": "approved",
+   "target_port_name": "data",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "078b4356-57d9-47f2-886f-ee5e666a83a2",
+   "target_node_id": "2c578a1f-d8b5-4dbc-b646-5b180374693c",
+   "source_port_name": "value",
+   "target_port_name": "markdown",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "0fd4b545-e928-4e3f-bae9-3df11a0334e3",
+   "target_node_id": "479a5c61-9430-4fd1-b4fa-f5fb4ce7e9db",
+   "source_port_name": "model_obj",
+   "target_port_name": "model_obj",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "479a5c61-9430-4fd1-b4fa-f5fb4ce7e9db",
+   "target_node_id": "078b4356-57d9-47f2-886f-ee5e666a83a2",
+   "source_port_name": "result",
+   "target_port_name": "payload",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "4e1e6b11-3371-4f96-bbbf-a1867f07d04d",
+   "target_node_id": "479a5c61-9430-4fd1-b4fa-f5fb4ce7e9db",
+   "source_port_name": "text",
+   "target_port_name": "criteria",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "6abe6f5e-4f85-4def-bce2-51b24d2927d4",
+   "target_node_id": "f1651133-4461-4908-8cda-3c581a2e3814",
+   "source_port_name": "text",
+   "target_port_name": "user_prompt",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "9f770598-5486-4d25-b2d2-613cca2ebbd9",
+   "target_node_id": "f1651133-4461-4908-8cda-3c581a2e3814",
+   "source_port_name": "model_obj",
+   "target_port_name": "model_obj",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "f1651133-4461-4908-8cda-3c581a2e3814",
+   "target_node_id": "479a5c61-9430-4fd1-b4fa-f5fb4ce7e9db",
+   "source_port_name": "done",
+   "target_port_name": "exec_in",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "f1651133-4461-4908-8cda-3c581a2e3814",
+   "target_node_id": "479a5c61-9430-4fd1-b4fa-f5fb4ce7e9db",
+   "source_port_name": "response",
+   "target_port_name": "candidate",
+   "type": "NodeTrace"
+  }
+ ]
+}

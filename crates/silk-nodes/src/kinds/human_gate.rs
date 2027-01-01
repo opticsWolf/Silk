@@ -103,6 +103,15 @@ impl SilkKernel for HumanGateKernel {
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
         let runtime = cx.runtime_arc().ok_or_else(|| detached_error(ASKING))?.clone();
         let payload = inputs.get(PAYLOAD_PORT).cloned().unwrap_or(Value::Null);
+        // An empty text is a node above that has not run yet, not something to
+        // put before a person. (No payload at all is a plain question.)
+        if payload.as_str().is_some_and(|text| text.trim().is_empty()) {
+            cx.display(STATUS_CONTROL, json!(NOTHING_YET));
+            return Ok(Outputs::new()
+                .with(APPROVED_PORT, json!(false))
+                .with(VALUE_PORT, payload)
+                .with(COMMENT_PORT, json!("")));
+        }
         let title = controls::text(inputs, TITLE_CONTROL, DEFAULT_TITLE)?;
         let title =
             if title.trim().is_empty() { DEFAULT_TITLE.to_string() } else { title.trim().to_string() };
@@ -150,6 +159,9 @@ impl SilkKernel for HumanGateKernel {
             .with(COMMENT_PORT, json!(comment)))
     }
 }
+
+/// The status while the payload is an empty text.
+pub const NOTHING_YET: &str = "Nothing to approve yet.";
 
 /// The inbox row's preview of *payload*: its JSON, cut at
 /// [`PREVIEW_CHARS`] characters so a big document is one row and not a stall.

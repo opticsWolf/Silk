@@ -3,7 +3,7 @@
   "contract": "craie-rpc",
   "version": "1.0",
   "namespace": "craie",
-  "coderadar": "0.19",
+  "coderadar": "0.20",
   "transports": {
     "weave-node": "craie --weave-node: weave-node 2.0 service child; {\"op\":\"rpc\"} / {\"op\":\"rpc_cancel\"} frames, replies {\"op\":\"rpc_result\"}. service_rpc drops progress frames (weave-node 2.0 has no RPC progress frame); detached craie.project reindex node computes emit progress frames.",
     "serve": "craie serve --root <repo>: JSON-RPC 2.0, one JSON object per line on stdin/stdout; cancel with the $/cancelRequest notification {\"id\": k}; long calls send craie.progress notifications {\"id\", \"done\", \"message\"}."
@@ -12,6 +12,7 @@
     "read": "Runs concurrently with every other call on the project.",
     "write": "Serialized per project with other writes and reindexes; never blocks reads.",
     "reindex": "Serialized like write, on a tracked worker; reports progress (serve mode) and returns -32800 promptly when cancelled. A cancel before the worker acquires the write lock skips the build; once CodeRadar starts building (or computing embeddings), the background worker finishes and publishes atomically under its write lock and is joined within the shutdown budget.",
+    "publish": "Can post outside the machine (GitHub filing through gh); takes no lock, so it blocks nothing. A cancel stops it before and while gh runs; if gh was already creating the issue or pull request, the call returns -32000 with data.kind FilingUnconfirmed because GitHub may already have it. Otherwise a cancel returns -32800 (Cancelled). Each gh call is bounded by [github] timeout_secs (default 60; 0 disables it).",
     "meta": "Touches no project."
   },
   "errors": {
@@ -19,7 +20,7 @@
     "-32602": "Invalid params, or CodeRadar's InvalidRequest (data.kind).",
     "-32603": "Internal error.",
     "-32000": "Any other CodeRadar error; data.kind names it (EngineError, RuntimeError, MissingDependency, ...).",
-    "-32800": "The call was cancelled."
+    "-32800": "The call was cancelled (nothing was posted; an unconfirmed filing returns -32000 with data.kind FilingUnconfirmed)."
   },
   "methods": [
     {
@@ -991,6 +992,567 @@
           "root",
           "t1",
           "t2"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.head",
+      "api": "coderadar::api::Project::head",
+      "access": "read",
+      "summary": "The checked-out branch and commit.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.is_clean",
+      "api": "coderadar::api::Project::is_clean",
+      "access": "read",
+      "summary": "Whether the working tree is clean, with its changed files.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.diff",
+      "api": "coderadar::api::Project::diff",
+      "access": "read",
+      "summary": "Files changed between two revisions.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "old": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "new": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.branches",
+      "api": "coderadar::api::Project::branches",
+      "access": "read",
+      "summary": "Local and remote-tracking branches, compared with a parent branch.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "parent_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "type": "array",
+        "description": "CodeRadar rows, exactly as the CodeRadar CLI prints them.",
+        "items": {}
+      }
+    },
+    {
+      "name": "craie.pr_brief",
+      "api": "core_indexer::workflow::build_pr_brief_with_config",
+      "access": "read",
+      "summary": "What a branch changes: entities, public API, blast radius, call graph and suggested reviewers.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "base": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "head": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "worktree": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_items": {
+            "type": "integer",
+            "default": 200
+          },
+          "reviewer_limit": {
+            "type": "integer",
+            "default": 3
+          },
+          "history_limit": {
+            "type": "integer",
+            "default": 10
+          },
+          "include_emails": {
+            "type": "boolean",
+            "default": false
+          },
+          "exclude_authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "include_bots": {
+            "type": "boolean",
+            "default": false
+          },
+          "format": {
+            "type": "string",
+            "default": "json",
+            "enum": [
+              "json",
+              "markdown"
+            ]
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.pr_check",
+      "api": "core_indexer::workflow::build_pr_check_with_config",
+      "access": "read",
+      "summary": "Check a branch against the repository's [pr.check] rules.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "base": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "head": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "worktree": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_items": {
+            "type": "integer",
+            "default": 200
+          },
+          "strict": {
+            "type": "boolean",
+            "default": false
+          },
+          "format": {
+            "type": "string",
+            "default": "json",
+            "enum": [
+              "json",
+              "markdown"
+            ]
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.issue_draft",
+      "api": "core_indexer::workflow::build_issue_draft_with_config",
+      "access": "read",
+      "summary": "Draft an issue about symbols, file lines, paths or a stack trace; needs at least one of them.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "symbols": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "at": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "trace": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "depth": {
+            "type": "integer",
+            "default": 2
+          },
+          "history_limit": {
+            "type": "integer",
+            "default": 10
+          },
+          "owner_limit": {
+            "type": "integer",
+            "default": 3
+          },
+          "max_callers": {
+            "type": "integer",
+            "default": 50
+          },
+          "max_callees": {
+            "type": "integer",
+            "default": 50
+          },
+          "max_targets": {
+            "type": "integer",
+            "default": 50
+          },
+          "include_emails": {
+            "type": "boolean",
+            "default": false
+          },
+          "exclude_authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "include_bots": {
+            "type": "boolean",
+            "default": false
+          },
+          "compact": {
+            "type": "boolean",
+            "default": false
+          },
+          "format": {
+            "type": "string",
+            "default": "json",
+            "enum": [
+              "json",
+              "markdown"
+            ]
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.issue_from_diff",
+      "api": "core_indexer::workflow::build_issue_from_diff_with_config",
+      "access": "read",
+      "summary": "One issue draft per craie.pr_check finding; draft takes craie.issue_draft's options.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "base": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "head": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "worktree": {
+            "type": "boolean",
+            "default": false
+          },
+          "strict": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_drafts": {
+            "type": "integer",
+            "default": 50
+          },
+          "max_items": {
+            "type": "integer",
+            "default": 200
+          },
+          "draft": {
+            "type": "object",
+            "default": {
+              "symbols": [],
+              "at": [],
+              "paths": [],
+              "trace": null,
+              "depth": 2,
+              "history_limit": 10,
+              "owner_limit": 3,
+              "max_callers": 50,
+              "max_callees": 50,
+              "max_targets": 50,
+              "include_emails": false,
+              "exclude_authors": [],
+              "include_bots": false,
+              "compact": false
+            }
+          },
+          "format": {
+            "type": "string",
+            "default": "json",
+            "enum": [
+              "json",
+              "markdown"
+            ]
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.issue_create",
+      "api": "core_indexer::workflow::create_issue_cancellable",
+      "access": "publish",
+      "summary": "File an issue on GitHub through the user's gh; draft takes craie.issue_draft's options and needs a target. A dry run unless dry_run is false, which posts publicly and needs [github] allow_create in the project's .coderadar.toml.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "draft": {
+            "type": "object",
+            "default": {
+              "symbols": [],
+              "at": [],
+              "paths": [],
+              "trace": null,
+              "depth": 2,
+              "history_limit": 10,
+              "owner_limit": 3,
+              "max_callers": 50,
+              "max_callees": 50,
+              "max_targets": 50,
+              "include_emails": false,
+              "exclude_authors": [],
+              "include_bots": false,
+              "compact": false
+            }
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "allow_duplicate": {
+            "type": "boolean",
+            "default": false
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "description": "One CodeRadar row or report, exactly as the CodeRadar CLI prints it (stamped with schema_version where CodeRadar stamps it)."
+      }
+    },
+    {
+      "name": "craie.pr_create",
+      "api": "core_indexer::workflow::create_pr_cancellable",
+      "access": "publish",
+      "summary": "Open a pull request on GitHub through the user's gh, with the PR brief as its description; brief takes craie.pr_brief's options. A dry run unless dry_run is false, which posts publicly, needs [github] allow_create and an already pushed branch.",
+      "params": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The project directory. Required in service mode; serve mode defaults it to --root."
+          },
+          "brief": {
+            "type": "object",
+            "default": {
+              "base": null,
+              "head": null,
+              "worktree": false,
+              "max_items": 200,
+              "reviewer_limit": 3,
+              "history_limit": 10,
+              "include_emails": false,
+              "exclude_authors": [],
+              "include_bots": false
+            }
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "draft": {
+            "type": "boolean",
+            "default": false
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "root"
         ]
       },
       "result": {

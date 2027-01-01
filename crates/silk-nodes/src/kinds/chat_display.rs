@@ -241,7 +241,8 @@ pub fn format_turn(turn: &serde_json::Map<String, Value>) -> String {
         parts.push(format!("**🤖 AI** ({stamp}):\n\n{answer}\n\n"));
     }
     parts.push("---\n\n".to_string());
-    parts.concat()
+    // The log is text: a picture is its name here.
+    silk_core::pictures::named(&parts.concat()).0
 }
 
 /// Python truthiness of an event field.

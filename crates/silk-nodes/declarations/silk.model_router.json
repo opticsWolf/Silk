@@ -9,7 +9,7 @@
     "class": "Silk AI",
     "subclass": "Models",
     "summary": "Routes each prompt to the best model in a wired pool by strategy.",
-    "description": "Picks one model out of the pool a person wired \u2014 by window, by length, by keyword, by price or in turn \u2014 and says which one it picked, so one downstream agent can serve a cheap prompt with a fast model and a hard one with a reasoning model without a second graph.",
+    "description": "Picks one model out of the pool a person wired — by window, by length, by keyword, by price or in turn — and says which one it picked, so one downstream agent can serve a cheap prompt with a fast model and a hard one with a reasoning model without a second graph.",
     "tags": [
       "silk",
       "router",
@@ -68,7 +68,7 @@
       {
         "name": "selected_route",
         "type": "str",
-        "description": "What was chosen and why, in one line: `keyword \u2192 reasoning:qwen3-32b`."
+        "description": "What was chosen and why, in one line: `keyword → reasoning:qwen3-32b`."
       }
     ]
   },
@@ -76,6 +76,7 @@
     {
       "kind": "choice",
       "name": "strategy",
+      "label": "Choose by",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -110,11 +111,46 @@
       ]
     },
     {
-      "kind": "separator"
+      "kind": "x-weave.section",
+      "name": "section_rules",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "long_prompt_chars",
+        "keywords",
+        "cost_cap"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Rules",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "long_prompt_chars"
+              },
+              {
+                "field": "keywords"
+              },
+              {
+                "field": "cost_cap"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "int",
       "name": "long_prompt_chars",
+      "label": "Long prompt from",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -128,6 +164,7 @@
     {
       "kind": "text",
       "name": "keywords",
+      "label": "Words",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -138,6 +175,7 @@
     {
       "kind": "float",
       "name": "cost_cap",
+      "label": "Highest price",
       "role": "INTERNAL",
       "datatype": "float",
       "persisted": true,
@@ -153,8 +191,9 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014",
-      "description": "Selected route and model for the last prompt."
+      "default": "—",
+      "description": "Selected route and model for the last prompt.",
+      "lines": 2
     }
   ],
   "state": {

@@ -57,7 +57,7 @@
       {
         "name": "toolset",
         "type": "silk_toolset",
-        "description": "A `silk_toolset`: the tools this turn may use. The node mounts no tool box of its own, so what it honours is the set \u2014 it narrows the role, and the status line says how many it was given."
+        "description": "A `silk_toolset`: the tools this turn may use. The node mounts no tool box of its own, so what it honours is the set — it narrows the role, and the status line says how many it was given."
       },
       {
         "name": "session",
@@ -87,6 +87,7 @@
     {
       "kind": "text",
       "name": "session",
+      "label": "Session",
       "role": "BIDIRECTIONAL",
       "datatype": "str",
       "persisted": true,
@@ -96,6 +97,7 @@
     {
       "kind": "text",
       "name": "system_prompt",
+      "label": "Instructions",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -105,11 +107,42 @@
       "description": "What the model is told before the conversation. A wired role's instructions come first and this follows them."
     },
     {
-      "kind": "separator"
+      "kind": "x-weave.section",
+      "name": "section_limits",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "max_rounds",
+        "reset"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Limits",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "max_rounds"
+              },
+              {
+                "field": "reset"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "int",
       "name": "max_rounds",
+      "label": "Most rounds",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -135,8 +168,9 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014",
-      "description": "Latest turn status or error for this session."
+      "default": "—",
+      "description": "Latest turn status or error for this session.",
+      "lines": 2
     },
     {
       "kind": "display",
@@ -145,7 +179,7 @@
       "datatype": "str",
       "persisted": false,
       "multiline": true,
-      "default": "\u2014",
+      "default": "—",
       "description": "Readable transcript of the turns kept for this sub-agent session."
     }
   ],

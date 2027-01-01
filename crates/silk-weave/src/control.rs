@@ -25,7 +25,7 @@
 //! | `silk.catalog.tools` | the tool catalog |
 //! | `silk.catalog.hooks` | the hook events |
 //!
-//! The ten weave-agent-ui methods (`silk.history.page` … `silk.grant.set`) are
+//! The eleven weave-agent-ui methods (`silk.history.page` … `silk.grant.set`) are
 //! [`crate::agent_ui`]'s.
 
 use std::future::Future;

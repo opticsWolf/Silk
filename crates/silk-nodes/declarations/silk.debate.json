@@ -103,8 +103,9 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014",
-      "description": "Latest status of the debate rounds and judge."
+      "default": "—",
+      "description": "Latest status of the debate rounds and judge.",
+      "lines": 2
     }
   ],
   "state": {

@@ -62,6 +62,11 @@
         "name": "supports_tools",
         "type": "bool",
         "description": "Whether the model accepts native tool calling."
+      },
+      {
+        "name": "pictures",
+        "type": "string",
+        "description": "Whether pictures are sent to this model. Automatic goes by the model's name."
       }
     ],
     "outputs": [
@@ -314,13 +319,40 @@
       "text": "Native tool calling"
     },
     {
+      "kind": "choice",
+      "name": "pictures",
+      "label": "Pictures",
+      "description": "Whether pictures are sent to this model. Automatic goes by the model's name.",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "auto",
+      "options": [
+        {
+          "label": "Automatic",
+          "value": "auto",
+          "doc": "Send pictures when the model's name says it reads them."
+        },
+        {
+          "label": "Yes",
+          "value": "yes",
+          "doc": "Send pictures to this model."
+        },
+        {
+          "label": "No",
+          "value": "no",
+          "doc": "Tell the model about a picture, but do not send it."
+        }
+      ]
+    },
+    {
       "kind": "display",
       "name": "catalog_status",
       "description": "Age and source of the cached OpenCode Go model catalog.",
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "37 models \u00b7 refreshed 31 days ago \u00b7 models.dev only (the endpoint did not list models)"
+      "default": "37 models · refreshed 31 days ago · models.dev only (the endpoint did not list models)"
     },
     {
       "kind": "display",
@@ -329,7 +361,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Not connected."
+      "default": "Not connected.",
+      "lines": 2
     }
   ],
   "state": {

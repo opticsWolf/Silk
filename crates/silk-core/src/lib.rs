@@ -44,6 +44,7 @@ pub mod limits;
 pub mod message;
 pub mod model_errors;
 pub mod outcome;
+pub mod pictures;
 pub mod prefix;
 pub mod reflection;
 pub mod role;

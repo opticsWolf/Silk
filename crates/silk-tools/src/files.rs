@@ -24,6 +24,7 @@ use std::sync::Arc;
 use globset::{GlobBuilder, GlobMatcher};
 use serde_json::{json, Value as J};
 use sha2::{Digest, Sha256};
+use silk_core::pictures::{self, Picture};
 use silk_core::{Floor, FnTool, Tool};
 use silk_sandbox::{path as spath, Access, PathLocks, Resolved, Sandbox};
 
@@ -166,6 +167,35 @@ fn read_all(sb: &Sandbox, r: &Resolved, cap: u64) -> Result<Vec<u8>, String> {
     sb.read_capped(r, 0, cap).map(|(b, _)| b)
 }
 
+/// The picture in *r*, when it is one: what to tell the model, and the
+/// reference the conversation keeps. A photo's bytes read as text help nobody.
+fn picture(sb: &Sandbox, r: &Resolved) -> Option<Result<Picture, String>> {
+    let (head, _) = sb.read_capped(r, 0, 4096).ok()?;
+    // The extension is a hint only: what is told from the first bytes is a
+    // photo, and a drawing is text that starts like one.
+    let drawing = r.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    if !drawing && !pictures::looks_raster(&head) {
+        return None;
+    }
+    let bytes = match sb.read_capped(r, 0, pictures::MAX_BYTES as u64) {
+        Ok((_, true)) => {
+            let limit = pictures::MAX_BYTES / 1_048_576;
+            return Some(Err(format!("the picture is larger than the {limit} MB limit")));
+        }
+        Ok((bytes, false)) => bytes,
+        Err(e) => return Some(Err(e)),
+    };
+    Some(pictures::put(&r.rel, &bytes))
+}
+
+/// What a tool says about a photo instead of its bytes.
+fn picture_note(found: &Result<Picture, String>) -> String {
+    match found {
+        Ok(picture) => format!("This file is a picture ({}).", picture.facts()),
+        Err(why) => format!("This file is a picture and could not be shown: {why}."),
+    }
+}
+
 fn digest(sb: &Sandbox, r: &Resolved) -> Result<String, String> {
     if !r.path.exists() {
         return Ok(ABSENT.into());
@@ -213,6 +243,12 @@ fn read_file(sb: &Sandbox, a: &Args) -> J {
     if !r.path.is_file() {
         return fail(format!("'{}' is not a file or does not exist.", show(&r.path)));
     }
+    let picture = picture(sb, &r);
+    if let Some(found) = picture.as_ref().filter(|found| !is_drawing(found, &r)) {
+        let mut answer = json!({"path": r.rel, "content": picture_note(found), "bytes_read": 0, "truncated": false, "offset": 0, "error": null});
+        refer(&mut answer, picture.as_ref());
+        return answer;
+    }
     let cap = (util::i(a, "max_bytes", 512_000).max(1) as u64).min(sb.limits.max_read_bytes);
     let (bytes, more) = match sb.read_capped(&r, offset, cap) {
         Ok(x) => x,
@@ -225,7 +261,24 @@ fn read_file(sb: &Sandbox, a: &Args) -> J {
             "\n\n[Truncated — returned the first {cap} bytes from offset {offset}; increase max_bytes or use offset to read more]"
         ));
     }
-    json!({"path": r.rel, "content": content, "bytes_read": n, "truncated": more, "offset": offset, "error": null})
+    let mut answer = json!({"path": r.rel, "content": content, "bytes_read": n, "truncated": more, "offset": offset, "error": null});
+    refer(&mut answer, picture.as_ref());
+    answer
+}
+
+/// Whether *found* is a drawing, whose text a model reads like any other.
+fn is_drawing(found: &Result<Picture, String>, r: &Resolved) -> bool {
+    match found {
+        Ok(picture) => !picture.is_raster(),
+        Err(_) => r.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")),
+    }
+}
+
+/// Put the picture's reference into a tool's answer.
+fn refer(answer: &mut J, picture: Option<&Result<Picture, String>>) {
+    if let Some(Ok(picture)) = picture {
+        answer["picture"] = json!(picture.reference());
+    }
 }
 
 fn view_file(sb: &Sandbox, a: &Args) -> J {
@@ -239,6 +292,12 @@ fn view_file(sb: &Sandbox, a: &Args) -> J {
     };
     if !r.path.is_file() {
         return fail(format!("'{}' is not a file or does not exist.", show(&r.path)));
+    }
+    let picture = picture(sb, &r);
+    if let Some(found) = picture.as_ref().filter(|found| !is_drawing(found, &r)) {
+        let mut answer = json!({"path": r.rel, "content": picture_note(found), "start_line": 0, "end_line": 0, "total_lines": 0, "truncated": false, "error": null});
+        refer(&mut answer, picture.as_ref());
+        return answer;
     }
     let text = match read_all(sb, &r, VIEW_MAX_BYTES) {
         Ok(b) => String::from_utf8_lossy(&b).into_owned(),
@@ -262,8 +321,10 @@ fn view_file(sb: &Sandbox, a: &Args) -> J {
     let width = end.to_string().len();
     let numbered: Vec<String> =
         (start..=end).map(|n| format!("{n:>width$}\t{}", lines[(n - 1) as usize])).collect();
-    json!({"path": r.rel, "content": numbered.join("\n"), "start_line": start, "end_line": end,
-           "total_lines": total, "truncated": truncated, "error": null})
+    let mut answer = json!({"path": r.rel, "content": numbered.join("\n"), "start_line": start, "end_line": end,
+           "total_lines": total, "truncated": truncated, "error": null});
+    refer(&mut answer, picture.as_ref());
+    answer
 }
 
 fn list_directory(sb: &Sandbox, a: &Args) -> J {

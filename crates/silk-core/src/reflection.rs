@@ -33,8 +33,8 @@ impl Default for ReflectionConfig {
     }
 }
 
-/// Error types a retry cannot fix.
-pub const NON_RETRYABLE_ERROR_TYPES: [&str; 2] = ["role_denied", "budget_exceeded"];
+/// Error types a retry cannot fix: a refusal, whoever refused, is an answer.
+pub const NON_RETRYABLE_ERROR_TYPES: [&str; 3] = ["role_denied", "budget_exceeded", "approval_denied"];
 
 /// `(is_error, message)` for a tool result body, as Python's
 /// `parse_tool_error`: a JSON object with a truthy `error`, or text starting

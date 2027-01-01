@@ -34,7 +34,7 @@ use crate::registry::KindEntry;
 
 use super::controls;
 use super::model_wire;
-use super::remote_model::{customise, Rows};
+use super::remote_model::{customise, Pictures, Rows};
 
 /// The kind's declaration (`declarations/silk.model.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.model.json");
@@ -79,6 +79,7 @@ pub fn endpoint_rows(value: Option<&Value>) -> Option<Rows> {
         context_length: 0,
         context_max: 0,
         supports_tools: false,
+        pictures: Pictures::Auto,
     })
 }
 
@@ -91,6 +92,7 @@ pub fn rows(inputs: &PortValues) -> Result<Option<Rows>, NodeError> {
     rows.context_max = controls::int(inputs, "context_max", 0)?.max(0);
     rows.context_length = controls::int(inputs, "context_length", 0)?.max(0);
     rows.supports_tools = controls::flag(inputs, "supports_tools", false)?;
+    rows.pictures = Pictures::read(inputs)?;
     Ok(Some(rows))
 }
 
@@ -149,7 +151,7 @@ mod tests {
         assert_eq!(
             status,
             "Connected: openai/gpt-4o @ https://openrouter.ai/api/v1  ·  key 'OPENROUTER_API_KEY' ✓  \
-             ·  context 65,536  ·  native tools"
+             ·  context 65,536  ·  native tools  ·  reads pictures"
         );
         ports::validate("model_handle", &value).expect("a model handle the port accepts");
     }

@@ -62,7 +62,7 @@
     {
       "kind": "choice",
       "name": "kind",
-      "description": "Toolchain type to configure: python, ruff, mypy, radon, maturin, cargo or weave_lint.",
+      "description": "The toolchain the executable below belongs to.",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -103,12 +103,13 @@
           "value": "weave_lint",
           "doc": "The Weave declaration node linter."
         }
-      ]
+      ],
+      "label": "Own path for"
     },
     {
       "kind": "path",
       "name": "executable",
-      "description": "V6's PathHistoryPicker in `file` mode: the executable for the selected toolchain. Empty auto-locates it on PATH.",
+      "description": "Where that toolchain's program is, if it is not the one on the PATH. Empty finds it there.",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -117,13 +118,46 @@
       "history": 10
     },
     {
-      "kind": "x-silk.toolchains",
+      "kind": "tree",
       "name": "toolchain_entries",
-      "description": "V6's ToolchainListWidget: `[{kind, executable, enabled}]`, every enabled entry probed on evaluation.",
+      "label": "Toolchains",
+      "label_above": true,
+      "description": "The toolchains to look for on this computer, found on the PATH.",
       "role": "INTERNAL",
       "datatype": "list",
       "persisted": true,
-      "default": []
+      "default": [],
+      "options": [
+        {
+          "label": "cargo",
+          "value": "cargo"
+        },
+        {
+          "label": "maturin",
+          "value": "maturin"
+        },
+        {
+          "label": "mypy",
+          "value": "mypy"
+        },
+        {
+          "label": "python",
+          "value": "python"
+        },
+        {
+          "label": "radon",
+          "value": "radon"
+        },
+        {
+          "label": "ruff",
+          "value": "ruff"
+        },
+        {
+          "label": "weave_lint",
+          "value": "weave_lint"
+        }
+      ],
+      "checkable": true
     },
     {
       "kind": "display",
@@ -132,7 +166,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "No toolchains configured."
+      "default": "No toolchains configured.",
+      "lines": 4
     }
   ],
   "state": {

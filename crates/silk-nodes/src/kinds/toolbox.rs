@@ -90,6 +90,10 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ToolboxKernel::default())
 }
 
+/// What the value of a group's own row starts with in a tick list. A ticked
+/// group is there beside its members, and is no name itself.
+pub const GROUP: &str = "group:";
+
 /// A list control's names: the non-blank entries, trimmed (`str(n) for n in …`).
 ///
 /// Python iterated whatever the port held (`inputs.get("enabled_tools") or ()`);
@@ -101,7 +105,7 @@ pub fn strings(value: Option<&Value>) -> Vec<String> {
             .iter()
             .filter_map(Value::as_str)
             .map(str::trim)
-            .filter(|name| !name.is_empty())
+            .filter(|name| !name.is_empty() && !name.starts_with(GROUP))
             .map(str::to_string)
             .collect(),
         _ => Vec::new(),
@@ -128,9 +132,9 @@ pub fn ingest_before(inputs: &PortValues) -> Result<String, NodeError> {
 
 /// A hook selection: Python's `{"names": […], "configs": {…}}`.
 ///
-/// The value comes off a `dict` control, so a map is what is read; a shape that is
-/// not one is an empty selection rather than a failure — a hook list is data a
-/// preset wrote, and a preset from an older Silk must not fail a run.
+/// The control is a tick list, so a list of names is what it holds; a map with
+/// the names and their settings is read too, which is what older graphs saved. Any
+/// other shape is an empty selection rather than a failure.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hooks {
     /// The ticked hook names, in order.
@@ -143,7 +147,7 @@ impl Hooks {
     /// The selection a `hooks_config` value describes.
     pub fn read(value: Option<&Value>) -> Self {
         let Some(map) = value.and_then(Value::as_object) else {
-            return Hooks::default();
+            return Hooks { names: strings(value), configs: Map::new() };
         };
         Hooks {
             names: strings(map.get("names")),
@@ -623,6 +627,15 @@ mod tests {
         assert!(recipe_of(&Value::Null).is_empty());
         assert!(selection_of(&json!({"selection": "x"})).is_empty());
         assert_eq!(level_of(&json!({})), DEFAULT_LEVEL);
+    }
+
+    #[test]
+    fn a_tick_list_reads_its_names_without_the_ticked_groups() {
+        let ticked = json!(["group:read", "read_file", " view_file "]);
+        assert_eq!(strings(Some(&ticked)), ["read_file", "view_file"]);
+        let hooks = Hooks::read(Some(&json!(["timing", "spill"])));
+        assert_eq!(hooks.names, ["timing", "spill"]);
+        assert!(hooks.configs.is_empty());
     }
 
     #[test]

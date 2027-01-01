@@ -293,7 +293,6 @@
           ]
         ],
         "params": {
-          "preset": "",
           "temperature": 0.7,
           "use_top_p": true,
           "top_p": 0.95,

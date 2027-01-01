@@ -82,7 +82,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": ""
+      "default": "",
+      "lines": 2
     }
   ],
   "structure": {

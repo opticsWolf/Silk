@@ -162,23 +162,50 @@
       "datatype": "str",
       "persisted": false,
       "default": "Idle.",
-      "description": "Latest run status or delegation result."
+      "description": "Latest run status or delegation result.",
+      "lines": 2
     },
     {
-      "kind": "display",
-      "name": "decision",
+      "kind": "x-weave.section",
+      "name": "section_run_settings",
       "role": "DISPLAY",
       "datatype": "any",
       "persisted": false,
       "default": null,
-      "description": "Live pending decision or approval question raised during a delegated run."
-    },
-    {
-      "kind": "separator"
+      "description": "Show or hide these settings.",
+      "owns": [
+        "budget",
+        "max_depth",
+        "transcript_ledger"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Run settings",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "budget"
+              },
+              {
+                "field": "max_depth"
+              },
+              {
+                "field": "transcript_ledger"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "text",
       "name": "budget",
+      "label": "Budget",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
@@ -189,6 +216,7 @@
     {
       "kind": "int",
       "name": "max_depth",
+      "label": "Depth of helpers",
       "role": "BIDIRECTIONAL",
       "datatype": "int",
       "persisted": true,

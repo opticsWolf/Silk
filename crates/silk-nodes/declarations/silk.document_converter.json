@@ -176,7 +176,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "Pick a file or folder.",
-      "description": "Conversion progress, file counts and errors."
+      "description": "Conversion progress, file counts and errors.",
+      "lines": 2
     }
   ],
   "state": {

@@ -61,6 +61,11 @@
         "name": "supports_tools",
         "type": "bool",
         "description": "Whether the selected model accepts native tool calling."
+      },
+      {
+        "name": "pictures",
+        "type": "string",
+        "description": "Whether pictures are sent to this model. Automatic goes by the model's name."
       }
     ],
     "outputs": [
@@ -73,14 +78,14 @@
   },
   "controls": [
     {
-      "kind": "x-silk.model_picker",
+      "kind": "text",
       "name": "model",
-      "description": "V6's model dropdown: the model the wired endpoint serves, with the window slider beside it.",
+      "description": "The model's name, as the endpoint spells it.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,
-      "default": null,
-      "options": []
+      "default": "",
+      "placeholder": "gpt-4o, llama3.1:8b, …"
     },
     {
       "kind": "int",
@@ -130,6 +135,33 @@
       "text": "Native tool calling"
     },
     {
+      "kind": "choice",
+      "name": "pictures",
+      "label": "Pictures",
+      "description": "Whether pictures are sent to this model. Automatic goes by the model's name.",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "auto",
+      "options": [
+        {
+          "label": "Automatic",
+          "value": "auto",
+          "doc": "Send pictures when the model's name says it reads them."
+        },
+        {
+          "label": "Yes",
+          "value": "yes",
+          "doc": "Send pictures to this model."
+        },
+        {
+          "label": "No",
+          "value": "no",
+          "doc": "Tell the model about a picture, but do not send it."
+        }
+      ]
+    },
+    {
       "kind": "display",
       "name": "models_status",
       "description": "Endpoint or model-list status for the picker.",
@@ -145,7 +177,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Not connected."
+      "default": "Not connected.",
+      "lines": 3
     }
   ],
   "state": {

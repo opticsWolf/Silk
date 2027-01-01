@@ -279,6 +279,9 @@ pub struct AgentLoop {
     pub validator: Option<OutputValidator>,
     pub reflection: ReflectionConfig,
     pub max_rounds: u32,
+    /// Whether a message queued during the run is answered before it ends. Off,
+    /// queued messages stay in the control for whoever started the run.
+    pub follow_ups: bool,
     pub retry: RetryPolicy,
     pub ids: RunIds,
     pub signals: SignalBox,
@@ -346,7 +349,13 @@ impl AgentLoop {
                 em.error(message, "usage_limits", false, "");
                 RunOutcome::UsageLimit { limit: LimitKind::Cost }
             }
-            None => self.rounds(&input.gen, &mut em, &mut st).await,
+            None => {
+                let mut outcome = self.rounds(&input.gen, &mut em, &mut st).await;
+                while matches!(outcome, RunOutcome::Final { .. }) && self.take_follow_up(&mut em) {
+                    outcome = self.rounds(&input.gen, &mut em, &mut st).await;
+                }
+                outcome
+            }
         };
 
         em.emit(st.run_result(&outcome, self.engine.last_stats(), &self.limits));
@@ -416,6 +425,21 @@ has no price to quote -- and no bill either.",
             mode: if interrupted { "interrupt" } else { "steer" }.into(),
             interrupted,
         });
+    }
+
+    /// The messages that waited for the answer, as the next thing the person
+    /// says; `false` when there are none and the run is over.
+    fn take_follow_up(&mut self, em: &mut RunEmitter<'_>) -> bool {
+        if !self.follow_ups || !em.alive || self.halted().is_some() {
+            return false;
+        }
+        let text = merge_texts(&self.control.next_or_end());
+        if text.is_empty() {
+            return false;
+        }
+        self.engine.append(Message::user(&text));
+        em.emit(StreamEvent::Steered { text, mode: Mode::Queue.as_str().into(), interrupted: false });
+        true
     }
 
     /// One round, four phases: prepare the request, take one model answer,

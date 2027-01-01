@@ -206,6 +206,9 @@ pub fn descriptor(
     recipe.push(toolbox::derived_entry(selection, available));
     json!({
         "recipe": recipe,
+        // The agent builds its sandbox from these: without them it has no
+        // folder, and no file tool at all.
+        "roots": toolbox::sandbox_roots(toolbox),
         "selection": selection,
         "unavailable": unavailable,
         "allow_all": allow_all,
@@ -329,6 +332,11 @@ mod tests {
         let toolset = outputs.get("toolset").expect("toolset");
         assert_eq!(toolset["selection"], json!(["read_file", "write_file"]));
         assert_eq!(toolset["unavailable"], json!(["gone_tool"]));
+        assert_eq!(
+            toolbox::sandbox_roots(toolset),
+            ["C:/work"],
+            "the agent's file tools need the box's folder"
+        );
         assert_eq!(toolset["allow_all"], false);
         assert_eq!(toolset["knowledge"]["level"], "write");
         assert_eq!(toolset["knowledge"]["from"], "write");

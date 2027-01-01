@@ -86,6 +86,7 @@
     {
       "kind": "choice",
       "name": "mode",
+      "label": "Mode",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -115,11 +116,46 @@
       ]
     },
     {
-      "kind": "separator"
+      "kind": "x-weave.section",
+      "name": "section_checking",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "pattern",
+        "max_retries",
+        "system_prompt"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Checking",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "pattern"
+              },
+              {
+                "field": "max_retries"
+              },
+              {
+                "field": "system_prompt"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "text",
       "name": "pattern",
+      "label": "Must contain",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -130,6 +166,7 @@
     {
       "kind": "int",
       "name": "max_retries",
+      "label": "Revisions",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -142,6 +179,7 @@
     {
       "kind": "text",
       "name": "system_prompt",
+      "label": "Instructions",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -156,8 +194,9 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014",
-      "description": "Verdict, attempts and any judge feedback."
+      "default": "—",
+      "description": "Verdict, attempts and any judge feedback.",
+      "lines": 3
     }
   ],
   "state": {

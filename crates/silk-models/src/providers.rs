@@ -43,7 +43,9 @@ use serde_json::{json, Value as J};
 use silk_core::engine::{CancelToken, ModelError};
 use silk_core::secrets::SecretResolver;
 
-use crate::client::{Capabilities, ChatClient, ChatRequest, ModelDelta, Tokenizer, ToolSupport, WireMessage};
+use crate::client::{
+    Capabilities, ChatClient, ChatRequest, ModelDelta, Tokenizer, ToolSupport, WireImage, WireMessage,
+};
 use crate::endpoint::EndpointSpec;
 use crate::errors::{
     http_failure, idle_failure, stream_failure, transport_failure, Idle, STREAM_IDLE_TIMEOUT,
@@ -126,7 +128,7 @@ impl Anthropic {
                     "content": [{
                         "type": "tool_result",
                         "tool_use_id": message.tool_call_id.clone().unwrap_or_default(),
-                        "content": message.content,
+                        "content": anthropic_content(message),
                     }]
                 })),
                 "assistant" => {
@@ -149,7 +151,7 @@ impl Anthropic {
                 }
                 _ => messages.push(json!({
                     "role": "user",
-                    "content": [{"type": "text", "text": message.content}]
+                    "content": anthropic_blocks(message),
                 })),
             }
         }
@@ -308,6 +310,27 @@ pub fn anthropic_event(event: &str, data: &J, reported: &mut Option<String>) -> 
     }
 }
 
+/// A turn's text and its pictures as Anthropic's blocks.
+fn anthropic_blocks(message: &WireMessage) -> J {
+    let mut blocks = vec![json!({"type": "text", "text": message.content})];
+    blocks.extend(message.images.iter().map(|image| {
+        json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": image.mime, "data": image.data},
+        })
+    }));
+    J::Array(blocks)
+}
+
+/// A tool's answer: plain text, or blocks when it came with a picture.
+fn anthropic_content(message: &WireMessage) -> J {
+    if message.images.is_empty() {
+        json!(message.content)
+    } else {
+        anthropic_blocks(message)
+    }
+}
+
 fn anthropic_reason(reason: &str) -> &'static str {
     match reason {
         "end_turn" | "stop_sequence" => "stop",
@@ -379,15 +402,16 @@ impl Gemini {
                 "system" => {
                     system = Some(json!({"parts": [{"text": message.content}]}));
                 }
-                "tool" => contents.push(json!({
-                    "role": "user",
-                    "parts": [{
+                "tool" => {
+                    let mut parts = vec![json!({
                         "functionResponse": {
                             "name": message.name.clone().unwrap_or_default(),
                             "response": {"result": message.content},
                         }
-                    }]
-                })),
+                    })];
+                    parts.extend(message.images.iter().map(gemini_image));
+                    contents.push(json!({"role": "user", "parts": parts}));
+                }
                 "assistant" => {
                     let mut parts: Vec<J> = Vec::new();
                     if !message.content.is_empty() {
@@ -406,7 +430,11 @@ impl Gemini {
                     }
                     contents.push(json!({"role": "model", "parts": parts}));
                 }
-                _ => contents.push(json!({"role": "user", "parts": [{"text": message.content}]})),
+                _ => {
+                    let mut parts = vec![json!({"text": message.content})];
+                    parts.extend(message.images.iter().map(gemini_image));
+                    contents.push(json!({"role": "user", "parts": parts}));
+                }
             }
         }
         let mut body = serde_json::Map::new();
@@ -547,6 +575,16 @@ pub fn gemini_chunk(_event: &str, data: &J, reported: &mut Option<String>) -> Ve
     out
 }
 
+/// One picture as Gemini takes it. It reads no GIF, and says so by refusing
+/// the whole request; the model is told instead.
+fn gemini_image(image: &WireImage) -> J {
+    if image.mime == "image/gif" {
+        json!({"text": "(The picture is a GIF, which this model cannot read.)"})
+    } else {
+        json!({"inlineData": {"mimeType": image.mime, "data": image.data}})
+    }
+}
+
 fn gemini_reason(reason: &str) -> &'static str {
     match reason {
         "STOP" => "stop",
@@ -598,6 +636,10 @@ impl Ollama {
                 let mut row = serde_json::Map::new();
                 row.insert("role".into(), json!(m.role));
                 row.insert("content".into(), json!(m.content));
+                if !m.images.is_empty() {
+                    let images: Vec<&str> = m.images.iter().map(|image| image.data.as_str()).collect();
+                    row.insert("images".into(), json!(images));
+                }
                 if !m.tool_calls.is_empty() {
                     let calls: Vec<J> = m
                         .tool_calls

@@ -1,0 +1,552 @@
+{
+ "format": "weave-document-1",
+ "panels": {
+  "dynamic": [
+   {
+    "title": "Inspector",
+    "name": "inspector:Inspector",
+    "hidden": false,
+    "pinned": false
+   }
+  ],
+  "static": [],
+  "gpui_layout": {
+   "version": 1,
+   "center": {
+    "panel_name": "StackPanel",
+    "children": [
+     {
+      "panel_name": "TabPanel",
+      "children": [
+       {
+        "panel_name": "WeaveCanvas",
+        "children": [],
+        "info": {
+         "panel": {
+          "key": "canvas"
+         }
+        }
+       }
+      ],
+      "info": {
+       "tabs": {
+        "active_index": 0
+       }
+      }
+     }
+    ],
+    "info": {
+     "stack": {
+      "sizes": [
+       1100.0
+      ],
+      "axis": 0
+     }
+    }
+   },
+   "right_dock": {
+    "panel": {
+     "panel_name": "StackPanel",
+     "children": [
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/decisions"
+          }
+         }
+        },
+        {
+         "panel_name": "WeaveNodePanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "inspector:Inspector"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      },
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/transcript"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      }
+     ],
+     "info": {
+      "stack": {
+       "sizes": [
+        300.0,
+        700.0
+       ],
+       "axis": 1
+      }
+     }
+    },
+    "placement": "right",
+    "size": 480.0,
+    "open": true
+   },
+   "bottom_dock": {
+    "panel": {
+     "panel_name": "TabPanel",
+     "children": [
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/composer"
+        }
+       }
+      },
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/run_queue"
+        }
+       }
+      }
+     ],
+     "info": {
+      "tabs": {
+       "active_index": 0
+      }
+     }
+    },
+    "placement": "bottom",
+    "size": 230.0,
+    "open": true
+   }
+  }
+ },
+ "groups": [],
+ "nodes": [
+  {
+   "id": "6f2ce067-807c-45a1-8a26-656babb4b934",
+   "class": "silk.model_endpoint",
+   "document": {
+    "uid": "6f2ce067-807c-45a1-8a26-656babb4b934",
+    "class": "silk.model_endpoint",
+    "title": "Demo Model",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "provider",
+      "string"
+     ],
+     [
+      "base_url",
+      "string"
+     ],
+     [
+      "credential",
+      "string"
+     ],
+     [
+      "model",
+      "string"
+     ],
+     [
+      "context_max",
+      "int"
+     ],
+     [
+      "context_length",
+      "int"
+     ],
+     [
+      "supports_tools",
+      "bool"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "params": {
+     "provider": "custom",
+     "base_url": "http://127.0.0.1:8765/v1",
+     "credential": "",
+     "model": "demo-chat",
+     "context_max": 32768,
+     "context_length": 16384,
+     "supports_tools": true
+    }
+   }
+  },
+  {
+   "id": "618a9d2e-8ce2-4358-998f-c6fc33bc7df2",
+   "class": "silk.model_endpoint",
+   "document": {
+    "uid": "618a9d2e-8ce2-4358-998f-c6fc33bc7df2",
+    "class": "silk.model_endpoint",
+    "title": "Judge Model",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      620.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "provider",
+      "string"
+     ],
+     [
+      "base_url",
+      "string"
+     ],
+     [
+      "credential",
+      "string"
+     ],
+     [
+      "model",
+      "string"
+     ],
+     [
+      "context_max",
+      "int"
+     ],
+     [
+      "context_length",
+      "int"
+     ],
+     [
+      "supports_tools",
+      "bool"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "params": {
+     "provider": "custom",
+     "base_url": "http://127.0.0.1:8765/v1",
+     "credential": "",
+     "model": "demo-writer",
+     "context_max": 32768,
+     "context_length": 16384,
+     "supports_tools": true
+    }
+   }
+  },
+  {
+   "id": "d181ba4d-883f-4c67-a3f4-70a8b0d998a1",
+   "class": "TextList",
+   "document": {
+    "uid": "d181ba4d-883f-4c67-a3f4-70a8b0d998a1",
+    "class": "TextList",
+    "title": "Questions",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      460.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [],
+    "outputs": [
+     [
+      "list",
+      "List"
+     ]
+    ],
+    "params": {
+     "raw_text": "colour\nspacing\nmotion\ntype"
+    }
+   }
+  },
+  {
+   "id": "63ef5263-3b5f-4489-abd7-947dd894f312",
+   "class": "TextInput",
+   "document": {
+    "uid": "63ef5263-3b5f-4489-abd7-947dd894f312",
+    "class": "TextInput",
+    "title": "Topic",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      460.0,
+      320.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [],
+    "outputs": [
+     [
+      "text",
+      "String"
+     ]
+    ],
+    "params": {
+     "internal_text": "Should a node show its settings when it is minimized?"
+    }
+   }
+  },
+  {
+   "id": "a0e16783-046f-4ea9-b1cd-b8016a8607e5",
+   "class": "silk.map",
+   "document": {
+    "uid": "a0e16783-046f-4ea9-b1cd-b8016a8607e5",
+    "class": "silk.map",
+    "title": "Map",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      920.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "items",
+      "list"
+     ],
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "outputs": [
+     [
+      "results",
+      "list"
+     ],
+     [
+      "errors",
+      "list"
+     ]
+    ],
+    "params": {
+     "prompt_template": "Answer this in one line:\n{item}",
+     "max_concurrency": 4,
+     "system_prompt": ""
+    }
+   }
+  },
+  {
+   "id": "7b6258ce-b0ce-4bb1-9ad9-68241b0e5363",
+   "class": "silk.debate",
+   "document": {
+    "uid": "7b6258ce-b0ce-4bb1-9ad9-68241b0e5363",
+    "class": "silk.debate",
+    "title": "Debate",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      920.0,
+      555.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "topic",
+      "str"
+     ],
+     [
+      "proposer",
+      "model_handle"
+     ],
+     [
+      "critic",
+      "model_handle"
+     ],
+     [
+      "judge",
+      "model_handle"
+     ]
+    ],
+    "outputs": [
+     [
+      "verdict",
+      "str"
+     ],
+     [
+      "transcript",
+      "list"
+     ]
+    ],
+    "params": {
+     "rounds": 1,
+     "system_prompt": ""
+    }
+   }
+  },
+  {
+   "id": "63db5352-e41d-472b-b755-1f604ab9ed1c",
+   "class": "GenericDisplay",
+   "document": {
+    "uid": "63db5352-e41d-472b-b755-1f604ab9ed1c",
+    "class": "GenericDisplay",
+    "title": "Answers",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1380.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "data",
+      "Generic"
+     ]
+    ],
+    "outputs": [],
+    "params": {}
+   }
+  },
+  {
+   "id": "b4e710c2-c2d1-4713-b138-a513602c31d3",
+   "class": "GenericDisplay",
+   "document": {
+    "uid": "b4e710c2-c2d1-4713-b138-a513602c31d3",
+    "class": "GenericDisplay",
+    "title": "Verdict",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1380.0,
+      250.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "data",
+      "Generic"
+     ]
+    ],
+    "outputs": [],
+    "params": {}
+   }
+  }
+ ],
+ "connections": [
+  {
+   "source_node_id": "618a9d2e-8ce2-4358-998f-c6fc33bc7df2",
+   "target_node_id": "7b6258ce-b0ce-4bb1-9ad9-68241b0e5363",
+   "source_port_name": "model_obj",
+   "target_port_name": "judge",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "63ef5263-3b5f-4489-abd7-947dd894f312",
+   "target_node_id": "7b6258ce-b0ce-4bb1-9ad9-68241b0e5363",
+   "source_port_name": "text",
+   "target_port_name": "topic",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "6f2ce067-807c-45a1-8a26-656babb4b934",
+   "target_node_id": "7b6258ce-b0ce-4bb1-9ad9-68241b0e5363",
+   "source_port_name": "model_obj",
+   "target_port_name": "critic",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "6f2ce067-807c-45a1-8a26-656babb4b934",
+   "target_node_id": "7b6258ce-b0ce-4bb1-9ad9-68241b0e5363",
+   "source_port_name": "model_obj",
+   "target_port_name": "proposer",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "6f2ce067-807c-45a1-8a26-656babb4b934",
+   "target_node_id": "a0e16783-046f-4ea9-b1cd-b8016a8607e5",
+   "source_port_name": "model_obj",
+   "target_port_name": "model_obj",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "7b6258ce-b0ce-4bb1-9ad9-68241b0e5363",
+   "target_node_id": "b4e710c2-c2d1-4713-b138-a513602c31d3",
+   "source_port_name": "verdict",
+   "target_port_name": "data",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "a0e16783-046f-4ea9-b1cd-b8016a8607e5",
+   "target_node_id": "63db5352-e41d-472b-b755-1f604ab9ed1c",
+   "source_port_name": "results",
+   "target_port_name": "data",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "d181ba4d-883f-4c67-a3f4-70a8b0d998a1",
+   "target_node_id": "a0e16783-046f-4ea9-b1cd-b8016a8607e5",
+   "source_port_name": "list",
+   "target_port_name": "items",
+   "type": "NodeTrace"
+  }
+ ]
+}

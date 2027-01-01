@@ -153,7 +153,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Anything that serves /v1/chat/completions -- a hosted gateway, a colleague's box, your own proxy."
+      "default": "Anything that serves /v1/chat/completions -- a hosted gateway, a colleague's box, your own proxy.",
+      "lines": 2
     }
   ],
   "state": {

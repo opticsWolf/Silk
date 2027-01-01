@@ -167,15 +167,7 @@ fn spec(inputs: &PortValues) -> Map<String, Value> {
         }
     };
     spec.insert("mode".to_string(), json!(mode));
-    let mut bands = Map::new();
-    if let Some(Value::Object(rows)) = inputs.get("bands") {
-        for (model, row) in rows {
-            if row.is_object() {
-                bands.insert(model.clone(), row.clone());
-            }
-        }
-    }
-    spec.insert("bands".to_string(), Value::Object(bands));
+    spec.insert("bands".to_string(), Value::Object(super::classifier::bands(inputs.get("bands"))));
     let calls = match inputs.get("tool_calls_per_run") {
         Some(Value::Number(number)) => number.as_i64().unwrap_or(100),
         Some(Value::String(text)) => text.parse().unwrap_or(100),

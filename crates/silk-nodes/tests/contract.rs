@@ -255,6 +255,54 @@ fn controls_of_kind(kind: &str) -> Vec<(String, Value)> {
     out
 }
 
+/// Weave draws its own kinds; an `x-silk.*` one would show as a grey box with
+/// the kind's name in it, because nothing draws those.
+#[test]
+fn every_control_is_one_weave_draws() {
+    let mut unknown = Vec::new();
+    for (stem, text) in declaration_files() {
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        for control in parsed["controls"].as_array().into_iter().flatten() {
+            let kind = control["kind"].as_str().unwrap_or_default();
+            // Weave draws a control of any vendor from its own view.
+            if kind.starts_with("x-") && !control["view"].is_object() {
+                unknown.push(format!("{stem}: {} is {kind}", control["name"]));
+            }
+        }
+    }
+    assert!(unknown.is_empty(), "{unknown:#?}");
+}
+
+/// The tools to tick are exactly the ones an agent can be given: the runtime's
+/// own and Craie's. A new tool belongs in the lists, a removed one does not.
+#[test]
+fn the_tool_lists_offer_what_an_agent_can_have() {
+    let root = tempfile::tempdir().unwrap();
+    let sandbox = std::sync::Arc::new(silk_sandbox::Sandbox::open(root.path()).unwrap());
+    let native = silk_runtime::default_native()(sandbox);
+    let mut can_have: BTreeSet<String> = native.iter().map(|tool| tool.name().to_string()).collect();
+    can_have.extend(silk_tools::code::tool_names().into_iter().map(str::to_string));
+
+    let trees: Vec<(String, Value)> = controls_of_kind("tree")
+        .into_iter()
+        .filter(|(_, c)| matches!(c["name"].as_str(), Some("enabled_tools" | "checked_tools")))
+        .collect();
+    assert_eq!(trees.len(), 3, "the ToolBox, the ToolSet and the Role");
+    for (kind, control) in &trees {
+        let mut offered = BTreeSet::new();
+        for group in control["options"].as_array().unwrap() {
+            assert!(group["value"].as_str().unwrap().starts_with("group:"), "{kind}: {}", group["value"]);
+            for tool in group["children"].as_array().unwrap() {
+                assert!(offered.insert(tool["value"].as_str().unwrap().to_string()), "{kind}: {tool} twice");
+            }
+        }
+        assert_eq!(offered, can_have, "{kind}");
+        for ticked in control["default"].as_array().unwrap() {
+            assert!(offered.contains(ticked.as_str().unwrap()), "{kind}: {ticked} is ticked, not offered");
+        }
+    }
+}
+
 /// Every action button says what it does.
 ///
 /// A Weave control draws an action's `label`, and falls back to its `name` --

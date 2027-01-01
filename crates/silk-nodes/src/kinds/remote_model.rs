@@ -68,6 +68,29 @@ pub struct Rows {
     pub context_max: i64,
     /// Whether the model takes a `tools` field, as a person answered it.
     pub supports_tools: bool,
+    /// Whether the model reads pictures.
+    pub pictures: Pictures,
+}
+
+/// A person's answer to "does this model read pictures?".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pictures {
+    /// Go by the model's name.
+    #[default]
+    Auto,
+    Yes,
+    No,
+}
+
+impl Pictures {
+    /// The answer on the `pictures` port; anything unknown is "go by the name".
+    pub fn read(inputs: &PortValues) -> Result<Self, NodeError> {
+        Ok(match controls::text_trimmed(inputs, "pictures", "auto")?.to_lowercase().as_str() {
+            "yes" => Pictures::Yes,
+            "no" => Pictures::No,
+            _ => Pictures::Auto,
+        })
+    }
 }
 
 impl Rows {
@@ -82,6 +105,7 @@ impl Rows {
             context_length: controls::int(inputs, "context_length", 0)?,
             context_max: controls::int(inputs, "context_max", 0)?,
             supports_tools: controls::flag(inputs, "supports_tools", false)?,
+            pictures: Pictures::read(inputs)?,
         })
     }
 
@@ -101,7 +125,17 @@ impl Rows {
             context_length: controls::int(inputs, "context_length", 0)?,
             context_max,
             supports_tools: controls::flag(inputs, "supports_tools", false)?,
+            pictures: Pictures::read(inputs)?,
         })
+    }
+
+    /// Whether pictures are sent to this model.
+    pub fn reads_pictures(&self) -> bool {
+        match self.pictures {
+            Pictures::Yes => true,
+            Pictures::No => false,
+            Pictures::Auto => silk_models::client::reads_pictures(&self.model),
+        }
     }
 
     /// The window to build the handle with: the value, reduced to the ceiling
@@ -131,6 +165,7 @@ impl Rows {
         if self.supports_tools {
             handle.capabilities.tools = ToolSupport::Native;
         }
+        handle.capabilities.vision = self.reads_pictures();
         Some(handle)
     }
 
@@ -175,6 +210,9 @@ impl Rows {
         if self.supports_tools {
             parts.push("native tools".to_string());
         }
+        if self.reads_pictures() {
+            parts.push("reads pictures".to_string());
+        }
         parts.join("  ·  ")
     }
 }
@@ -199,6 +237,7 @@ mod tests {
             context_length: 0,
             context_max: 0,
             supports_tools: false,
+            pictures: Pictures::Auto,
         }
     }
 
@@ -245,7 +284,8 @@ mod tests {
         assert_eq!(
             rows.status_line(),
             "Connected: openai/gpt-4o @ https://openrouter.ai/api/v1  ·  key \
-             'OPENROUTER_API_KEY' ✓  ·  context 128,000  ·  native tools"
+             'OPENROUTER_API_KEY' ✓  ·  context 128,000  ·  native tools  ·  \
+             reads pictures"
         );
         // A local server with no key and no facts past the model.
         let local = Rows {
@@ -256,8 +296,18 @@ mod tests {
             context_length: 0,
             context_max: 0,
             supports_tools: false,
+            pictures: Pictures::Auto,
         };
         assert_eq!(local.status_line(), "Connected: m @ http://localhost:1234/v1");
+    }
+
+    #[test]
+    fn a_person_has_the_last_word_on_pictures() {
+        let rows = |model: &str, pictures| Rows { model: model.into(), pictures, ..model_endpoint() };
+        assert!(rows("openai/gpt-4o", Pictures::Auto).handle().unwrap().capabilities.vision);
+        assert!(!rows("openai/gpt-4o", Pictures::No).handle().unwrap().capabilities.vision);
+        assert!(!rows("my-model", Pictures::Auto).handle().unwrap().capabilities.vision);
+        assert!(rows("my-model", Pictures::Yes).handle().unwrap().capabilities.vision);
     }
 
     #[test]

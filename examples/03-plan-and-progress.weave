@@ -1,0 +1,758 @@
+{
+ "format": "weave-document-1",
+ "panels": {
+  "dynamic": [
+   {
+    "title": "Inspector",
+    "name": "inspector:Inspector",
+    "hidden": false,
+    "pinned": false
+   }
+  ],
+  "static": [],
+  "gpui_layout": {
+   "version": 1,
+   "center": {
+    "panel_name": "StackPanel",
+    "children": [
+     {
+      "panel_name": "TabPanel",
+      "children": [
+       {
+        "panel_name": "WeaveCanvas",
+        "children": [],
+        "info": {
+         "panel": {
+          "key": "canvas"
+         }
+        }
+       }
+      ],
+      "info": {
+       "tabs": {
+        "active_index": 0
+       }
+      }
+     }
+    ],
+    "info": {
+     "stack": {
+      "sizes": [
+       1100.0
+      ],
+      "axis": 0
+     }
+    }
+   },
+   "right_dock": {
+    "panel": {
+     "panel_name": "StackPanel",
+     "children": [
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/decisions"
+          }
+         }
+        },
+        {
+         "panel_name": "WeaveNodePanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "inspector:Inspector"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      },
+      {
+       "panel_name": "TabPanel",
+       "children": [
+        {
+         "panel_name": "WeaveExtPanel",
+         "children": [],
+         "info": {
+          "panel": {
+           "key": "ext:agent-ui/silk/transcript"
+          }
+         }
+        }
+       ],
+       "info": {
+        "tabs": {
+         "active_index": 0
+        }
+       }
+      }
+     ],
+     "info": {
+      "stack": {
+       "sizes": [
+        300.0,
+        700.0
+       ],
+       "axis": 1
+      }
+     }
+    },
+    "placement": "right",
+    "size": 480.0,
+    "open": true
+   },
+   "bottom_dock": {
+    "panel": {
+     "panel_name": "TabPanel",
+     "children": [
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/composer"
+        }
+       }
+      },
+      {
+       "panel_name": "WeaveExtPanel",
+       "children": [],
+       "info": {
+        "panel": {
+         "key": "ext:agent-ui/silk/run_queue"
+        }
+       }
+      }
+     ],
+     "info": {
+      "tabs": {
+       "active_index": 0
+      }
+     }
+    },
+    "placement": "bottom",
+    "size": 230.0,
+    "open": true
+   }
+  }
+ },
+ "groups": [],
+ "nodes": [
+  {
+   "id": "547a5214-514c-40f6-a5a7-bf1eff3766e3",
+   "class": "silk.model_endpoint",
+   "document": {
+    "uid": "547a5214-514c-40f6-a5a7-bf1eff3766e3",
+    "class": "silk.model_endpoint",
+    "title": "Demo Model",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "provider",
+      "string"
+     ],
+     [
+      "base_url",
+      "string"
+     ],
+     [
+      "credential",
+      "string"
+     ],
+     [
+      "model",
+      "string"
+     ],
+     [
+      "context_max",
+      "int"
+     ],
+     [
+      "context_length",
+      "int"
+     ],
+     [
+      "supports_tools",
+      "bool"
+     ]
+    ],
+    "outputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ]
+    ],
+    "params": {
+     "provider": "custom",
+     "base_url": "http://127.0.0.1:8765/v1",
+     "credential": "",
+     "model": "demo-planner",
+     "context_max": 32768,
+     "context_length": 16384,
+     "supports_tools": true
+    }
+   }
+  },
+  {
+   "id": "98be78d3-1d41-4ac2-b8cd-5966c22f9ef4",
+   "class": "FolderList",
+   "document": {
+    "uid": "98be78d3-1d41-4ac2-b8cd-5966c22f9ef4",
+    "class": "FolderList",
+    "title": "Project Folder",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      620.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [],
+    "outputs": [
+     [
+      "folders",
+      "dirpath_list"
+     ]
+    ],
+    "params": {
+     "folder_paths": [
+      "C:/silk/examples/demo-project"
+     ]
+    }
+   }
+  },
+  {
+   "id": "3d40a556-cf14-4b5f-b8d3-c73e7c00b5bf",
+   "class": "silk.task",
+   "document": {
+    "uid": "3d40a556-cf14-4b5f-b8d3-c73e7c00b5bf",
+    "class": "silk.task",
+    "title": "Silk Plan",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      0.0,
+      930.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "root",
+      "string"
+     ],
+     [
+      "root_paths",
+      "dirpath_list"
+     ],
+     [
+      "plan_choice",
+      "string"
+     ],
+     [
+      "plan_name",
+      "string"
+     ]
+    ],
+    "outputs": [
+     [
+      "plan",
+      "silk_plan"
+     ]
+    ],
+    "params": {
+     "plan_choice": "new_plan",
+     "plan_name": "tidy-up"
+    }
+   }
+  },
+  {
+   "id": "a9ca04e2-6eb2-432c-963d-40f7c1ee3948",
+   "class": "silk.toolbox",
+   "document": {
+    "uid": "a9ca04e2-6eb2-432c-963d-40f7c1ee3948",
+    "class": "silk.toolbox",
+    "title": "Silk ToolBox",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      460.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "sandbox_roots",
+      "dirpath_list"
+     ],
+     [
+      "toolchains",
+      "toolchains"
+     ],
+     [
+      "mcp",
+      "mcp_servers"
+     ],
+     [
+      "plan",
+      "silk_plan"
+     ],
+     [
+      "embedding_model",
+      "model_handle"
+     ],
+     [
+      "knowledge",
+      "okf_graph"
+     ]
+    ],
+    "outputs": [
+     [
+      "toolbox",
+      "silk_toolbox"
+     ],
+     [
+      "root_paths",
+      "dirpath_list"
+     ]
+    ],
+    "params": {
+     "max_read_kib": 512,
+     "placeable_nodes": [],
+     "knowledge_level": "write",
+     "node_dev_promote_root": "",
+     "context_ingest_before": "ask",
+     "hooks_config": [
+      "auto_compact",
+      "classify_ingest",
+      "findings_gate",
+      "log_tool_calls",
+      "prose_question",
+      "redact_secrets",
+      "remember",
+      "spill",
+      "task_drift",
+      "timing",
+      "usage_meter"
+     ],
+     "category_filter": "all_categories",
+     "enabled_tools": [
+      "directory_tree",
+      "file_info",
+      "find_files",
+      "list_directory",
+      "read_file",
+      "search_files",
+      "view_file"
+     ]
+    }
+   }
+  },
+  {
+   "id": "c3628a08-82d5-409a-b5a7-bb1c9ca60c34",
+   "class": "silk.toolset",
+   "document": {
+    "uid": "c3628a08-82d5-409a-b5a7-bb1c9ca60c34",
+    "class": "silk.toolset",
+    "title": "Silk ToolSet",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      920.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "toolbox",
+      "silk_toolbox"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ]
+    ],
+    "outputs": [
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ]
+    ],
+    "params": {
+     "knowledge_level": "as_toolbox",
+     "category_filter": "all_categories",
+     "allow_all": true,
+     "checked_tools": []
+    }
+   }
+  },
+  {
+   "id": "b4684eea-4858-4b02-a2a5-5411a9d58958",
+   "class": "TextInput",
+   "document": {
+    "uid": "b4684eea-4858-4b02-a2a5-5411a9d58958",
+    "class": "TextInput",
+    "title": "Question",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1380.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [],
+    "outputs": [
+     [
+      "text",
+      "String"
+     ]
+    ],
+    "params": {
+     "internal_text": "Plan how to tidy up this folder, then start."
+    }
+   }
+  },
+  {
+   "id": "05fa1fa4-19d4-4a90-a826-e12d3b36958c",
+   "class": "silk.agent",
+   "document": {
+    "uid": "05fa1fa4-19d4-4a90-a826-e12d3b36958c",
+    "class": "silk.agent",
+    "title": "Planner",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1380.0,
+      180.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "model_obj",
+      "model_handle"
+     ],
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "system_prompt",
+      "string"
+     ],
+     [
+      "user_prompt",
+      "string"
+     ],
+     [
+      "inbox",
+      "agent_message"
+     ],
+     [
+      "run",
+      "exec"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ],
+     [
+      "budget",
+      "string"
+     ],
+     [
+      "classifier",
+      "silk_classifier"
+     ]
+    ],
+    "outputs": [
+     [
+      "response",
+      "string"
+     ],
+     [
+      "outbox",
+      "agent_message"
+     ],
+     [
+      "events",
+      "events"
+     ],
+     [
+      "done",
+      "exec"
+     ],
+     [
+      "transcript",
+      "any"
+     ]
+    ],
+    "params": {
+     "budget": "",
+     "transcript_ledger": true
+    }
+   }
+  },
+  {
+   "id": "06abdc36-cca7-47e2-8bef-f81a69c55f09",
+   "class": "silk.plan_viewer",
+   "document": {
+    "uid": "06abdc36-cca7-47e2-8bef-f81a69c55f09",
+    "class": "silk.plan_viewer",
+    "title": "Plan Viewer",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1931.0,
+      0.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "root",
+      "string"
+     ],
+     [
+      "plan_ref",
+      "silk_plan"
+     ],
+     [
+      "plan",
+      "dict"
+     ],
+     [
+      "event",
+      "events"
+     ]
+    ],
+    "outputs": [
+     [
+      "plan_json",
+      "dict"
+     ],
+     [
+      "plan_text",
+      "string"
+     ],
+     [
+      "plan_html",
+      "string"
+     ]
+    ],
+    "params": {}
+   }
+  },
+  {
+   "id": "ca7bf7d5-22a5-49b4-8ca3-45317baf1b0e",
+   "class": "silk.task_hub",
+   "document": {
+    "uid": "ca7bf7d5-22a5-49b4-8ca3-45317baf1b0e",
+    "class": "silk.task_hub",
+    "title": "Task Hub",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1931.0,
+      420.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "roots",
+      "dirpath_list"
+     ],
+     [
+      "event",
+      "events"
+     ],
+     [
+      "refresh",
+      "exec"
+     ]
+    ],
+    "outputs": [
+     [
+      "plans_json",
+      "dict"
+     ],
+     [
+      "pending",
+      "int"
+     ]
+    ],
+    "params": {}
+   }
+  },
+  {
+   "id": "6f027d50-90a6-4e58-b733-57d207a1cd1e",
+   "class": "silk.chat_display",
+   "document": {
+    "uid": "6f027d50-90a6-4e58-b733-57d207a1cd1e",
+    "class": "silk.chat_display",
+    "title": "Chat Log Display",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1931.0,
+      830.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "event",
+      "events"
+     ]
+    ],
+    "outputs": [],
+    "params": {}
+   }
+  }
+ ],
+ "connections": [
+  {
+   "source_node_id": "05fa1fa4-19d4-4a90-a826-e12d3b36958c",
+   "target_node_id": "06abdc36-cca7-47e2-8bef-f81a69c55f09",
+   "source_port_name": "events",
+   "target_port_name": "event",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "05fa1fa4-19d4-4a90-a826-e12d3b36958c",
+   "target_node_id": "6f027d50-90a6-4e58-b733-57d207a1cd1e",
+   "source_port_name": "events",
+   "target_port_name": "event",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "05fa1fa4-19d4-4a90-a826-e12d3b36958c",
+   "target_node_id": "ca7bf7d5-22a5-49b4-8ca3-45317baf1b0e",
+   "source_port_name": "events",
+   "target_port_name": "event",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "3d40a556-cf14-4b5f-b8d3-c73e7c00b5bf",
+   "target_node_id": "06abdc36-cca7-47e2-8bef-f81a69c55f09",
+   "source_port_name": "plan",
+   "target_port_name": "plan_ref",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "3d40a556-cf14-4b5f-b8d3-c73e7c00b5bf",
+   "target_node_id": "a9ca04e2-6eb2-432c-963d-40f7c1ee3948",
+   "source_port_name": "plan",
+   "target_port_name": "plan",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "547a5214-514c-40f6-a5a7-bf1eff3766e3",
+   "target_node_id": "05fa1fa4-19d4-4a90-a826-e12d3b36958c",
+   "source_port_name": "model_obj",
+   "target_port_name": "model_obj",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "98be78d3-1d41-4ac2-b8cd-5966c22f9ef4",
+   "target_node_id": "3d40a556-cf14-4b5f-b8d3-c73e7c00b5bf",
+   "source_port_name": "folders",
+   "target_port_name": "root_paths",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "98be78d3-1d41-4ac2-b8cd-5966c22f9ef4",
+   "target_node_id": "a9ca04e2-6eb2-432c-963d-40f7c1ee3948",
+   "source_port_name": "folders",
+   "target_port_name": "sandbox_roots",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "98be78d3-1d41-4ac2-b8cd-5966c22f9ef4",
+   "target_node_id": "ca7bf7d5-22a5-49b4-8ca3-45317baf1b0e",
+   "source_port_name": "folders",
+   "target_port_name": "roots",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "a9ca04e2-6eb2-432c-963d-40f7c1ee3948",
+   "target_node_id": "c3628a08-82d5-409a-b5a7-bb1c9ca60c34",
+   "source_port_name": "toolbox",
+   "target_port_name": "toolbox",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "b4684eea-4858-4b02-a2a5-5411a9d58958",
+   "target_node_id": "05fa1fa4-19d4-4a90-a826-e12d3b36958c",
+   "source_port_name": "text",
+   "target_port_name": "user_prompt",
+   "type": "NodeTrace"
+  },
+  {
+   "source_node_id": "c3628a08-82d5-409a-b5a7-bb1c9ca60c34",
+   "target_node_id": "05fa1fa4-19d4-4a90-a826-e12d3b36958c",
+   "source_port_name": "toolset",
+   "target_port_name": "toolset",
+   "type": "NodeTrace"
+  }
+ ]
+}

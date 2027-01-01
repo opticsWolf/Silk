@@ -152,23 +152,46 @@
       "datatype": "str",
       "persisted": false,
       "default": "Idle.",
-      "description": "Latest run status or error from this agent."
+      "description": "Latest run status or error from this agent.",
+      "lines": 2
     },
     {
-      "kind": "display",
-      "name": "decision",
+      "kind": "x-weave.section",
+      "name": "section_run_settings",
       "role": "DISPLAY",
       "datatype": "any",
       "persisted": false,
       "default": null,
-      "description": "Live pending decision or approval question raised during a run."
-    },
-    {
-      "kind": "separator"
+      "description": "Show or hide these settings.",
+      "owns": [
+        "budget",
+        "transcript_ledger"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Run settings",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "budget"
+              },
+              {
+                "field": "transcript_ledger"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "text",
       "name": "budget",
+      "label": "Budget",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
       "persisted": true,

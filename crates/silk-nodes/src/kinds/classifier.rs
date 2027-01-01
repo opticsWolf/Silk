@@ -80,12 +80,28 @@ pub fn new_kernel() -> Box<dyn SilkKernel> {
     Box::new(ClassifierKernel)
 }
 
+/// One line of the calibration list, `model = low, high`, or `None` when it is
+/// not two thresholds from 0 to 1 in order: an unreadable line must leave its
+/// model uncalibrated, which asks the person, never half calibrated.
+fn band(line: &str) -> Option<(String, Value)> {
+    let (model, thresholds) = line.rsplit_once('=')?;
+    let (low, high) = thresholds.split_once(',')?;
+    let (low, high) = (low.trim().parse::<f64>().ok()?, high.trim().parse::<f64>().ok()?);
+    let model = model.trim();
+    let fits = !model.is_empty() && 0.0 <= low && low <= high && high <= 1.0;
+    fits.then(|| (model.to_string(), json!({"low": low, "high": high})))
+}
+
 /// The calibration rows that are rows: a model id to its thresholds.
 ///
 /// Python validated each row through `BandsConfig` and skipped one that did not
 /// ("the table marks it; skip here"). A row that is not a map is that same skip.
+///
+/// The control holds a line for each model (`model = low, high`); a map is what
+/// older graphs saved.
 pub fn bands(value: Option<&Value>) -> Map<String, Value> {
-    let mut kept = Map::new();
+    let mut kept: Map<String, Value> =
+        super::toolbox::strings(value).iter().filter_map(|line| band(line)).collect();
     if let Some(rows) = value.and_then(Value::as_object) {
         for (model, row) in rows {
             if row.is_object() {
@@ -371,6 +387,23 @@ mod tests {
         assert_eq!(rows["a"]["low"], json!(0.1));
         assert!(bands(None).is_empty());
         assert!(bands(Some(&json!("nonsense"))).is_empty());
+    }
+
+    #[test]
+    fn a_calibration_line_is_a_model_and_two_thresholds_in_order() {
+        let lines = json!([
+            "jev/1.13.0 = 0.2, 0.8",
+            " local/a=b = 0,1 ",
+            "no thresholds",
+            "x = 0.8, 0.2",
+            "y = 0.1",
+            "z = 0, 2",
+            "= 0, 1"
+        ]);
+        let rows = bands(Some(&lines));
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows["jev/1.13.0"], json!({"low": 0.2, "high": 0.8}));
+        assert_eq!(rows["local/a=b"], json!({"low": 0.0, "high": 1.0}), "a model's name may hold a =");
     }
 
     #[test]

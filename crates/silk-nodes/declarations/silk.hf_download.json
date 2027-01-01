@@ -85,22 +85,61 @@
   },
   "controls": [
     {
-      "kind": "heading",
-      "text": "Search"
+      "kind": "x-weave.section",
+      "name": "section_search",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "search",
+        "sort",
+        "kind",
+        "results"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Search",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "search"
+              },
+              {
+                "field": "sort"
+              },
+              {
+                "field": "kind"
+              },
+              {
+                "field": "results"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "text",
       "name": "search",
+      "label": "Search",
       "description": "Text query used to search Hugging Face repositories.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "search the Hub\u2026"
+      "placeholder": "search the Hub…"
     },
     {
       "kind": "choice",
       "name": "sort",
+      "label": "Sort by",
       "description": "Order search results by downloads, likes or recent update.",
       "role": "INTERNAL",
       "datatype": "string",
@@ -127,6 +166,7 @@
     {
       "kind": "choice",
       "name": "kind",
+      "label": "Kind",
       "description": "Filter search results to any file, safetensors or GGUF.",
       "role": "INTERNAL",
       "datatype": "string",
@@ -161,12 +201,50 @@
       "description": "Repositories the last search found; type one's id into repo to download it."
     },
     {
-      "kind": "heading",
-      "text": "Repository"
+      "kind": "x-weave.section",
+      "name": "section_repository",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "repo",
+        "revision",
+        "file_filter",
+        "file"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Repository",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "repo"
+              },
+              {
+                "field": "revision"
+              },
+              {
+                "field": "file_filter"
+              },
+              {
+                "field": "file"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "text",
       "name": "repo",
+      "label": "Repository",
       "description": "Repository reference such as org/name or org/name:file@rev.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
@@ -177,6 +255,7 @@
     {
       "kind": "text",
       "name": "revision",
+      "label": "Version",
       "description": "Branch, tag or commit to fetch; empty means main.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
@@ -187,16 +266,18 @@
     {
       "kind": "text",
       "name": "file_filter",
+      "label": "Show files with",
       "description": "Text filter applied to the file list of the selected repository.",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
       "default": "",
-      "placeholder": "filter files\u2026"
+      "placeholder": "filter files…"
     },
     {
       "kind": "text",
       "name": "file",
+      "label": "File",
       "description": "File in the repository to download; empty picks the biggest weight file.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
@@ -205,12 +286,54 @@
       "placeholder": "biggest weight file"
     },
     {
-      "kind": "heading",
-      "text": "Download"
+      "kind": "x-weave.section",
+      "name": "section_download",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "credential",
+        "target",
+        "target_folder",
+        "download_all",
+        "include_config"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Download",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "credential"
+              },
+              {
+                "field": "target"
+              },
+              {
+                "field": "target_folder"
+              },
+              {
+                "field": "download_all"
+              },
+              {
+                "field": "include_config"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "text",
       "name": "credential",
+      "label": "Key name",
       "description": "Name of the environment variable or secret holding the Hugging Face token.",
       "role": "INTERNAL",
       "datatype": "string",
@@ -221,6 +344,7 @@
     {
       "kind": "choice",
       "name": "target",
+      "label": "Save to",
       "description": "Where downloads land: the hub cache or a custom folder.",
       "role": "BIDIRECTIONAL",
       "datatype": "string",
@@ -242,6 +366,7 @@
     {
       "kind": "path",
       "name": "target_folder",
+      "label": "Folder",
       "role": "BIDIRECTIONAL",
       "datatype": "dirpath",
       "persisted": true,
@@ -336,7 +461,8 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "Pick a repo to download."
+      "default": "Pick a repo to download.",
+      "lines": 3
     }
   ],
   "state": {

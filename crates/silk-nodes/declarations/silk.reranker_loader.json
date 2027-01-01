@@ -59,6 +59,7 @@
     {
       "kind": "path",
       "name": "model_path",
+      "label": "Model file",
       "role": "BIDIRECTIONAL",
       "datatype": "filepath",
       "persisted": true,
@@ -73,6 +74,7 @@
     {
       "kind": "choice",
       "name": "device",
+      "label": "Runs on",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -92,11 +94,46 @@
       "description": "Where the model runs: CPU or GPU."
     },
     {
-      "kind": "separator"
+      "kind": "x-weave.section",
+      "name": "section_loading",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "n_ctx",
+        "n_threads",
+        "use_mmap"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Loading",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "n_ctx"
+              },
+              {
+                "field": "n_threads"
+              },
+              {
+                "field": "use_mmap"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "int",
       "name": "n_ctx",
+      "label": "Context (tokens)",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -110,6 +147,7 @@
     {
       "kind": "int",
       "name": "n_threads",
+      "label": "CPU threads",
       "role": "INTERNAL",
       "datatype": "int",
       "persisted": true,
@@ -127,7 +165,7 @@
       "datatype": "bool",
       "persisted": true,
       "default": true,
-      "text": "",
+      "text": "Read the model file on demand",
       "description": "Memory-map the model file instead of loading it fully into RAM."
     },
     {
@@ -137,7 +175,8 @@
       "datatype": "str",
       "persisted": false,
       "default": "Select a reranker model.",
-      "description": "Status of the reranker model file and device."
+      "description": "Status of the reranker model file and device.",
+      "lines": 2
     },
     {
       "kind": "action",

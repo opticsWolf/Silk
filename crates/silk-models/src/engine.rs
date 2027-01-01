@@ -190,7 +190,10 @@ impl GraphEngine {
 
     /// The messages this state sends, in the transport's shape.
     pub fn build_messages(&self) -> Vec<crate::client::WireMessage> {
-        wire_messages(&self.history, Some(&self.system), self.native_tools())
+        let mut messages = wire_messages(&self.history, Some(&self.system), self.native_tools());
+        let vision = self.current().is_some_and(|model| model.capabilities.vision);
+        crate::client::attach_pictures(&mut messages, vision);
+        messages
     }
 
     /// What the whole prompt would cost at the current member's rate.
@@ -222,7 +225,9 @@ impl GraphEngine {
         }
         let tool_choice = if native { forced_tool(gen.get("tool_choice")) } else { None };
         ChatRequest {
-            model: self.current().map(|m| m.label.clone()).unwrap_or_default(),
+            // Empty: the member's client sends the name it was made with. The
+            // label (`custom:qwen3`) is for people; no server knows it.
+            model: String::new(),
             messages: self.build_messages(),
             gen,
             tools: if native { self.schemas.clone() } else { Vec::new() },

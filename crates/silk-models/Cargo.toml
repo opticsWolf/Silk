@@ -34,6 +34,7 @@ async-trait.workspace = true
 reqwest.workspace = true
 eventsource-stream.workspace = true
 bytes.workspace = true
+base64.workspace = true
 sha2.workspace = true
 chrono.workspace = true
 regex.workspace = true
@@ -42,5 +43,6 @@ regex.workspace = true
 strum.workspace = true
 
 [dev-dependencies]
+silk-core = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "macros", "rt", "rt-multi-thread", "test-util", "net", "io-util", "process"] }

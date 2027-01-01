@@ -71,6 +71,7 @@
     {
       "kind": "path",
       "name": "component_path",
+      "label": "Component file",
       "role": "INTERNAL",
       "datatype": "filepath",
       "persisted": true,
@@ -84,11 +85,46 @@
       "description": "The .wasm component to load. It must speak weave:fn@1.0, and its file name is what a pin is filed under."
     },
     {
-      "kind": "separator"
+      "kind": "x-weave.section",
+      "name": "section_approval",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "approval_floor",
+        "require_pin",
+        "expected_sha256"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": true
+        },
+        "root": {
+          "section": {
+            "title": "Approval",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "approval_floor"
+              },
+              {
+                "field": "require_pin"
+              },
+              {
+                "field": "expected_sha256"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "kind": "choice",
       "name": "approval_floor",
+      "label": "Ask from",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -125,6 +161,7 @@
     {
       "kind": "text",
       "name": "expected_sha256",
+      "label": "Digest",
       "role": "INTERNAL",
       "datatype": "string",
       "persisted": true,
@@ -141,7 +178,7 @@
       "role": "DISPLAY",
       "datatype": "str",
       "persisted": false,
-      "default": "\u2014",
+      "default": "—",
       "description": "Load state, pin verification and offered tools."
     }
   ],
