@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.4 (2027-01-01)
 
 ### Added
 
@@ -16,6 +16,14 @@
   answered next; one that interrupts ends the current turn first.
 - **It remembers.** A saved graph opens the agent's session again. When the
   agent no longer has it, the node says so.
+- **Fork and rewind a conversation.** Any message can start a fork, which knows
+  only what came before it. Rewind makes the agent forget what came after;
+  files it changed stay as they are. Claude Code continues exactly at that
+  point. OpenCode gets the conversation so far as text in a new session.
+- **The agent's own models and settings.** Prompt lists what Claude Code and
+  OpenCode offer, before the first run too, and the choice holds from the next
+  message on.
+- **Context use**: how much of the model's context a conversation takes.
 - The example `09-coding-agents`.
 
 ### Changed
@@ -37,6 +45,7 @@
 - **Chat Display shows the conversation.** Agents never sent it a finished turn,
   so it stayed empty or showed a user without words. Clear on an agent now
   empties it too.
+- A message shows in Transcript before its agent has started.
 
 ## 0.7.3 (2027-01-01)
 

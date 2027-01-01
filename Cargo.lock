@@ -8496,7 +8496,7 @@ dependencies = [
 
 [[package]]
 name = "silk-acp"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -8516,7 +8516,7 @@ dependencies = [
 
 [[package]]
 name = "silk-cli"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -8537,7 +8537,7 @@ dependencies = [
 
 [[package]]
 name = "silk-core"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "async-trait",
  "blake3",
@@ -8555,7 +8555,7 @@ dependencies = [
 
 [[package]]
 name = "silk-gpui"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "gpui-kit",
  "lace-gpui",
@@ -8568,7 +8568,7 @@ dependencies = [
 
 [[package]]
 name = "silk-ledger"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -8584,7 +8584,7 @@ dependencies = [
 
 [[package]]
 name = "silk-mcp"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "async-trait",
  "axum",
@@ -8604,7 +8604,7 @@ dependencies = [
 
 [[package]]
 name = "silk-models"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8628,7 +8628,7 @@ dependencies = [
 
 [[package]]
 name = "silk-nodes"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -8652,7 +8652,7 @@ dependencies = [
 
 [[package]]
 name = "silk-okf"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "libc",
  "okfgraph",
@@ -8667,7 +8667,7 @@ dependencies = [
 
 [[package]]
 name = "silk-runtime"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "async-trait",
  "reqwest 0.13.5",
@@ -8687,7 +8687,7 @@ dependencies = [
 
 [[package]]
 name = "silk-sandbox"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "cap-primitives",
  "cap-std",
@@ -8705,7 +8705,7 @@ dependencies = [
 
 [[package]]
 name = "silk-tools"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "async-trait",
  "chrono",
@@ -8731,7 +8731,7 @@ dependencies = [
 
 [[package]]
 name = "silk-weave"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "async-trait",
  "blake3",
@@ -8756,7 +8756,7 @@ dependencies = [
 
 [[package]]
 name = "silk-weave-plugin"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde_json",
  "silk-models",
@@ -8771,7 +8771,7 @@ dependencies = [
 
 [[package]]
 name = "silk-wire"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -10614,7 +10614,7 @@ dependencies = [
 [[package]]
 name = "weave-array"
 version = "0.3.0"
-source = "git+https://github.com/opticsWolf/Weave?rev=3b36b3982515a2e3dfe9c33fc84a9f8147dbbf36#3b36b3982515a2e3dfe9c33fc84a9f8147dbbf36"
+source = "git+https://github.com/opticsWolf/Weave?rev=b3246a1c32a45aff56850bbf714e6d1de8c67299#b3246a1c32a45aff56850bbf714e6d1de8c67299"
 dependencies = [
  "serde_json",
 ]
@@ -10622,7 +10622,7 @@ dependencies = [
 [[package]]
 name = "weave-contracts"
 version = "0.3.0"
-source = "git+https://github.com/opticsWolf/Weave?rev=3b36b3982515a2e3dfe9c33fc84a9f8147dbbf36#3b36b3982515a2e3dfe9c33fc84a9f8147dbbf36"
+source = "git+https://github.com/opticsWolf/Weave?rev=b3246a1c32a45aff56850bbf714e6d1de8c67299#b3246a1c32a45aff56850bbf714e6d1de8c67299"
 dependencies = [
  "serde",
  "serde_json",
@@ -10632,7 +10632,7 @@ dependencies = [
 [[package]]
 name = "weave-node"
 version = "0.3.0"
-source = "git+https://github.com/opticsWolf/Weave?rev=3b36b3982515a2e3dfe9c33fc84a9f8147dbbf36#3b36b3982515a2e3dfe9c33fc84a9f8147dbbf36"
+source = "git+https://github.com/opticsWolf/Weave?rev=b3246a1c32a45aff56850bbf714e6d1de8c67299#b3246a1c32a45aff56850bbf714e6d1de8c67299"
 dependencies = [
  "libc",
  "serde_json",
@@ -10646,7 +10646,7 @@ dependencies = [
 [[package]]
 name = "weave-node-macros"
 version = "0.3.0"
-source = "git+https://github.com/opticsWolf/Weave?rev=3b36b3982515a2e3dfe9c33fc84a9f8147dbbf36#3b36b3982515a2e3dfe9c33fc84a9f8147dbbf36"
+source = "git+https://github.com/opticsWolf/Weave?rev=b3246a1c32a45aff56850bbf714e6d1de8c67299#b3246a1c32a45aff56850bbf714e6d1de8c67299"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -10656,7 +10656,7 @@ dependencies = [
 [[package]]
 name = "weave-protocol"
 version = "0.3.0"
-source = "git+https://github.com/opticsWolf/Weave?rev=3b36b3982515a2e3dfe9c33fc84a9f8147dbbf36#3b36b3982515a2e3dfe9c33fc84a9f8147dbbf36"
+source = "git+https://github.com/opticsWolf/Weave?rev=b3246a1c32a45aff56850bbf714e6d1de8c67299#b3246a1c32a45aff56850bbf714e6d1de8c67299"
 dependencies = [
  "memmap2",
  "serde_json",
@@ -11750,7 +11750,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.7.3"
+version = "0.7.4"
 
 [[package]]
 name = "xxhash-rust"
