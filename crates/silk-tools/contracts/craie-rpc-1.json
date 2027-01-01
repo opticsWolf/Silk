@@ -1107,7 +1107,7 @@
     },
     {
       "name": "craie.branch_create",
-      "api": "craie::git::branch_create",
+      "api": "coderadar::api::Project::git_branch_create, git_switch",
       "access": "write",
       "summary": "Create a local branch from the current commit or a start point, and optionally switch to it (plan, or apply with dry_run false).",
       "params": {

@@ -41,7 +41,9 @@
   delete, tag or mirror options. A push has to name its branch, so the question
   says what goes out. Creating a branch and committing ask like any other tool
   that changes files; push always asks, stores no grant, and is refused when
-  nobody can answer. Creating a branch and committing need a newer Craie.
+  nobody can answer. Creating a branch and committing need a newer Craie, and
+  creating a branch also `allow_write = true` under `[git]` in the project's
+  `.coderadar.toml`.
 - **Workspace node and git worktrees.** `silk.workspace` makes a git worktree
   for a branch, shows its branch, changed files, unmerged commits and size, and
   hands its folder and `silk_workspace` value to ToolBox and coding agents. One
