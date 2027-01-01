@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value as J};
-use silk_core::{Floor, FnTool, Tool, ToolCtx};
+use silk_core::{Floor, FnTool, Risk, Tool, ToolCtx};
 
 use crate::craie::{CraieClient, CraieError};
 use crate::util::Args;
@@ -82,12 +82,31 @@ pub struct CodeOp {
     pub tool: &'static str,
     pub method: &'static str,
     pub kind: OpKind,
+    /// Its own risk level when the floor's default is wrong.
+    pub risk: Option<Risk>,
     /// Silk's guidance, after the contract's own summary.
     pub guide: &'static str,
 }
 
+impl CodeOp {
+    /// This tool's risk: its own level, else the floor's default.
+    pub fn risk(&self) -> Risk {
+        self.risk.unwrap_or_else(|| Risk::from_floor(self.kind.floor()))
+    }
+}
+
 const fn op(tool: &'static str, method: &'static str, kind: OpKind, guide: &'static str) -> CodeOp {
-    CodeOp { tool, method, kind, guide }
+    CodeOp { tool, method, kind, risk: None, guide }
+}
+
+const fn rated(
+    tool: &'static str,
+    method: &'static str,
+    kind: OpKind,
+    risk: Risk,
+    guide: &'static str,
+) -> CodeOp {
+    CodeOp { tool, method, kind, risk: Some(risk), guide }
 }
 
 /// Every `code` tool, in roster order.
@@ -124,9 +143,9 @@ pub const OPS: &[CodeOp] = &[
     op("code_plan_create_entity", "craie.create_entity", OpKind::Plan, "Plan creating a new entity in a file. Shows the change; writes nothing. Apply it with code_create_entity and the same arguments."),
     op("code_create_entity", "craie.create_entity", OpKind::Apply, "Apply an entity creation you planned with code_plan_create_entity, with exactly the same arguments. Asks the user first."),
     op("code_plan_branch_create", "craie.branch_create", OpKind::Plan, "Plan creating a local branch from the current commit or a start point, optionally switching to it. Shows what would be created; changes nothing. Apply it with code_branch_create and the same arguments."),
-    op("code_branch_create", "craie.branch_create", OpKind::Apply, "Apply a branch creation you planned with code_plan_branch_create, with exactly the same arguments. Asks the user first."),
+    rated("code_branch_create", "craie.branch_create", OpKind::Apply, Risk::Low, "Apply a branch creation you planned with code_plan_branch_create, with exactly the same arguments. Asks the user first."),
     op("code_plan_commit", "craie.commit", OpKind::Plan, "Plan committing the listed files or folders, or all changes when all is true. Shows what would be committed; changes nothing. Apply it with code_commit and the same arguments."),
-    op("code_commit", "craie.commit", OpKind::Apply, "Apply a commit you planned with code_plan_commit, with exactly the same arguments. Asks the user first."),
+    rated("code_commit", "craie.commit", OpKind::Apply, Risk::Low, "Apply a commit you planned with code_plan_commit, with exactly the same arguments. Asks the user first."),
     op("code_update_file", "craie.update_file", OpKind::Sync, "Sync one file into the code graph after you changed it, or drop it from the graph when it is gone. Asks the user first."),
 ];
 
@@ -138,6 +157,11 @@ pub fn tool_names() -> Vec<&'static str> {
 /// Whether *name* is a `code` tool.
 pub fn is_code_tool(name: &str) -> bool {
     OPS.iter().any(|op| op.tool == name)
+}
+
+/// The risk of the named `code` tool, when it is one.
+pub fn risk_of(name: &str) -> Option<Risk> {
+    OPS.iter().find(|op| op.tool == name).map(CodeOp::risk)
 }
 
 /// The parsed contract.
@@ -327,7 +351,8 @@ pub fn code_tools(client: CraieClient, env: CodeEnv) -> Vec<Arc<dyn Tool>> {
                 FnTool::new(op.tool, &description(&op), parameters(&op), move |args: Args, ctx| {
                     run(op, client.clone(), env.clone(), plans.clone(), args, ctx)
                 })
-                .floor(op.kind.floor());
+                .floor(op.kind.floor())
+                .risk(op.risk());
             if matches!(op.kind, OpKind::Apply | OpKind::Sync | OpKind::Reindex) {
                 tool = tool.sequential();
             }

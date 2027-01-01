@@ -17,7 +17,7 @@ use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 
 use crate::control::RunControl;
-use crate::toolbox::Floor;
+use crate::toolbox::{Floor, Risk};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DecisionRequest {
@@ -32,6 +32,9 @@ pub struct DecisionRequest {
     /// Redacted per floor; never the full arguments of a write.
     pub args_preview: String,
     pub floor: Floor,
+    /// The tool's risk level, beside its floor, for the person answering.
+    #[serde(default)]
+    pub risk: Risk,
     pub reason: String,
 }
 

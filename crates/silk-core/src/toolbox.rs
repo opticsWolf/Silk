@@ -57,6 +57,69 @@ pub enum Floor {
     Load,
 }
 
+/// How much harm a tool can do, for a role's "Highest risk" ceiling.
+///
+/// Ordered from safest to riskiest. A tool's default follows its
+/// [`Floor`]: read-only is low, mutating and external are medium, and process
+/// and load are high. A tool where that is wrong says its own level next to
+/// its definition. Risk is separate from asking: it never lowers a floor,
+/// bypasses a grant or changes a tool's own `check`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    #[default]
+    Low,
+    Medium,
+    High,
+}
+
+impl Risk {
+    /// The snake-case name saved in graphs and shown beside a tool.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Risk::Low => "low",
+            Risk::Medium => "medium",
+            Risk::High => "high",
+        }
+    }
+
+    /// The default risk for a tool with *floor*.
+    pub fn from_floor(floor: Floor) -> Risk {
+        match floor {
+            Floor::ReadOnly => Risk::Low,
+            Floor::Mutating | Floor::External => Risk::Medium,
+            Floor::Process | Floor::Load => Risk::High,
+        }
+    }
+
+    /// One of the three named levels, or nothing.
+    pub fn parse(text: &str) -> Option<Risk> {
+        match text.trim() {
+            "low" => Some(Risk::Low),
+            "medium" => Some(Risk::Medium),
+            "high" => Some(Risk::High),
+            _ => None,
+        }
+    }
+
+    /// Read a role's saved `max_risk`: empty and `no_ceiling` mean no ceiling,
+    /// the three named levels cap at themselves, and any other non-empty value
+    /// fails closed to low so an unknown saved value never widens a role.
+    pub fn ceiling(text: &str) -> Option<Risk> {
+        let text = text.trim();
+        if text.is_empty() || text == "no_ceiling" {
+            return None;
+        }
+        Some(Risk::parse(text).unwrap_or(Risk::Low))
+    }
+}
+
+impl std::fmt::Display for Risk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// What a tool sees of its run.
 #[derive(Clone)]
 pub struct ToolCtx {
@@ -74,6 +137,11 @@ pub trait Tool: Send + Sync {
     fn parameters(&self) -> J;
     fn floor(&self) -> Floor {
         Floor::ReadOnly
+    }
+    /// The tool's risk level for a role's ceiling. By default it follows the
+    /// approval floor; a tool whose consequence differs says so here.
+    fn risk(&self) -> Risk {
+        Risk::from_floor(self.floor())
     }
     /// Every call is asked about, whatever the policy or grants say, and no
     /// answer (`AllowRun`, `AllowAlways`) is remembered. For actions that can
@@ -118,6 +186,7 @@ pub struct FnTool {
     description: String,
     parameters: J,
     floor: Floor,
+    risk: Option<Risk>,
     always_ask: bool,
     check: Option<Check>,
     sequential: bool,
@@ -136,6 +205,7 @@ impl FnTool {
             description: description.into(),
             parameters,
             floor: Floor::ReadOnly,
+            risk: None,
             always_ask: false,
             check: None,
             sequential: false,
@@ -146,6 +216,12 @@ impl FnTool {
 
     pub fn floor(mut self, floor: Floor) -> Self {
         self.floor = floor;
+        self
+    }
+
+    /// This tool's own risk level, overriding the one its floor implies.
+    pub fn risk(mut self, risk: Risk) -> Self {
+        self.risk = Some(risk);
         self
     }
 
@@ -191,6 +267,9 @@ impl Tool for FnTool {
     }
     fn floor(&self) -> Floor {
         self.floor
+    }
+    fn risk(&self) -> Risk {
+        self.risk.unwrap_or_else(|| Risk::from_floor(self.floor))
     }
     fn always_ask(&self) -> bool {
         self.always_ask
@@ -742,8 +821,12 @@ impl ToolBox {
         out
     }
 
+    fn permitted(&self, name: &str, role: &RoleGate) -> bool {
+        role.permits(name) && self.tools.get(name).is_some_and(|tool| role.permits_risk(tool.risk()))
+    }
+
     fn roster(&self, role: &RoleGate) -> String {
-        self.order.iter().filter(|n| role.permits(n)).cloned().collect::<Vec<_>>().join(", ")
+        self.order.iter().filter(|n| self.permitted(n, role)).cloned().collect::<Vec<_>>().join(", ")
     }
 
     async fn prepare(&self, call: ToolCall, ctx: &BatchCtx) -> Prepared {
@@ -767,6 +850,21 @@ impl ToolBox {
                 &format!("Tool '{name}' is not available to the active role."),
                 Some("role_denied"),
                 Some("Use one of the tools listed in your instructions."),
+            ));
+        }
+        let risk = tool.risk();
+        if !ctx.role.permits_risk(risk) {
+            let ceiling = ctx.role.max_risk.map(Risk::as_str).unwrap_or("none");
+            let why = format!("Tool '{name}' has risk {risk}, above the active role's ceiling of {ceiling}.");
+            ctx.hook(
+                HookEvent::ToolDenied,
+                kw! {"tool_name" => name, "call_id" => call.call_id, "reason" => why.clone()},
+            );
+            return Prepared::Done(failed(
+                &call,
+                &why,
+                Some("role_denied"),
+                Some("Use a tool at or below the role's risk ceiling."),
             ));
         }
         let args = J::Object(call.tool_args.clone());
@@ -817,7 +915,7 @@ impl ToolBox {
             || (self.approval.ask.contains(&floor)
                 && !self.grants.covers_scoped(&self.project, &ctx.run_id, &name, floor))
         {
-            let decision = self.ask(&call, floor, ctx).await;
+            let decision = self.ask(&call, floor, risk, ctx).await;
             if !decision.approved() {
                 let why = decision.reason();
                 ctx.hook(
@@ -850,7 +948,7 @@ impl ToolBox {
         Prepared::Run(tool, call)
     }
 
-    async fn ask(&self, call: &ToolCall, floor: Floor, ctx: &BatchCtx) -> Decision {
+    async fn ask(&self, call: &ToolCall, floor: Floor, risk: Risk, ctx: &BatchCtx) -> Decision {
         let preview = match floor {
             Floor::ReadOnly | Floor::External => J::Object(call.tool_args.clone()).to_string(),
             // What a program is started with is the whole question: a snippet
@@ -867,6 +965,7 @@ impl ToolBox {
             call_id: call.call_id.clone(),
             args_preview: preview,
             floor,
+            risk,
             reason: String::new(),
         };
         ctx.emit(StreamEvent::DecisionRequest {
@@ -875,6 +974,7 @@ impl ToolBox {
             prompt: format!("Allow '{}'?", call.tool_name),
             tool_name: call.tool_name.clone(),
             tool_args: Map::new(),
+            risk: risk.as_str().into(),
         });
         let decision = ctx.decisions.ask(&request, &ctx.control).await;
         ctx.emit(StreamEvent::DecisionResponse {
@@ -974,7 +1074,7 @@ fn replaced_or(replaced: Option<J>, text: String) -> String {
 #[async_trait]
 impl ToolRegistry for ToolBox {
     fn schemas(&self, role: &RoleGate) -> Vec<ToolSchema> {
-        self.order.iter().filter(|n| role.permits(n)).map(|n| self.tools[n].schema()).collect()
+        self.order.iter().filter(|n| self.permitted(n, role)).map(|n| self.tools[n].schema()).collect()
     }
 
     async fn execute_batch(&self, calls: Vec<ToolCall>, ctx: &BatchCtx) -> Vec<ToolResult> {

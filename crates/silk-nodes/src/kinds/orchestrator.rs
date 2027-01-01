@@ -52,7 +52,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use silk_core::toolbox::{Floor, FnTool, Tool, ToolBox};
+use silk_core::toolbox::{Floor, FnTool, Risk, Tool, ToolBox};
 use silk_core::{AgentEngine, RoleSpec, UsageLimits};
 use silk_runtime::{RunSpec, SilkRuntime};
 use silk_wire::{RunId, StreamEvent};
@@ -394,6 +394,7 @@ pub fn delegation_tools(
             },
         )
         .floor(Floor::Mutating)
+        .risk(Risk::Low)
         .sequential()
         .arc(),
     );
@@ -491,6 +492,7 @@ pub fn delegation_tools(
             },
         )
         .floor(Floor::Mutating)
+        .risk(Risk::Low)
         .sequential()
         .arc(),
     );
@@ -819,6 +821,9 @@ mod tests {
             assert!(!tool.description().is_empty());
         }
         assert_eq!(tools[1].floor(), Floor::Mutating);
+        assert_eq!(tools[0].risk(), Risk::Low, "list_workers only reports");
+        assert_eq!(tools[1].risk(), Risk::Low, "delegate hands the work to a worker's own Role");
+        assert_eq!(tools[2].risk(), Risk::Low, "delegate_parallel is the same");
     }
 
     #[tokio::test]

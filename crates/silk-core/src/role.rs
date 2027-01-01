@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::toolbox::Risk;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoleSpec {
@@ -20,6 +22,8 @@ pub struct RoleSpec {
     pub allow: Option<Vec<String>>,
     /// Tools refused even when `allow` would admit them.
     pub deny: Vec<String>,
+    /// Highest tool risk this role may use; `None` is no ceiling.
+    pub max_risk: Option<Risk>,
     /// Overrides the loop's `max_rounds`.
     pub max_rounds: Option<u32>,
 }
@@ -29,6 +33,7 @@ impl RoleSpec {
         RoleGate {
             allow: self.allow.as_ref().map(|a| a.iter().cloned().collect()),
             deny: self.deny.iter().cloned().collect(),
+            max_risk: self.max_risk,
         }
     }
 }
@@ -38,6 +43,8 @@ impl RoleSpec {
 pub struct RoleGate {
     pub allow: Option<BTreeSet<String>>,
     pub deny: BTreeSet<String>,
+    /// Highest tool risk this role may use; `None` is no ceiling.
+    pub max_risk: Option<Risk>,
 }
 
 impl RoleGate {
@@ -47,11 +54,20 @@ impl RoleGate {
     }
 
     pub fn only<I: IntoIterator<Item = S>, S: Into<String>>(tools: I) -> Self {
-        RoleGate { allow: Some(tools.into_iter().map(Into::into).collect()), deny: BTreeSet::new() }
+        RoleGate {
+            allow: Some(tools.into_iter().map(Into::into).collect()),
+            deny: BTreeSet::new(),
+            max_risk: None,
+        }
     }
 
     pub fn permits(&self, tool: &str) -> bool {
         !self.deny.contains(tool) && self.allow.as_ref().is_none_or(|a| a.contains(tool))
+    }
+
+    /// Whether a tool of *risk* is at or below the role's ceiling.
+    pub fn permits_risk(&self, risk: Risk) -> bool {
+        self.max_risk.is_none_or(|ceiling| risk <= ceiling)
     }
 }
 

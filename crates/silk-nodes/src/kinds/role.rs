@@ -41,6 +41,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
+use silk_core::toolbox::{Floor, Risk};
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::ports;
@@ -61,6 +62,100 @@ pub const DEFAULT_MAX_ROUNDS: i64 = 16;
 
 /// The risks the `max_risk` row offers above "no ceiling" — narrowest first.
 pub const RISKS: &[&str] = &["low", "medium", "high"];
+
+/// The Role node's status display has room for four lines.
+const STATUS_LINES: usize = 4;
+/// How many characters a status line aims for before wrapping to the next.
+const STATUS_WIDTH: usize = 76;
+
+/// The risk of a tool the role can name, when it is one we know. Tools this
+/// node cannot identify (an MCP server's own tool) are left out rather than
+/// guessed at.
+fn risk_of_tool(name: &str, toolset: &Value) -> Option<Risk> {
+    if let Some(risk) = silk_tools::risk_of(name) {
+        return Some(risk);
+    }
+    match name {
+        "okf_search" | "okf_read" => {
+            let floor = match toolbox::knowledge_recipe(toolset) {
+                Some(recipe) if recipe.approval_floor.eq_ignore_ascii_case("write") => Floor::Mutating,
+                _ => Floor::ReadOnly,
+            };
+            Some(Risk::from_floor(floor))
+        }
+        "okf_ingest" => Some(Risk::from_floor(Floor::Mutating)),
+        "list_workers" | "delegate" | "delegate_parallel" => Some(Risk::Low),
+        _ => None,
+    }
+}
+
+/// The chosen tools whose own risk is above *ceiling*, in chosen order.
+fn tools_above(chosen: &[String], ceiling: Risk, toolset: &Value) -> Vec<String> {
+    chosen
+        .iter()
+        .filter(|name| risk_of_tool(name, toolset).is_some_and(|risk| risk > ceiling))
+        .cloned()
+        .collect()
+}
+
+/// Wrap *names* under *header* into at most *max_lines* lines, naming as many
+/// tools as fit and counting the rest. The Role node has four lines for its
+/// whole status, so the caller reserves what the other facts need.
+fn name_lines(header: &str, names: &[String], max_lines: usize) -> Vec<String> {
+    let mut rows = vec![header.to_string()];
+    let mut named = 0;
+    for name in names {
+        let row = rows.last_mut().expect("a row exists");
+        let separator = if named == 0 { "" } else { ", " };
+        if named == 0
+            || row.chars().count() + separator.chars().count() + name.chars().count() <= STATUS_WIDTH
+        {
+            row.push_str(separator);
+            row.push_str(name);
+            named += 1;
+        } else if rows.len() < max_lines {
+            rows.push(format!("  {name}"));
+            named += 1;
+        } else {
+            break;
+        }
+    }
+    if let Some(remaining) = names.len().checked_sub(named).filter(|left| *left > 0) {
+        let last = rows.last_mut().expect("a row exists");
+        last.push_str(&format!(" (+{remaining} more)"));
+    }
+    rows
+}
+
+/// The Role node's status: what it chose, its ceiling, a warning for an
+/// unknown saved value, and how many chosen tools are above the ceiling (with
+/// names as far as the four lines allow).
+pub fn status_line(
+    chosen: &[String],
+    ceiling: Option<Risk>,
+    unknown: Option<&str>,
+    toolset: &Value,
+) -> String {
+    let mut lines = Vec::new();
+    let mut base = format!("{} chosen tool(s)", chosen.len());
+    match ceiling {
+        Some(risk) => base.push_str(&format!(" · risk ceiling: {risk}")),
+        None => base.push_str(" · no risk ceiling"),
+    }
+    lines.push(base);
+    if let Some(raw) = unknown {
+        lines.push(format!("Saved risk ceiling '{raw}' is unknown; using low."));
+    }
+    if let Some(ceiling) = ceiling {
+        let above = tools_above(chosen, ceiling, toolset);
+        if !above.is_empty() {
+            let max_lines = STATUS_LINES.saturating_sub(lines.len()).max(1);
+            let header = format!("{} chosen tool(s) above the {ceiling} ceiling: ", above.len());
+            lines.extend(name_lines(&header, &above, max_lines));
+        }
+    }
+    lines.join("\n")
+}
 
 /// Hooks only a ToolBox can wire: they need its folder, its memory or its disk.
 ///
@@ -163,7 +258,7 @@ impl SilkKernel for RoleKernel {
         parse_declaration(DECLARATION)
     }
 
-    fn compute(&mut self, inputs: &PortValues, _cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
+    fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
         let toolset = inputs.get("toolset").cloned().unwrap_or(Value::Null);
         let available = toolset_tools(&toolset);
 
@@ -193,20 +288,22 @@ impl SilkKernel for RoleKernel {
         let hooks = role_hooks(&hooks);
 
         let allow = super::toolset::selected(&toolbox::names(inputs, "checked_tools"), &available);
-        let max_risk = controls::text_trimmed(inputs, "max_risk", "")?;
-        let max_risk = if max_risk == "no_ceiling" || !RISKS.contains(&max_risk.as_str()) {
-            String::new()
-        } else {
-            max_risk
-        };
+        let raw_risk = controls::text_trimmed(inputs, "max_risk", "")?;
+        let unknown_risk =
+            (!raw_risk.is_empty() && raw_risk != "no_ceiling" && Risk::parse(&raw_risk).is_none())
+                .then_some(raw_risk.as_str());
+        let max_risk = Risk::ceiling(&raw_risk);
+        let max_risk_text = max_risk.map(Risk::as_str).unwrap_or("").to_string();
         let allow_all = controls::flag(inputs, "allow_all", false)?;
         let max_rounds = controls::int(inputs, "max_rounds", DEFAULT_MAX_ROUNDS)?.clamp(1, 64);
 
+        let chosen: Vec<String> = if allow_all { available.clone() } else { allow.clone() };
+        cx.display("status", json!(status_line(&chosen, max_risk, unknown_risk, &toolset)));
         let role = descriptor(&RoleSpec {
             id: &id,
             instructions: &instructions,
             toolset: &toolset,
-            selector: Selector { allow: &allow, max_risk: &max_risk, allow_all },
+            selector: Selector { allow: &allow, max_risk: &max_risk_text, allow_all },
             max_rounds,
             hooks: &hooks,
             grants: &grants,
@@ -295,8 +392,8 @@ mod tests {
     }
 
     #[test]
-    fn allow_all_and_a_risk_the_row_does_not_offer_fall_back() {
-        let (outputs, _sink) = compute(
+    fn an_unknown_saved_risk_fails_closed_to_low_and_says_so() {
+        let (outputs, sink) = compute(
             PortValues::new()
                 .with("toolset", toolset())
                 .with("allow_all", true)
@@ -304,8 +401,83 @@ mod tests {
         );
         let role = outputs.get("role").expect("role");
         assert_eq!(role["selector"]["allow_all"], true);
-        assert_eq!(role["selector"]["max_risk"], "", "no ceiling, the row's first entry");
+        assert_eq!(role["selector"]["max_risk"], "low", "an unknown ceiling is low, never no ceiling");
         assert_eq!(role["selector"]["allow_names"], json!([]));
+        let status = sink.last_display("status").and_then(Value::as_str).unwrap_or_default();
+        assert!(status.contains("almost-certainly") && status.contains("unknown"), "{status}");
+        assert!(status.contains("using low"), "{status}");
+    }
+
+    #[test]
+    fn the_status_names_chosen_tools_above_the_ceiling_within_four_lines() {
+        let above = json!([
+            "write_file",
+            "edit_file",
+            "delete_file",
+            "web_search",
+            "web_download",
+            "code_commit",
+            "cargo_test",
+            "git_push"
+        ]);
+        let box_tools = json!([
+            "read_file",
+            "write_file",
+            "edit_file",
+            "delete_file",
+            "web_search",
+            "web_download",
+            "code_commit",
+            "cargo_test",
+            "git_push"
+        ]);
+        let (outputs, sink) = compute(
+            PortValues::new()
+                .with("toolset", json!({"offered": box_tools, "recipe": [{"source": "tool_selection", "keep": box_tools}]}))
+                .with("checked_tools", above)
+                .with("max_risk", "low"),
+        );
+        let status = sink.last_display("status").and_then(Value::as_str).unwrap_or_default();
+        assert!(status.lines().count() <= 4, "{status}");
+        assert!(status.contains("chosen tool(s) above the low ceiling"), "{status}");
+        assert!(status.contains("write_file"), "{status}");
+        assert!(status.contains("git_push"), "{status}");
+        assert!(!status.contains("code_commit"), "a low commit is below a low ceiling: {status}");
+        assert_eq!(outputs.get("role").expect("role")["selector"]["max_risk"], "low");
+    }
+
+    #[test]
+    fn a_low_ceiling_keeps_commit_and_rejects_push_and_writes() {
+        let tools = json!([
+            "read_file",
+            "write_file",
+            "code_commit",
+            "code_branch_create",
+            "cargo_fmt",
+            "cargo_test",
+            "git_fetch",
+            "git_push",
+            "mypy_check",
+            "run_python"
+        ]);
+        let (outputs, sink) = compute(
+            PortValues::new()
+                .with(
+                    "toolset",
+                    json!({"offered": tools, "recipe": [{"source": "tool_selection", "keep": tools}]}),
+                )
+                .with("checked_tools", tools)
+                .with("max_risk", "low"),
+        );
+        let status = sink.last_display("status").and_then(Value::as_str).unwrap_or_default();
+        assert!(status.contains("chosen tool(s) above the low ceiling"), "{status}");
+        for name in ["write_file", "cargo_test", "git_fetch", "git_push", "run_python"] {
+            assert!(status.contains(name), "{name} should be above the ceiling: {status}");
+        }
+        for name in ["code_commit", "code_branch_create", "cargo_fmt", "mypy_check"] {
+            assert!(!status.contains(name), "{name} is low and should not be named: {status}");
+        }
+        assert_eq!(outputs.get("role").expect("role")["selector"]["max_risk"], "low");
     }
 
     #[test]

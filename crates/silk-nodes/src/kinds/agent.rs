@@ -89,7 +89,7 @@ use silk_core::control::{merge_texts, Mode, RunControl, StopLevel};
 use silk_core::message::Message;
 use silk_core::outcome::RunOutcome;
 use silk_core::pictures;
-use silk_core::toolbox::{ApprovalPolicy, Tool, ToolBox, ToolSet};
+use silk_core::toolbox::{ApprovalPolicy, Risk, Tool, ToolBox, ToolSet};
 use silk_core::{AgentEngine, Caps, DecisionScope, HookChain, RoleSpec, UsageLimits};
 use silk_ledger::registry::{LedgerKind, LedgerRegistry};
 use silk_ledger::transcript::{Links, TranscriptLedger};
@@ -2275,8 +2275,8 @@ pub fn compose_system(role: &str, extra: &str, port: &str) -> String {
 /// nothing is wired).
 ///
 /// A role's `selector` is what this kind can honour: `allow_all` is every tool,
-/// `allow_names` is the list, and `max_risk` is the toolset's to enforce (it is
-/// `silk.toolset`'s field, and this loop has one gate: the names).
+/// `allow_names` is the list, and `max_risk` is the ceiling the core gate
+/// enforces. An unknown saved ceiling reads as low, never as no ceiling.
 pub fn role_spec(wire: Option<&Value>) -> RoleSpec {
     let Some(wire) = wire.filter(|value| ports::truthy(value)) else {
         return RoleSpec::default();
@@ -2293,6 +2293,12 @@ pub fn role_spec(wire: Option<&Value>) -> RoleSpec {
             .and_then(Value::as_array)
             .map(|names| names.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<String>>())
     };
+    let max_risk = match selector.and_then(|selector| selector.get("max_risk")) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Risk::ceiling(text),
+        // A saved ceiling that is not text is unknown, never no ceiling.
+        Some(_) => Some(Risk::Low),
+    };
     let max_rounds = wire
         .get("max_rounds")
         .and_then(Value::as_i64)
@@ -2306,7 +2312,7 @@ pub fn role_spec(wire: Option<&Value>) -> RoleSpec {
             name
         }
     };
-    RoleSpec { name, instructions: text("instructions"), allow, deny: Vec::new(), max_rounds }
+    RoleSpec { name, instructions: text("instructions"), allow, deny: Vec::new(), max_risk, max_rounds }
 }
 
 /// The message *value* carries, when it is one.
@@ -2693,7 +2699,7 @@ fn forward(live: &Arc<dyn DetachedLive>, event: &RunEvent, streamed: &mut String
             live.progress(0.0, Some(&format!("using {tool_name}")));
             live.stream(EVENTS_PORT, wire_of(event));
         }
-        StreamEvent::DecisionRequest { decision_id, kind, prompt: question, tool_name, tool_args } => {
+        StreamEvent::DecisionRequest { decision_id, kind, prompt: question, tool_name, tool_args, risk } => {
             live.progress(0.0, Some("waiting for an answer"));
             live.display(
                 DECISION_CONTROL,
@@ -2703,6 +2709,7 @@ fn forward(live: &Arc<dyn DetachedLive>, event: &RunEvent, streamed: &mut String
                     "prompt": question,
                     "tool": tool_name,
                     "args": tool_args,
+                    "risk": risk,
                 }),
             );
             live.stream(EVENTS_PORT, wire_of(event));
@@ -2978,7 +2985,15 @@ mod tests {
         assert_eq!(wired.name, "planner");
         assert_eq!(wired.instructions, "plan");
         assert_eq!(wired.allow.as_deref(), Some(&["delegate".to_string(), "read_file".to_string()][..]));
+        assert_eq!(wired.max_risk, Some(silk_core::Risk::Medium));
         assert_eq!(wired.max_rounds, Some(4));
+        // An unknown saved ceiling fails closed to low, never to no ceiling.
+        let unknown = role_spec(Some(&json!({"selector": {"max_risk": "almost-certainly"}})));
+        assert_eq!(unknown.max_risk, Some(silk_core::Risk::Low));
+        let odd = role_spec(Some(&json!({"selector": {"max_risk": true}})));
+        assert_eq!(odd.max_risk, Some(silk_core::Risk::Low));
+        let none = role_spec(Some(&json!({"selector": {"max_risk": ""}})));
+        assert_eq!(none.max_risk, None);
         // `allow_all` is every tool, whatever names sat beside it.
         let all = role_spec(Some(&json!({"selector": {"allow_all": true, "allow_names": ["a"]}})));
         assert!(all.allow.is_none());

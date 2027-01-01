@@ -1304,7 +1304,7 @@ pub fn decisions_of(runtime: &SilkRuntime, blobs: &BlobStore, uid: Option<&str>)
                 id: request.id.clone(),
                 uid: owner,
                 agent,
-                tool: request.tool.clone(),
+                tool: format!("{} · {}", request.tool, request.risk.as_str()),
                 args: Content::for_text(&request.args_preview, "text/plain", |bytes| blobs.put(bytes)),
                 reason: request.reason.clone(),
                 chain: request.chain.clone(),

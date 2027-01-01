@@ -57,6 +57,7 @@ use serde_json::{json, Value};
 use silk_core::agent_loop::{AgentLoop, RunEvent, RunInput};
 use silk_core::message::Message;
 use silk_core::outcome::RunOutcome;
+use silk_core::toolbox::Risk;
 use silk_core::{AgentEngine, RoleSpec};
 use silk_models::ModelHandle;
 use silk_runtime::SilkRuntime;
@@ -370,6 +371,7 @@ fn role_spec(
 ) -> Result<(RoleSpec, u32, usize), NodeError> {
     let mut instructions = String::new();
     let mut allow: Option<Vec<String>> = None;
+    let mut max_risk = None;
     let mut rounds = control_rounds;
     if let Some(role) = inputs.get(ROLE_PORT).filter(|value| !value.is_null()) {
         if let Some(text) = role.get("instructions").and_then(Value::as_str) {
@@ -384,6 +386,12 @@ fn role_spec(
         if !names.is_empty() {
             allow = Some(names);
         }
+        max_risk = match role.get("selector").and_then(|selector| selector.get("max_risk")) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Risk::ceiling(text),
+            // A saved ceiling that is not text is unknown, never no ceiling.
+            Some(_) => Some(Risk::Low),
+        };
         if let Some(own) = role.get("max_rounds").and_then(Value::as_i64).filter(|own| *own > 0) {
             rounds = own.min(64) as u32;
         }
@@ -406,6 +414,7 @@ fn role_spec(
         instructions,
         allow,
         deny: Vec::new(),
+        max_risk,
         max_rounds: Some(rounds),
     };
     Ok((role, rounds, wired.len()))
@@ -477,5 +486,24 @@ mod tests {
         assert_eq!(value[0]["role"], "user");
         assert_eq!(value[1]["role"], "assistant");
         assert_eq!(value[1]["content"], " ok ");
+    }
+
+    #[test]
+    fn a_wired_roles_risk_ceiling_is_kept_and_unknown_fails_closed() {
+        let inputs = PortValues::new().with(
+            ROLE_PORT,
+            json!({"instructions": "be careful", "selector": {"allow_all": true, "max_risk": "medium"}}),
+        );
+        let (role, _, _) = role_spec(&inputs, "", 4).expect("a role");
+        assert_eq!(role.max_risk, Some(Risk::Medium));
+        let unknown = PortValues::new().with(ROLE_PORT, json!({"selector": {"max_risk": "sometimes"}}));
+        let (role, _, _) = role_spec(&unknown, "", 4).expect("a role");
+        assert_eq!(role.max_risk, Some(Risk::Low));
+        let odd = PortValues::new().with(ROLE_PORT, json!({"selector": {"max_risk": 7}}));
+        let (role, _, _) = role_spec(&odd, "", 4).expect("a role");
+        assert_eq!(role.max_risk, Some(Risk::Low));
+        let none = PortValues::new().with(ROLE_PORT, json!({"selector": {"max_risk": ""}}));
+        let (role, _, _) = role_spec(&none, "", 4).expect("a role");
+        assert_eq!(role.max_risk, None);
     }
 }

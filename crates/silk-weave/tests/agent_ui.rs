@@ -198,6 +198,7 @@ fn decisions_list_resolve_once_and_then_are_gone() {
         call_id: "call-1".into(),
         args_preview: "{\"path\": \"a.txt\"}".into(),
         floor: Floor::Mutating,
+        risk: silk_core::toolbox::Risk::Medium,
         reason: "writes a file".into(),
     });
 
@@ -206,7 +207,7 @@ fn decisions_list_resolve_once_and_then_are_gone() {
     assert_eq!(rows.len(), 1, "{list}");
     assert_eq!(rows[0]["id"], "d1");
     assert_eq!(rows[0]["uid"], "1");
-    assert_eq!(rows[0]["tool"], "write_file");
+    assert_eq!(rows[0]["tool"], "write_file · medium");
     let mine = rpc(&fixture, "silk.decision.list", json!({"uid": "1"}));
     assert_eq!(mine["decisions"].as_array().unwrap().len(), 1);
     let others = rpc(&fixture, "silk.decision.list", json!({"uid": "2"}));
@@ -520,6 +521,7 @@ fn decision_resolve_flushes_coalesced_text_before_decisions_display() {
         call_id: "call-1".into(),
         args_preview: "{}".into(),
         floor: Floor::Mutating,
+        risk: silk_core::toolbox::Risk::Medium,
         reason: "writes".into(),
     });
     rpc(&fixture, "silk.decision.resolve", json!({"id": "d-flush", "verdict": "allow"}));

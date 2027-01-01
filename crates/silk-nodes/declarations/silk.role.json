@@ -9,7 +9,7 @@
     "class": "Silk AI",
     "subclass": "Agents",
     "summary": "Defines a persona and hard tool selection for an agent.",
-    "description": "Persona instructions and a hard-enforced tool selection, downselected from the connected toolset.",
+    "description": "Persona instructions and a hard-enforced tool selection, downselected from the connected toolset. A worker an Orchestrator delegates to follows its own Role from the canvas; the caller's Highest risk ceiling is not passed down.",
     "tags": [
       "silk",
       "agent",
@@ -348,7 +348,7 @@
       "kind": "choice",
       "name": "max_risk",
       "label": "Highest risk",
-      "description": "Highest tool risk level this role may select.",
+      "description": "Highest tool risk level this role may use. Tools above it are not offered and calls to them are refused. A delegated worker follows its own Role; the caller's ceiling is not passed down.",
       "role": "INTERNAL",
       "datatype": "str",
       "persisted": true,
@@ -392,39 +392,39 @@
           "value": "group:read",
           "children": [
             {
-              "label": "directory_tree",
+              "label": "directory_tree · low",
               "value": "directory_tree"
             },
             {
-              "label": "list_directory",
+              "label": "list_directory · low",
               "value": "list_directory"
             },
             {
-              "label": "find_files",
+              "label": "find_files · low",
               "value": "find_files"
             },
             {
-              "label": "file_info",
+              "label": "file_info · low",
               "value": "file_info"
             },
             {
-              "label": "read_file",
+              "label": "read_file · low",
               "value": "read_file"
             },
             {
-              "label": "view_file",
+              "label": "view_file · low",
               "value": "view_file"
             },
             {
-              "label": "search_files",
+              "label": "search_files · low",
               "value": "search_files"
             },
             {
-              "label": "ripgrep_search",
+              "label": "ripgrep_search · low",
               "value": "ripgrep_search"
             },
             {
-              "label": "diff_files",
+              "label": "diff_files · low",
               "value": "diff_files"
             }
           ]
@@ -434,35 +434,35 @@
           "value": "group:write",
           "children": [
             {
-              "label": "write_file",
+              "label": "write_file · medium",
               "value": "write_file"
             },
             {
-              "label": "edit_file",
+              "label": "edit_file · medium",
               "value": "edit_file"
             },
             {
-              "label": "insert_text",
+              "label": "insert_text · medium",
               "value": "insert_text"
             },
             {
-              "label": "append_file",
+              "label": "append_file · medium",
               "value": "append_file"
             },
             {
-              "label": "create_directory",
+              "label": "create_directory · medium",
               "value": "create_directory"
             },
             {
-              "label": "copy_file",
+              "label": "copy_file · medium",
               "value": "copy_file"
             },
             {
-              "label": "move_file",
+              "label": "move_file · medium",
               "value": "move_file"
             },
             {
-              "label": "delete_file",
+              "label": "delete_file · medium",
               "value": "delete_file"
             }
           ]
@@ -472,27 +472,27 @@
           "value": "group:web",
           "children": [
             {
-              "label": "web_search",
+              "label": "web_search · medium",
               "value": "web_search"
             },
             {
-              "label": "research_by_category",
+              "label": "research_by_category · medium",
               "value": "research_by_category"
             },
             {
-              "label": "check_sources",
+              "label": "check_sources · medium",
               "value": "check_sources"
             },
             {
-              "label": "inspect_html_page",
+              "label": "inspect_html_page · medium",
               "value": "inspect_html_page"
             },
             {
-              "label": "extract_document",
+              "label": "extract_document · medium",
               "value": "extract_document"
             },
             {
-              "label": "web_download",
+              "label": "web_download · medium",
               "value": "web_download"
             }
           ]
@@ -502,119 +502,119 @@
           "value": "group:code",
           "children": [
             {
-              "label": "code_search",
+              "label": "code_search · low",
               "value": "code_search"
             },
             {
-              "label": "code_explore",
+              "label": "code_explore · low",
               "value": "code_explore"
             },
             {
-              "label": "code_node",
+              "label": "code_node · low",
               "value": "code_node"
             },
             {
-              "label": "code_resolve",
+              "label": "code_resolve · low",
               "value": "code_resolve"
             },
             {
-              "label": "code_callers",
+              "label": "code_callers · low",
               "value": "code_callers"
             },
             {
-              "label": "code_callees",
+              "label": "code_callees · low",
               "value": "code_callees"
             },
             {
-              "label": "code_affected",
+              "label": "code_affected · low",
               "value": "code_affected"
             },
             {
-              "label": "code_traverse",
+              "label": "code_traverse · low",
               "value": "code_traverse"
             },
             {
-              "label": "code_smells",
+              "label": "code_smells · low",
               "value": "code_smells"
             },
             {
-              "label": "code_dead_code",
+              "label": "code_dead_code · low",
               "value": "code_dead_code"
             },
             {
-              "label": "code_clones",
+              "label": "code_clones · low",
               "value": "code_clones"
             },
             {
-              "label": "code_cycles",
+              "label": "code_cycles · low",
               "value": "code_cycles"
             },
             {
-              "label": "code_coupling",
+              "label": "code_coupling · low",
               "value": "code_coupling"
             },
             {
-              "label": "code_annotations",
+              "label": "code_annotations · low",
               "value": "code_annotations"
             },
             {
-              "label": "code_open_items",
+              "label": "code_open_items · low",
               "value": "code_open_items"
             },
             {
-              "label": "code_history",
+              "label": "code_history · low",
               "value": "code_history"
             },
             {
-              "label": "code_blame",
+              "label": "code_blame · low",
               "value": "code_blame"
             },
             {
-              "label": "code_git_diff",
+              "label": "code_git_diff · low",
               "value": "code_git_diff"
             },
             {
-              "label": "code_git_branches",
+              "label": "code_git_branches · low",
               "value": "code_git_branches"
             },
             {
-              "label": "code_git_head",
+              "label": "code_git_head · low",
               "value": "code_git_head"
             },
             {
-              "label": "code_git_is_clean",
+              "label": "code_git_is_clean · low",
               "value": "code_git_is_clean"
             },
             {
-              "label": "code_status",
+              "label": "code_status · low",
               "value": "code_status"
             },
             {
-              "label": "code_reindex",
+              "label": "code_reindex · low",
               "value": "code_reindex"
             },
             {
-              "label": "code_plan_replace_body",
+              "label": "code_plan_replace_body · low",
               "value": "code_plan_replace_body"
             },
             {
-              "label": "code_plan_update_signature",
+              "label": "code_plan_update_signature · low",
               "value": "code_plan_update_signature"
             },
             {
-              "label": "code_plan_rename",
+              "label": "code_plan_rename · low",
               "value": "code_plan_rename"
             },
             {
-              "label": "code_plan_create_entity",
+              "label": "code_plan_create_entity · low",
               "value": "code_plan_create_entity"
             },
             {
-              "label": "code_plan_branch_create",
+              "label": "code_plan_branch_create · low",
               "value": "code_plan_branch_create"
             },
             {
-              "label": "code_plan_commit",
+              "label": "code_plan_commit · low",
               "value": "code_plan_commit"
             }
           ]
@@ -624,31 +624,31 @@
           "value": "group:code-write",
           "children": [
             {
-              "label": "code_replace_body",
+              "label": "code_replace_body · medium",
               "value": "code_replace_body"
             },
             {
-              "label": "code_update_signature",
+              "label": "code_update_signature · medium",
               "value": "code_update_signature"
             },
             {
-              "label": "code_rename",
+              "label": "code_rename · medium",
               "value": "code_rename"
             },
             {
-              "label": "code_create_entity",
+              "label": "code_create_entity · medium",
               "value": "code_create_entity"
             },
             {
-              "label": "code_branch_create",
+              "label": "code_branch_create · low",
               "value": "code_branch_create"
             },
             {
-              "label": "code_commit",
+              "label": "code_commit · low",
               "value": "code_commit"
             },
             {
-              "label": "code_update_file",
+              "label": "code_update_file · medium",
               "value": "code_update_file"
             }
           ]
@@ -658,73 +658,83 @@
           "value": "group:toolchains",
           "children": [
             {
-              "label": "cargo_check",
+              "label": "cargo_check · medium",
               "value": "cargo_check"
             },
             {
-              "label": "cargo_build",
+              "label": "cargo_build · medium",
               "value": "cargo_build"
             },
             {
-              "label": "cargo_test",
+              "label": "cargo_test · medium",
               "value": "cargo_test"
             },
             {
-              "label": "cargo_clippy",
+              "label": "cargo_clippy · medium",
               "value": "cargo_clippy"
             },
             {
-              "label": "cargo_fmt",
+              "label": "cargo_fmt · low",
               "value": "cargo_fmt"
             },
             {
-              "label": "git_fetch",
+              "label": "git_fetch · medium",
               "value": "git_fetch"
             },
             {
-              "label": "git_push",
+              "label": "git_push · high",
               "value": "git_push"
             },
             {
-              "label": "maturin_develop",
+              "label": "maturin_develop · high",
               "value": "maturin_develop"
             },
             {
-              "label": "maturin_build",
+              "label": "maturin_build · high",
               "value": "maturin_build"
             },
             {
-              "label": "mypy_check",
+              "label": "mypy_check · low",
               "value": "mypy_check"
             },
             {
-              "label": "run_python",
+              "label": "run_python · high",
               "value": "run_python"
             },
             {
-              "label": "radon_cc",
+              "label": "radon_cc · low",
               "value": "radon_cc"
             },
             {
-              "label": "radon_mi",
+              "label": "radon_mi · low",
               "value": "radon_mi"
             },
             {
-              "label": "ruff_check",
+              "label": "ruff_check · low",
               "value": "ruff_check"
             },
             {
-              "label": "ruff_format",
+              "label": "ruff_format · low",
               "value": "ruff_format"
             },
             {
-              "label": "weave_lint_check",
+              "label": "weave_lint_check · low",
               "value": "weave_lint_check"
             }
           ]
         }
       ],
       "checkable": true
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "description": "Chosen tool count, risk ceiling, and chosen tools above it.",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "No role chosen yet.",
+      "lines": 4
     }
   ],
   "state": {

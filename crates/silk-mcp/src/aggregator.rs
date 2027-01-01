@@ -19,7 +19,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::Value as J;
-use silk_core::Floor;
+use silk_core::{Floor, Risk};
 
 use crate::session::ToolEntry;
 use crate::spec::{McpBundle, McpSessionRef};
@@ -46,13 +46,7 @@ pub struct CatalogRow {
 
 impl CatalogRow {
     fn risk_for(floor: Floor) -> &'static str {
-        match floor {
-            Floor::ReadOnly => "low",
-            Floor::Mutating => "medium",
-            Floor::External => "medium",
-            Floor::Process => "high",
-            Floor::Load => "high",
-        }
+        Risk::from_floor(floor).as_str()
     }
 }
 
