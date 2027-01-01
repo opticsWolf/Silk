@@ -96,6 +96,32 @@ fn rpc_error(fixture: &Fixture, method: &str, params: J) -> RpcError {
     }
 }
 
+/// A saved turn has the tool's answer only; a failure still shows as one.
+#[test]
+fn a_saved_tool_failure_stays_a_failure() {
+    let fixture = fixture();
+    let refused = json!({"error": "The call to 'git_push' is not allowed."}).to_string();
+    let state = json!({
+        "conv_id": "conv-1",
+        "history": [
+            {"role": "tool", "tool_call_id": "c1", "name": "git_push", "content": refused},
+            {"role": "tool", "tool_call_id": "c2", "name": "git_push", "content": "exit code: 0"},
+        ],
+    });
+    agent(&fixture, &state);
+    let page: HistoryPage =
+        serde_json::from_value(rpc(&fixture, "silk.history.page", json!({"uid": "1"}))).unwrap();
+    let failed: Vec<bool> = page
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.body {
+            EntryBody::ToolResult { is_error, .. } => Some(*is_error),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed, [true, false]);
+}
+
 #[test]
 fn a_large_body_pages_as_a_preview_and_reassembles_from_chunks() {
     let fixture = fixture();

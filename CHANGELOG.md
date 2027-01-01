@@ -74,6 +74,7 @@
 
 - A tool you untick in a ToolBox is no longer handed on by a ToolSet that takes
   every tool of the ToolBox.
+- A failed tool call stays marked as failed in Transcript after the run ends.
 
 ## 0.7.4 (2027-01-01)
 

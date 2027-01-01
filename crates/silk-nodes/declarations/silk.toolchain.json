@@ -141,6 +141,7 @@
             {
               "kind": "bool",
               "name": "cargo_check",
+              "label": "Check",
               "text": "cargo_check",
               "description": "Type-check the project.",
               "datatype": "bool",
@@ -149,6 +150,7 @@
             {
               "kind": "bool",
               "name": "cargo_build",
+              "label": "Build",
               "text": "cargo_build",
               "description": "Compile the project.",
               "datatype": "bool",
@@ -157,6 +159,7 @@
             {
               "kind": "bool",
               "name": "cargo_test",
+              "label": "Test",
               "text": "cargo_test",
               "description": "Run the tests. Tests are programs: they can do anything the agent's code does.",
               "datatype": "bool",
@@ -165,6 +168,7 @@
             {
               "kind": "bool",
               "name": "cargo_clippy",
+              "label": "Lint",
               "text": "cargo_clippy",
               "description": "Look for common mistakes.",
               "datatype": "bool",
@@ -173,6 +177,7 @@
             {
               "kind": "bool",
               "name": "cargo_fmt",
+              "label": "Format",
               "text": "cargo_fmt",
               "description": "Format the code.",
               "datatype": "bool",
@@ -188,6 +193,7 @@
             {
               "kind": "bool",
               "name": "git_fetch",
+              "label": "Fetch",
               "text": "git_fetch",
               "description": "Fetch from a remote.",
               "datatype": "bool",
@@ -196,6 +202,7 @@
             {
               "kind": "bool",
               "name": "git_push",
+              "label": "Push",
               "text": "git_push",
               "description": "Push one branch. You are asked every time. It never forces, deletes or pushes tags.",
               "datatype": "bool",
@@ -243,6 +250,7 @@
             {
               "kind": "bool",
               "name": "maturin_develop",
+              "label": "Build and install",
               "text": "maturin_develop",
               "description": "Build the crate into the current Python environment.",
               "datatype": "bool",
@@ -251,6 +259,7 @@
             {
               "kind": "bool",
               "name": "maturin_build",
+              "label": "Build wheels",
               "text": "maturin_build",
               "description": "Build wheels.",
               "datatype": "bool",
@@ -266,6 +275,7 @@
             {
               "kind": "bool",
               "name": "mypy_check",
+              "label": "Check types",
               "text": "mypy_check",
               "description": "Type-check Python files.",
               "datatype": "bool",
@@ -281,6 +291,7 @@
             {
               "kind": "bool",
               "name": "run_python",
+              "label": "Run code",
               "text": "run_python",
               "description": "Run a piece of Python code. You see the code and are asked every time.",
               "datatype": "bool",
@@ -296,6 +307,7 @@
             {
               "kind": "bool",
               "name": "radon_cc",
+              "label": "Complexity",
               "text": "radon_cc",
               "description": "Report how complex the functions are.",
               "datatype": "bool",
@@ -304,6 +316,7 @@
             {
               "kind": "bool",
               "name": "radon_mi",
+              "label": "Maintainability",
               "text": "radon_mi",
               "description": "Report how maintainable the files are.",
               "datatype": "bool",
@@ -319,6 +332,7 @@
             {
               "kind": "bool",
               "name": "ruff_check",
+              "label": "Lint",
               "text": "ruff_check",
               "description": "Look for mistakes, without changing files.",
               "datatype": "bool",
@@ -327,6 +341,7 @@
             {
               "kind": "bool",
               "name": "ruff_format",
+              "label": "Format",
               "text": "ruff_format",
               "description": "Format Python files.",
               "datatype": "bool",
@@ -342,6 +357,7 @@
             {
               "kind": "bool",
               "name": "weave_lint_check",
+              "label": "Check nodes",
               "text": "weave_lint_check",
               "description": "Check Weave nodes and widgets.",
               "datatype": "bool",

@@ -581,7 +581,8 @@ impl AgentUi {
                 body: EntryBody::ToolResult {
                     call: message.get("tool_call_id").and_then(J::as_str).unwrap_or_default().to_string(),
                     tool: message.get("name").and_then(J::as_str).unwrap_or_default().to_string(),
-                    is_error: false,
+                    // A saved turn keeps the answer and not whether it failed.
+                    is_error: silk_core::reflection::parse_tool_error(content.shown()).0,
                     content,
                 },
                 pictures: rows,
