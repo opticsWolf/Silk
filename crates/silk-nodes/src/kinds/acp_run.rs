@@ -337,20 +337,20 @@ impl Ears {
     }
 
     fn asked(&self, text: &str, first: bool) {
+        let event = lock(&self.told).asked(text, first);
+        self.live.stream(EVENTS_PORT, event);
+    }
+
+    /// Say where the session stands before the message just asked: the newest
+    /// cursor known, until the agent sends another one before its first output.
+    fn place(&self) {
         let session = lock(&self.session).clone();
         let cursor = with_session_talk(&self.memory, &self.run_id, &session, |talk| {
             last_cursor(talk.current(), &session)
-        })
-        .flatten();
-        let event = {
-            let mut told = lock(&self.told);
-            let event = told.asked(text, first);
-            if let Some(origin) = cursor {
-                told.cursor(&origin);
-            }
-            event
-        };
-        self.live.stream(EVENTS_PORT, event);
+        });
+        if let Some(origin) = cursor.flatten() {
+            lock(&self.told).cursor(&origin);
+        }
     }
 
     fn settled(&self) {
@@ -486,6 +486,8 @@ impl AcpJob {
             can_fork: AtomicBool::new(false),
         });
         let control = registration.control().clone();
+        // Before the program starts, which may take a while or fail.
+        ears.asked(&self.order.prompt, true);
         let ended = self.converse(&ears, &control).await;
         let waiting = merge_texts(&control.end());
         let (turns, tools, steps) = {
@@ -593,13 +595,11 @@ impl AcpJob {
         let mut notes: Vec<String> = note.into_iter().collect();
         let mut text = prompt.unwrap_or_else(|| self.order.prompt.clone());
         let mut said = self.order.prompt.clone();
-        let mut first = true;
         loop {
             notes.extend(self.aim(&mut connection).await?);
             ears.status(format!("{} is working…", self.order.preset.label()));
             ears.doing("working");
-            ears.asked(&said, first);
-            first = false;
+            ears.place();
             // A turn that fails takes its connection with it: the next run
             // starts a new process and opens the session again.
             let (turn, cut) = self.turn(&connection, &text, &said, ears, control).await?;
@@ -621,6 +621,7 @@ impl AcpJob {
             text = merge_texts(&next);
             said = text.clone();
             lock(&ears.told).answered(&turn.text);
+            ears.asked(&said, false);
         }
     }
 

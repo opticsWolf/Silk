@@ -917,6 +917,9 @@ impl AgentUi {
             self.hold_first_option(uid, option, value);
             return Ok(());
         };
+        // A run that just ended left its state to be taken over: first that,
+        // then the pick, or the pick would be lost with it.
+        drop(node.try_prepare(None));
         let talk =
             node.talk().ok_or_else(|| RpcError::new(RpcError::REFUSED, "this node has no options to set"))?;
         {

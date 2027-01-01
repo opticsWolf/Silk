@@ -731,6 +731,19 @@ fn the_panel_reads_and_picks_while_a_run_holds_the_node() {
 }
 
 #[test]
+fn a_pick_after_a_run_is_not_undone_by_the_runs_state() {
+    let fixture = fixture();
+    let node = acp_agent(&fixture, &json!({"conv_id": "c", "history": []}));
+    node.park_finished_state(node.talk().unwrap().lock().unwrap().to_state());
+    rpc(
+        &fixture,
+        "silk.run.action",
+        json!({"uid": node.uid, "action": {"action": "set_option", "option": "model", "value": "opus"}}),
+    );
+    assert_eq!(node.state()["picks"]["model"], "opus");
+}
+
+#[test]
 fn an_old_saved_history_gets_the_same_page_ids_on_every_read() {
     let fixture = fixture();
     agent(
