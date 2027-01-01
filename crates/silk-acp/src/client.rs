@@ -1994,7 +1994,8 @@ mod tests {
             .passthrough(["PATH", "SILK_ACP_TEST_MISSING_VARIABLE"]);
         assert_eq!(spec.command_line(), "silk-cli acp --flag");
         let config = spec.config();
-        assert_eq!(config.command(), Path::new("silk-cli"));
+        // By name, or the one built next to this program.
+        assert_eq!(config.command().file_stem(), Path::new("silk-cli").file_stem());
         assert_eq!(config.arguments(), ["acp", "--flag"]);
         assert_eq!(config.environment().get("NO_COLOR").map(String::as_str), Some("1"));
         assert!(
