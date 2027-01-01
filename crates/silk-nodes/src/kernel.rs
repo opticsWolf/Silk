@@ -131,7 +131,8 @@ pub trait SilkKernel: Send {
     /// Restore what [`get_state`](SilkKernel::get_state) wrote.
     fn set_state(&mut self, _state: &Value) {}
 
-    /// The node's conversations, for an agent kind.
+    /// The node's conversations, for an agent kind: the same ones for the
+    /// kernel's whole life, so the panel reads them while a compute holds it.
     fn talk(&self) -> Option<SharedTalk> {
         None
     }

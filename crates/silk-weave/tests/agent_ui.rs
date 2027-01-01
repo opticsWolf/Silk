@@ -686,6 +686,42 @@ fn run_rows_and_option_picks_come_from_the_shared_talk() {
 }
 
 #[test]
+fn the_panel_reads_and_picks_while_a_run_holds_the_node() {
+    let fixture = fixture();
+    let node = agent(&fixture, &json!({"conv_id": "c", "history": [{"role": "user", "content": "one"}]}));
+    // A run in one call holds the kernel until it ends.
+    let held = node.kernel();
+    let (tx, answers) = std::sync::mpsc::channel();
+    let service = fixture.service.clone();
+    std::thread::spawn(move || {
+        for (method, params) in [
+            ("silk.run.list", json!({})),
+            ("silk.session.tree", json!({"uid": "1"})),
+            ("silk.history.page", json!({"uid": "1"})),
+            ("silk.agent.options", json!({"uid": "1"})),
+            (
+                "silk.run.action",
+                json!({"uid": "1", "action": {"action": "set_option", "option": "effort", "value": "high"}}),
+            ),
+        ] {
+            let _ = tx.send((method, service.rpc(method, &params)));
+        }
+    });
+    for _ in 0..5 {
+        let (method, answer) =
+            answers.recv_timeout(std::time::Duration::from_secs(10)).expect("a call waits for the run");
+        assert!(answer.is_ok(), "{method}: {answer:?}");
+    }
+    let edit = rpc_error(
+        &fixture,
+        "silk.session.edit",
+        json!({"uid": "1", "edit": {"op": "rewind", "entry": "h0"}}),
+    );
+    assert_eq!(edit.code, RpcError::REFUSED);
+    drop(held);
+}
+
+#[test]
 fn an_old_saved_history_gets_the_same_page_ids_on_every_read() {
     let fixture = fixture();
     agent(

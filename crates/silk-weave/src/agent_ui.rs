@@ -298,16 +298,9 @@ impl AgentUi {
     /// `silk.history.page`: up to 50 entries before `before`, newest last.
     pub fn history_page(&self, params: HistoryPageParams) -> Result<HistoryPage, RpcError> {
         let node = self.node(&params.uid)?;
-        let (talk, state) = {
-            let mut slot = node.kernel();
-            if self.idle(&node) {
-                self.restore_node_talk(&node, &mut slot)?;
-            }
-            (slot.kernel.talk(), slot.kernel.get_state())
-        };
-        match talk {
-            Some(talk) => self.talk_history_page(&talk, &params),
-            None => self.state_history_page(&state, &params),
+        match self.read_talk(&node)? {
+            Some(talk) => self.talk_history_page(talk, &params),
+            None => self.state_history_page(&node.state(), &params),
         }
     }
 
@@ -392,16 +385,22 @@ impl AgentUi {
     /// `silk.session.tree`: every conversation, oldest first.
     pub fn session_tree(&self, params: SessionTreeParams) -> Result<SessionTree, RpcError> {
         let node = self.node(&params.uid)?;
-        let talk = {
-            let mut slot = node.kernel();
-            if self.idle(&node) {
-                self.restore_node_talk(&node, &mut slot)?;
+        let talk = self
+            .read_talk(&node)?
+            .ok_or_else(|| RpcError::new(RpcError::REFUSED, "this node has no conversations to show"))?;
+        let tree = tree_of(&lock_talk(talk));
+        Ok(tree)
+    }
+
+    /// The node's conversations to read, with a saved one brought back from its
+    /// ledger first. While a run works they are read as they are.
+    fn read_talk<'a>(&self, node: &'a SilkNode) -> Result<Option<&'a SharedTalk>, RpcError> {
+        if let Some(mut slot) = node.try_prepare(None) {
+            if self.idle(node) {
+                self.restore_node_talk(node, &mut slot)?;
             }
-            slot.kernel.talk()
         }
-        .ok_or_else(|| RpcError::new(RpcError::REFUSED, "this node has no conversations to show"))?;
-        let held = lock_talk(&talk);
-        Ok(tree_of(&held))
+        Ok(node.talk())
     }
 
     fn idle(&self, node: &SilkNode) -> bool {
@@ -859,17 +858,16 @@ impl AgentUi {
     /// `silk.agent.options`: the last lists a known node reported, or the ask
     /// an external agent kind can answer before its first run.
     pub fn agent_options(&self, params: AgentOptionsParams) -> Result<AgentOptions, RpcError> {
+        if let Some(node) = self.nodes.by_uid(&params.uid) {
+            let known = node.talk().map(|talk| option_rows(&lock_talk(talk))).unwrap_or_default();
+            // A node that ran but never got as far as its agent's lists is
+            // asked about like one that never ran.
+            if !known.is_empty() || params.kind.is_none() {
+                return Ok(AgentOptions { options: known });
+            }
+        }
         if params.settings.get("agent").is_some_and(|agent| agent == "custom") {
             return Err(RpcError::new(RpcError::REFUSED, "a custom agent cannot be started by this plugin"));
-        }
-        if let Some(node) = self.nodes.by_uid(&params.uid) {
-            let talk = {
-                let slot = node.kernel();
-                slot.kernel.talk()
-            };
-            return Ok(AgentOptions {
-                options: talk.map(|talk| option_rows(&lock_talk(&talk))).unwrap_or_default(),
-            });
         }
         match params.kind.as_deref() {
             Some("silk.acp_agent") => {
@@ -893,21 +891,16 @@ impl AgentUi {
 
     /// Hold one option pick, for the next turn or for a node's first run.
     fn set_option(&self, uid: &str, option: &str, value: &str) -> Result<(), RpcError> {
-        if option == "agent" && value == "custom" {
-            return Err(RpcError::new(RpcError::REFUSED, "a custom agent cannot be started by this plugin"));
-        }
         let Some(node) = self.nodes.by_uid(uid) else {
             self.hold_first_option(uid, option, value);
             return Ok(());
         };
-        let mut slot = node.kernel();
-        let talk = slot
-            .kernel
-            .talk()
-            .ok_or_else(|| RpcError::new(RpcError::REFUSED, "this node has no options to set"))?;
+        let talk =
+            node.talk().ok_or_else(|| RpcError::new(RpcError::REFUSED, "this node has no options to set"))?;
         {
-            let mut held = lock_talk(&talk);
-            if !held.options.iter().any(|known| known.id == option) {
+            let mut held = lock_talk(talk);
+            // Without lists yet, the pick is kept until the agent has said them.
+            if !held.options.is_empty() && !held.options.iter().any(|known| known.id == option) {
                 return Err(RpcError::new(RpcError::NOT_FOUND, format!("no option {option:?}")));
             }
             if value.is_empty() {
@@ -916,7 +909,10 @@ impl AgentUi {
                 held.picks.insert(option.to_string(), value.to_string());
             }
         }
-        self.send_state(&node, &mut slot);
+        // A run that holds the kernel reports the state when it ends.
+        if let Some(mut slot) = node.try_prepare(None) {
+            self.send_state(&node, &mut slot);
+        }
         Ok(())
     }
 
@@ -1112,12 +1108,9 @@ impl AgentUi {
     }
 
     fn with_talk(&self, uid: &str, mut row: RunRow) -> RunRow {
-        let talk = self.nodes.by_uid(uid).and_then(|node| {
-            let slot = node.kernel();
-            slot.kernel.talk()
-        });
-        if let Some(talk) = talk {
-            let held = lock_talk(&talk);
+        let node = self.nodes.by_uid(uid);
+        if let Some(talk) = node.as_ref().and_then(|node| node.talk()) {
+            let held = lock_talk(talk);
             row.context = held.current().usage.map(|usage| ContextUse { used: usage.used, size: usage.size });
             row.model = held.model.clone();
             row.options = option_rows(&held);

@@ -23,6 +23,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use serde_json::Value as J;
+use silk_nodes::kinds::talk::SharedTalk;
 use silk_nodes::SilkKernel;
 
 use crate::live::{CoalescingDetachedLive, FrameTarget, LiveTarget};
@@ -62,6 +63,7 @@ pub struct SilkNode {
     pub instance: u64,
     kernel: Mutex<KernelSlot>,
     live: Mutex<LiveSlot>,
+    talk: Option<SharedTalk>,
 }
 
 /// A kernel's state as the text weave-node carries (`None` for `Null`).
@@ -80,6 +82,7 @@ impl SilkNode {
             uid: uid.to_string(),
             doc_uid: None,
             instance,
+            talk: kernel.talk(),
             kernel: Mutex::new(KernelSlot { kernel, host_state: None }),
             live: Mutex::new(LiveSlot::default()),
         }
@@ -94,6 +97,12 @@ impl SilkNode {
     /// The host's document uid, if `$uid` was supplied.
     pub fn doc_uid(&self) -> Option<&str> {
         self.doc_uid.as_deref()
+    }
+
+    /// The conversations of an agent node. Read without the kernel: a run in
+    /// one call holds that until it ends, and the panel asks all the time.
+    pub fn talk(&self) -> Option<&SharedTalk> {
+        self.talk.as_ref()
     }
 
     /// The live slot.
