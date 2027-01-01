@@ -328,6 +328,11 @@ fn a_pulse_on_an_idle_node_asks_for_the_run_and_a_pulse_during_one_queues() {
     // Queue behind it.
     let (outcome, _status) = pulse(&mut kernel_run, &runtime, json!("later"));
     assert_eq!(outcome, common);
+    // Clear during a run waits for it.
+    let (outcome, status) = pulse(&mut kernel_run, &runtime, json!({"action": "clear"}));
+    assert_eq!(outcome, common);
+    assert!(kernel_run.is_clear_pending());
+    assert!(status.starts_with("Clear queued"), "{status}");
     // Stop, then escalate: the press-twice the prompt offers.
     let (outcome, status) = pulse(&mut kernel_run, &runtime, json!({"action": "stop", "force": false}));
     assert_eq!(outcome, common);
@@ -335,11 +340,6 @@ fn a_pulse_on_an_idle_node_asks_for_the_run_and_a_pulse_during_one_queues() {
     let (outcome, status) = pulse(&mut kernel_run, &runtime, json!({"action": "stop", "force": true}));
     assert_eq!(outcome, common);
     assert!(status.starts_with("Cutting"), "{status}");
-    // Clear during a run waits for it.
-    let (outcome, status) = pulse(&mut kernel_run, &runtime, json!({"action": "clear"}));
-    assert_eq!(outcome, common);
-    assert!(kernel_run.is_clear_pending());
-    assert!(status.starts_with("Clear queued"), "{status}");
     // And the token still cancels it, so nothing is left running.
     {
         let mut sink = RecordingSink::new();
