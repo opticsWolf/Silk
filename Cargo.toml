@@ -128,7 +128,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "str
 eventsource-stream = "0.2"
 bytes = "1"
 # Pinned exactly (§3.3): its schema crate is an `=` pin of its own.
-agent-client-protocol = "=5.6.1"
+agent-client-protocol = { version = "=5.6.1", features = ["unstable_session_fork", "unstable_session_cursors"] }
 # §3.3: the same pin as okfgraph (OKF-11), and only the client half: a
 # stdio child process, and Streamable HTTP with its built-in SSE fallback
 # for older servers, over the reqwest this workspace already has. No
