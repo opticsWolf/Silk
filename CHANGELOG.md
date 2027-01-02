@@ -23,6 +23,16 @@
   prompt, a visible folder in its status, and its process is closed when the
   delegation ends. The same worker never runs twice at once; different workers
   run in parallel. Its questions carry the worker's chain.
+- **A coding agent can lead a team.** `silk.acp_agent` takes a `team` roster of
+  workers it may give tasks to, a nesting depth (`max_depth`) and a shared
+  `budget`; it lists and delegates to them over its MCP tool server, never lists
+  itself, passes its workspace to them, and keeps their questions under the
+  team's decision chain. Reported token use counts against the shared budget;
+  ACP sends one context-token count (not separate input and output totals), so
+  it is counted against the token cap or caps the budget sets, and when an agent
+  reports none the status says so instead of inventing numbers. The `role` input
+  limits Silk tools, their risk ceiling and hooks; it does not limit the coding
+  agent's own tools, which follow `approval`.
 - **Tools have risk levels.** Every tool is *low*, *medium* or *high* risk.
   By default a tool follows its approval floor: read-only is low, writing
   files and reaching the web are medium, running programs and loading code

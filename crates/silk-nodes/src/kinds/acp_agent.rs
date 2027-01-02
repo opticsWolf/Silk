@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use silk_core::{Mode, StopLevel};
+use silk_core::{Mode, StopLevel, UsageLimits};
 use silk_runtime::{RunHandle, RunRegistration, RunSpec, SilkRuntime};
 use silk_wire::RunId;
 
@@ -52,7 +52,7 @@ use crate::workspace::{self, Workspace};
 use super::acp_presets::{launch, Approval, Preset};
 use super::acp_run::{lock, AcpJob, Order, SharedMemory, LAUNCH_WAIT};
 use super::acp_session::Resume;
-use super::acp_team;
+use super::acp_team::{self, TeamSpec};
 use super::mount;
 use super::prompt::{self, ACTION_CLEAR, ACTION_STOP, MODE_INTERRUPT, MODE_STEER};
 use super::talk::{SharedTalk, Talk, TalkEdit};
@@ -530,7 +530,32 @@ fn order(inputs: &PortValues, pending: Option<String>) -> Result<Order, NodeErro
         }
     };
 
-    let tools_wired = !toolset.is_null();
+    let team_value = inputs.get("team").cloned().unwrap_or(Value::Null);
+    let team = if team_value.is_null() {
+        None
+    } else {
+        let mut workers = super::orchestrator::workers_of_value(&team_value)?;
+        let worker_name = controls::text_trimmed(inputs, acp_team::WORKER_NAME_CONTROL, "")?;
+        if as_worker && !worker_name.is_empty() {
+            workers.retain(|worker| worker.name != worker_name);
+        }
+        Some((workers, super::orchestrator::delegation_depth(inputs)))
+    };
+    let caps = super::worker::parse_budget(inputs.get("budget").cloned().unwrap_or(Value::Null))
+        .map_err(NodeError::new)?;
+    let has_budget = caps.is_some();
+    let limits = Arc::new(match caps {
+        Some(caps) => UsageLimits::new(caps),
+        None => UsageLimits::unlimited(),
+    });
+    let has_team = team.is_some();
+    let team = team.map(|(workers, depth)| TeamSpec {
+        workers,
+        depth,
+        limits: limits.clone(),
+        workspace: workspace.clone(),
+    });
+    let tools_wired = !toolset.is_null() || team.is_some();
     let workers_in = if as_worker {
         let chain = acp_team::chain_of(inputs)?;
         match acp_team::describe_worker(inputs) {
@@ -565,7 +590,8 @@ fn order(inputs: &PortValues, pending: Option<String>) -> Result<Order, NodeErro
         workers_in,
         decision_chain: Vec::new(),
         parent_control: None,
-        usage_limits: None,
+        team,
+        usage_limits: if has_budget || has_team { Some(limits) } else { None },
     })
 }
 
@@ -644,7 +670,10 @@ mod tests {
                 "toolset",
                 "role",
                 "permissions",
-                "workers_in"
+                "workers_in",
+                "team",
+                "max_depth",
+                "budget"
             ]
         );
     }

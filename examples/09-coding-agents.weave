@@ -221,6 +221,18 @@
      [
       "workers_in",
       "silk_workers"
+     ],
+     [
+      "team",
+      "silk_workers"
+     ],
+     [
+      "max_depth",
+      "int"
+     ],
+     [
+      "budget",
+      "string"
      ]
     ],
     "outputs": [
@@ -260,7 +272,9 @@
      "timeout_s": 7200,
      "as_worker": false,
      "worker_name": "",
-     "description": ""
+     "description": "",
+     "max_depth": 2,
+     "budget": ""
     }
    }
   },
@@ -366,6 +380,18 @@
      [
       "workers_in",
       "silk_workers"
+     ],
+     [
+      "team",
+      "silk_workers"
+     ],
+     [
+      "max_depth",
+      "int"
+     ],
+     [
+      "budget",
+      "string"
      ]
     ],
     "outputs": [
@@ -405,7 +431,9 @@
      "timeout_s": 7200,
      "as_worker": false,
      "worker_name": "",
-     "description": ""
+     "description": "",
+     "max_depth": 2,
+     "budget": ""
     }
    }
   },

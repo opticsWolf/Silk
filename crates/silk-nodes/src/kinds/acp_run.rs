@@ -58,7 +58,7 @@ use super::acp_session::{
     choice_for, choice_name, conversation_text, first_choices, last_cursor, remember_cursor, resume_of,
     set_resume, sync_options, Resume,
 };
-use super::acp_team::WORKERS_OUT_PORT;
+use super::acp_team::{TeamSpec, WORKERS_OUT_PORT};
 use super::acp_told::{Heard, Told};
 use super::acp_tools::{StartedTools, ToolBridge, ToolReport};
 use super::agent::{CHAT_CONTROL, DECISION_CONTROL};
@@ -254,6 +254,8 @@ pub struct Order {
     pub decision_chain: Vec<String>,
     /// The lead run this workspace turn belongs under, when delegated.
     pub parent_control: Option<RunControl>,
+    /// The roster and ceiling when this agent is a team lead.
+    pub team: Option<TeamSpec>,
     /// The shared ceiling this agent's reported token use counts against.
     pub usage_limits: Option<Arc<UsageLimits>>,
 }
@@ -836,7 +838,7 @@ impl AcpJob {
         if known.is_some() {
             if let Some(origin) = self.branch.origin.clone() {
                 if client.can_fork() {
-                    let started = self.start_tools(&self.branch.id).await?;
+                    let started = self.start_tools(&self.branch.id, Some(ears.live.clone())).await?;
                     let mcp = mcp_servers(&started);
                     if let Ok(found) = client
                         .fork_session_with_mcp(&origin.session, origin.cursor.as_deref(), &order.cwd, &mcp)
@@ -850,7 +852,7 @@ impl AcpJob {
                 if kept.as_ref().is_some_and(|connection| connection.session == known.session) {
                     route = SessionRoute::Reuse;
                 } else {
-                    let started = self.start_tools(&self.branch.id).await?;
+                    let started = self.start_tools(&self.branch.id, Some(ears.live.clone())).await?;
                     let mcp = mcp_servers(&started);
                     if let Ok(found) = client.resume_session_with_mcp(&known.session, &order.cwd, &mcp).await
                     {
@@ -875,7 +877,7 @@ impl AcpJob {
             Some(opened) => opened,
             None => {
                 route = SessionRoute::New;
-                let started = self.start_tools(&self.branch.id).await?;
+                let started = self.start_tools(&self.branch.id, Some(ears.live.clone())).await?;
                 let mcp = mcp_servers(&started);
                 let opened =
                     client.open_session_with_mcp(&order.cwd, &mcp).await.map_err(|error| error.message)?;
@@ -905,7 +907,11 @@ impl AcpJob {
     }
 
     /// Mount the Silk toolset for a new session and start its local MCP server.
-    async fn start_tools(&self, conv_id: &str) -> Result<Option<StartedTools>, String> {
+    async fn start_tools(
+        &self,
+        conv_id: &str,
+        live: Option<Arc<dyn DetachedLive>>,
+    ) -> Result<Option<StartedTools>, String> {
         if !self.order.tools_wired {
             return Ok(None);
         }
@@ -916,6 +922,18 @@ impl AcpJob {
         plan =
             plan.resolve(self.order.workspace.clone()).map_err(|message| format!("'workspace' {message}"))?;
         plan = plan.with_session(conv_id.to_string());
+        if let Some(team) = &self.order.team {
+            for tool in super::orchestrator::delegation_tools_for_lead(
+                Some(self.runtime.clone()),
+                team.workers.clone(),
+                team.depth,
+                team.limits.clone(),
+                live,
+                team.workspace.clone(),
+            ) {
+                plan = plan.with_extra(tool);
+            }
+        }
         ToolBridge::start(
             &self.runtime,
             plan,

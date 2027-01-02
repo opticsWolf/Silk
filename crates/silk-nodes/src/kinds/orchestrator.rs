@@ -406,6 +406,18 @@ pub fn delegation_tools(
     delegation_tools_with_engines(runtime, workers, depth, limits, live, None, None)
 }
 
+/// The delegation tools a coding-agent lead mounts on its MCP toolbox.
+pub(crate) fn delegation_tools_for_lead(
+    runtime: Option<Arc<SilkRuntime>>,
+    workers: Vec<WorkerSpec>,
+    depth: usize,
+    limits: Arc<UsageLimits>,
+    live: Option<Arc<dyn DetachedLive>>,
+    workspace: Option<Workspace>,
+) -> Vec<Arc<dyn Tool>> {
+    delegation_tools_with_engines(runtime, workers, depth, limits, live, None, workspace)
+}
+
 fn delegation_tools_with_engines(
     runtime: Option<Arc<SilkRuntime>>,
     workers: Vec<WorkerSpec>,

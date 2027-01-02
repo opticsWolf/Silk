@@ -64,6 +64,9 @@ fn main() {
     an_orchestrator_delegates_to_a_coding_agent_worker(&bench);
     a_coding_agent_worker_question_has_the_workers_chain(&bench);
     stopping_the_lead_stops_a_delegated_coding_agent(&bench);
+    a_coding_agent_lead_delegates_over_mcp(&bench, &root);
+    a_coding_agent_lead_excludes_itself(&bench, &root);
+    a_lead_and_its_coding_agent_worker_share_a_worktree(&bench);
     a_worker_stays_single_and_others_run_in_parallel(&bench);
     a_missing_program_is_reported_plainly(&bench);
     a_worker_that_does_not_report_usage_says_so(&bench);
@@ -828,6 +831,95 @@ fn stopping_the_lead_stops_a_delegated_coding_agent(bench: &Bench) {
     wait_processes_closed(&worker_log, 1);
 }
 
+fn a_coding_agent_lead_delegates_over_mcp(bench: &Bench, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let worker_dir = tmp.path().join("team-worker-dir");
+    std::fs::create_dir_all(&worker_dir).unwrap();
+    let worker_log = tmp.path().join("team-worker.log");
+    let lead_log = tmp.path().join("team-lead.log");
+    let worker = describe_worker(bench, &worker_log, |inputs| {
+        inputs
+            .with(CWD_PORT, worker_dir.display().to_string())
+            .with("worker_name", "worker-acp")
+            .with("description", "does the subtask")
+    });
+    let team = json!([worker]);
+    let mut lead = AcpAgentKernel::default();
+    let base = bench
+        .node(&lead_log, "mcp-list")
+        .with("toolset", toolset(root, &["write_file", "read_file"]))
+        .with("permissions", write_grant(root))
+        .with("team", team.clone())
+        .with("max_depth", 2);
+    let live = bench.start(&mut lead, &base);
+    let (outputs, line, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("list_workers"), "{response}");
+    assert!(response.contains("delegate"), "{response}");
+    assert!(response.contains("delegate_parallel"), "{response}");
+    assert!(response.contains("write_file"), "{response}");
+    assert!(line.contains("5 Silk tools mounted"), "{line}");
+    let listed = last_mcp(&lead_log, "mcp.list");
+    let names: Vec<String> =
+        listed["tools"].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_string).collect();
+    for wanted in ["list_workers", "delegate", "delegate_parallel", "write_file", "read_file"] {
+        assert!(names.iter().any(|name| name == wanted), "{wanted} missing from {names:?}");
+    }
+
+    let delegate_inputs =
+        base.clone().with(PROMPT_PORT, r#"mcp-call delegate {"worker":"worker-acp","task":"do it"}"#);
+    let live = bench.start(&mut lead, &delegate_inputs);
+    let asked = bench.question(&live);
+    assert_eq!(asked.tool, "delegate");
+    assert!(bench.runtime.decisions.answer(&asked.id, Decision::AllowOnce));
+    let (outputs, _, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("mcp:"), "{response}");
+    assert!(response.contains("Ok"), "{response}");
+    let call = last_mcp(&lead_log, "mcp.call");
+    assert_eq!(call["tool"], "delegate");
+    assert_eq!(call["error"], false, "{call}");
+    let requests = scripted::requests(&worker_log);
+    let prompt = requests.iter().find(|row| row["request"] == "session/prompt").unwrap();
+    assert_eq!(prompt["text"], "do it");
+    let opening = requests.iter().find(|row| row["request"] == "session/new").unwrap();
+    assert_eq!(opening["cwd"], worker_dir.display().to_string());
+    wait_processes_closed(&worker_log, 1);
+    assert!(bench.runtime.runs.is_empty());
+    assert!(bench.runtime.decisions.is_empty());
+    drop(lead);
+    wait_processes_closed(&lead_log, 1);
+}
+
+fn a_coding_agent_lead_excludes_itself(bench: &Bench, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let lead_log = tmp.path().join("self-lead.log");
+    let helper_log = tmp.path().join("self-helper.log");
+    let leader = describe_worker(bench, &lead_log, |inputs| {
+        inputs.with("worker_name", "leader").with("description", "the lead")
+    });
+    let helper = describe_worker(bench, &helper_log, |inputs| {
+        inputs.with("worker_name", "helper").with("description", "the helper")
+    });
+    let mut lead = AcpAgentKernel::default();
+    let inputs = bench
+        .node(&lead_log, "mcp-call list_workers {}")
+        .with("as_worker", true)
+        .with("worker_name", "leader")
+        .with("toolset", toolset(root, &["write_file"]))
+        .with("permissions", write_grant(root))
+        .with("team", json!([leader, helper]));
+    bench.press_run(&mut lead, "btn_run");
+    let live = bench.start(&mut lead, &inputs);
+    let (outputs, _, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("helper"), "{response}");
+    assert!(!response.contains("- leader"), "the lead is not on its own team: {response}");
+    drop(lead);
+    wait_processes_closed(&lead_log, 1);
+    assert!(!helper_log.exists(), "the helper was never started");
+}
+
 fn a_worker_stays_single_and_others_run_in_parallel(bench: &Bench) {
     let tmp = tempfile::tempdir().unwrap();
     let solo_log = tmp.path().join("solo.log");
@@ -883,4 +975,84 @@ fn a_worker_stays_single_and_others_run_in_parallel(bench: &Bench) {
     wait_processes_closed(&two_log, 1);
     assert!(bench.runtime.runs.is_empty());
     assert!(bench.runtime.decisions.is_empty());
+}
+
+fn a_lead_and_its_coding_agent_worker_share_a_worktree(bench: &Bench) {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = silk_nodes::workspace::git::git_ok;
+    git(&project, &["init", "-q"]).unwrap();
+    git(&project, &["config", "user.name", "Silk Test"]).unwrap();
+    git(&project, &["config", "user.email", "silk@example.invalid"]).unwrap();
+    std::fs::write(project.join("README.md"), "hello\n").unwrap();
+    git(&project, &["add", "README.md"]).unwrap();
+    git(&project, &["commit", "-q", "-m", "initial"]).unwrap();
+    git(&project, &["branch", "-M", "main"]).unwrap();
+    let base_commit = git(&project, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    let wt = tmp.path().join("wt-shared");
+    let wt_text = wt.display().to_string();
+    git(&project, &["worktree", "add", "-b", "feat-team", &wt_text, "main"]).unwrap();
+    silk_nodes::workspace::meta::put(
+        tmp.path(),
+        &wt,
+        silk_nodes::workspace::meta::WorktreeRecord {
+            project: project.display().to_string(),
+            folder: wt_text.clone(),
+            base: "main".into(),
+            base_commit,
+            shared: true,
+            branch: "feat-team".into(),
+        },
+    )
+    .unwrap();
+    let workspace_value = json!({
+        "project": project.display().to_string(),
+        "folder": wt_text,
+        "branch": "feat-team",
+        "shared": true,
+    });
+    let worker_log = tmp.path().join("shared-worker.log");
+    let lead_log = tmp.path().join("shared-lead.log");
+    let worker = describe_worker(bench, &worker_log, |inputs| {
+        inputs
+            .with(CWD_PORT, project.display().to_string())
+            .with("worker_name", "worker-acp")
+            .with("description", "works in the lead's worktree")
+    });
+    let mut lead = AcpAgentKernel::default();
+    let inputs = bench
+        .node(&lead_log, r#"mcp-call delegate {"worker":"worker-acp","task":"in worktree"}"#)
+        .with("toolset", toolset(&wt, &["write_file", "read_file"]))
+        .with("permissions", write_grant(&wt))
+        .with("workspace", workspace_value)
+        .with("team", json!([worker]))
+        .with("max_depth", 2);
+    let live = bench.start(&mut lead, &inputs);
+    let asked = bench.question(&live);
+    assert_eq!(asked.tool, "delegate");
+    assert!(bench.runtime.decisions.answer(&asked.id, Decision::AllowOnce));
+    let (outputs, line, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("Ok"), "{response}");
+    assert!(line.contains(&wt_text), "the lead's status names its folder: {line}");
+    let requests = scripted::requests(&worker_log);
+    let opening = requests.iter().find(|row| row["request"] == "session/new").unwrap();
+    assert_eq!(opening["cwd"], wt_text, "the worker inherits the lead's workspace over its cwd");
+    let prompt = requests.iter().find(|row| row["request"] == "session/prompt").unwrap();
+    assert_eq!(prompt["text"], "in worktree");
+    let events = live.streams("events");
+    assert!(
+        events.iter().any(|event| {
+            event["type"] == "worker.event"
+                && event["worker"] == "worker-acp"
+                && event["digest"].as_str().unwrap_or_default().contains(&wt_text)
+        }),
+        "{events:?}"
+    );
+    wait_processes_closed(&worker_log, 1);
+    assert!(bench.runtime.runs.is_empty());
+    assert!(bench.runtime.decisions.is_empty());
+    drop(lead);
+    wait_processes_closed(&lead_log, 1);
 }

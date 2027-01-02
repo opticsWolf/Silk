@@ -35,6 +35,7 @@ use super::acp_run::{close_memory, lock as lock_memory, AcpJob, Memory, Order, S
 use super::agent;
 use super::controls;
 use super::mount::ToolMount;
+use super::orchestrator::WorkerSpec;
 
 /// The bool switch that makes an ACP node describe itself as a team worker.
 pub const AS_WORKER_CONTROL: &str = "as_worker";
@@ -46,8 +47,23 @@ pub const DESCRIPTION_CONTROL: &str = "description";
 pub const WORKERS_IN_PORT: &str = "workers_in";
 /// The worker chain leaving this node.
 pub const WORKERS_OUT_PORT: &str = "workers";
+/// The roster a coding agent may delegate to.
+pub const TEAM_PORT: &str = "team";
+/// How deep a coding agent lead may delegate.
+pub const MAX_DEPTH_PORT: &str = "max_depth";
+/// The team's shared budget.
+pub const BUDGET_PORT: &str = "budget";
 /// The descriptor's marker for a coding-agent worker.
 pub const ACP_KIND: &str = "acp";
+
+/// The roster and shared ceiling a coding agent leads with.
+#[derive(Clone, Debug)]
+pub struct TeamSpec {
+    pub workers: Vec<WorkerSpec>,
+    pub depth: usize,
+    pub limits: Arc<UsageLimits>,
+    pub workspace: Option<Workspace>,
+}
 
 /// The one place a delegated worker's run id is formed.
 ///
@@ -458,6 +474,7 @@ pub async fn run_delegated(
         workers_in: Value::Null,
         decision_chain: vec![worker_name.to_string()],
         parent_control: Some(ctx.control.clone()),
+        team: None,
         usage_limits: Some(limits.clone()),
     };
     let run_id = delegation_run_id(worker_name);

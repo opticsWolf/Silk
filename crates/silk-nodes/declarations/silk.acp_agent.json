@@ -121,6 +121,21 @@
         "name": "workers_in",
         "type": "silk_workers",
         "description": "The worker chain so far, when this node is used as a team worker."
+      },
+      {
+        "name": "team",
+        "type": "silk_workers",
+        "description": "Workers this agent may give tasks to."
+      },
+      {
+        "name": "max_depth",
+        "type": "int",
+        "description": "How deep delegation may nest: 1 calls workers, 2 lets a worker delegate once."
+      },
+      {
+        "name": "budget",
+        "type": "string",
+        "description": "The team's shared ceiling, e.g. requests=20, tools=50, output=8k."
       }
     ],
     "outputs": [
@@ -285,7 +300,9 @@
       "owns": [
         "as_worker",
         "worker_name",
-        "description"
+        "description",
+        "max_depth",
+        "budget"
       ],
       "view": {
         "format": "weave-control-view-1",
@@ -305,6 +322,12 @@
               },
               {
                 "field": "description"
+              },
+              {
+                "field": "max_depth"
+              },
+              {
+                "field": "budget"
               }
             ]
           }
@@ -353,6 +376,31 @@
           true
         ]
       }
+    },
+    {
+      "kind": "int",
+      "name": "max_depth",
+      "label": "Depth of helpers",
+      "role": "BIDIRECTIONAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 2,
+      "minimum": 1,
+      "maximum": 8,
+      "step": 1,
+      "suffix": "",
+      "description": "How deep delegation may nest. 1 lets this lead call workers but stops a worker from sub-delegating; 2 allows one further hop. Cycles are refused at any depth."
+    },
+    {
+      "kind": "text",
+      "name": "budget",
+      "label": "Budget",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "Budget (empty = no cap), e.g. requests=20, tools=50, output=8k",
+      "description": "Optional team budget such as requests=20, tools=50 or output=8k; empty means no cap."
     },
     {
       "kind": "x-weave.section",
