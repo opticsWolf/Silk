@@ -251,13 +251,25 @@ fn stop_all(runtime: &Arc<SilkRuntime>, params: &J) -> Result<J, RpcError> {
 
 /// The node uid and agent name behind *request*.
 pub fn decision_owner(runtime: &SilkRuntime, request: &silk_core::DecisionRequest) -> (String, String) {
-    let run = runtime.runs.get(&RunId::from(request.run_id.clone())).map(|run| run.snapshot());
-    let uid = run.as_ref().and_then(|run| run.node.clone()).unwrap_or_else(|| request.run_id.clone());
+    let agent = request.chain.first().cloned();
+    run_owner(runtime, &request.run_id, agent)
+}
+
+/// The node uid and agent name behind a question. A question's chain runs
+/// outermost first, so the innermost name is the one asking.
+pub fn question_owner(runtime: &SilkRuntime, request: &silk_core::QuestionRequest) -> (String, String) {
+    let agent = request.chain.last().cloned();
+    run_owner(runtime, &request.run_id, agent)
+}
+
+fn run_owner(runtime: &SilkRuntime, run_id: &str, fallback_agent: Option<String>) -> (String, String) {
+    let run = runtime.runs.get(&RunId::from(run_id.to_string())).map(|run| run.snapshot());
+    let uid = run.as_ref().and_then(|run| run.node.clone()).unwrap_or_else(|| run_id.to_string());
     let agent = run
         .as_ref()
         .map(|run| run.agent.clone())
         .filter(|agent| !agent.is_empty())
-        .or_else(|| request.chain.first().cloned())
+        .or(fallback_agent)
         .unwrap_or_default();
     (uid, agent)
 }

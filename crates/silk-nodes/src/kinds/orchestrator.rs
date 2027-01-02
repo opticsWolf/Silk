@@ -58,7 +58,8 @@ use silk_runtime::{RunSpec, SilkRuntime};
 use silk_wire::{RunId, StreamEvent};
 
 use crate::kernel::{
-    ActionOutcome, ComputeOutcome, DetachedLive, NodeError, Outputs, PortValues, SilkCx, SilkKernel,
+    clean_title, ActionOutcome, ComputeOutcome, DetachedLive, NodeError, Outputs, PortValues, SilkCx,
+    SilkKernel,
 };
 use crate::ports;
 use crate::registry::KindEntry;
@@ -116,6 +117,9 @@ pub const DELEGATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 pub struct WorkerSpec {
     /// What the model addresses it by.
     pub name: String,
+    /// The Worker node's display title, cleaned; relay labels prefer it and
+    /// fall back to `name`.
+    pub title: Option<String>,
     /// Its speciality, advertised through `list_workers`.
     pub description: String,
     /// A `silk_role` value.
@@ -127,6 +131,12 @@ pub struct WorkerSpec {
 }
 
 impl WorkerSpec {
+    /// The label a relay chain uses for this worker: its title when the host
+    /// gave one, else its name. Display only, never used to find the worker.
+    pub fn relay_label(&self) -> String {
+        self.title.clone().filter(|title| !title.is_empty()).unwrap_or_else(|| self.name.clone())
+    }
+
     /// The model a worker generates with, when its handle names one.
     pub fn handle(&self) -> Option<silk_models::ModelHandle> {
         model_wire::from_value(&self.model)
@@ -206,6 +216,7 @@ pub fn workers_of(inputs: &PortValues) -> Result<Vec<WorkerSpec>, NodeError> {
         }
         out.push(WorkerSpec {
             name,
+            title: row.get("title").and_then(Value::as_str).and_then(clean_title),
             description: row.get("description").and_then(Value::as_str).unwrap_or_default().to_string(),
             role: row.get("role").cloned().unwrap_or(Value::Null),
             model,
@@ -507,6 +518,7 @@ fn delegation_tools_with_engines(
                         let limits = Arc::clone(&limits);
                         let live = live.clone();
                         let engines = engines.clone();
+                        let decisions = ctx.decisions.clone();
                         let control = ctx.control.clone();
                         let run_id = ctx.run_id.clone();
                         let (worker, task) = (worker.clone(), task.clone());
@@ -516,6 +528,7 @@ fn delegation_tools_with_engines(
                                 run_id,
                                 control,
                                 signals: Default::default(),
+                                decisions,
                             };
                             let scope = ChildScope {
                                 runtime: &runtime,
@@ -630,6 +643,7 @@ async fn run_child(
         .iter()
         .find(|spec| spec.name == worker_name)
         .ok_or_else(|| format!("no worker named '{worker_name}' is on this roster"))?;
+    let worker_label = spec.relay_label();
     let mut role = spec.role_spec();
     let handle = spec.handle().ok_or_else(|| format!("'{worker_name}' has no model to generate with"))?;
     let toolset = spec.toolset.clone().unwrap_or(Value::Null);
@@ -705,30 +719,42 @@ async fn run_child(
         lp = lp.tools(Arc::new(boxed));
     }
     lp = lp.hooks(hook_catalog::chain(spec.toolset.as_ref(), Some(&spec.role)));
-    lp = lp.decisions(if live.is_some() {
-        DecisionScope::new(Arc::new(runtime.decisions.clone())).child(worker_name)
-    } else {
-        DecisionScope::none()
-    });
-    let child_control = ctx.control.child(worker_name);
-    lp = lp.control(child_control.clone());
-    let run_id = RunId::new(format!("delegate-{}", worker_name));
+    // The relay chain carries the delegating run's names and adds this worker's
+    // display label (its Worker node title, else its name).
+    lp =
+        lp.decisions(if live.is_some() { ctx.decisions.child(&worker_label) } else { DecisionScope::none() });
+    // A worker's run id is unique to its team: two orchestrators delegating to
+    // the same worker run side by side, while a second concurrent delegation
+    // to the same worker on one team is refused as still running.
+    let run_id = RunId::new(format!("delegate-{}-{worker_name}", ctx.run_id));
     let registration = runtime
         .runs
-        .start(RunSpec::new(run_id).agent(worker_name.to_string()))
-        .map_err(|error| format!("'{worker_name}' could not start: {error}"))?;
+        .start(
+            RunSpec::new(run_id.clone())
+                .agent(worker_name.to_string())
+                .child_of(ctx.control.clone(), worker_label.clone()),
+        )
+        .map_err(|error| match error {
+            silk_runtime::RunError::AlreadyRunning => format!(
+                "'{worker_label}' is already running on this team; wait for it to finish or delegate to \
+                 another worker"
+            ),
+            other => format!("'{worker_label}' could not start: {other}"),
+        })?;
     let run_control = registration.control().clone();
+    lp = lp.ids(silk_core::agent_loop::RunIds {
+        run_id: run_id.clone(),
+        agent: worker_name.to_string(),
+        agent_id: session.clone(),
+        worker: Some(worker_name.to_string()),
+    });
     let turn = match &workspace {
         Some(workspace) => {
             let waiting_live = live.clone();
             let stop_wait = {
-                let child_control = child_control.clone();
                 let run_control = run_control.clone();
                 async move {
-                    tokio::select! {
-                        _ = child_control.stopped() => {}
-                        _ = run_control.stopped() => {}
-                    }
+                    run_control.stopped().await;
                 }
             };
             match workspace::take_turn(
@@ -908,6 +934,7 @@ mod tests {
             run_id: "r".into(),
             control: silk_core::RunControl::new(""),
             signals: Default::default(),
+            decisions: Default::default(),
         };
         let listed = tools[0].call(serde_json::Map::new(), &ctx).await.unwrap();
         assert!(listed.contains("a — researches things"), "{listed}");
@@ -924,6 +951,7 @@ mod tests {
             run_id: "r".into(),
             control: silk_core::RunControl::new(""),
             signals: Default::default(),
+            decisions: Default::default(),
         };
         let mut args = serde_json::Map::new();
         args.insert("worker".into(), json!("researcher"));

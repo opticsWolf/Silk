@@ -69,7 +69,9 @@ pub mod vram;
 mod vram_ops;
 
 pub use config::{Limits, RuntimeConfig, BLOCKING_THREADS, MAX_WORKERS, ONNX_IDLE};
-pub use decisions::{DecisionRegistry, DecisionTicket};
+pub use decisions::{
+    DecisionRegistry, DecisionTicket, InboxItem, QuestionError, QuestionTicket, TYPED_ANSWER_GRACE,
+};
 // A5.4: both sidecar managers live in silk-models now (next to the pool that
 // starts a ), re-exported here so
 // and friends keep naming them from the one place Silk constructs them.

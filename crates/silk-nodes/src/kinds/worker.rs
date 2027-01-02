@@ -83,6 +83,9 @@ fn default_role() -> Value {
 pub struct WorkerSpec {
     /// What the orchestrator's model addresses it by.
     pub name: String,
+    /// The Worker node's display title, cleaned: relay labels use it when
+    /// present and fall back to `name`. Display only, never a key.
+    pub title: Option<String>,
     /// Its speciality, advertised through `list_workers`.
     pub description: String,
     /// A `silk_role` value.
@@ -98,14 +101,20 @@ pub struct WorkerSpec {
 impl WorkerSpec {
     /// The JSON the chain carries.
     pub fn to_value(&self) -> Value {
-        json!({
+        let mut value = json!({
             "name": self.name,
             "description": self.description,
             "role": self.role,
             "model": self.model,
             "toolset": self.toolset,
             "usage_limits": self.usage_limits.as_ref().map(caps_value),
-        })
+        });
+        if let Some(title) = &self.title {
+            if let Some(map) = value.as_object_mut() {
+                map.insert("title".to_string(), json!(title));
+            }
+        }
+        value
     }
 
     /// The role's id, as Python's `getattr(role, "id", "?")` read it — `name`
@@ -149,7 +158,7 @@ fn valid_model(model: &Value) -> bool {
 
 descriptor_node! {
     /// The kernel.
-    WorkerKernel = DECLARATION, "workers", |inputs: &PortValues, _cx: &mut SilkCx<'_>| {
+    WorkerKernel = DECLARATION, "workers", |inputs: &PortValues, cx: &mut SilkCx<'_>| {
         let chain = chain_of(inputs)?;
 
         let model = inputs.get("model_obj").cloned().unwrap_or(Value::Null);
@@ -190,6 +199,7 @@ descriptor_node! {
         };
         let spec = WorkerSpec {
             name: if name.is_empty() { format!("worker{}", chain.len() + 1) } else { name },
+            title: cx.title().map(str::to_string),
             description,
             role,
             model,
@@ -508,6 +518,17 @@ mod tests {
         let inputs = PortValues::new().with("model_obj", model()).with("role", json!({}));
         let (workers, _status) = compute(inputs);
         assert_eq!(workers[0]["role"], default_role());
+    }
+
+    #[test]
+    fn a_worker_node_title_travels_in_its_spec_while_name_stays_the_address() {
+        let mut sink = RecordingSink::new();
+        let mut cx = SilkCx::detached("uid-worker", &mut sink).with_title(Some("Research\n Team".into()));
+        let inputs = PortValues::new().with("model_obj", model()).with("worker_name", "researcher");
+        let outputs = WorkerKernel.compute(&inputs, &mut cx).unwrap();
+        let workers = outputs.get("workers").unwrap();
+        assert_eq!(workers[0]["name"], "researcher");
+        assert_eq!(workers[0]["title"], "Research Team", "the display title is cleaned but not the address");
     }
 
     #[test]

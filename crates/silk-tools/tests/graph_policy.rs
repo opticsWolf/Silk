@@ -116,6 +116,7 @@ fn ctx() -> ToolCtx {
         run_id: "r".into(),
         control: RunControl::new("t"),
         signals: Default::default(),
+        decisions: Default::default(),
     }
 }
 

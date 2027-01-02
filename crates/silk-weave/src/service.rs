@@ -381,16 +381,19 @@ impl Service {
         let uid = doc_uid
             .clone()
             .unwrap_or_else(|| instance.map_or_else(|| format!("{kind}#once"), |n| n.to_string()));
+        let title = params.get("$title").and_then(J::as_str).map(str::to_string);
         let make = || {
             Arc::new(
                 SilkNode::new(kind, &uid, instance.unwrap_or(0), (entry.make)())
                     .with_doc_uid(doc_uid.clone()),
             )
         };
-        Ok(match instance {
+        let node = match instance {
             Some(instance) => self.inner.nodes.get_or_insert(instance, kind, make),
             None => make(),
-        })
+        };
+        node.set_title(title);
+        Ok(node)
     }
 
     fn compute(&self, header: &J, payload: &[u8]) -> Result<Option<(J, Vec<u8>)>, String> {
@@ -409,7 +412,7 @@ impl Service {
             self.inner.agent_ui.apply_first_options(&uid, slot.kernel.as_mut());
             // What a person wrote before this node ever ran is what it runs with.
             if let Some(prompt) = self.inner.agent_ui.first_prompt(&uid) {
-                let mut cx = SilkCx::new(runtime, &uid, &mut sink);
+                let mut cx = SilkCx::new(runtime, &uid, &mut sink).with_title(node.title());
                 slot.kernel
                     .on_pulse(silk_nodes::kinds::agent::RUN_PORT, &prompt, &mut cx)
                     .map_err(|error| error.message)?;
@@ -451,7 +454,8 @@ impl Service {
             };
             let live = Arc::new(CoalescingDetachedLive::new(Arc::clone(&view)));
             let live_dyn: Arc<dyn silk_nodes::DetachedLive> = live.clone();
-            let mut cx = SilkCx::new(runtime, &uid, &mut sink).with_detached_live(live_dyn);
+            let mut cx =
+                SilkCx::new(runtime, &uid, &mut sink).with_detached_live(live_dyn).with_title(node.title());
             match slot.kernel.compute_or_detach(&inputs, &mut cx) {
                 Ok(ComputeOutcome::Detached { token }) => {
                     {
@@ -484,7 +488,7 @@ impl Service {
                 }
             }
         } else {
-            let mut cx = SilkCx::new(runtime, &uid, &mut sink);
+            let mut cx = SilkCx::new(runtime, &uid, &mut sink).with_title(node.title());
             slot.kernel.compute(&inputs, &mut cx)
         };
         report_state(out, &mut slot);
@@ -524,7 +528,8 @@ impl Service {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut slot = worker.kernel();
                 let mut sink = TargetSink(run.clone());
-                let mut cx = SilkCx::new(&runtime, &worker.uid, &mut sink).with_stop(stop);
+                let mut cx =
+                    SilkCx::new(&runtime, &worker.uid, &mut sink).with_stop(stop).with_title(worker.title());
                 let outputs = slot.kernel.compute(&inputs, &mut cx);
                 let now = state_text(slot.kernel.as_ref());
                 // Only a run that ends well reports its state.
@@ -580,7 +585,7 @@ impl Service {
             let mut slot = node.kernel();
             let mut sink = NullLive;
             let uid = node.uid.clone();
-            let mut cx = SilkCx::new(&self.inner.runtime, &uid, &mut sink);
+            let mut cx = SilkCx::new(&self.inner.runtime, &uid, &mut sink).with_title(node.title());
             slot.kernel.cancel_detached(&token, &mut cx);
         }
     }
@@ -665,7 +670,7 @@ impl Service {
         if op == "on_action" {
             let action = header["action"].as_str().unwrap_or_default().to_string();
             let uid = node.uid.clone();
-            let mut cx = SilkCx::new(&self.inner.runtime, &uid, &mut sink);
+            let mut cx = SilkCx::new(&self.inner.runtime, &uid, &mut sink).with_title(node.title());
             execute =
                 slot.kernel.on_action(&action, &mut cx).map_err(|e| e.message)? == ActionOutcome::Reevaluate;
         }
@@ -759,6 +764,24 @@ mod tests {
         assert_eq!(ran.load(Ordering::SeqCst), 20);
         assert!(pool.handles.lock().unwrap().is_empty());
         assert!(!pool.spawn(Box::new(|| {})), "refuses jobs after shutdown");
+    }
+
+    #[test]
+    fn a_host_title_is_read_and_sanitised_but_old_hosts_fall_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = SilkRuntime::builder().root(tmp.path()).build().unwrap();
+        let out = Out::new(Box::new(std::io::sink()));
+        let channel = ControlChannel::new(out.clone());
+        let service = Service::new(runtime.clone(), out, channel);
+        let titled = json!({"$uid": "doc-1", "$title": "  Research\n\tteam  "});
+        let node = service.node_for("silk.agent", Some(1), &titled).expect("the node");
+        assert_eq!(node.title().as_deref(), Some("Research team"));
+        assert_eq!(node.uid, "doc-1");
+        // A cleared title is gone, not a stale label.
+        let cleared = json!({"$uid": "doc-1"});
+        let node = service.node_for("silk.agent", Some(1), &cleared).expect("the node");
+        assert_eq!(node.title(), None, "an old host or a cleared title has no label");
+        let _ = runtime.shutdown_blocking();
     }
 
     #[test]

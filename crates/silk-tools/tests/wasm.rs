@@ -65,7 +65,13 @@ fn grants(r: &Rig, entries: &[(&str, Mode)]) -> Sandbox {
 }
 
 fn ctx(control: RunControl) -> ToolCtx {
-    ToolCtx { call_id: "c".into(), run_id: "r".into(), control, signals: Default::default() }
+    ToolCtx {
+        call_id: "c".into(),
+        run_id: "r".into(),
+        control,
+        signals: Default::default(),
+        decisions: Default::default(),
+    }
 }
 
 fn args(v: J) -> Map<String, J> {

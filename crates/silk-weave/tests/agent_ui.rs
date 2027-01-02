@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value as J};
 use silk_core::toolbox::Floor;
-use silk_core::{Decision, DecisionRequest};
+use silk_core::{Decision, DecisionRequest, QuestionAnswer, QuestionReply, QuestionRequest};
 use silk_runtime::{RunSpec, SilkRuntime};
 use silk_weave::nodes::SilkNode;
 use silk_weave::{kinds, ControlChannel, Out, RpcError, Service};
@@ -221,6 +221,98 @@ fn decisions_list_resolve_once_and_then_are_gone() {
     let again = rpc_error(&fixture, "silk.decision.resolve", json!({"id": "d1", "verdict": "allow"}));
     assert_eq!(again.code, RpcError::NOT_FOUND);
     assert!(rpc(&fixture, "silk.decision.list", json!({}))["decisions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn questions_list_with_typed_answers_and_never_cross_approvals() {
+    let fixture = fixture();
+    agent(&fixture, &json!({}));
+    let _run = fixture.runtime.runs.start(RunSpec::new("run-q").node("1").agent("Asker")).unwrap();
+    assert!(!fixture.runtime.decisions.typed_answers());
+    rpc(&fixture, "silk.decision.list", json!({}));
+    assert!(!fixture.runtime.decisions.typed_answers(), "a plain list is not a typed-answer statement");
+    rpc(&fixture, "silk.decision.list", json!({"typed_answers": true}));
+    assert!(fixture.runtime.decisions.typed_answers(), "decision.list's flag marks this process");
+
+    let question = fixture.runtime.decisions.open_question(QuestionRequest {
+        id: "q1".into(),
+        run_id: "run-q".into(),
+        chain: vec!["Lead".into(), "Asker".into()],
+        prompt: "Which branch?".into(),
+        reason: Some("To know where to push.".into()),
+        choices: Some(vec!["main".into(), "release".into()]),
+    });
+    let list = rpc(&fixture, "silk.decision.list", json!({}));
+    let rows = list["decisions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{list}");
+    assert_eq!(rows[0]["id"], "q1");
+    assert_eq!(rows[0]["uid"], "1");
+    assert_eq!(rows[0]["agent"], "Asker");
+    assert_eq!(rows[0]["tool"], "ask_user");
+    assert_eq!(rows[0]["chain"], json!(["Lead", "Asker"]));
+    assert_eq!(rows[0]["question"]["prompt"], "Which branch?");
+    assert_eq!(rows[0]["question"]["reason"], "To know where to push.");
+    assert_eq!(rows[0]["question"]["choices"], json!(["main", "release"]));
+    let runs: RunList = serde_json::from_value(rpc(&fixture, "silk.run.list", json!({"uid": "1"}))).unwrap();
+    assert_eq!(runs.runs[0].state, RunState::Waiting, "a question holds the run waiting too");
+
+    // resolve refuses a question; answer refuses an approval.
+    let resolve = rpc_error(&fixture, "silk.decision.resolve", json!({"id": "q1", "verdict": "allow"}));
+    assert_eq!(resolve.code, RpcError::REFUSED);
+    let blank = rpc_error(
+        &fixture,
+        "silk.decision.answer",
+        json!({"id": "q1", "answer": {"kind": "text", "text": " \n\t "}}),
+    );
+    assert_eq!(blank.code, RpcError::INVALID_PARAMS);
+    let long = "x".repeat(silk_core::decision::MAX_ANSWER_TEXT + 1);
+    let over = rpc_error(
+        &fixture,
+        "silk.decision.answer",
+        json!({"id": "q1", "answer": {"kind": "text", "text": long}}),
+    );
+    assert_eq!(over.code, RpcError::LIMIT);
+    assert!(over.message.contains(&silk_core::decision::MAX_ANSWER_TEXT.to_string()), "{over:?}");
+    assert!(fixture.runtime.decisions.questions().iter().any(|q| q.id == "q1"), "refusals leave it open");
+
+    rpc(&fixture, "silk.decision.answer", json!({"id": "q1", "answer": {"kind": "text", "text": "release"}}));
+    assert_eq!(
+        question.answered(),
+        Some(QuestionReply::Answered(QuestionAnswer::Text { text: "release".into() }))
+    );
+    assert!(rpc(&fixture, "silk.decision.list", json!({}))["decisions"].as_array().unwrap().is_empty());
+    let missing =
+        rpc_error(&fixture, "silk.decision.answer", json!({"id": "q1", "answer": {"kind": "declined"}}));
+    assert_eq!(missing.code, RpcError::NOT_FOUND);
+
+    let approval_ticket = fixture.runtime.decisions.open(DecisionRequest {
+        id: "d1".into(),
+        run_id: "run-q".into(),
+        chain: vec!["Asker".into()],
+        tool: "write_file".into(),
+        call_id: "call-1".into(),
+        args_preview: "{}".into(),
+        floor: Floor::Mutating,
+        risk: silk_core::toolbox::Risk::Medium,
+        reason: "writes a file".into(),
+    });
+    let crossing =
+        rpc_error(&fixture, "silk.decision.answer", json!({"id": "d1", "answer": {"kind": "declined"}}));
+    assert_eq!(crossing.code, RpcError::REFUSED);
+    assert!(fixture.runtime.decisions.list().iter().any(|d| d.id == "d1"), "approval stays open");
+
+    let decline_me = fixture.runtime.decisions.open_question(QuestionRequest {
+        id: "q2".into(),
+        run_id: "run-q".into(),
+        chain: vec!["Asker".into()],
+        prompt: "Sure?".into(),
+        reason: None,
+        choices: None,
+    });
+    rpc(&fixture, "silk.decision.answer", json!({"id": "q2", "answer": {"kind": "declined"}}));
+    assert_eq!(decline_me.answered(), Some(QuestionReply::Answered(QuestionAnswer::Declined)));
+    rpc(&fixture, "silk.decision.resolve", json!({"id": "d1", "verdict": "allow"}));
+    assert_eq!(approval_ticket.answered(), Some(Decision::AllowOnce));
 }
 
 #[test]

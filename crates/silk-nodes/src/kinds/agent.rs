@@ -1456,6 +1456,9 @@ struct RunJob {
     run_id: RunId,
     /// The node this run is registered under.
     node: String,
+    /// The node's display title, cleaned; names the root of the relay chain
+    /// when the host gave one.
+    title: Option<String>,
     session: String,
     conv: String,
     history: Vec<Value>,
@@ -1501,6 +1504,7 @@ impl RunJob {
             ledger_root,
             run_id: RunId::new(format!("agent-{}", next_id())),
             node: cx.node_uid().to_string(),
+            title: cx.title().map(str::to_string),
             session: String::new(),
             conv: String::new(),
             history: Vec::new(),
@@ -1844,9 +1848,16 @@ impl RunJob {
         // The loop takes the toolbox; nothing on this side of the spawn reads it.
         let toolbox = std::mem::take(&mut self.toolbox);
         let context = RunContext { prepared: &self.prepared, conv: &self.conv, history: &self.history };
-        // A detached run can wait for a person: a call that needs approval goes
-        // to the runtime's open decisions, which the Decisions panel shows.
-        let decisions = DecisionScope::new(Arc::new(self.runtime.decisions.clone()));
+        // A detached run can wait for a person: approvals and questions go to
+        // the runtime's open decisions, which the Decisions panel shows. The
+        // chain starts with this node's display title (or its agent name when
+        // the host has no title).
+        let label = self
+            .title
+            .clone()
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| self.prepared.agent_name());
+        let decisions = DecisionScope::new(Arc::new(self.runtime.decisions.clone())).named(&label);
         let (task, events) =
             spawn_run(registration, engine, toolbox, &context, self.limits.clone(), decisions);
         drive(task, events, |event| self.delivery.take(live, &event)).await

@@ -499,6 +499,16 @@
           ]
         },
         {
+          "label": "Ask the user",
+          "value": "group:ask",
+          "children": [
+            {
+              "label": "ask_user · low",
+              "value": "ask_user"
+            }
+          ]
+        },
+        {
           "label": "MCP tools",
           "value": "mcp:*",
           "doc": "Every tool of the wired MCP servers that the Aggregator lets through."

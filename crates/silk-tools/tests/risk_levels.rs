@@ -47,6 +47,7 @@ fn the_risk_lookup_matches_the_tool_definitions() {
     assert_eq!(risk_of("read_file"), Some(Risk::Low));
     assert_eq!(risk_of("write_file"), Some(Risk::Medium));
     assert_eq!(risk_of("web_search"), Some(Risk::Medium));
+    assert_eq!(risk_of("ask_user"), Some(Risk::Low));
     assert_eq!(risk_of("not_a_tool"), None);
 }
 

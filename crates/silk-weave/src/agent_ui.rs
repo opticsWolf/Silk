@@ -30,20 +30,22 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value as J};
+use silk_core::decision::QuestionAnswer;
 use silk_core::pictures;
 use silk_ledger::{LedgerKind, PreviewCache};
 use silk_nodes::kinds::talk::{self as talk, AgentOption as TalkOption, SharedTalk, Talk, TalkEdit};
 use silk_nodes::{ActionOutcome, DetachedLive, SilkCx, SilkKernel};
+use silk_runtime::InboxItem;
 use silk_runtime::SilkRuntime;
 use silk_wire::NodeUid;
 use weave_contracts::agent_ui::{
     self as ui, Abilities, Ack, AgentChoice, AgentOption, AgentOptions, AgentOptionsParams, BlobChunk,
-    BlobGet, BlobHash, BlobPut, BlobRef, BlobStored, Branch as UiBranch, Content, ContextUse, DecisionList,
-    DecisionListParams, DecisionResolve, DecisionsEvent, Entry, EntryBody, GrantKind, GrantList,
-    GrantListParams, GrantRow, GrantSet, HistoryPage, HistoryPageParams, Method, PromptCancel, PromptSubmit,
-    QueueItem, QueueMode, Role, RunAction, RunActionParams, RunList, RunListParams, RunRow, RunState,
-    SessionEdit, SessionEdited, SessionOp, SessionTree, SessionTreeParams, SubmitMode, Submitted,
-    TranscriptEvent, Verdict, WorkerItem, WorkerState,
+    BlobGet, BlobHash, BlobPut, BlobRef, BlobStored, Branch as UiBranch, Content, ContextUse, DecisionAnswer,
+    DecisionAnswerParams, DecisionList, DecisionListParams, DecisionQuestion, DecisionResolve,
+    DecisionsEvent, Entry, EntryBody, GrantKind, GrantList, GrantListParams, GrantRow, GrantSet, HistoryPage,
+    HistoryPageParams, Method, PromptCancel, PromptSubmit, QueueItem, QueueMode, Role, RunAction,
+    RunActionParams, RunList, RunListParams, RunRow, RunState, SessionEdit, SessionEdited, SessionOp,
+    SessionTree, SessionTreeParams, SubmitMode, Submitted, TranscriptEvent, Verdict, WorkerItem, WorkerState,
 };
 
 use crate::blobs::BlobStore;
@@ -267,6 +269,9 @@ impl AgentUi {
             }
             Method::DecisionResolve => {
                 parse(&name, params).and_then(|p| self.decision_resolve(p)).and_then(|r| reply(&r))
+            }
+            Method::DecisionAnswer => {
+                parse(&name, params).and_then(|p| self.decision_answer(p)).and_then(|r| reply(&r))
             }
             Method::RunList => parse(&name, params).and_then(|p| self.run_list(p)).and_then(|r| reply(&r)),
             Method::RunAction => {
@@ -990,13 +995,44 @@ impl AgentUi {
         decisions_of(&self.runtime, &self.blobs, uid)
     }
 
-    /// `silk.decision.list`.
+    /// `silk.decision.list`. A host that can show typed answers says so with
+    /// `typed_answers: true`; that is remembered for this process so a
+    /// question asked early does not wait for someone to open the panel.
     pub fn decision_list(&self, params: DecisionListParams) -> Result<DecisionList, RpcError> {
+        if params.typed_answers {
+            self.runtime.decisions.mark_typed_answers();
+        }
         Ok(DecisionList { decisions: self.decisions(params.uid.as_deref()) })
+    }
+
+    /// Send the owner's `decisions` display again after an answer.
+    fn flush_decisions(&self, uid: &str) {
+        let Some(node) = self.nodes.by_uid(uid) else { return };
+        let (coalescer, view) = {
+            let live = node.live();
+            (live.coalescer.clone(), live.view.clone())
+        };
+        if coalescer.is_some() || view.is_some() {
+            let event = DecisionsEvent { uid: uid.to_string(), pending: self.decisions(Some(uid)) };
+            let payload = serde_json::to_value(&event).unwrap_or(J::Null);
+            // Go through the coalescer when live so buffered chat text flushes
+            // strictly before this decisions frame.
+            if let Some(coalescer) = coalescer {
+                coalescer.display(ui::DECISIONS_DISPLAY, payload);
+            } else if let Some(view) = view {
+                view.display(ui::DECISIONS_DISPLAY, payload);
+            }
+        }
     }
 
     /// `silk.decision.resolve`, then the owner's `decisions` display again.
     pub fn decision_resolve(&self, params: DecisionResolve) -> Result<Ack, RpcError> {
+        if self.runtime.decisions.is_question(&params.id) {
+            return Err(RpcError::new(
+                RpcError::REFUSED,
+                format!("decision {} is a question; answer it with decision.answer", params.id),
+            ));
+        }
         let owner = self
             .runtime
             .decisions
@@ -1017,25 +1053,37 @@ impl AgentUi {
             ));
         }
         if let Some(uid) = owner {
-            if let Some(node) = self.nodes.by_uid(&uid) {
-                let (coalescer, view) = {
-                    let live = node.live();
-                    (live.coalescer.clone(), live.view.clone())
-                };
-                if coalescer.is_some() || view.is_some() {
-                    let event = DecisionsEvent { uid: uid.clone(), pending: self.decisions(Some(&uid)) };
-                    let payload = serde_json::to_value(&event).unwrap_or(J::Null);
-                    // Go through the coalescer when live so buffered chat text
-                    // flushes strictly before this decisions frame.
-                    if let Some(coalescer) = coalescer {
-                        coalescer.display(ui::DECISIONS_DISPLAY, payload);
-                    } else if let Some(view) = view {
-                        view.display(ui::DECISIONS_DISPLAY, payload);
-                    }
-                }
-            }
+            self.flush_decisions(&uid);
         }
         Ok(Ack {})
+    }
+
+    /// `silk.decision.answer`: a question is answered with text or a decline;
+    /// an approval is refused. Then the owner's `decisions` display again.
+    pub fn decision_answer(&self, params: DecisionAnswerParams) -> Result<Ack, RpcError> {
+        let answer = match &params.answer {
+            DecisionAnswer::Text { text } => QuestionAnswer::Text { text: text.clone() },
+            DecisionAnswer::Declined => QuestionAnswer::Declined,
+        };
+        let owner = self
+            .runtime
+            .decisions
+            .questions()
+            .into_iter()
+            .find(|request| request.id == params.id)
+            .map(|request| control::question_owner(&self.runtime, &request).0);
+        match self.runtime.decisions.answer_question(&params.id, &answer) {
+            Ok(()) => {
+                if let Some(uid) = owner {
+                    self.flush_decisions(&uid);
+                }
+                Ok(Ack {})
+            }
+            Err(silk_runtime::QuestionError::NotFound(why)) => Err(RpcError::new(RpcError::NOT_FOUND, why)),
+            Err(silk_runtime::QuestionError::NotAQuestion(why)) => Err(RpcError::new(RpcError::REFUSED, why)),
+            Err(silk_runtime::QuestionError::OverLimit(why)) => Err(RpcError::new(RpcError::LIMIT, why)),
+            Err(silk_runtime::QuestionError::Invalid(why)) => Err(RpcError::params(why)),
+        }
     }
 
     // ── run queue ────────────────────────────────────────────────────────
@@ -1292,23 +1340,47 @@ fn listed(message: &J) -> Vec<pictures::Picture> {
         .collect()
 }
 
-/// The open decisions as the contract's rows; only *uid*'s when given.
+/// The open approvals and questions as the contract's rows, in the order
+/// asked; only *uid*'s when given. A question carries `question` and never
+/// approval wording; an old host that never announced typed answers never
+/// receives one here because the plugin did not open it.
 pub fn decisions_of(runtime: &SilkRuntime, blobs: &BlobStore, uid: Option<&str>) -> Vec<ui::DecisionRequest> {
     runtime
         .decisions
-        .list()
+        .inbox()
         .into_iter()
-        .map(|request| {
-            let (owner, agent) = control::decision_owner(runtime, &request);
-            ui::DecisionRequest {
-                id: request.id.clone(),
-                uid: owner,
-                agent,
-                tool: format!("{} · {}", request.tool, request.risk.as_str()),
-                args: Content::for_text(&request.args_preview, "text/plain", |bytes| blobs.put(bytes)),
-                reason: request.reason.clone(),
-                chain: request.chain.clone(),
-                preview: None,
+        .map(|item| match item {
+            InboxItem::Decision(request) => {
+                let (owner, agent) = control::decision_owner(runtime, &request);
+                ui::DecisionRequest {
+                    id: request.id.clone(),
+                    uid: owner,
+                    agent,
+                    tool: format!("{} · {}", request.tool, request.risk.as_str()),
+                    args: Content::for_text(&request.args_preview, "text/plain", |bytes| blobs.put(bytes)),
+                    reason: request.reason.clone(),
+                    chain: request.chain.clone(),
+                    preview: None,
+                    question: None,
+                }
+            }
+            InboxItem::Question(request) => {
+                let (owner, agent) = control::question_owner(runtime, &request);
+                ui::DecisionRequest {
+                    id: request.id.clone(),
+                    uid: owner,
+                    agent,
+                    tool: "ask_user".to_string(),
+                    args: Content::inline(""),
+                    reason: String::new(),
+                    chain: request.chain.clone(),
+                    preview: None,
+                    question: Some(DecisionQuestion {
+                        prompt: request.prompt.clone(),
+                        reason: request.reason.clone(),
+                        choices: request.choices.clone(),
+                    }),
+                }
             }
         })
         .filter(|row| uid.is_none_or(|uid| row.uid == uid))

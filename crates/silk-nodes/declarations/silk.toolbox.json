@@ -510,7 +510,8 @@
         "read_file",
         "ripgrep_search",
         "search_files",
-        "view_file"
+        "view_file",
+        "ask_user"
       ],
       "options": [
         {
@@ -776,6 +777,16 @@
             {
               "label": "code_update_file · medium",
               "value": "code_update_file"
+            }
+          ]
+        },
+        {
+          "label": "Ask the user",
+          "value": "group:ask",
+          "children": [
+            {
+              "label": "ask_user · low",
+              "value": "ask_user"
             }
           ]
         },

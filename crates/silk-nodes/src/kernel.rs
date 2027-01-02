@@ -562,6 +562,35 @@ pub trait LiveSink {
     fn pulse(&mut self, port: &str, value: Value);
 }
 
+/// At most this many characters of a node's display title are kept for relay
+/// labels. Display text only: never a key, saved state or dirty flag.
+pub const MAX_NODE_TITLE_CHARS: usize = 120;
+
+/// Clean a host-supplied node title for a relay label: line breaks and
+/// control characters never survive, whitespace is collapsed and trimmed, and
+/// the result is bounded. Blank titles give `None` so callers fall back to the
+/// agent's own name.
+pub fn clean_title(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut space = false;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            space = !out.is_empty();
+            continue;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        out.push(ch);
+        if out.chars().count() >= MAX_NODE_TITLE_CHARS {
+            break;
+        }
+    }
+    let trimmed = out.trim_end();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// The context one `compute` gets: the process's runtime, the node's uid, and
 /// the sink to show things on.
 pub struct SilkCx<'a> {
@@ -574,12 +603,15 @@ pub struct SilkCx<'a> {
     detached_live: Option<Arc<dyn DetachedLive>>,
     /// Set when somebody stops the node: ends every [`wait`](SilkCx::wait).
     stop: Option<Arc<AtomicBool>>,
+    /// The node's display title from the host, cleaned and bounded. Used only
+    /// to name who asks in a relay chain; never a key or saved state.
+    title: Option<String>,
 }
 
 impl<'a> SilkCx<'a> {
     /// The context a node in a running app gets: §15.2's three fields.
     pub fn new(runtime: &'a Arc<SilkRuntime>, node_uid: &'a str, live: &'a mut dyn LiveSink) -> Self {
-        Self { runtime: Some(runtime), node_uid, live, detached_live: None, stop: None }
+        Self { runtime: Some(runtime), node_uid, live, detached_live: None, stop: None, title: None }
     }
 
     /// The context a kind that holds no resource needs: no runtime attached.
@@ -589,7 +621,19 @@ impl<'a> SilkCx<'a> {
     /// force a `SilkRuntime` — or its pools and ledgers — into existence in
     /// order to be tested or run in a CLI that has none.
     pub fn detached(node_uid: &'a str, live: &'a mut dyn LiveSink) -> Self {
-        Self { runtime: None, node_uid, live, detached_live: None, stop: None }
+        Self { runtime: None, node_uid, live, detached_live: None, stop: None, title: None }
+    }
+
+    /// This context plus the node's display title (already cleaned).
+    #[must_use]
+    pub fn with_title(mut self, title: Option<String>) -> Self {
+        self.title = title.and_then(|title| clean_title(&title));
+        self
+    }
+
+    /// The node's display title, when the host gave one.
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     /// This context plus the sink a detached run forwards to (`weave-silk` sets
@@ -1033,6 +1077,20 @@ mod tests {
                 Frame::Pulse { port: "done".into(), value: serde_json::json!(true) },
             ]
         );
+    }
+
+    #[test]
+    fn a_title_is_cleaned_bounded_and_never_a_key() {
+        assert_eq!(clean_title("  Research\n team  "), Some("Research team".into()));
+        assert_eq!(clean_title("One\r\nTwo\tThree\u{0007}Four"), Some("One Two Three Four".into()));
+        assert_eq!(clean_title("   \n\t "), None);
+        let long = "x".repeat(MAX_NODE_TITLE_CHARS + 50);
+        assert_eq!(clean_title(&long).unwrap().chars().count(), MAX_NODE_TITLE_CHARS);
+        let mut sink = RecordingSink::new();
+        let cx = SilkCx::detached("uid-1", &mut sink).with_title(Some("A\nTitle".into()));
+        assert_eq!(cx.title(), Some("A Title"));
+        let no_title = SilkCx::detached("uid-1", &mut sink).with_title(Some("\n".into()));
+        assert_eq!(no_title.title(), None, "a blank title falls back to the agent name");
     }
 
     #[test]

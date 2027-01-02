@@ -30,9 +30,12 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use silk_core::decision::{Answerer, Decision, DecisionRequest};
+use silk_core::decision::{
+    Answerer, Decision, DecisionRequest, QuestionAnswer, QuestionReply, QuestionRequest, MAX_ANSWER_TEXT,
+};
 use tokio::sync::watch;
 
 /// Who answers when the inbox does (§6.10: `decision.response`'s `actor`).
@@ -40,6 +43,12 @@ const INBOX_ACTOR: &str = "decision-inbox";
 
 /// What a question that nobody is waiting on any more says it was.
 const WITHDRAWN: &str = "the question was withdrawn before it was answered";
+
+/// How long a question waits for the host to say it can show a typed answer
+/// (`decision.list` with `typed_answers: true`) before the asker is told it
+/// cannot. A host that shows typed answers announces at startup; this short
+/// bound covers one that has not spoken yet.
+pub const TYPED_ANSWER_GRACE: Duration = Duration::from_secs(3);
 
 struct Slot {
     request: DecisionRequest,
@@ -49,21 +58,77 @@ struct Slot {
     answer: watch::Sender<Option<Decision>>,
 }
 
+struct QuestionSlot {
+    request: QuestionRequest,
+    opened: u64,
+    reply: watch::Sender<Option<QuestionReply>>,
+}
+
+/// One open request, an approval or a question, in the order asked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InboxItem {
+    Decision(DecisionRequest),
+    Question(QuestionRequest),
+}
+
+/// Why a question could not be answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuestionError {
+    /// No open question has that id.
+    NotFound(String),
+    /// The id names an approval; `decision.resolve` answers that, never a typed answer.
+    NotAQuestion(String),
+    /// A blank answer or one too long to send.
+    Invalid(String),
+    /// A typed answer over [`silk_core::decision::MAX_ANSWER_TEXT`].
+    OverLimit(String),
+}
+
+impl std::fmt::Display for QuestionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QuestionError::NotFound(why)
+            | QuestionError::NotAQuestion(why)
+            | QuestionError::Invalid(why)
+            | QuestionError::OverLimit(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for QuestionError {}
+
 /// The registry: cheap to clone, one per process (§4.2).
 #[derive(Clone, Default)]
 pub struct DecisionRegistry {
     inner: Arc<Inner>,
 }
 
-#[derive(Default)]
 struct Inner {
     open: Mutex<BTreeMap<String, Arc<Slot>>>,
+    questions: Mutex<BTreeMap<String, Arc<QuestionSlot>>>,
     /// Ticks whenever the open set changes, so a dock repaints on the change
     /// rather than on a timer.
     changes: watch::Sender<u64>,
+    /// Whether the host has said its decisions surface can show a typed
+    /// answer. A host statement per plugin process, never a right.
+    typed: watch::Sender<bool>,
     /// Questions asked since this process began: the sequence the inbox is
     /// ordered by.
     asked: AtomicU64,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        let (changes, _) = watch::channel(0);
+        let (typed, _) = watch::channel(false);
+        Inner {
+            open: Mutex::new(BTreeMap::new()),
+            questions: Mutex::new(BTreeMap::new()),
+            changes,
+            typed,
+            asked: AtomicU64::new(0),
+        }
+    }
 }
 
 impl std::fmt::Debug for DecisionRegistry {
@@ -134,6 +199,58 @@ impl DecisionTicket {
     }
 }
 
+/// One open question and its reply cell. Dropping it withdraws the question,
+/// as a [`DecisionTicket`] does: a stopped asker leaves nothing answerable
+/// behind.
+pub struct QuestionTicket {
+    request: QuestionRequest,
+    rx: watch::Receiver<Option<QuestionReply>>,
+    registry: Weak<Inner>,
+    opened: u64,
+}
+
+impl std::fmt::Debug for QuestionTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QuestionTicket").field("id", &self.id()).finish_non_exhaustive()
+    }
+}
+
+impl Drop for QuestionTicket {
+    fn drop(&mut self) {
+        let Some(inner) = self.registry.upgrade() else {
+            return;
+        };
+        DecisionRegistry { inner }.withdraw_question(&self.request.id, self.opened);
+    }
+}
+
+impl QuestionTicket {
+    pub fn id(&self) -> &str {
+        &self.request.id
+    }
+
+    pub fn request(&self) -> &QuestionRequest {
+        &self.request
+    }
+
+    /// The reply, when one has been committed. Never blocks.
+    pub fn answered(&self) -> Option<QuestionReply> {
+        self.rx.borrow().clone()
+    }
+
+    /// Wait for the person's answer. No registry left means nobody can answer.
+    pub async fn wait(mut self) -> QuestionReply {
+        loop {
+            if let Some(reply) = self.rx.borrow_and_update().clone() {
+                return reply;
+            }
+            if self.rx.changed().await.is_err() {
+                return QuestionReply::cancelled("the question went away without an answer");
+            }
+        }
+    }
+}
+
 impl DecisionRegistry {
     pub fn new() -> Self {
         Self::default()
@@ -141,6 +258,10 @@ impl DecisionRegistry {
 
     fn map(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Slot>>> {
         self.inner.open.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn question_map(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<QuestionSlot>>> {
+        self.inner.questions.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Register a question and hand back the ticket (§4.2: `open(req) ->
@@ -161,8 +282,111 @@ impl DecisionRegistry {
         DecisionTicket { request, rx, registry: Arc::downgrade(&self.inner), opened }
     }
 
-    /// Answer one, by id (D48: the strip, the inbox, or a test). Returns
-    /// whether that id was open.
+    /// Register a question and hand back its ticket. The caller — normally
+    /// [`Answerer::answer_question`] — waits on it; the UI lists it; dropping
+    /// it takes it back out.
+    pub fn open_question(&self, request: QuestionRequest) -> QuestionTicket {
+        let (reply, rx) = watch::channel(None);
+        let opened = self.inner.asked.fetch_add(1, Ordering::Relaxed);
+        let slot = Arc::new(QuestionSlot { request: request.clone(), opened, reply });
+        {
+            let mut questions = self.question_map();
+            questions.insert(slot.request.id.clone(), slot);
+        }
+        self.changed();
+        QuestionTicket { request, rx, registry: Arc::downgrade(&self.inner), opened }
+    }
+
+    /// Whether the host has said its decisions surface can show a typed
+    /// answer. A host statement, never a permission.
+    pub fn typed_answers(&self) -> bool {
+        *self.inner.typed.borrow()
+    }
+
+    /// Remember that the host can show a typed answer (`decision.list` with
+    /// `typed_answers: true`); a question waiting for that statement wakes.
+    pub fn mark_typed_answers(&self) {
+        self.inner.typed.send_replace(true);
+    }
+
+    /// Answer open question *id* with *answer*. An approval is refused here,
+    /// as a question is refused by [`answer`](Self::answer).
+    pub fn answer_question(&self, id: &str, answer: &QuestionAnswer) -> Result<(), QuestionError> {
+        if !self.question_map().contains_key(id) {
+            return Err(if self.map().contains_key(id) {
+                QuestionError::NotAQuestion(format!("decision {id} is an approval, not a question"))
+            } else {
+                QuestionError::NotFound(format!("question {id} is no longer open"))
+            });
+        }
+        if let Err(why) = answer.check() {
+            let over = answer.as_text().is_some_and(|text| text.chars().count() > MAX_ANSWER_TEXT);
+            return Err(if over { QuestionError::OverLimit(why) } else { QuestionError::Invalid(why) });
+        }
+        let slot = self.question_map().remove(id);
+        let Some(slot) = slot else {
+            return Err(QuestionError::NotFound(format!("question {id} is no longer open")));
+        };
+        slot.reply.send_replace(Some(QuestionReply::Answered(answer.clone())));
+        self.changed();
+        Ok(())
+    }
+
+    /// Withdraw a question the asker walked away from: commit the cancelled
+    /// reply first, then take it out of the inbox.
+    fn withdraw_question(&self, id: &str, opened: u64) -> bool {
+        let slot = {
+            let mut questions = self.question_map();
+            match questions.get(id) {
+                Some(slot) if slot.opened == opened => questions.remove(id),
+                _ => None,
+            }
+        };
+        let Some(slot) = slot else {
+            return false;
+        };
+        slot.reply.send_replace(Some(QuestionReply::Cancelled(WITHDRAWN.to_string())));
+        self.changed();
+        true
+    }
+
+    /// Whether *id* names an open question.
+    pub fn is_question(&self, id: &str) -> bool {
+        self.question_map().contains_key(id)
+    }
+
+    /// Open questions, oldest first.
+    pub fn questions(&self) -> Vec<QuestionRequest> {
+        let mut rows: Vec<(u64, QuestionRequest)> = self
+            .question_map()
+            .values()
+            .filter(|slot| slot.reply.borrow().is_none())
+            .map(|slot| (slot.opened, slot.request.clone()))
+            .collect();
+        rows.sort_by_key(|(opened, _)| *opened);
+        rows.into_iter().map(|(_, request)| request).collect()
+    }
+
+    /// Every open approval and question, in the order asked.
+    pub fn inbox(&self) -> Vec<InboxItem> {
+        let mut rows: Vec<(u64, InboxItem)> = self
+            .map()
+            .values()
+            .filter(|slot| slot.answer.borrow().is_none())
+            .map(|slot| (slot.opened, InboxItem::Decision(slot.request.clone())))
+            .chain(
+                self.question_map()
+                    .values()
+                    .filter(|slot| slot.reply.borrow().is_none())
+                    .map(|slot| (slot.opened, InboxItem::Question(slot.request.clone()))),
+            )
+            .collect();
+        rows.sort_by_key(|(opened, _)| *opened);
+        rows.into_iter().map(|(_, item)| item).collect()
+    }
+
+    /// Answer one approval, by id (D48: the strip, the inbox, or a test).
+    /// Returns whether that id was open. A question is never answered here.
     pub fn answer(&self, id: &str, decision: Decision) -> bool {
         let slot = self.map().remove(id);
         let Some(slot) = slot else {
@@ -226,7 +450,7 @@ impl DecisionRegistry {
     /// D36/D38, §4.4: a run was cancelled, so every question it asked is a
     /// deny. Returns how many were answered.
     pub fn cancel_run(&self, run_id: &str) -> usize {
-        self.cancel_where(|request| request.run_id == run_id, &format!("the run {run_id} was cancelled"))
+        self.cancel_where(|run| run == run_id, &format!("the run {run_id} was cancelled"))
     }
 
     /// §4.1 step 2: the process is going away, so nothing stays open.
@@ -234,18 +458,43 @@ impl DecisionRegistry {
         self.cancel_where(|_| true, reason)
     }
 
-    fn cancel_where(&self, which: impl Fn(&DecisionRequest) -> bool, reason: &str) -> usize {
-        let ids: Vec<String> = {
+    fn cancel_where(&self, which: impl Fn(&str) -> bool, reason: &str) -> usize {
+        let (approvals, questions): (Vec<String>, Vec<String>) = {
             let open = self.map();
-            open.values().filter(|slot| which(&slot.request)).map(|slot| slot.request.id.clone()).collect()
+            let approvals = open
+                .values()
+                .filter(|slot| which(&slot.request.run_id))
+                .map(|slot| slot.request.id.clone())
+                .collect();
+            let questions = {
+                let questions = self.question_map();
+                questions
+                    .values()
+                    .filter(|slot| which(&slot.request.run_id))
+                    .map(|slot| slot.request.id.clone())
+                    .collect()
+            };
+            (approvals, questions)
         };
-        let mut denied = 0;
-        for id in ids {
+        let mut cancelled = 0;
+        for id in approvals {
             if self.answer(&id, Decision::deny(reason)) {
-                denied += 1;
+                cancelled += 1;
             }
         }
-        denied
+        let mut any_question = false;
+        for id in questions {
+            let slot = self.question_map().remove(&id);
+            if let Some(slot) = slot {
+                slot.reply.send_replace(Some(QuestionReply::Cancelled(reason.to_string())));
+                cancelled += 1;
+                any_question = true;
+            }
+        }
+        if any_question {
+            self.changed();
+        }
+        cancelled
     }
 
     fn changed(&self) {
@@ -259,6 +508,37 @@ impl DecisionRegistry {
 impl Answerer for DecisionRegistry {
     async fn answer(&self, request: &DecisionRequest) -> Decision {
         self.open(request.clone()).wait().await
+    }
+
+    async fn answer_question(&self, request: &QuestionRequest) -> QuestionReply {
+        if let Err(why) = request.check() {
+            return QuestionReply::unavailable(format!("the question is not valid: {why}"));
+        }
+        if !self.typed_answers() {
+            // Before the host has said its decisions surface can show a typed
+            // answer, give it a short bounded moment to say so. Never open a
+            // question a host could only offer as an approval.
+            let mut typed = self.inner.typed.subscribe();
+            let announced = tokio::time::timeout(TYPED_ANSWER_GRACE, async {
+                loop {
+                    if *typed.borrow_and_update() {
+                        return true;
+                    }
+                    if typed.changed().await.is_err() {
+                        return *typed.borrow();
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| self.typed_answers());
+            if !announced {
+                return QuestionReply::unavailable(
+                    "this host has not said it can show a typed answer; it did not send \
+                     decision.list with typed_answers within the wait",
+                );
+            }
+        }
+        self.open_question(request.clone()).wait().await
     }
 
     fn actor(&self) -> String {
@@ -402,5 +682,138 @@ mod tests {
             !registry.answer("d1", Decision::AllowOnce),
             "answering a withdrawn question is a no-op, not an AllowOnce"
         );
+    }
+
+    fn question(id: &str, run: &str) -> QuestionRequest {
+        QuestionRequest {
+            id: id.into(),
+            run_id: run.into(),
+            chain: vec!["agent".into()],
+            prompt: "Which branch?".into(),
+            reason: None,
+            choices: Some(vec!["main".into(), "release".into()]),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_is_listed_answered_by_id_and_never_an_approval() {
+        let registry = DecisionRegistry::new();
+        let ticket = registry.open_question(question("q1", "run-1"));
+        assert_eq!(registry.list().len(), 0, "approval lists do not show questions");
+        assert_eq!(registry.questions().len(), 1);
+        assert_eq!(registry.inbox().len(), 1);
+        assert!(!registry.answer("q1", Decision::AllowOnce), "a question is never an approval");
+        assert_eq!(
+            registry.answer_question("q1", &QuestionAnswer::Text { text: "   ".into() }),
+            Err(QuestionError::Invalid("an empty or blank answer is not an answer".into()))
+        );
+        let too_long = "x".repeat(MAX_ANSWER_TEXT + 1);
+        assert!(matches!(
+            registry.answer_question("q1", &QuestionAnswer::Text { text: too_long }),
+            Err(QuestionError::OverLimit(_))
+        ));
+        assert_eq!(registry.questions().len(), 1, "refused answers leave it open");
+        registry.answer_question("q1", &QuestionAnswer::Text { text: "release".into() }).unwrap();
+        assert_eq!(
+            ticket.wait().await,
+            QuestionReply::Answered(QuestionAnswer::Text { text: "release".into() })
+        );
+        assert_eq!(
+            registry.answer_question("q1", &QuestionAnswer::Declined),
+            Err(QuestionError::NotFound("question q1 is no longer open".into()))
+        );
+        let approval = registry.open(ask("d1", "run-1", "write_file"));
+        assert_eq!(
+            registry.answer_question("d1", &QuestionAnswer::Declined),
+            Err(QuestionError::NotAQuestion("decision d1 is an approval, not a question".into()))
+        );
+        assert!(registry.answer("d1", Decision::AllowOnce));
+        assert_eq!(approval.wait().await, Decision::AllowOnce);
+    }
+
+    #[tokio::test]
+    async fn approvals_and_questions_share_the_order_asked_and_cancel_together() {
+        let registry = DecisionRegistry::new();
+        let approval = registry.open(ask("d1", "run-1", "write_file"));
+        let q1 = registry.open_question(question("q1", "run-1"));
+        let q2 = registry.open_question(question("q2", "run-2"));
+        let ids: Vec<String> = registry
+            .inbox()
+            .into_iter()
+            .map(|item| match item {
+                InboxItem::Decision(request) => request.id,
+                InboxItem::Question(request) => request.id,
+            })
+            .collect();
+        assert_eq!(ids, vec!["d1", "q1", "q2"]);
+        assert_eq!(registry.cancel_run("run-1"), 2);
+        assert!(matches!(approval.wait().await, Decision::Deny { .. }));
+        assert!(matches!(q1.wait().await, QuestionReply::Cancelled(_)));
+        assert_eq!(registry.questions().len(), 1, "run-2's question is still open");
+        assert_eq!(registry.deny_all("goodbye"), 1);
+        assert!(matches!(q2.wait().await, QuestionReply::Cancelled(reason) if reason == "goodbye"));
+        assert!(registry.inbox().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_question_is_withdrawn_from_the_inbox() {
+        use silk_core::{DecisionScope, RunControl};
+
+        let registry = DecisionRegistry::new();
+        registry.mark_typed_answers();
+        let run = RunControl::new("run-1");
+        let scope = DecisionScope::new(Arc::new(registry.clone()));
+        let asking = {
+            let control = run.clone();
+            tokio::spawn(async move { scope.ask_question(&question("q1", "run-1"), &control).await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while registry.questions().is_empty() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("the question reaches the inbox");
+        run.request_stop(true);
+        let reply = asking.await.expect("the asker did not panic");
+        assert!(matches!(reply, QuestionReply::Cancelled(_)), "{reply:?}");
+        assert!(registry.questions().is_empty(), "nothing unanswerable stays listed");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_question_waits_for_the_hosts_typed_answer_statement_then_shows() {
+        let registry = DecisionRegistry::new();
+        assert!(!registry.typed_answers());
+        let answering = registry.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            answering.mark_typed_answers();
+        });
+        let answering = registry.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Some(q) = answering.questions().first() {
+                    answering.answer_question(&q.id, &QuestionAnswer::Text { text: "main".into() }).unwrap();
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let reply = Answerer::answer_question(&registry, &question("q1", "run-1")).await;
+        assert_eq!(reply, QuestionReply::Answered(QuestionAnswer::Text { text: "main".into() }));
+        assert!(registry.typed_answers());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_that_never_says_typed_answers_gets_unavailable() {
+        let registry = DecisionRegistry::new();
+        let reply = tokio::time::timeout(
+            TYPED_ANSWER_GRACE + Duration::from_secs(2),
+            Answerer::answer_question(&registry, &question("q1", "run-1")),
+        )
+        .await
+        .expect("the wait is bounded");
+        assert!(matches!(reply, QuestionReply::Unavailable(_)), "{reply:?}");
+        assert!(registry.questions().is_empty(), "an old host never lists it");
     }
 }

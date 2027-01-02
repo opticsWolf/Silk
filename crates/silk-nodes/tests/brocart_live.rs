@@ -148,6 +148,7 @@ fn tool_ctx() -> ToolCtx {
         run_id: "brocart-live".to_string(),
         control: RunControl::default(),
         signals: SignalBox::default(),
+        decisions: Default::default(),
     }
 }
 

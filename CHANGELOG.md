@@ -4,6 +4,21 @@
 
 ### Added
 
+- **Agents can ask you a question.** The new `ask_user` tool lets an agent ask
+  for a typed answer or a choice when it cannot find out itself. It is low
+  risk, read-only, never asks for approval, and is ticked by default in a new
+  ToolBox; ToolSet and Role can tick it too. A question waits in Decisions
+  without ending the run, and a stop withdraws it. A declined or unanswered
+  question is never treated as a yes to anything, and only an answer from a
+  host that announced it supports typed answers is asked at all. An older host
+  never receives a question.
+- **Nodes carry their titles into a run, and worker runs have unique ids.** A
+  host may send `$title` beside `$uid`; it is cleaned, bounded and shown only,
+  never used to find a node, worker or run, and an old host's missing title
+  falls back to the agent or worker name. The chain shown on an approval or
+  question names each titled node, from the root through each delegated worker.
+  A worker run is now `delegate-<parent run id>-<worker>`, so two teams can run
+  the same worker side by side and Stop reaches only the right one.
 - **Tools have risk levels.** Every tool is *low*, *medium* or *high* risk.
   By default a tool follows its approval floor: read-only is low, writing
   files and reaching the web are medium, running programs and loading code
@@ -56,6 +71,10 @@
 
 ### Fixed
 
+- **The same worker cannot run twice at once on one team.** A second
+  delegation to a worker already running is refused with a clear message
+  naming the worker, instead of being given the first run's id and racing it.
+  Two different teams may still run the same worker at the same time.
 - **A lead no longer gives up on a worker after five minutes.** Delegated tasks
   ran under the general tool limit, also while the worker waited for your answer.
 - **An MCP server that was still starting is no longer lost.** The MCP Server

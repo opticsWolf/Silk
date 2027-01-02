@@ -36,6 +36,7 @@ fn ctx() -> ToolCtx {
         run_id: "r1".into(),
         control: RunControl::new("test"),
         signals: Default::default(),
+        decisions: Default::default(),
     }
 }
 

@@ -112,6 +112,20 @@ before the role gate sees it. A starting server gets a short wait and a
 missing server never stops a run: the status line says which server is missing
 and why.
 
+`ask_user` is a native tool offered beside the others and mounted whenever it
+is ticked, including in a new ToolBox by default. It asks through
+`ToolCtx.decisions` rather than the file or network layer, so a worker asks on
+its own chain and a question never becomes an approval. A host that can show a
+typed answer says so with `decision.list {typed_answers: true}`; an older host
+never gets a question and the model is told the tool is unavailable.
+
+A node title travels from the host's `$title` beside `$uid` through `SilkCx`
+into a delegated worker's spec (`title`, never `name`). It is display only:
+cleaned and bounded, kept out of state and saved params, and never used as a
+key. Delegated worker runs have ids of the form
+`delegate-<parent run id>-<worker>`, so the same worker in two teams runs twice
+and Stop reaches only its own child run.
+
 ## The detached-run seam
 
 §15.3's one addition to the kernel seam, in `src/kernel.rs`, with no Weave type in

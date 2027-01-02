@@ -127,6 +127,8 @@ pub struct ToolCtx {
     pub run_id: String,
     pub control: RunControl,
     pub signals: SignalBox,
+    /// Who answers the run's decisions and questions; `none()` when nobody.
+    pub decisions: DecisionScope,
 }
 
 #[async_trait]
@@ -1012,6 +1014,7 @@ impl ToolBox {
             run_id: ctx.run_id.clone(),
             control: ctx.control.clone(),
             signals: ctx.signals.clone(),
+            decisions: ctx.decisions.clone(),
         };
         let limit = tool.timeout().unwrap_or(self.default_timeout);
         let fut = AssertUnwindSafe(tool.call(call.tool_args.clone(), &tctx)).catch_unwind();

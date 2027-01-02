@@ -86,6 +86,7 @@ async fn call(toolbox: &ToolBox, name: &str, args: serde_json::Value) -> Result<
         run_id: "r".into(),
         control: RunControl::new("test"),
         signals: Default::default(),
+        decisions: Default::default(),
     };
     let tool = toolbox.get(name).unwrap_or_else(|| panic!("{name} is not registered"));
     tool.call(args.as_object().cloned().unwrap_or_default(), &ctx).await
