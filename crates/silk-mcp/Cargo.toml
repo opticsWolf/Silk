@@ -20,7 +20,7 @@ futures.workspace = true
 async-trait.workspace = true
 reqwest.workspace = true
 http = "1"
-tokio = { workspace = true, features = ["sync", "rt", "time", "macros", "process", "io-util", "net"] }
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros", "process", "io-util", "io-std", "net"] }
 
 [dev-dependencies]
 silk-core = { workspace = true, features = ["testing"] }
