@@ -382,7 +382,15 @@ fn a_commit_is_allowed_with_a_low_ceiling_and_follows_the_low_risk_setting() {
     assert_eq!(asked.floor, Floor::Mutating, "a commit keeps its mutating floor");
     assert_eq!(asked.risk, Risk::Low, "a commit is low risk");
     assert!(last_offered(&offered).contains(&"code_commit".to_string()));
-    let decision_display = live.last_display("decision").expect("the decision control was shown");
+    // The display follows through the event stream, a moment after the list.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let decision_display = loop {
+        if let Some(shown) = live.last_display("decision").filter(|shown| !shown.is_null()) {
+            break shown;
+        }
+        assert!(Instant::now() < deadline, "the decision control was not shown");
+        std::thread::sleep(Duration::from_millis(5));
+    };
     assert_eq!(decision_display["risk"], "low", "{decision_display}");
     assert!(runtime.decisions.answer(&asked.id, Decision::AllowOnce));
 
