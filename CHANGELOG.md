@@ -4,6 +4,25 @@
 
 ### Added
 
+- **Coding agents get Silk's tools.** Wire a ToolSet into `silk.acp_agent` and
+  the coding agent is given those tools over a local MCP server. Every call
+  runs in Silk's ToolBox with the role and its ceiling, permissions, hooks,
+  approvals and time limits; questions appear in Decisions, Stop cancels a
+  waiting call, and long calls send MCP progress. A small stdio bridge in the
+  plugin authenticates to a local-only listener with a fresh per-session secret
+  that is never logged or saved in the graph. The port and secret end with the
+  session.
+- **A coding agent can be a team worker.** *Use as a team worker* on
+  `silk.acp_agent` adds it to an Orchestrator's worker chain (`workers_in` to
+  `workers`), with a name and description; unfilled or duplicate names and
+  unfit settings show a status line and leave the chain unchanged. Evaluating
+  the graph only describes it; Run or a message still runs it on its own. A
+  delegated worker gets a fresh process and session, its own folder chosen from
+  the node workspace, toolset workspace, lead workspace and `cwd` (differing own
+  and toolset workspaces are refused), role instructions ahead of its first
+  prompt, a visible folder in its status, and its process is closed when the
+  delegation ends. The same worker never runs twice at once; different workers
+  run in parallel. Its questions carry the worker's chain.
 - **Tools have risk levels.** Every tool is *low*, *medium* or *high* risk.
   By default a tool follows its approval floor: read-only is low, writing
   files and reaching the web are medium, running programs and loading code

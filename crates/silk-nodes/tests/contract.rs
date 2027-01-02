@@ -358,7 +358,11 @@ fn every_action_control_has_a_human_readable_label() {
 #[test]
 fn every_markdown_control_has_a_placeholder() {
     let markdown = controls_of_kind("markdown");
-    assert_eq!(markdown.len(), 2, "`silk.worker.description` and `silk.role.instructions`");
+    assert_eq!(
+        markdown.len(),
+        3,
+        "`silk.worker.description`, `silk.role.instructions` and `silk.acp_agent.description`"
+    );
     for (kind, control) in &markdown {
         let name = control["name"].as_str().unwrap_or_default();
         let placeholder = control["placeholder"].as_str().unwrap_or_default();

@@ -55,7 +55,7 @@ use serde_json::{json, Value};
 use silk_core::toolbox::{Floor, FnTool, Risk, Tool};
 use silk_core::{AgentEngine, DecisionScope, RoleSpec, UsageLimits};
 use silk_runtime::{RunSpec, SilkRuntime};
-use silk_wire::{RunId, StreamEvent};
+use silk_wire::StreamEvent;
 
 use crate::kernel::{
     ActionOutcome, ComputeOutcome, DetachedLive, NodeError, Outputs, PortValues, SilkCx, SilkKernel,
@@ -64,11 +64,13 @@ use crate::ports;
 use crate::registry::KindEntry;
 use crate::workspace;
 
+use super::acp_team::{self, AcpWorker};
 use super::agent::{self, AgentKernel};
 use super::hook_catalog;
 use super::model_wire;
 use super::mount::{self, Mounted};
 use super::parse_declaration;
+use crate::workspace::Workspace;
 
 /// The kind's declaration (`declarations/silk.orchestrator.json`).
 pub const DECLARATION: &str = include_str!("../../declarations/silk.orchestrator.json");
@@ -124,16 +126,24 @@ pub struct WorkerSpec {
     pub model: Value,
     /// A `silk_toolset` value; `None` is pure chat.
     pub toolset: Option<Value>,
+    /// Set when this roster entry is a coding agent, not a model.
+    pub acp: Option<AcpWorker>,
 }
 
 impl WorkerSpec {
     /// The model a worker generates with, when its handle names one.
     pub fn handle(&self) -> Option<silk_models::ModelHandle> {
+        if self.acp.is_some() {
+            return None;
+        }
         model_wire::from_value(&self.model)
     }
 
     /// `researcher — researches the web (gguf:qwen3-8b)`.
     pub fn describe(&self) -> String {
+        if let Some(acp) = &self.acp {
+            return acp.describe();
+        }
         let model = self.handle().map(|handle| handle.label()).unwrap_or_else(|| "no model".to_string());
         let speciality = self.description.trim();
         if speciality.is_empty() {
@@ -145,6 +155,13 @@ impl WorkerSpec {
 
     /// The `RoleSpec` this worker runs under.
     pub fn role_spec(&self) -> RoleSpec {
+        if let Some(acp) = &self.acp {
+            let mut role = acp.role_spec();
+            if role.name.trim().is_empty() {
+                role.name = self.name.clone();
+            }
+            return role;
+        }
         let mut role = agent::role_spec(Some(&self.role));
         if role.name.trim().is_empty() {
             role.name = self.name.clone();
@@ -182,8 +199,13 @@ pub fn delegation_depth(inputs: &PortValues) -> usize {
 /// than mounted as a tool that fails when the model finally calls it: the
 /// person wiring the graph is the one who can fix it.
 pub fn workers_of(inputs: &PortValues) -> Result<Vec<WorkerSpec>, NodeError> {
-    let value = inputs.get("workers").cloned().unwrap_or(Value::Null);
-    ports::validate("silk_workers", &value)?;
+    workers_of_value(&inputs.get("workers").cloned().unwrap_or(Value::Null))
+}
+
+/// The roster on *value*, validated. Accepts model workers and coding-agent
+/// workers (`kind: "acp"`).
+pub fn workers_of_value(value: &Value) -> Result<Vec<WorkerSpec>, NodeError> {
+    ports::validate("silk_workers", value)?;
     if value.is_null() {
         return Ok(Vec::new());
     }
@@ -196,6 +218,22 @@ pub fn workers_of(inputs: &PortValues) -> Result<Vec<WorkerSpec>, NodeError> {
                 "the worker at [{index}] on `workers` has no name; give it one on its Silk Worker node, \
                  so this orchestrator's model can address it"
             )));
+        }
+        if row.get("kind").and_then(Value::as_str) == Some(acp_team::ACP_KIND) {
+            let acp = AcpWorker::from_value(row).map_err(|message| {
+                NodeError::new(format!(
+                    "'{name}' on `workers` is not a usable coding-agent worker: {message}"
+                ))
+            })?;
+            out.push(WorkerSpec {
+                name,
+                description: acp.description.clone(),
+                role: acp.role.clone(),
+                model: Value::Null,
+                toolset: if acp.toolset.is_null() { None } else { Some(acp.toolset.clone()) },
+                acp: Some(acp),
+            });
+            continue;
         }
         let model = row.get("model").cloned().unwrap_or(Value::Null);
         if model_wire::from_value(&model).is_none() {
@@ -210,6 +248,7 @@ pub fn workers_of(inputs: &PortValues) -> Result<Vec<WorkerSpec>, NodeError> {
             role: row.get("role").cloned().unwrap_or(Value::Null),
             model,
             toolset: row.get("toolset").filter(|value| !value.is_null()).cloned(),
+            acp: None,
         });
     }
     Ok(out)
@@ -285,6 +324,8 @@ impl OrchestratorKernel {
             Some(caps) => UsageLimits::new(caps.clone()),
             None => UsageLimits::unlimited(),
         });
+        let lead_workspace =
+            acp_team::effective_workspace_from_inputs(inputs, None).map_err(NodeError::new)?;
         self.agent.set_shared_limits(limits.clone());
         self.agent.set_extra_instruction(DELEGATION_NOTE);
         self.agent.set_mounts(delegation_tools_with_engines(
@@ -294,6 +335,7 @@ impl OrchestratorKernel {
             limits,
             cx.detached_live(),
             self.worker_engines.clone(),
+            lead_workspace,
         ));
         Ok(())
     }
@@ -361,7 +403,7 @@ pub fn delegation_tools(
     limits: Arc<UsageLimits>,
     live: Option<Arc<dyn DetachedLive>>,
 ) -> Vec<Arc<dyn Tool>> {
-    delegation_tools_with_engines(runtime, workers, depth, limits, live, None)
+    delegation_tools_with_engines(runtime, workers, depth, limits, live, None, None)
 }
 
 fn delegation_tools_with_engines(
@@ -371,6 +413,7 @@ fn delegation_tools_with_engines(
     limits: Arc<UsageLimits>,
     live: Option<Arc<dyn DetachedLive>>,
     engines: Option<agent::EngineFactory>,
+    workspace: Option<Workspace>,
 ) -> Vec<Arc<dyn Tool>> {
     let roster = Arc::new(workers);
     let mut tools: Vec<Arc<dyn Tool>> = Vec::with_capacity(DELEGATION_TOOLS.len());
@@ -395,6 +438,7 @@ fn delegation_tools_with_engines(
     let one_limits = Arc::clone(&limits);
     let one_live = live.clone();
     let one_engines = engines.clone();
+    let one_workspace = workspace.clone();
     tools.push(
         FnTool::new(
             DELEGATE,
@@ -415,6 +459,7 @@ fn delegation_tools_with_engines(
                 let limits = Arc::clone(&one_limits);
                 let live = one_live.clone();
                 let engines = one_engines.clone();
+                let workspace = one_workspace.clone();
                 async move {
                     let (worker, task) = one_task(&workers, &Value::Object(args))?;
                     match runtime {
@@ -426,6 +471,7 @@ fn delegation_tools_with_engines(
                                 limits,
                                 live,
                                 engines,
+                                workspace,
                             };
                             run_child(scope, &ctx, &worker, &task).await
                         }
@@ -446,6 +492,7 @@ fn delegation_tools_with_engines(
     let many_limits = Arc::clone(&limits);
     let many_live = live;
     let many_engines = engines;
+    let many_workspace = workspace;
     tools.push(
         FnTool::new(
             DELEGATE_PARALLEL,
@@ -477,6 +524,7 @@ fn delegation_tools_with_engines(
                 let limits = Arc::clone(&many_limits);
                 let live = many_live.clone();
                 let engines = many_engines.clone();
+                let workspace = many_workspace.clone();
                 async move {
                     let Some(rows) = args.get("tasks").and_then(Value::as_array) else {
                         return Err(
@@ -507,6 +555,7 @@ fn delegation_tools_with_engines(
                         let limits = Arc::clone(&limits);
                         let live = live.clone();
                         let engines = engines.clone();
+                        let workspace = workspace.clone();
                         let control = ctx.control.clone();
                         let run_id = ctx.run_id.clone();
                         let (worker, task) = (worker.clone(), task.clone());
@@ -524,6 +573,7 @@ fn delegation_tools_with_engines(
                                 limits,
                                 live,
                                 engines,
+                                workspace,
                             };
                             run_child(scope, &ctx, &worker, &task).await
                         }));
@@ -599,6 +649,7 @@ struct ChildScope<'a> {
     limits: Arc<UsageLimits>,
     live: Option<Arc<dyn DetachedLive>>,
     engines: Option<agent::EngineFactory>,
+    workspace: Option<Workspace>,
 }
 
 /// Run one child agent to completion and hand its answer back.
@@ -613,7 +664,7 @@ async fn run_child(
     worker_name: &str,
     task: &str,
 ) -> Result<String, String> {
-    let ChildScope { runtime, workers, depth, limits, live, engines } = scope;
+    let ChildScope { runtime, workers, depth, limits, live, engines, workspace } = scope;
     if depth <= MIN_DEPTH as usize {
         return Err(format!(
             "'{worker_name}' may not delegate further: this run is at the bottom of its {DEFAULT_MAX_DEPTH}-\
@@ -630,6 +681,9 @@ async fn run_child(
         .iter()
         .find(|spec| spec.name == worker_name)
         .ok_or_else(|| format!("no worker named '{worker_name}' is on this roster"))?;
+    if let Some(acp) = &spec.acp {
+        return acp_team::run_delegated(runtime, acp, worker_name, task, ctx, workspace, live, limits).await;
+    }
     let mut role = spec.role_spec();
     let handle = spec.handle().ok_or_else(|| format!("'{worker_name}' has no model to generate with"))?;
     let toolset = spec.toolset.clone().unwrap_or(Value::Null);
@@ -653,6 +707,7 @@ async fn run_child(
             nested_limits,
             live.clone(),
             engines.clone(),
+            plan.workspace.clone(),
         ) {
             plan = plan.with_extra(tool);
         }
@@ -712,7 +767,7 @@ async fn run_child(
     });
     let child_control = ctx.control.child(worker_name);
     lp = lp.control(child_control.clone());
-    let run_id = RunId::new(format!("delegate-{}", worker_name));
+    let run_id = acp_team::delegation_run_id(worker_name);
     let registration = runtime
         .runs
         .start(RunSpec::new(run_id).agent(worker_name.to_string()))

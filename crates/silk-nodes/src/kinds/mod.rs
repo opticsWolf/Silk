@@ -149,6 +149,7 @@ pub mod acp_options;
 pub mod acp_presets;
 pub mod acp_run;
 pub mod acp_session;
+pub mod acp_team;
 pub mod acp_told;
 pub mod acp_tools;
 pub mod agent;

@@ -14,10 +14,11 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, ContentBlock, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
     InitializeResponse, LoadSessionRequest, LoadSessionResponse, McpServer, McpServerStdio,
-    NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionCapabilities,
+    NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind, PromptRequest,
+    PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionCapabilities,
     SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectGroup, SessionConfigSelectOption,
     SessionForkCapabilities, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, StopReason,
+    SetSessionConfigOptionResponse, StopReason, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, Client, Stdio};
@@ -451,7 +452,11 @@ pub fn peer() {
             .on_receive_request(
                 async move |request: NewSessionRequest, responder, _cx| {
                     let mcp = stdio_servers(&request.mcp_servers);
-                    new_log.record(json!({"request": "session/new", "pid": std::process::id()}));
+                    new_log.record(json!({
+                        "request": "session/new",
+                        "pid": std::process::id(),
+                        "cwd": request.cwd.display().to_string(),
+                    }));
                     // Leave room for two option asks to overlap.
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     let id = fresh(&new_next, "session");
@@ -556,11 +561,59 @@ pub fn peer() {
                         let _ = responder.respond(PromptResponse::new(StopReason::EndTurn));
                         return Ok(());
                     }
-                    notify(
-                        &cx,
-                        &session,
-                        json!({"sessionUpdate": "usage_update", "used": 1234, "size": 200000}),
-                    )?;
+                    if text.starts_with("ask-permission") {
+                        let log = prompt_log.clone();
+                        let session_task = session.clone();
+                        let notify_cx = cx.clone();
+                        let ask_cx = cx.clone();
+                        let _ = cx.spawn(async move {
+                            let fields = ToolCallUpdateFields::new()
+                                .title("Allow 'write_file'? {path}")
+                                .kind(ToolKind::Edit)
+                                .raw_input(json!({"path": "asked.txt"}));
+                            let ask = RequestPermissionRequest::new(
+                                session_task.clone(),
+                                ToolCallUpdate::new("ask-1", fields),
+                                vec![PermissionOption::new(
+                                    "allow_once",
+                                    "Allow once",
+                                    PermissionOptionKind::AllowOnce,
+                                )],
+                            );
+                            let allowed = match ask_cx.send_request(ask).block_task().await {
+                                Ok(response) => {
+                                    matches!(response.outcome, RequestPermissionOutcome::Selected(_))
+                                }
+                                Err(_) => false,
+                            };
+                            log.record(json!({
+                                "request": "permission.result",
+                                "session": session_task,
+                                "allowed": allowed,
+                            }));
+                            let _ = notify(
+                                &notify_cx,
+                                &session_task,
+                                json!({
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": {
+                                        "type": "text",
+                                        "text": if allowed { "permitted" } else { "refused" }
+                                    }
+                                }),
+                            );
+                            let _ = responder.respond(PromptResponse::new(StopReason::EndTurn));
+                            Ok(())
+                        });
+                        return Ok(());
+                    }
+                    if !text.starts_with("no-usage") {
+                        notify(
+                            &cx,
+                            &session,
+                            json!({"sessionUpdate": "usage_update", "used": 1234, "size": 200000}),
+                        )?;
+                    }
                     if !no_cursors {
                         let id = fresh(&prompt_next, "before");
                         prompt_log.record(

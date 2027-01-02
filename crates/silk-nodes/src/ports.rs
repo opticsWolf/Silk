@@ -386,7 +386,7 @@ fn silk_workers(value: &Value) -> Result<(), String> {
         |kind| format!("needs a list of worker specs, got {kind}; chain Worker nodes into the Orchestrator"),
         |index, kind| format!("needs a worker spec at [{index}], got {kind}; chain a Worker node"),
         |spec, index| {
-            if spec.contains_key("model") {
+            if spec.get("kind").and_then(Value::as_str) == Some("acp") || spec.contains_key("model") {
                 return Ok(());
             }
             Err(format!(

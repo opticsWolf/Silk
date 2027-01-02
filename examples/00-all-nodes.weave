@@ -650,6 +650,26 @@
      [
       "timeout_s",
       "int"
+     ],
+     [
+      "workspace",
+      "silk_workspace"
+     ],
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ],
+     [
+      "workers_in",
+      "silk_workers"
      ]
     ],
     "outputs": [
@@ -672,6 +692,10 @@
      [
       "transcript",
       "any"
+     ],
+     [
+      "workers",
+      "silk_workers"
      ]
     ],
     "params": {
@@ -682,7 +706,10 @@
      "command": "",
      "args": "",
      "env_passthrough": "",
-     "timeout_s": 7200
+     "timeout_s": 7200,
+     "as_worker": false,
+     "worker_name": "",
+     "description": ""
     }
    }
   },

@@ -12,18 +12,22 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use silk_core::Decision;
+use silk_core::limits::Caps;
+use silk_core::toolbox::ToolCtx;
+use silk_core::{Decision, RunControl, UsageLimits};
 use silk_mcp::bridge::BRIDGE_FLAG;
 use silk_nodes::kinds::acp_agent::{
-    AcpAgentKernel, AGENT_CONTROL, APPROVAL_CONTROL, ARGS_CONTROL, COMMAND_CONTROL, CWD_PORT, PROMPT_PORT,
-    RUN_PORT, TIMEOUT_CONTROL,
+    AcpAgentKernel, AGENT_CONTROL, APPROVAL_CONTROL, ARGS_CONTROL, COMMAND_CONTROL, CWD_PORT, ENV_CONTROL,
+    PROMPT_PORT, RUN_PORT, STATUS_CONTROL, TIMEOUT_CONTROL,
 };
+use silk_nodes::kinds::orchestrator;
 use silk_nodes::kinds::talk::TalkEdit;
 use silk_nodes::{
-    ComputeOutcome, DetachedOutcome, Outputs, PortValues, RecordingDetachedLive, RecordingSink, SilkCx,
-    SilkKernel,
+    ActionOutcome, ComputeOutcome, DetachedOutcome, Outputs, PortValues, RecordingDetachedLive,
+    RecordingSink, SilkCx, SilkKernel,
 };
 use silk_runtime::{RuntimeConfig, SilkRuntime};
+use silk_wire::RunId;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -55,6 +59,14 @@ fn main() {
     an_old_secret_stops_working(&bench, &mut kernel, &root, &log);
     two_sessions_stay_apart(&bench, &root, &log);
     stop_during_a_waiting_call_leaves_nothing(&bench, &mut kernel, &root, &log);
+    worker_mode_describes_the_node_and_passes_the_chain(&bench);
+    a_worker_node_still_runs_itself_when_asked(&bench);
+    an_orchestrator_delegates_to_a_coding_agent_worker(&bench);
+    a_coding_agent_worker_question_has_the_workers_chain(&bench);
+    stopping_the_lead_stops_a_delegated_coding_agent(&bench);
+    a_worker_stays_single_and_others_run_in_parallel(&bench);
+    a_missing_program_is_reported_plainly(&bench);
+    a_worker_that_does_not_report_usage_says_so(&bench);
     let _ = session;
     drop(kernel);
     let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
@@ -94,6 +106,24 @@ impl Bench {
             inputs = inputs.with("permissions", permissions);
         }
         inputs
+    }
+
+    fn node(&self, log: &Path, prompt: &str) -> PortValues {
+        PortValues::new()
+            .with(PROMPT_PORT, prompt)
+            .with(AGENT_CONTROL, "custom")
+            .with(APPROVAL_CONTROL, "ask")
+            .with(CWD_PORT, self.work.to_string_lossy().to_string())
+            .with(COMMAND_CONTROL, std::env::current_exe().unwrap().to_string_lossy().to_string())
+            .with(ARGS_CONTROL, format!("{} \"{}\"", scripted::FLAG, log.display()))
+            .with(TIMEOUT_CONTROL, 60)
+    }
+
+    fn press_run(&self, kernel: &mut AcpAgentKernel, action: &str) {
+        let mut sink = RecordingSink::new();
+        let mut cx = SilkCx::new(&self.runtime, "uid-acp-tools", &mut sink);
+        let outcome = kernel.on_action(action, &mut cx).expect("an action");
+        assert_eq!(outcome, ActionOutcome::Reevaluate, "{action} asks for a run");
     }
 
     fn start(&self, kernel: &mut AcpAgentKernel, inputs: &PortValues) -> Arc<RecordingDetachedLive> {
@@ -380,4 +410,477 @@ fn stop_during_a_waiting_call_leaves_nothing(
     assert!(line.contains("was stopped"), "{line}");
     assert!(outputs.get("events").is_some());
     let _ = log;
+}
+
+fn evaluate_node(bench: &Bench, kernel: &mut AcpAgentKernel, inputs: &PortValues) -> (Outputs, String) {
+    let mut sink = RecordingSink::new();
+    let outputs = {
+        let mut cx = SilkCx::new(&bench.runtime, "uid-acp-tools", &mut sink);
+        kernel.compute(inputs, &mut cx).expect("the node evaluates")
+    };
+    let line = sink.last_display(STATUS_CONTROL).and_then(Value::as_str).unwrap_or_default().to_string();
+    (outputs, line)
+}
+
+fn describe_worker(bench: &Bench, log: &Path, extras: impl FnOnce(PortValues) -> PortValues) -> Value {
+    let mut kernel = AcpAgentKernel::default();
+    let inputs = extras(bench.node(log, "unused").with("as_worker", true));
+    let (outputs, _) = evaluate_node(bench, &mut kernel, &inputs);
+    let workers = outputs.get("workers").cloned().expect("the workers output");
+    workers.as_array().and_then(|rows| rows.last()).cloned().expect("a worker descriptor")
+}
+
+fn wait_processes_closed(log: &Path, expected: usize) {
+    until("the scripted workers closed", || {
+        let requests = scripted::requests(log);
+        let started = requests.iter().filter(|row| row["request"] == "initialize").count();
+        let closed = requests.iter().filter(|row| row["request"] == "bye").count();
+        (started == expected && closed == started).then_some(())
+    });
+}
+
+fn worker_mode_describes_the_node_and_passes_the_chain(bench: &Bench) {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("worker-cwd");
+    std::fs::create_dir_all(&folder).unwrap();
+    let log = tmp.path().join("never-started.log");
+    let secret = "team-secret-value-9f3a";
+    std::env::set_var("SILK_TEAM_TEST_SECRET", secret);
+    let mut kernel = AcpAgentKernel::default();
+    let chain = json!([{"name": "first", "model": {}}]);
+    let inputs = bench
+        .node(&log, "ignored")
+        .with(CWD_PORT, folder.display().to_string())
+        .with(ENV_CONTROL, "SILK_TEAM_TEST_SECRET")
+        .with("as_worker", true)
+        .with("worker_name", "coder")
+        .with("description", " writes code ")
+        .with("workers_in", chain.clone());
+    let (outputs, line) = evaluate_node(bench, &mut kernel, &inputs);
+    let workers = outputs.get("workers").cloned().expect("workers output");
+    let rows = workers.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], chain[0], "the chain so far stays first");
+    let descriptor = &rows[1];
+    assert_eq!(descriptor["kind"], "acp");
+    assert_eq!(descriptor["name"], "coder");
+    assert_eq!(descriptor["description"], "writes code");
+    assert_eq!(descriptor["agent"], "custom");
+    assert_eq!(descriptor["approval"], "ask");
+    assert_eq!(descriptor["cwd"], folder.display().to_string());
+    assert_eq!(descriptor["env_passthrough"], json!(["SILK_TEAM_TEST_SECRET"]));
+    let text = descriptor.to_string();
+    assert!(!text.contains(secret), "the descriptor never carries a secret value: {text}");
+    assert!(!text.contains(BRIDGE_FLAG), "nothing of the tool server bridge: {text}");
+    assert!(!text.contains("SILK-MCP"), "nothing of the tool server protocol: {text}");
+    assert!(line.contains("Worker 'coder' ready"), "{line}");
+    assert!(line.contains(&folder.display().to_string()), "the folder is shown: {line}");
+    assert!(bench.runtime.runs.is_empty(), "evaluation starts no run");
+    assert!(!log.exists(), "evaluation starts no program");
+
+    // A duplicate name is a status line, and the chain is unchanged.
+    let duplicate = json!([{"name": "coder", "model": {}}]);
+    let inputs = bench
+        .node(&log, "ignored")
+        .with("as_worker", true)
+        .with("worker_name", "coder")
+        .with("workers_in", duplicate.clone());
+    let (outputs, line) = evaluate_node(bench, &mut kernel, &inputs);
+    assert_eq!(outputs.get("workers").unwrap(), &duplicate);
+    assert!(line.contains("already in chain"), "{line}");
+
+    // A missing name is a status line, and the chain is unchanged.
+    let keep = json!([{"name": "keep", "model": {}}]);
+    let inputs = bench.node(&log, "ignored").with("as_worker", true).with("workers_in", keep.clone());
+    let (outputs, line) = evaluate_node(bench, &mut kernel, &inputs);
+    assert_eq!(outputs.get("workers").unwrap(), &keep);
+    assert!(line.contains("no worker name"), "{line}");
+
+    // A workspace on the node and a different one on its toolset is refused.
+    let first = tmp.path().join("ws-one");
+    let second = tmp.path().join("ws-two");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let ws_one = json!({
+        "project": first.display().to_string(),
+        "folder": first.display().to_string(),
+        "branch": "main",
+        "shared": false,
+    });
+    let ws_two = json!({
+        "project": second.display().to_string(),
+        "folder": second.display().to_string(),
+        "branch": "main",
+        "shared": false,
+    });
+    let tool = json!({"recipe": [], "roots": [second.display().to_string()], "workspace": ws_two});
+    let inputs = bench
+        .node(&log, "ignored")
+        .with("as_worker", true)
+        .with("worker_name", "coder")
+        .with("workspace", ws_one)
+        .with("toolset", tool);
+    let (outputs, line) = evaluate_node(bench, &mut kernel, &inputs);
+    assert_eq!(outputs.get("workers").unwrap(), &json!([]));
+    assert!(line.contains("different workspace"), "{line}");
+    assert!(!log.exists(), "no refusal started a program");
+    assert!(bench.runtime.runs.is_empty());
+}
+
+fn a_worker_node_still_runs_itself_when_asked(bench: &Bench) {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("worker-cwd");
+    std::fs::create_dir_all(&folder).unwrap();
+    let log = tmp.path().join("worker-run.log");
+    let mut kernel = AcpAgentKernel::default();
+    let inputs = bench
+        .node(&log, "hello")
+        .with(CWD_PORT, folder.display().to_string())
+        .with("as_worker", true)
+        .with("worker_name", "coder")
+        .with("workers_in", json!([]));
+    let (outputs, _) = evaluate_node(bench, &mut kernel, &inputs);
+    assert_eq!(outputs.get("workers").unwrap().as_array().unwrap().len(), 1);
+    assert!(!log.exists(), "a graph evaluation does not start the program");
+
+    bench.press_run(&mut kernel, "btn_run");
+    let live = bench.start(&mut kernel, &inputs);
+    let (outputs, line, _) = ended(&live);
+    assert_eq!(outputs.get("response"), Some(&json!("Ok")));
+    assert!(line.contains("Worked in"), "the folder is in the status: {line}");
+    assert!(line.contains(&folder.display().to_string()), "{line}");
+    assert_eq!(outputs.get("workers").unwrap().as_array().unwrap().len(), 1);
+    let prompts: Vec<Value> =
+        scripted::requests(&log).into_iter().filter(|row| row["request"] == "session/prompt").collect();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["text"], "hello");
+
+    bench.pulse(&mut kernel, json!({"text": "second"}));
+    let live = bench.start(&mut kernel, &inputs);
+    let (outputs, _, _) = ended(&live);
+    assert_eq!(outputs.get("response"), Some(&json!("Ok")));
+    let prompts: Vec<Value> =
+        scripted::requests(&log).into_iter().filter(|row| row["request"] == "session/prompt").collect();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[1]["text"], "second");
+    drop(kernel);
+    wait_processes_closed(&log, 1);
+
+    // Off passes workers_in through unchanged.
+    let pass_log = tmp.path().join("plain-run.log");
+    let keep = json!([{"name": "keep", "model": {}}]);
+    let mut plain = AcpAgentKernel::default();
+    let inputs = bench.node(&pass_log, "plain").with("workers_in", keep.clone());
+    let live = bench.start(&mut plain, &inputs);
+    let (outputs, _, _) = ended(&live);
+    assert_eq!(outputs.get("workers").unwrap(), &keep);
+    drop(plain);
+    wait_processes_closed(&pass_log, 1);
+}
+
+fn an_orchestrator_delegates_to_a_coding_agent_worker(bench: &Bench) {
+    let tmp = tempfile::tempdir().unwrap();
+    let worker_dir = tmp.path().join("worker-dir");
+    std::fs::create_dir_all(&worker_dir).unwrap();
+    let worker_log = tmp.path().join("worker.log");
+    let role = json!({
+        "name": "team-worker",
+        "instructions": "Follow the team rules.",
+        "selector": {"allow_all": true},
+    });
+    let mut worker_kernel = AcpAgentKernel::default();
+    let worker_inputs = bench
+        .node(&worker_log, "unused")
+        .with(CWD_PORT, worker_dir.display().to_string())
+        .with("as_worker", true)
+        .with("worker_name", "coder")
+        .with("description", "writes code")
+        .with("role", role);
+    let (outputs, line) = evaluate_node(bench, &mut worker_kernel, &worker_inputs);
+    assert!(line.contains("Worker 'coder' ready"), "{line}");
+    let roster_value = outputs.get("workers").cloned().unwrap();
+    let roster = orchestrator::workers_of_value(&roster_value).expect("an ACP roster");
+    assert_eq!(roster.len(), 1);
+    assert!(roster[0].acp.is_some());
+    assert!(roster[0].handle().is_none());
+    assert_eq!(roster[0].role_spec().instructions, "Follow the team rules.");
+    assert!(roster[0].describe().contains("ACP: Custom"), "{}", roster[0].describe());
+
+    let limits = Arc::new(UsageLimits::new(Caps { output_tokens: Some(10_000), ..Default::default() }));
+    let live = RecordingDetachedLive::shared();
+    let tools = orchestrator::delegation_tools(
+        Some(bench.runtime.clone()),
+        roster,
+        2,
+        limits.clone(),
+        Some(live.clone()),
+    );
+    let ctx = ToolCtx {
+        call_id: "c1".into(),
+        run_id: "orchestrator-run".into(),
+        control: RunControl::new("orchestrator"),
+        signals: Default::default(),
+    };
+    let args = json!({"worker": "coder", "task": "do it"}).as_object().unwrap().clone();
+    let answer = bench
+        .runtime
+        .handle()
+        .block_on(async { tools[1].call(args.clone(), &ctx).await })
+        .expect("the coding agent worker answers");
+    assert_eq!(answer, "Ok");
+    assert_eq!(limits.usage().output_tokens, 1234, "reported token use counts against the team");
+    assert!(bench.runtime.runs.is_empty(), "the delegated run left the registry");
+    assert!(bench.runtime.decisions.is_empty());
+    let requests = scripted::requests(&worker_log);
+    let prompt = requests.iter().find(|row| row["request"] == "session/prompt").unwrap();
+    assert_eq!(prompt["text"], "Follow the team rules.\n\ndo it", "role instructions lead the first prompt");
+    let opening = requests.iter().find(|row| row["request"] == "session/new").unwrap();
+    assert_eq!(opening["cwd"], worker_dir.display().to_string());
+    let events = live.streams("events");
+    assert!(
+        events.iter().any(|event| {
+            event["type"] == "worker.event"
+                && event["worker"] == "coder"
+                && event["event_type"] == "status"
+                && event["digest"].as_str().unwrap_or_default().contains(&worker_dir.display().to_string())
+        }),
+        "{events:?}"
+    );
+    wait_processes_closed(&worker_log, 1);
+
+    // Reported token use over the ceiling stops the worker.
+    let low = Arc::new(UsageLimits::new(Caps { output_tokens: Some(1000), ..Default::default() }));
+    let low_tools = orchestrator::delegation_tools(
+        Some(bench.runtime.clone()),
+        orchestrator::workers_of_value(&roster_value).unwrap(),
+        2,
+        low,
+        None,
+    );
+    bench.runtime.handle().block_on(async {
+        let error = low_tools[1].call(args, &ctx).await.expect_err("over the team budget");
+        assert!(error.contains("token budget"), "{error}");
+    });
+    wait_processes_closed(&worker_log, 2);
+    assert!(bench.runtime.runs.is_empty());
+    assert!(bench.runtime.decisions.is_empty());
+}
+
+fn a_missing_program_is_reported_plainly(bench: &Bench) {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("missing-program.log");
+    let descriptor = describe_worker(bench, &log, |inputs| {
+        inputs.with("worker_name", "ghost").with(COMMAND_CONTROL, "silk-no-such-program-xyz")
+    });
+    let roster = orchestrator::workers_of_value(&json!([descriptor])).expect("a roster");
+    let tools = orchestrator::delegation_tools(
+        Some(bench.runtime.clone()),
+        roster,
+        2,
+        Arc::new(UsageLimits::unlimited()),
+        None,
+    );
+    let ctx = ToolCtx {
+        call_id: "c1".into(),
+        run_id: "lead-run".into(),
+        control: RunControl::new("lead"),
+        signals: Default::default(),
+    };
+    let args = json!({"worker": "ghost", "task": "boo"}).as_object().unwrap().clone();
+    bench.runtime.handle().block_on(async {
+        let error = tools[1].call(args, &ctx).await.expect_err("no program to start");
+        assert!(error.contains("ghost"), "{error}");
+        assert!(error.contains("Check the program in Command."), "{error}");
+    });
+    assert!(!log.exists());
+    assert!(bench.runtime.runs.is_empty(), "no run is left behind");
+    assert!(bench.runtime.decisions.is_empty());
+}
+
+fn a_worker_that_does_not_report_usage_says_so(bench: &Bench) {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("quiet-worker.log");
+    let descriptor = describe_worker(bench, &log, |inputs| inputs.with("worker_name", "quiet"));
+    let roster = orchestrator::workers_of_value(&json!([descriptor])).expect("a roster");
+    let limits = Arc::new(UsageLimits::new(Caps { output_tokens: Some(10_000), ..Default::default() }));
+    let live = RecordingDetachedLive::shared();
+    let tools = orchestrator::delegation_tools(
+        Some(bench.runtime.clone()),
+        roster,
+        2,
+        limits.clone(),
+        Some(live.clone()),
+    );
+    let ctx = ToolCtx {
+        call_id: "c1".into(),
+        run_id: "lead-run".into(),
+        control: RunControl::new("lead"),
+        signals: Default::default(),
+    };
+    let args = json!({"worker": "quiet", "task": "no-usage"}).as_object().unwrap().clone();
+    let answer = bench
+        .runtime
+        .handle()
+        .block_on(async { tools[1].call(args, &ctx).await })
+        .expect("the quiet worker answers");
+    assert_eq!(answer, "Ok");
+    assert_eq!(limits.usage().output_tokens, 0, "no reported use, and no invented numbers");
+    let events = live.streams("events");
+    assert!(
+        events.iter().any(|event| {
+            event["type"] == "worker.event"
+                && event["worker"] == "quiet"
+                && event["digest"].as_str().unwrap_or_default().contains("did not report token use")
+        }),
+        "{events:?}"
+    );
+    wait_processes_closed(&log, 1);
+    assert!(bench.runtime.runs.is_empty());
+    assert!(bench.runtime.decisions.is_empty());
+}
+
+fn a_coding_agent_worker_question_has_the_workers_chain(bench: &Bench) {
+    let tmp = tempfile::tempdir().unwrap();
+    let worker_log = tmp.path().join("ask-worker.log");
+    let descriptor = describe_worker(bench, &worker_log, |inputs| inputs.with("worker_name", "asker"));
+    let roster = orchestrator::workers_of_value(&json!([descriptor])).expect("a roster");
+    let tools = orchestrator::delegation_tools(
+        Some(bench.runtime.clone()),
+        roster,
+        2,
+        Arc::new(UsageLimits::unlimited()),
+        Some(RecordingDetachedLive::shared()),
+    );
+    let ctx = ToolCtx {
+        call_id: "c1".into(),
+        run_id: "lead-run".into(),
+        control: RunControl::new("lead"),
+        signals: Default::default(),
+    };
+    let args = json!({"worker": "asker", "task": "ask-permission"}).as_object().unwrap().clone();
+    bench.runtime.handle().block_on(async {
+        let tool = tools[1].clone();
+        let handle = tokio::spawn(async move { tool.call(args, &ctx).await });
+        let asked = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(found) = bench.runtime.decisions.list().into_iter().next() {
+                    break found;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the worker's question came");
+        assert_eq!(asked.tool, "write_file");
+        assert_eq!(asked.chain, vec!["asker".to_string()]);
+        let run = bench.runtime.runs.get(&RunId::from(asked.run_id.clone())).expect("the worker run");
+        assert_eq!(run.snapshot().agent, "asker", "not owned by the coding agent's preset name");
+        assert!(bench.runtime.decisions.answer(&asked.id, Decision::AllowOnce));
+        let answer = match handle.await.expect("the delegate task") {
+            Ok(answer) => answer,
+            Err(error) => panic!("the answer: {error}; log: {:?}", scripted::requests(&worker_log)),
+        };
+        assert_eq!(answer, "permitted");
+    });
+    assert!(bench.runtime.runs.is_empty());
+    assert!(bench.runtime.decisions.is_empty());
+    wait_processes_closed(&worker_log, 1);
+}
+
+fn stopping_the_lead_stops_a_delegated_coding_agent(bench: &Bench) {
+    let tmp = tempfile::tempdir().unwrap();
+    let worker_log = tmp.path().join("stop-worker.log");
+    let descriptor = describe_worker(bench, &worker_log, |inputs| inputs.with("worker_name", "stopper"));
+    let roster = orchestrator::workers_of_value(&json!([descriptor])).expect("a roster");
+    let tools = orchestrator::delegation_tools(
+        Some(bench.runtime.clone()),
+        roster,
+        2,
+        Arc::new(UsageLimits::unlimited()),
+        None,
+    );
+    let parent = RunControl::new("lead");
+    let ctx = ToolCtx {
+        call_id: "c1".into(),
+        run_id: "lead-run".into(),
+        control: parent.clone(),
+        signals: Default::default(),
+    };
+    let args = json!({"worker": "stopper", "task": "ask-permission"}).as_object().unwrap().clone();
+    bench.runtime.handle().block_on(async {
+        let tool = tools[1].clone();
+        let handle = tokio::spawn(async move { tool.call(args, &ctx).await });
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if bench.runtime.decisions.list().into_iter().next().is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the worker's question came");
+        parent.request_stop(true);
+        let _ = handle.await.expect("the delegate task ends");
+    });
+    assert!(bench.runtime.decisions.is_empty(), "the waiting question is withdrawn");
+    assert!(bench.runtime.runs.is_empty(), "no run is left behind");
+    wait_processes_closed(&worker_log, 1);
+}
+
+fn a_worker_stays_single_and_others_run_in_parallel(bench: &Bench) {
+    let tmp = tempfile::tempdir().unwrap();
+    let solo_log = tmp.path().join("solo.log");
+    let one_log = tmp.path().join("one.log");
+    let two_log = tmp.path().join("two.log");
+    let solo = describe_worker(bench, &solo_log, |inputs| inputs.with("worker_name", "solo"));
+    let one = describe_worker(bench, &one_log, |inputs| inputs.with("worker_name", "one"));
+    let two = describe_worker(bench, &two_log, |inputs| inputs.with("worker_name", "two"));
+    let roster = orchestrator::workers_of_value(&json!([solo, one, two])).unwrap();
+    let tools = orchestrator::delegation_tools(
+        Some(bench.runtime.clone()),
+        roster,
+        2,
+        Arc::new(UsageLimits::unlimited()),
+        None,
+    );
+    let make_ctx = || ToolCtx {
+        call_id: "c1".into(),
+        run_id: "lead-run".into(),
+        control: RunControl::new("lead"),
+        signals: Default::default(),
+    };
+    let args = |worker: &str| json!({"worker": worker, "task": "wait"}).as_object().unwrap().clone();
+    // The same worker twice at once: one starts, the other is refused.
+    let first_tool = tools[1].clone();
+    let second_tool = tools[1].clone();
+    let first_args = args("solo");
+    let second_args = args("solo");
+    let (first, second) = bench.runtime.handle().block_on(async {
+        tokio::join!(async move { first_tool.call(first_args, &make_ctx()).await }, async move {
+            second_tool.call(second_args, &make_ctx()).await
+        })
+    });
+    let oks = [first.as_ref(), second.as_ref()].iter().filter(|result| result.is_ok()).count();
+    assert_eq!(oks, 1, "only one run of the same worker: {first:?} / {second:?}");
+    let refused = first.err().or(second.err()).expect("one refusal");
+    assert!(refused.contains("still running"), "{refused}");
+    wait_processes_closed(&solo_log, 1);
+
+    // Two different workers run at once, each with its own process and session.
+    let first_tool = tools[1].clone();
+    let second_tool = tools[1].clone();
+    let first_args = args("one");
+    let second_args = args("two");
+    let (first, second) = bench.runtime.handle().block_on(async {
+        tokio::join!(async move { first_tool.call(first_args, &make_ctx()).await }, async move {
+            second_tool.call(second_args, &make_ctx()).await
+        })
+    });
+    assert_eq!(first.expect("one answers"), "Waiting");
+    assert_eq!(second.expect("two answers"), "Waiting");
+    wait_processes_closed(&one_log, 1);
+    wait_processes_closed(&two_log, 1);
+    assert!(bench.runtime.runs.is_empty());
+    assert!(bench.runtime.decisions.is_empty());
 }

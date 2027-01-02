@@ -451,6 +451,7 @@ fn an_orchestrator_worker_follows_its_own_role_ceiling() {
         role: json!({"name": name, "selector": {"allow_all": true, "max_risk": max_risk}}),
         model: model(),
         toolset: Some(toolset(&root, &selection)),
+        acp: None,
     };
 
     let low = worker("low-worker", "low");
@@ -530,6 +531,7 @@ fn a_worker_with_no_ceiling_keeps_every_tool() {
         role: json!({"name": "open-worker", "selector": {"allow_all": true}}),
         model: model(),
         toolset: None,
+        acp: None,
     };
     let gate = worker.role_spec().gate();
     assert_eq!(gate.max_risk, None);

@@ -110,12 +110,17 @@
       {
         "name": "role",
         "type": "silk_role",
-        "description": "Narrows the Silk tools offered and their risk ceiling; unwired is the unrestricted default role."
+        "description": "Narrows the Silk tools offered and their risk ceiling and hooks; does not limit the coding agent's own tools (those follow 'approval'). Unwired is the unrestricted default role."
       },
       {
         "name": "permissions",
         "type": "file_permissions",
         "description": "The file grant the Silk tools live inside; it narrows, never widens."
+      },
+      {
+        "name": "workers_in",
+        "type": "silk_workers",
+        "description": "The worker chain so far, when this node is used as a team worker."
       }
     ],
     "outputs": [
@@ -138,6 +143,11 @@
         "name": "done",
         "type": "exec",
         "description": "Pulses once, when the turn ends."
+      },
+      {
+        "name": "workers",
+        "type": "silk_workers",
+        "description": "When 'Use as a team worker' is on, the worker chain plus this agent; otherwise the chain arriving on 'workers_in' unchanged."
       }
     ]
   },
@@ -263,6 +273,86 @@
       "multiline": true,
       "placeholder": "What the external agent should do",
       "description": "What the agent should do when you press Run. A message from the Prompt panel goes first."
+    },
+    {
+      "kind": "x-weave.section",
+      "name": "section_team",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "as_worker",
+        "worker_name",
+        "description"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Team",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "as_worker"
+              },
+              {
+                "field": "worker_name"
+              },
+              {
+                "field": "description"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "kind": "bool",
+      "name": "as_worker",
+      "label": "Use as a team worker",
+      "role": "INTERNAL",
+      "datatype": "bool",
+      "persisted": true,
+      "default": false,
+      "text": "Use as a team worker",
+      "description": "Show this node on an orchestrator's or lead's roster. Off: it runs as before and passes 'workers_in' through. On: evaluating the graph only describes it; Run or a message still runs it on its own."
+    },
+    {
+      "kind": "text",
+      "name": "worker_name",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "e.g. coder",
+      "description": "Name the team uses when delegating to this worker.",
+      "show_when": {
+        "control": "as_worker",
+        "values": [
+          true
+        ]
+      }
+    },
+    {
+      "kind": "markdown",
+      "name": "description",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "Describe this worker's speciality (Markdown)...",
+      "description": "What this worker is good at; shown to the team in its roster.",
+      "show_when": {
+        "control": "as_worker",
+        "values": [
+          true
+        ]
+      }
     },
     {
       "kind": "x-weave.section",

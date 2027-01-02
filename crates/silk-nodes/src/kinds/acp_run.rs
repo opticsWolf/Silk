@@ -40,7 +40,10 @@ use silk_acp::client::{
     SessionUpdate, Turn, UpdateSink,
 };
 use silk_core::control::merge_texts;
-use silk_core::{pictures, Answerer, Decision, DecisionRequest, RoleSpec, RunControl, StopLevel};
+use silk_core::limits::LimitKind;
+use silk_core::{
+    pictures, Answerer, Decision, DecisionRequest, RoleSpec, RunControl, StopLevel, UsageLimits,
+};
 use silk_runtime::{DecisionRegistry, RunRegistration, SilkRuntime};
 use silk_wire::RunId;
 use tokio::sync::watch;
@@ -55,6 +58,7 @@ use super::acp_session::{
     choice_for, choice_name, conversation_text, first_choices, last_cursor, remember_cursor, resume_of,
     set_resume, sync_options, Resume,
 };
+use super::acp_team::WORKERS_OUT_PORT;
 use super::acp_told::{Heard, Told};
 use super::acp_tools::{StartedTools, ToolBridge, ToolReport};
 use super::agent::{CHAT_CONTROL, DECISION_CONTROL};
@@ -186,6 +190,23 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+/// Close the session and program a fresh delegated run kept in *memory*.
+///
+/// Dropping the tool bridge closes its local port; awaiting the client's
+/// shutdown makes sure the child program is gone before the delegation returns.
+pub async fn close_memory(memory: &SharedMemory) {
+    let connection = {
+        let mut held = lock(memory);
+        held.connection.take()
+    };
+    let Some(connection) = connection else { return };
+    let Connection { client, tools, .. } = connection;
+    drop(tools);
+    if let Ok(client) = Arc::try_unwrap(client) {
+        let _ = client.shutdown().await;
+    }
+}
+
 /// Change the current branch only while *run* still owns it and *session* is
 /// the session that branch names. The memory lock always precedes the talk lock.
 fn with_session_talk<T>(
@@ -227,6 +248,14 @@ pub struct Order {
     pub permissions: Value,
     /// Whether a Silk tool server should be started for this session.
     pub tools_wired: bool,
+    /// The chain written to the `workers` output after this run.
+    pub workers_in: Value,
+    /// The relay chain this run's questions carry, innermost last.
+    pub decision_chain: Vec<String>,
+    /// The lead run this workspace turn belongs under, when delegated.
+    pub parent_control: Option<RunControl>,
+    /// The shared ceiling this agent's reported token use counts against.
+    pub usage_limits: Option<Arc<UsageLimits>>,
 }
 
 impl Order {
@@ -268,6 +297,8 @@ struct Questions {
     refused: AtomicBool,
     /// Who asks.
     name: &'static str,
+    /// The relay chain this question belongs to, innermost last.
+    chain: Vec<String>,
 }
 
 /// One open question; dropping it is the end of it, answered or not.
@@ -294,6 +325,9 @@ impl Answerer for Questions {
         let mut request = request.clone();
         if let Some(asked) = request.reason.strip_prefix(silk_acp::client::ASKS) {
             request.reason = format!("{} asks{asked}", self.name);
+        }
+        if !self.chain.is_empty() {
+            request.chain = self.chain.clone();
         }
         let ticket = self.inbox.open(request.clone());
         self.ears.doing("waiting for an answer");
@@ -329,6 +363,14 @@ struct Ears {
     client: Mutex<Weak<AcpClient>>,
     session: Mutex<String>,
     can_fork: AtomicBool,
+    /// The team's shared ceiling, when this run is part of a team.
+    limits: Option<Arc<UsageLimits>>,
+    /// The last reported context `used`, so only increases are counted.
+    last_used: Mutex<u64>,
+    /// Whether the agent reported any token use at all.
+    saw_usage: AtomicBool,
+    /// Set when the reported token use takes the run over its team's ceiling.
+    over_budget: Mutex<Option<String>>,
 }
 
 impl Ears {
@@ -407,10 +449,56 @@ impl Ears {
         self.live.display(STATUS_CONTROL, json!(text.into()));
     }
 
+    fn budget_hit(&self) -> Option<String> {
+        lock(&self.over_budget).clone()
+    }
+
+    fn saw_usage(&self) -> bool {
+        self.saw_usage.load(Ordering::Acquire)
+    }
+
+    /// Count a reported context-token increase against the team's budget.
+    fn record_usage(&self, used: u64) {
+        let Some(limits) = &self.limits else { return };
+        let increase = {
+            let mut last = lock(&self.last_used);
+            if used > *last {
+                let increase = used - *last;
+                *last = used;
+                increase
+            } else {
+                0
+            }
+        };
+        if increase == 0 {
+            return;
+        }
+        // ACP reports one total context token count (`used`), not separate
+        // input and output totals. Count the increase against the token caps
+        // the team actually set, and record it in `input_tokens` otherwise.
+        let kinds: Vec<LimitKind> =
+            match (limits.caps.input_tokens.is_some(), limits.caps.output_tokens.is_some()) {
+                (true, true) => vec![LimitKind::InputTokens, LimitKind::OutputTokens],
+                (true, false) | (false, false) => vec![LimitKind::InputTokens],
+                (false, true) => vec![LimitKind::OutputTokens],
+            };
+        for kind in kinds {
+            if let Err(error) = limits.reserve(kind, increase as f64) {
+                let mut held = lock(&self.over_budget);
+                if held.is_none() {
+                    *held = Some(format!("the team's token budget was reached: {error}"));
+                }
+                break;
+            }
+        }
+    }
+
     /// Apply the parts of an update that belong to the shared branch, not to
     /// the Transcript. The client has already remembered a config answer here.
     fn observe(&self, session: &str, update: &SessionUpdate, cursor: Option<Origin>) {
         if let Some(usage) = usage_of(update) {
+            self.saw_usage.store(true, Ordering::Release);
+            self.record_usage(usage.used);
             with_session_talk(&self.memory, &self.run_id, session, |talk| {
                 talk.current_mut().usage = Some(TalkUsage { used: usage.used, size: usage.size });
             });
@@ -479,6 +567,8 @@ struct Opening {
     note: Option<String>,
     /// The actual first prompt when a new session got the history as text.
     prompt: Option<String>,
+    /// A brand-new session: role instructions go ahead of its first prompt.
+    fresh: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -519,6 +609,10 @@ impl AcpJob {
             client: Mutex::new(Weak::new()),
             session: Mutex::new(String::new()),
             can_fork: AtomicBool::new(false),
+            limits: self.order.usage_limits.clone(),
+            last_used: Mutex::new(0),
+            saw_usage: AtomicBool::new(false),
+            over_budget: Mutex::new(None),
         });
         let control = registration.control().clone();
         // Before the program starts, which may take a while or fail.
@@ -530,7 +624,7 @@ impl AcpJob {
                     workspace,
                     self.order.preset.label(),
                     Some(&control),
-                    None,
+                    self.order.parent_control.as_ref(),
                     move |line| waiting.status(line),
                     control.stopped(),
                 )
@@ -579,6 +673,13 @@ impl AcpJob {
                 if let Some(note) = ending.note {
                     line = format!("{line} {note}");
                 }
+                let token_budget = self.order.usage_limits.as_ref().is_some_and(|limits| {
+                    limits.caps.input_tokens.is_some() || limits.caps.output_tokens.is_some()
+                });
+                if token_budget && !ears.saw_usage() {
+                    line.push_str(" The agent did not report token use.");
+                }
+                line.push_str(&format!(" Worked in {}.", self.order.cwd.display()));
                 if !waiting.is_empty() && !cleared {
                     line.push_str(" Your waiting message goes out with the next run.");
                 }
@@ -600,7 +701,8 @@ impl AcpJob {
                 let outputs = Outputs::new()
                     .with(RESPONSE_PORT, json!(ending.turn.text))
                     .with(SESSION_PORT, json!(ending.session))
-                    .with(EVENTS_PORT, said);
+                    .with(EVENTS_PORT, said)
+                    .with(WORKERS_OUT_PORT, self.order.workers_in.clone());
                 live.finish(DetachedOutcome::Complete {
                     outputs,
                     pulses: vec![(DONE_PORT.to_string(), json!(true))],
@@ -661,14 +763,20 @@ impl AcpJob {
             },
             () = control.stopped() => return Ok(Ending::before_it_began()),
         };
-        let Opening { mut connection, note, prompt } = opened;
+        let Opening { mut connection, note, prompt, fresh } = opened;
         ears.use_connection(&connection);
         let mut notes: Vec<String> = note.into_iter().collect();
         let mut text = prompt.unwrap_or_else(|| self.order.prompt.clone());
+        if fresh {
+            let instructions = self.order.role.instructions.trim();
+            if !instructions.is_empty() {
+                text = format!("{instructions}\n\n{text}");
+            }
+        }
         let mut said = self.order.prompt.clone();
         loop {
             notes.extend(self.aim(&mut connection).await?);
-            ears.status(format!("{} is working…", self.order.preset.label()));
+            ears.status(format!("{} is working in {}…", self.order.preset.label(), self.order.cwd.display()));
             ears.doing("working");
             ears.place();
             // A turn that fails takes its connection with it: the next run
@@ -716,7 +824,7 @@ impl AcpJob {
         let client = match kept.as_ref() {
             Some(connection) => connection.client.clone(),
             None => {
-                ears.status(format!("Starting {}…", order.preset.label()));
+                ears.status(format!("Starting {} in {}…", order.preset.label(), order.cwd.display()));
                 ears.doing("starting");
                 Arc::new(AcpClient::connect(order.spec.clone()).await.map_err(|error| error.message)?)
             }
@@ -760,7 +868,7 @@ impl AcpJob {
             let choices = client.choices(&connection.session);
             self.commit_session(&connection.session, &choices, route);
             lock(&self.memory).tools_report = connection.tools_report.clone();
-            return Ok(Opening { connection, note: None, prompt: None });
+            return Ok(Opening { connection, note: None, prompt: None, fresh: false });
         }
 
         let (opened, started) = match opened {
@@ -793,7 +901,7 @@ impl AcpJob {
         let note = prompt
             .as_ref()
             .map(|_| "It started a new session and got the conversation so far as text.".to_string());
-        Ok(Opening { connection, note, prompt })
+        Ok(Opening { connection, note, prompt, fresh: route == SessionRoute::New })
     }
 
     /// Mount the Silk toolset for a new session and start its local MCP server.
@@ -814,7 +922,7 @@ impl AcpJob {
             self.order.role.clone(),
             self.order.toolset.clone(),
             self.order.role_value.clone(),
-            Vec::new(),
+            self.order.decision_chain.clone(),
             true,
         )
         .await
@@ -945,6 +1053,7 @@ impl AcpJob {
             cut: watch::Sender::new(false),
             refused: AtomicBool::new(false),
             name: self.order.preset.label(),
+            chain: self.order.decision_chain.clone(),
         });
         // Only the person's new message contributes pictures. Any fallback
         // history before it stays plain text, including old picture references.
@@ -973,6 +1082,9 @@ impl AcpJob {
                     if let Some(bridge) = &connection.tools {
                         bridge.end_run(&self.run_id.to_string());
                     }
+                    if let Some(message) = ears.budget_hit() {
+                        return Err(message);
+                    }
                     let turn = answer.map_err(|error| error.message)?;
                     let mut cut = cut.map(|(cut, _)| cut);
                     if cut.is_none() && control.stop_level() > StopLevel::None {
@@ -987,6 +1099,14 @@ impl AcpJob {
                 _ = look.tick() => {}
             }
             ears.settled();
+            if let Some(message) = ears.budget_hit() {
+                let _ = connection.client.cancel(&connection.session);
+                questions.cut.send_replace(true);
+                if let Some(bridge) = &connection.tools {
+                    bridge.end_run(&self.run_id.to_string());
+                }
+                return Err(message);
+            }
             let now = Instant::now();
             if questions.open.load(Ordering::Acquire) == 0 {
                 worked += now - before;
