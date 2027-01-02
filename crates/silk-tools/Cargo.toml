@@ -26,6 +26,8 @@ ignore.workspace = true
 # flag. `tokio`'s `rt` above is what carries them off the async worker threads
 # (`spawn_blocking`), because gossamer's blocking paths own runtimes of their own.
 gossamer-web.workspace = true
+# A resumed download's one request, which must follow no redirect (`web.rs`).
+reqwest.workspace = true
 grep-searcher.workspace = true
 grep-regex.workspace = true
 similar.workspace = true

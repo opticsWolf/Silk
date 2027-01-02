@@ -10,8 +10,10 @@
 //! 2. role gate → `role_denied` (final, I4) and the `tool_denied` hook;
 //! 3. validation (`wrap_tool_validate`, then the JSON Schema) →
 //!    `validation_error` with `correct_schema`;
-//! 4. approval floor → ask through the run's `DecisionScope` unless a grant
-//!    covers the call; a `Floor::Load` or [`Tool::always_ask`] call always
+//! 4. approval floor → ask through the run's `DecisionScope` unless the tool
+//!    is rated [`Risk::Low`] or a grant covers the call (a low-risk tool that
+//!    says [`Tool::ask_despite_low_risk`] is asked about like any other); a
+//!    `Floor::Load` or [`Tool::always_ask`] call always
 //!    asks and stores no grant; no answer is a deny (D36);
 //! 5. stop check → every call not yet started after a stop or an interrupt
 //!    is `cancelled` (G8);
@@ -62,8 +64,10 @@ pub enum Floor {
 /// Ordered from safest to riskiest. A tool's default follows its
 /// [`Floor`]: read-only is low, mutating and external are medium, and process
 /// and load are high. A tool where that is wrong says its own level next to
-/// its definition. Risk is separate from asking: it never lowers a floor,
-/// bypasses a grant or changes a tool's own `check`.
+/// its definition. A low-risk call runs without a question, medium and high
+/// ones are asked about as their floor says. Risk never opens a
+/// [`Floor::Load`] or [`Tool::always_ask`] tool and never changes a tool's own
+/// `check`, the role gate, file permissions or hooks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Risk {
@@ -151,6 +155,11 @@ pub trait Tool: Send + Sync {
     fn always_ask(&self) -> bool {
         false
     }
+    /// A low-risk tool that is asked about all the same, until a grant covers
+    /// it. For steps a person wants to see, such as a commit.
+    fn ask_despite_low_risk(&self) -> bool {
+        false
+    }
     /// Whether the tool's own rules allow a call with *args*. Asked after the
     /// schema and before a person is: nobody should approve a call that is
     /// refused anyway.
@@ -190,6 +199,7 @@ pub struct FnTool {
     floor: Floor,
     risk: Option<Risk>,
     always_ask: bool,
+    ask_despite_low_risk: bool,
     check: Option<Check>,
     sequential: bool,
     timeout: Option<Duration>,
@@ -209,6 +219,7 @@ impl FnTool {
             floor: Floor::ReadOnly,
             risk: None,
             always_ask: false,
+            ask_despite_low_risk: false,
             check: None,
             sequential: false,
             timeout: None,
@@ -229,6 +240,12 @@ impl FnTool {
 
     pub fn always_ask(mut self) -> Self {
         self.always_ask = true;
+        self
+    }
+
+    /// Asked about although it is low risk ([`Tool::ask_despite_low_risk`]).
+    pub fn ask_despite_low_risk(mut self) -> Self {
+        self.ask_despite_low_risk = true;
         self
     }
 
@@ -276,6 +293,9 @@ impl Tool for FnTool {
     fn always_ask(&self) -> bool {
         self.always_ask
     }
+    fn ask_despite_low_risk(&self) -> bool {
+        self.ask_despite_low_risk
+    }
     fn check(&self, args: &Map<String, J>) -> Result<(), String> {
         self.check.as_ref().map_or(Ok(()), |check| check(args))
     }
@@ -320,7 +340,8 @@ pub trait SpillStore: Send + Sync {
     fn store(&self, call: &ToolCall, content: &str) -> Result<String, String>;
 }
 
-/// Which floors are asked about. Read-only calls never are.
+/// Which floors are asked about. Read-only calls never are, and neither is a
+/// tool rated [`Risk::Low`], unless it says [`Tool::ask_despite_low_risk`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApprovalPolicy {
     pub ask: BTreeSet<Floor>,
@@ -332,7 +353,7 @@ impl ApprovalPolicy {
         Self::default()
     }
 
-    /// Every call that is not read-only is asked about.
+    /// Every call that is neither read-only nor low risk is asked about.
     pub fn standard() -> Self {
         ApprovalPolicy { ask: [Floor::Mutating, Floor::External, Floor::Process].into_iter().collect() }
     }
@@ -912,9 +933,11 @@ impl ToolBox {
         if always_ask {
             self.grants.bar(&name);
         }
+        let passes = risk == Risk::Low && !tool.ask_despite_low_risk();
         if load
             || always_ask
-            || (self.approval.ask.contains(&floor)
+            || (!passes
+                && self.approval.ask.contains(&floor)
                 && !self.grants.covers_scoped(&self.project, &ctx.run_id, &name, floor))
         {
             let decision = self.ask(&call, floor, risk, ctx).await;

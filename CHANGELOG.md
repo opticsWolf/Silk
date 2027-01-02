@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.6 (2027-01-02)
 
 ### Added
 
@@ -75,6 +75,12 @@
   are medium; `git_push`, `run_python` and the Maturin builds are high. The
   tool lists in ToolBox, ToolSet and Role show the risk beside each name,
   and a question about a tool shows its risk.
+- **Low-risk tools run without a question.** Handing a task to a worker,
+  formatting and report-only checks no longer ask you; medium and high risk
+  ask as before. Commits and new branches are low risk but still ask, until
+  you allow them for the run or always. The Role's ceiling, file permissions
+  and hooks apply to every call as before, and what a worker does asks for
+  itself.
 - **A Role's *Highest risk* ceiling is enforced.** Tools above the ceiling
   are not offered to the model, and a call to one is refused with
   `role_denied` naming the tool's risk and the ceiling, without asking you
@@ -118,6 +124,12 @@
 
 ### Fixed
 
+- **A resumed download no longer follows redirects unchecked.** With
+  `resume: true`, `web_download` asked for the rest of the file in a way that
+  did not check where a redirect led, so a public address could have reached a
+  private one. It now continues only from the address itself and otherwise
+  downloads again over the checked path. A reply for another part of the file
+  is no longer appended either.
 - **Coding agents see Silk's tools on their first prompt.** A new, resumed or
   forked session waits up to 15 seconds for its agent to connect and list its
   tools; once the agent has listed them, it waits only about two seconds for the

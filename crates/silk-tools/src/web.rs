@@ -1129,28 +1129,53 @@ struct Downloaded {
     resumed: bool,
 }
 
+/// Ask the address itself for the bytes from *offset* on, following no
+/// redirect: where a redirect leads has not been checked. `None` when the
+/// server does anything but continue the file, so the caller takes the checked
+/// path from the start.
+fn continue_download(url: &str, offset: usize, max_bytes: usize) -> Result<Option<Downloaded>, String> {
+    let unfinished = |error: reqwest::Error| format!("the download did not finish: {error}");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("the download could not start: {error}"))?;
+    runtime.block_on(async {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs_f64(FETCH_TIMEOUT_SECONDS))
+            .build()
+            .map_err(unfinished)?;
+        let mut response = client
+            .get(url)
+            .header(reqwest::header::RANGE, format!("bytes={offset}-"))
+            .send()
+            .await
+            .map_err(unfinished)?;
+        let header = |name: reqwest::header::HeaderName| {
+            response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_string)
+        };
+        let continues = header(reqwest::header::CONTENT_RANGE)
+            .is_some_and(|range| range.trim().starts_with(&format!("bytes {offset}-")));
+        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT || !continues {
+            return Ok(None);
+        }
+        let content_type = header(reqwest::header::CONTENT_TYPE);
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(unfinished)? {
+            if bytes.len() + chunk.len() > max_bytes {
+                return Err(format!("the rest of the file is larger than the limit of {max_bytes} bytes."));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(Some(Downloaded { bytes, status: 206, final_url: url.to_string(), content_type, resumed: true }))
+    })
+}
+
 fn download(url: &str, offset: usize, max_bytes: usize) -> Result<Downloaded, String> {
     if offset > 0 {
-        // Resume: gossamer's ranged transport, with the caller's offset.
-        let (status, final_url, content_type, headers, body) = gossamer::downloader::download_range_bytes(
-            url,
-            offset,
-            None,
-            None,
-            FETCH_TIMEOUT_SECONDS,
-            max_bytes,
-        )
-        .map_err(|error| format!("the download did not finish: {error}"))?;
-        if !(200..300).contains(&status) {
-            return Err(format!("the server returned HTTP {status} for '{url}'."));
+        if let Some(rest) = continue_download(url, offset, max_bytes)? {
+            return Ok(rest);
         }
-        return Ok(Downloaded {
-            bytes: body,
-            resumed: status == 206,
-            status,
-            final_url,
-            content_type: content_type.or_else(|| headers.get("content-type").cloned()),
-        });
     }
     // The primary path: gossamer's SSRF-validated resource transport, which
     // re-checks every redirect hop.
@@ -1574,6 +1599,47 @@ pub fn web_tools(sb: Arc<Sandbox>) -> Vec<Arc<dyn Tool>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that gives every request *answer*, and counts them.
+    fn server(answer: String) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        (url, asked)
+    }
+
+    fn answer(head: &str, body: &str) -> String {
+        format!("HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    #[test]
+    fn a_resumed_download_follows_no_redirect() {
+        let (secret, asked) = server(answer("206 Partial Content\r\nContent-Range: bytes 3-8/9", "secret"));
+        let (url, _) = server(answer(&format!("302 Found\r\nLocation: {secret}"), ""));
+        assert!(continue_download(&url, 3, 100).unwrap().is_none());
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "the target was never asked");
+    }
+
+    #[test]
+    fn a_resumed_download_takes_only_the_rest_of_the_file() {
+        let (url, _) = server(answer("206 Partial Content\r\nContent-Range: bytes 3-8/9", "defghi"));
+        let rest = continue_download(&url, 3, 100).unwrap().expect("the rest");
+        assert_eq!((rest.bytes.as_slice(), rest.resumed), (b"defghi".as_slice(), true));
+        assert!(continue_download(&url, 3, 5).is_err(), "over the limit");
+        assert!(continue_download(&url, 4, 100).unwrap().is_none(), "another part of the file");
+        let (whole, _) = server(answer("200 OK", "abcdefghi"));
+        assert!(continue_download(&whole, 3, 100).unwrap().is_none(), "the server sent all of it");
+    }
 
     #[test]
     fn the_guard_refuses_before_any_socket_is_opened() {

@@ -23,8 +23,9 @@
 //! are. A delegation inherits the toolset's `wrap_tool_execute`, shows on its
 //! `tool_events`, and a role that does not permit `delegate` blocks delegation by
 //! design rather than by a second check. The floor is
-//! [`Floor::Mutating`](silk_core::toolbox::Floor): a delegation starts work, so it
-//! is asked about like one.
+//! [`Floor::Mutating`](silk_core::toolbox::Floor), because a delegation starts
+//! work, and the risk is low: handing work over needs no question, since each
+//! tool the worker uses passes its own gate and asks for itself.
 //!
 //! ## The three guards (D54, D55, D26)
 //!

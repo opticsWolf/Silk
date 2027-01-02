@@ -356,6 +356,11 @@ pub fn code_tools(client: CraieClient, env: CodeEnv) -> Vec<Arc<dyn Tool>> {
             if matches!(op.kind, OpKind::Apply | OpKind::Sync | OpKind::Reindex) {
                 tool = tool.sequential();
             }
+            if op.kind == OpKind::Apply {
+                // A commit or a new branch is low risk, and still a step the
+                // person wants to see.
+                tool = tool.ask_despite_low_risk();
+            }
             if op.kind == OpKind::Reindex {
                 tool = tool.timeout(REINDEX_TIMEOUT);
             }

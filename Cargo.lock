@@ -8496,7 +8496,7 @@ dependencies = [
 
 [[package]]
 name = "silk-acp"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -8516,7 +8516,7 @@ dependencies = [
 
 [[package]]
 name = "silk-cli"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -8537,7 +8537,7 @@ dependencies = [
 
 [[package]]
 name = "silk-core"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "async-trait",
  "blake3",
@@ -8555,7 +8555,7 @@ dependencies = [
 
 [[package]]
 name = "silk-gpui"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "gpui-kit",
  "lace-gpui",
@@ -8568,7 +8568,7 @@ dependencies = [
 
 [[package]]
 name = "silk-ledger"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -8584,7 +8584,7 @@ dependencies = [
 
 [[package]]
 name = "silk-mcp"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "async-trait",
  "axum",
@@ -8604,7 +8604,7 @@ dependencies = [
 
 [[package]]
 name = "silk-models"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8628,7 +8628,7 @@ dependencies = [
 
 [[package]]
 name = "silk-nodes"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -8655,7 +8655,7 @@ dependencies = [
 
 [[package]]
 name = "silk-okf"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "libc",
  "okfgraph",
@@ -8670,7 +8670,7 @@ dependencies = [
 
 [[package]]
 name = "silk-runtime"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "async-trait",
  "reqwest 0.13.5",
@@ -8690,7 +8690,7 @@ dependencies = [
 
 [[package]]
 name = "silk-sandbox"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "cap-primitives",
  "cap-std",
@@ -8708,7 +8708,7 @@ dependencies = [
 
 [[package]]
 name = "silk-tools"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "async-trait",
  "chrono",
@@ -8718,6 +8718,7 @@ dependencies = [
  "grep-searcher",
  "ignore",
  "regex",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -8734,7 +8735,7 @@ dependencies = [
 
 [[package]]
 name = "silk-weave"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "async-trait",
  "blake3",
@@ -8759,7 +8760,7 @@ dependencies = [
 
 [[package]]
 name = "silk-weave-plugin"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "serde_json",
  "silk-mcp",
@@ -8775,7 +8776,7 @@ dependencies = [
 
 [[package]]
 name = "silk-wire"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -11754,7 +11755,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.7.5"
+version = "0.7.6"
 
 [[package]]
 name = "xxhash-rust"

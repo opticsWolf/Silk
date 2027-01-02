@@ -116,7 +116,7 @@ async fn a_ceiling_filters_the_offered_tools_and_refuses_above_it_without_asking
     assert_eq!(ran.load(Ordering::SeqCst), 0, "the call above the ceiling never ran");
     assert!(events.try_recv().is_err(), "no decision event above the ceiling");
 
-    // A low-risk mutating tool is allowed by a low ceiling and still asks as before.
+    // A low-risk mutating tool is allowed by a low ceiling and asks nothing.
     let (mut ctx, _events) = BatchCtx::detached();
     ctx.role = gate;
     ctx.decisions = DecisionScope::new(answerer.clone());
@@ -131,7 +131,40 @@ async fn a_ceiling_filters_the_offered_tools_and_refuses_above_it_without_asking
         )
         .await;
     assert_eq!(result[0].result, "ok");
-    assert_eq!(answerer.0.load(Ordering::SeqCst), 1, "a low mutating tool still asks");
+    assert_eq!(answerer.0.load(Ordering::SeqCst), 0, "a low-risk tool is not asked about");
+}
+
+/// How many questions one call of *tool* asks.
+async fn questions(tool: Arc<dyn Tool>) -> usize {
+    let name = tool.name().to_string();
+    let mut toolbox = ToolBox::new().with(tool);
+    toolbox.approval = ApprovalPolicy::standard();
+    let answerer = Arc::new(Answered(AtomicUsize::new(0)));
+    let (mut ctx, _events) = BatchCtx::detached();
+    ctx.decisions = DecisionScope::new(answerer.clone());
+    let call = ToolCall { call_id: "c1".into(), tool_name: name, tool_args: Default::default() };
+    assert_eq!(toolbox.execute_batch(vec![call], &ctx).await[0].result, "ok");
+    answerer.0.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn low_risk_passes_and_everything_else_asks() {
+    let own = |floor: Floor, risk: Risk| {
+        FnTool::new("t", "t", json!({"type": "object"}), |_, _| async { Ok("ok".to_string()) })
+            .floor(floor)
+            .risk(risk)
+    };
+    for floor in [Floor::ReadOnly, Floor::Mutating, Floor::External, Floor::Process] {
+        assert_eq!(questions(own(floor, Risk::Low).arc()).await, 0, "{floor:?}");
+    }
+    for floor in [Floor::Mutating, Floor::External, Floor::Process] {
+        for risk in [Risk::Medium, Risk::High] {
+            assert_eq!(questions(own(floor, risk).arc()).await, 1, "{floor:?} {risk}");
+        }
+    }
+    assert_eq!(questions(own(Floor::Load, Risk::Low).arc()).await, 1, "loading code always asks");
+    assert_eq!(questions(own(Floor::External, Risk::Low).always_ask().arc()).await, 1);
+    assert_eq!(questions(own(Floor::Mutating, Risk::Low).ask_despite_low_risk().arc()).await, 1);
 }
 
 #[tokio::test]

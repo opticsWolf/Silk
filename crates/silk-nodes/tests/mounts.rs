@@ -1474,8 +1474,7 @@ fn an_orchestrator_worker_mounts_mcp_and_calls_it_before_answering() {
     });
     let (outputs, displays, _) = completed(outcome);
     assert_eq!(said(outputs.get(agent::RESPONSE_PORT).expect("response")), "parent done");
-    assert_eq!(asked.len(), 1, "delegation asks once: {asked:?}");
-    assert_eq!(asked[0].tool, orchestrator::DELEGATE);
+    assert!(asked.is_empty(), "handing a task over asks nothing: {asked:?}");
     assert!(worker.history_text(1).contains("worker echo"), "{}", worker.history_text(1));
     assert!(parent.history_text(1).contains("worker answer"), "{}", parent.history_text(1));
     let events = live.streams(agent::EVENTS_PORT);
