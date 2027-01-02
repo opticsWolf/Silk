@@ -23,6 +23,11 @@ use crate::util::object;
 /// The tool's name, as a toolbox tick names it.
 pub const ASK_USER: &str = "ask_user";
 
+/// How long a question may wait for a person. Like `delegate`, a question is
+/// not cut by the general five-minute tool limit: a person may be away for
+/// hours. Stop still ends the wait at once.
+pub const ASK_USER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
 /// The `ask_user` tool over the run's decision scope.
 pub fn ask_user() -> Arc<dyn Tool> {
     FnTool::new(
@@ -90,6 +95,7 @@ pub fn ask_user() -> Arc<dyn Tool> {
     )
     .floor(Floor::ReadOnly)
     .risk(Risk::Low)
+    .timeout(ASK_USER_TIMEOUT)
     .arc()
 }
 
@@ -180,6 +186,8 @@ mod tests {
         assert_eq!(tool.floor(), Floor::ReadOnly);
         assert_eq!(tool.risk(), Risk::Low);
         assert!(!tool.always_ask());
+        assert_eq!(tool.timeout(), Some(ASK_USER_TIMEOUT), "a person may be away for hours");
+        assert_eq!(ASK_USER_TIMEOUT, std::time::Duration::from_secs(24 * 3600));
         assert!(tool.description().contains("Bundle related items"));
         assert!(tool.description().contains("never use it to approve"));
     }

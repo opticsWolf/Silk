@@ -11,7 +11,9 @@
   without ending the run, and a stop withdraws it. A declined or unanswered
   question is never treated as a yes to anything, and only an answer from a
   host that announced it supports typed answers is asked at all. An older host
-  never receives a question.
+  never receives a question. A question is not cut by the five-minute tool
+  limit: like delegation, it may wait up to a day for a person, and Stop still
+  ends the wait at once.
 - **Nodes carry their titles into a run, and worker runs have unique ids.** A
   host may send `$title` beside `$uid`; it is cleaned, bounded and shown only,
   never used to find a node, worker or run, and an old host's missing title
