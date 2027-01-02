@@ -186,6 +186,21 @@ impl Service {
                 .with_channel(Arc::clone(&channel))
                 .with_out(out.clone()),
         );
+        // One path for approvals and questions: every change to the decision
+        // registry refreshes the decisions display and waiting progress of the
+        // nodes that show it, even when no Decisions panel is open.
+        let weak_ui = Arc::downgrade(&agent_ui);
+        let mut changes = runtime.decisions.subscribe();
+        runtime.handle().spawn(async move {
+            loop {
+                let Some(ui) = weak_ui.upgrade() else { break };
+                ui.sync_decisions();
+                drop(ui);
+                if changes.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
         Service {
             inner: Arc::new(Inner {
                 runtime,
@@ -442,7 +457,7 @@ impl Service {
                         }
                     }
                 })));
-            let view: Arc<dyn LiveTarget> = if kinds::is_agent_kind(kind) {
+            let view: Arc<dyn LiveTarget> = if kinds::has_agent_view(kind) {
                 Arc::new(AgentUiView::new(
                     target.clone(),
                     &uid,
@@ -476,6 +491,9 @@ impl Service {
                     drop(slot);
                     out.send(&json!({"op": "detached", "instance": node.instance}), &[]);
                     target.open();
+                    // A decision may already be open if the run got that far
+                    // before its live slots landed.
+                    self.inner.agent_ui.sync_decisions();
                     return Ok(None);
                 }
                 Ok(ComputeOutcome::Done(outputs)) => {

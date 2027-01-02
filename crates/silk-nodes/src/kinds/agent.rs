@@ -135,6 +135,8 @@ pub const DONE_PORT: &str = "done";
 pub const STATUS_CONTROL: &str = "status";
 /// The decision display control.
 pub const DECISION_CONTROL: &str = "decision";
+/// What a run's progress says while a person is asked an approval or a question.
+pub const WAITING_TEXT: &str = "waiting for an answer";
 /// The chat control a delta is shown on (the renderer's own transcript).
 pub const CHAT_CONTROL: &str = "chat";
 
@@ -2750,7 +2752,7 @@ fn forward(live: &Arc<dyn DetachedLive>, event: &RunEvent, streamed: &mut String
             live.stream(EVENTS_PORT, wire_of(event));
         }
         StreamEvent::DecisionRequest { decision_id, kind, prompt: question, tool_name, tool_args, risk } => {
-            live.progress(0.0, Some("waiting for an answer"));
+            live.progress(0.0, Some(WAITING_TEXT));
             live.display(
                 DECISION_CONTROL,
                 json!({

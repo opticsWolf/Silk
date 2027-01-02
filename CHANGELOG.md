@@ -13,14 +13,20 @@
   host that announced it supports typed answers is asked at all. An older host
   never receives a question. A question is not cut by the five-minute tool
   limit: like delegation, it may wait up to a day for a person, and Stop still
-  ends the wait at once.
+  ends the wait at once. While an approval or a question is open, the node
+  shows it is waiting — its Decisions display names the question and its
+  progress says so — and clears both when it is answered, declined, withdrawn
+  or stopped; a question never appears as an Allow/Deny approval control.
 - **Nodes carry their titles into a run, and worker runs have unique ids.** A
   host may send `$title` beside `$uid`; it is cleaned, bounded and shown only,
   never used to find a node, worker or run, and an old host's missing title
   falls back to the agent or worker name. The chain shown on an approval or
   question names each titled node, from the root through each delegated worker.
   A worker run is now `delegate-<parent run id>-<worker>`, so two teams can run
-  the same worker side by side and Stop reaches only the right one.
+  the same worker side by side and Stop reaches only the right one. An approval
+  or question raised by a delegated worker belongs to the nearest node above
+  it, so the lead node shows waiting and filtering the Decisions list by that
+  node includes the worker's request.
 - **Tools have risk levels.** Every tool is *low*, *medium* or *high* risk.
   By default a tool follows its approval floor: read-only is low, writing
   files and reaching the web are medium, running programs and loading code

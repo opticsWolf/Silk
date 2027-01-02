@@ -263,9 +263,29 @@ pub fn question_owner(runtime: &SilkRuntime, request: &silk_core::QuestionReques
 }
 
 fn run_owner(runtime: &SilkRuntime, run_id: &str, fallback_agent: Option<String>) -> (String, String) {
-    let run = runtime.runs.get(&RunId::from(run_id.to_string())).map(|run| run.snapshot());
-    let uid = run.as_ref().and_then(|run| run.node.clone()).unwrap_or_else(|| run_id.to_string());
-    let agent = run
+    let run = runtime.runs.get(&RunId::from(run_id.to_string()));
+    let snapshot = run.as_ref().map(|run| run.snapshot());
+    let mut uid = snapshot.as_ref().and_then(|run| run.node.clone());
+    if uid.is_none() {
+        // A delegated worker has no node of its own: its work belongs to the
+        // nearest run above it that has one, so the lead shows the wait and
+        // filtering the list by the lead's uid includes it.
+        let mut ancestor = run.as_ref().and_then(|run| run.control().parent());
+        while let Some(control) = ancestor {
+            let next = control.parent();
+            if let Some(owner) =
+                runtime.runs.list().into_iter().find(|candidate| candidate.control().same(&control))
+            {
+                if let Some(node) = owner.snapshot().node {
+                    uid = Some(node);
+                    break;
+                }
+            }
+            ancestor = next;
+        }
+    }
+    let uid = uid.unwrap_or_else(|| run_id.to_string());
+    let agent = snapshot
         .as_ref()
         .map(|run| run.agent.clone())
         .filter(|agent| !agent.is_empty())

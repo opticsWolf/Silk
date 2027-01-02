@@ -21,11 +21,12 @@
 //! ([`silk_ledger::PreviewCache`]).
 //!
 //! [`AgentUiView`] sits between an agent's coalescer and its frame target:
-//! streamed chat text is mirrored onto the `transcript` port, each tool call and
-//! result becomes a transcript entry, and a decision request republishes the
+//! streamed chat text is mirrored onto the `transcript` port and each tool call
+//! and result becomes a transcript entry. The service watches the decision
+//! registry's change signal so an open approval or question republishes the
 //! node's pending list on the `decisions` display.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -210,6 +211,9 @@ pub struct AgentUi {
     first_options: Mutex<VecDeque<(String, String, String)>>,
     /// Files the composer has not finished sending.
     uploads: Mutex<VecDeque<Upload>>,
+    /// The pending list last shown for each node, so the decisions display and
+    /// waiting progress are only sent when something changed.
+    decision_pending: Mutex<BTreeMap<String, Vec<ui::DecisionRequest>>>,
     /// The host, for `node.trigger` when a real document `$uid` is known.
     pub channel: Option<Arc<ControlChannel>>,
     /// The protocol frame writer, for emitting `set_state` when `pulse_run`
@@ -230,6 +234,7 @@ impl AgentUi {
             first_prompts: Mutex::default(),
             first_options: Mutex::default(),
             uploads: Mutex::default(),
+            decision_pending: Mutex::default(),
             channel: None,
             out: None,
         }
@@ -1005,22 +1010,77 @@ impl AgentUi {
         Ok(DecisionList { decisions: self.decisions(params.uid.as_deref()) })
     }
 
-    /// Send the owner's `decisions` display again after an answer.
-    fn flush_decisions(&self, uid: &str) {
+    /// Send each live node its `decisions` display and waiting progress when
+    /// its pending list changed. The registry's change signal calls this for
+    /// approvals and questions alike, so an open question shows on the node
+    /// and clears at once when answered, declined, withdrawn or stopped.
+    pub fn sync_decisions(&self) {
+        let mut live = BTreeSet::new();
+        for node in self.nodes.all() {
+            let (coalescer, view) = {
+                let slot = node.live();
+                (slot.coalescer.clone(), slot.view.clone())
+            };
+            if coalescer.is_none() && view.is_none() {
+                self.decision_pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&node.uid);
+                continue;
+            }
+            live.insert(node.uid.clone());
+            let pending = decisions_of(&self.runtime, &self.blobs, Some(&node.uid));
+            let changed = {
+                let mut last = self.decision_pending.lock().unwrap_or_else(|e| e.into_inner());
+                if last.get(&node.uid) == Some(&pending) {
+                    false
+                } else {
+                    last.insert(node.uid.clone(), pending.clone());
+                    true
+                }
+            };
+            if changed {
+                self.show_decisions(&node.uid, &coalescer, &view, pending);
+            }
+        }
+        self.decision_pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|uid, _| live.contains(uid));
+    }
+
+    /// Send node *uid*'s `decisions` display and waiting progress now, even if
+    /// its pending list looks unchanged, for an answer that races the watcher.
+    pub fn refresh_decisions(&self, uid: &str) {
         let Some(node) = self.nodes.by_uid(uid) else { return };
         let (coalescer, view) = {
-            let live = node.live();
-            (live.coalescer.clone(), live.view.clone())
+            let slot = node.live();
+            (slot.coalescer.clone(), slot.view.clone())
         };
-        if coalescer.is_some() || view.is_some() {
-            let event = DecisionsEvent { uid: uid.to_string(), pending: self.decisions(Some(uid)) };
-            let payload = serde_json::to_value(&event).unwrap_or(J::Null);
-            // Go through the coalescer when live so buffered chat text flushes
-            // strictly before this decisions frame.
-            if let Some(coalescer) = coalescer {
-                coalescer.display(ui::DECISIONS_DISPLAY, payload);
-            } else if let Some(view) = view {
-                view.display(ui::DECISIONS_DISPLAY, payload);
+        if coalescer.is_none() && view.is_none() {
+            return;
+        }
+        let pending = decisions_of(&self.runtime, &self.blobs, Some(uid));
+        self.decision_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(uid.to_string(), pending.clone());
+        self.show_decisions(uid, &coalescer, &view, pending);
+    }
+
+    fn show_decisions(
+        &self,
+        uid: &str,
+        coalescer: &Option<Arc<crate::live::CoalescingDetachedLive>>,
+        view: &Option<Arc<dyn crate::live::LiveTarget>>,
+        pending: Vec<ui::DecisionRequest>,
+    ) {
+        let event = DecisionsEvent { uid: uid.to_string(), pending: pending.clone() };
+        let payload = serde_json::to_value(&event).unwrap_or(J::Null);
+        let waiting = !pending.is_empty();
+        // Go through the coalescer when live so buffered chat text flushes
+        // strictly before this decisions frame.
+        if let Some(coalescer) = coalescer {
+            coalescer.display(ui::DECISIONS_DISPLAY, payload);
+            coalescer.set_waiting(waiting);
+        } else if let Some(view) = view {
+            view.display(ui::DECISIONS_DISPLAY, payload);
+            if waiting {
+                view.progress(0.0, Some(silk_nodes::kinds::agent::WAITING_TEXT));
             }
         }
     }
@@ -1052,8 +1112,9 @@ impl AgentUi {
                 format!("decision {} is no longer open", params.id),
             ));
         }
-        if let Some(uid) = owner {
-            self.flush_decisions(&uid);
+        match owner {
+            Some(uid) => self.refresh_decisions(&uid),
+            None => self.sync_decisions(),
         }
         Ok(Ack {})
     }
@@ -1074,8 +1135,9 @@ impl AgentUi {
             .map(|request| control::question_owner(&self.runtime, &request).0);
         match self.runtime.decisions.answer_question(&params.id, &answer) {
             Ok(()) => {
-                if let Some(uid) = owner {
-                    self.flush_decisions(&uid);
+                match owner {
+                    Some(uid) => self.refresh_decisions(&uid),
+                    None => self.sync_decisions(),
                 }
                 Ok(Ack {})
             }
@@ -1523,9 +1585,6 @@ impl LiveTarget for AgentUiView {
         let sent = self.inner.display(name, value);
         if let Some(text) = mirror {
             self.inner.stream(ui::TRANSCRIPT_PORT, text);
-        }
-        if name == silk_nodes::kinds::agent::DECISION_CONTROL {
-            self.inner.display(ui::DECISIONS_DISPLAY, self.decisions_event());
         }
         sent
     }
