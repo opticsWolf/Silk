@@ -60,9 +60,10 @@ use super::acp_session::{
 };
 use super::acp_team::{TeamSpec, WORKERS_OUT_PORT};
 use super::acp_told::{Heard, Told};
-use super::acp_tools::{StartedTools, ToolBridge, ToolReport};
+use super::acp_tools::{RunLender, StartedTools, ToolBridge, ToolReport};
 use super::agent::{CHAT_CONTROL, DECISION_CONTROL};
 use super::mount::ToolMount;
+use super::orchestrator::WorkerSpec;
 use super::talk::{Branch, Origin, SharedTalk, Talk, Usage as TalkUsage};
 
 /// How long starting the program and opening a session may take. The first start
@@ -79,8 +80,38 @@ const LOOK: Duration = Duration::from_millis(100);
 /// How long a tool call's arguments must be quiet to be shown.
 const SETTLED: Duration = Duration::from_millis(300);
 
+/// How long a new, resumed or forked session waits for its agent to connect to
+/// Silk's tool server and list its tools before the first prompt.
+pub const TOOLS_READY_WAIT: Duration = Duration::from_secs(15);
+
 /// What a question is answered with when its turn is over before the person was.
 const WITHDRAWN: &str = "the turn ended before this was answered";
+
+/// The team inputs that shape the delegated tools on a lead's tool server.
+/// The shared usage ceiling is not here: it is fresh per run and the tools
+/// read the current run's ceiling from the tool server.
+#[derive(Clone, Debug, PartialEq)]
+struct TeamFingerprint {
+    workers: Vec<WorkerSpec>,
+    depth: usize,
+    workspace: Option<Workspace>,
+}
+
+/// Everything that decides what a session's Silk tool server offers. When any
+/// of it changes between runs on a kept session, the old server is closed and
+/// the session is reopened with a new one.
+#[derive(Clone, Debug, PartialEq)]
+struct ToolsFingerprint {
+    wired: bool,
+    toolset: Value,
+    permissions: Value,
+    role: RoleSpec,
+    role_value: Value,
+    chain: Vec<String>,
+    workspace: Option<Workspace>,
+    team: Option<TeamFingerprint>,
+    conv_id: String,
+}
 
 /// One child process, and the session this run holds for this node.
 pub struct Connection {
@@ -97,6 +128,9 @@ pub struct Connection {
     /// connection closes it and its secret stops working.
     tools: Option<ToolBridge>,
     tools_report: Option<ToolReport>,
+    /// What the current tool server was built from, to notice a changed toolset,
+    /// role, permissions, workspace or team on the next run.
+    tools_fingerprint: ToolsFingerprint,
 }
 
 impl Connection {
@@ -107,6 +141,7 @@ impl Connection {
         opened: OpenedSession,
         tools: Option<ToolBridge>,
         tools_report: Option<ToolReport>,
+        tools_fingerprint: ToolsFingerprint,
     ) -> Self {
         Connection {
             client,
@@ -118,18 +153,26 @@ impl Connection {
             moved: false,
             tools,
             tools_report,
+            tools_fingerprint,
         }
     }
 
     /// Move the same process to another session. Everything belonging to the
     /// old session's initial state is reset.
-    fn use_session(&mut self, opened: OpenedSession, tools: Option<ToolBridge>, report: Option<ToolReport>) {
+    fn use_session(
+        &mut self,
+        opened: OpenedSession,
+        tools: Option<ToolBridge>,
+        report: Option<ToolReport>,
+        tools_fingerprint: ToolsFingerprint,
+    ) {
         self.session = opened.id;
         self.first_mode = opened.mode;
         self.first_choices = first_choices(&opened.choices);
         self.moved = false;
         self.tools = tools;
         self.tools_report = report;
+        self.tools_fingerprint = tools_fingerprint;
     }
 }
 
@@ -202,9 +245,11 @@ pub async fn close_memory(memory: &SharedMemory) {
     let Some(connection) = connection else { return };
     let Connection { client, tools, .. } = connection;
     drop(tools);
-    if let Ok(client) = Arc::try_unwrap(client) {
-        let _ = client.shutdown().await;
-    }
+    // `close` (not just dropping the handle) ends the command channel, waits
+    // for the driver, and the driver shuts the child down; it works through the
+    // shared handle, so any other clone of the `Arc` cannot keep the child
+    // alive. Dropping the last handle also ends it, but does not wait.
+    let _ = client.close().await;
 }
 
 /// Change the current branch only while *run* still owns it and *session* is
@@ -792,7 +837,10 @@ impl AcpJob {
             if next.is_empty() {
                 let session = connection.session.clone();
                 let mut memory = lock(&self.memory);
-                if self.is_current(&memory) && cut != Some(Cut::Stopped) {
+                // Stop only cancels the turn; the process and session stay open
+                // for the next run, like an interrupt. A turn that failed takes
+                // the connection with it on the error path below.
+                if self.is_current(&memory) {
                     memory.connection = Some(connection);
                 }
                 drop(memory);
@@ -806,11 +854,76 @@ impl AcpJob {
         }
     }
 
+    /// What the tool server for this run must be built from.
+    fn tools_fingerprint(&self) -> ToolsFingerprint {
+        let order = &self.order;
+        ToolsFingerprint {
+            wired: order.tools_wired,
+            toolset: order.toolset.clone(),
+            permissions: order.permissions.clone(),
+            role: order.role.clone(),
+            role_value: order.role_value.clone(),
+            chain: order.decision_chain.clone(),
+            workspace: order.workspace.clone(),
+            team: order.team.as_ref().map(|team| TeamFingerprint {
+                workers: team.workers.clone(),
+                depth: team.depth,
+                workspace: team.workspace.clone(),
+            }),
+            conv_id: self.branch.id.clone(),
+        }
+    }
+
+    /// Mount the Silk toolset for a new session and start its local MCP server.
+    async fn start_tools(
+        &self,
+        conv_id: &str,
+        live: Option<Arc<dyn DetachedLive>>,
+    ) -> Result<Option<StartedTools>, String> {
+        if !self.order.tools_wired {
+            return Ok(None);
+        }
+        let mut plan = ToolMount::from_toolset(&self.order.toolset);
+        if ports::truthy(&self.order.permissions) {
+            plan = plan.with_permissions(self.order.permissions.clone());
+        }
+        plan =
+            plan.resolve(self.order.workspace.clone()).map_err(|message| format!("'workspace' {message}"))?;
+        plan = plan.with_session(conv_id.to_string());
+        let lead_run = RunLender::default();
+        if let Some(team) = &self.order.team {
+            for tool in super::orchestrator::delegation_tools_for_lead(
+                Some(self.runtime.clone()),
+                team.workers.clone(),
+                team.depth,
+                team.limits.clone(),
+                live,
+                team.workspace.clone(),
+                lead_run.clone(),
+            ) {
+                plan = plan.with_extra(tool);
+            }
+        }
+        ToolBridge::start(
+            &self.runtime,
+            plan,
+            self.order.role.clone(),
+            self.order.toolset.clone(),
+            self.order.role_value.clone(),
+            self.order.decision_chain.clone(),
+            true,
+            lead_run,
+        )
+        .await
+        .map(Some)
+    }
+
     /// Open the session this branch needs. A compatible child process is kept
     /// while its `Connection.session` changes; an origin is not taken unless a
     /// fork, resume, or new session actually opened.
     async fn connection(&self, ears: &Ears) -> Result<Opening, String> {
         let order = &self.order;
+        let wanted = self.tools_fingerprint();
         let mut kept = {
             let mut memory = lock(&self.memory);
             if !self.is_current(&memory) {
@@ -823,7 +936,7 @@ impl AcpJob {
         }) {
             kept = None;
         }
-        let client = match kept.as_ref() {
+        let mut client = match kept.as_ref() {
             Some(connection) => connection.client.clone(),
             None => {
                 ears.status(format!("Starting {} in {}…", order.preset.label(), order.cwd.display()));
@@ -831,6 +944,18 @@ impl AcpJob {
                 Arc::new(AcpClient::connect(order.spec.clone()).await.map_err(|error| error.message)?)
             }
         };
+        let mut tools_changed = false;
+        if let Some(old) = kept.as_ref() {
+            if old.tools_fingerprint != wanted {
+                tools_changed = true;
+                // Close the old tool server and drop its secret, but keep the
+                // child process so the session can be reopened in it.
+                if let Some(old) = kept.take() {
+                    let Connection { client: same, .. } = old;
+                    client = same;
+                }
+            }
+        }
         let known = resume_of(&self.branch)
             .filter(|known| known.agent == order.agent() && known.cwd == order.cwd_text());
         let mut route = SessionRoute::New;
@@ -849,9 +974,16 @@ impl AcpJob {
                     }
                 }
             } else if let Some(known) = known {
-                if kept.as_ref().is_some_and(|connection| connection.session == known.session) {
+                if !tools_changed
+                    && kept.as_ref().is_some_and(|connection| connection.session == known.session)
+                {
                     route = SessionRoute::Reuse;
-                } else {
+                } else if !tools_changed || order.tools_wired {
+                    // A changed tool server is reloaded onto the same session
+                    // with `session/load` and the new server config; if the
+                    // agent refuses that, the fallback below opens a new session
+                    // and hands it the conversation as text. Removing the whole
+                    // toolset is never left to a load an agent could keep stale.
                     let started = self.start_tools(&self.branch.id, Some(ears.live.clone())).await?;
                     let mcp = mcp_servers(&started);
                     if let Ok(found) = client.resume_session_with_mcp(&known.session, &order.cwd, &mcp).await
@@ -885,7 +1017,14 @@ impl AcpJob {
             }
         };
         let (tools, report) = match started {
-            Some(started) => (Some(started.bridge), Some(started.report)),
+            Some(started) => {
+                let StartedTools { bridge, report, .. } = started;
+                let mut report = report;
+                if !bridge.wait_tools_listed(TOOLS_READY_WAIT).await {
+                    report.notes.push("The agent did not connect to Silk's tools.".to_string());
+                }
+                (Some(bridge), Some(report))
+            }
             None => (None, None),
         };
         let session = opened.id.clone();
@@ -893,10 +1032,12 @@ impl AcpJob {
         lock(&self.memory).tools_report = report.clone();
         let connection = match kept.take() {
             Some(mut connection) => {
-                connection.use_session(opened, tools, report);
+                connection.use_session(opened, tools, report, wanted);
                 connection
             }
-            None => Connection::new(client, order.spec.clone(), order.cwd.clone(), opened, tools, report),
+            None => {
+                Connection::new(client, order.spec.clone(), order.cwd.clone(), opened, tools, report, wanted)
+            }
         };
         let prompt = (route == SessionRoute::New && !self.branch.turns.is_empty())
             .then(|| conversation_text(&self.branch.turns, &self.order.prompt));
@@ -904,47 +1045,6 @@ impl AcpJob {
             .as_ref()
             .map(|_| "It started a new session and got the conversation so far as text.".to_string());
         Ok(Opening { connection, note, prompt, fresh: route == SessionRoute::New })
-    }
-
-    /// Mount the Silk toolset for a new session and start its local MCP server.
-    async fn start_tools(
-        &self,
-        conv_id: &str,
-        live: Option<Arc<dyn DetachedLive>>,
-    ) -> Result<Option<StartedTools>, String> {
-        if !self.order.tools_wired {
-            return Ok(None);
-        }
-        let mut plan = ToolMount::from_toolset(&self.order.toolset);
-        if ports::truthy(&self.order.permissions) {
-            plan = plan.with_permissions(self.order.permissions.clone());
-        }
-        plan =
-            plan.resolve(self.order.workspace.clone()).map_err(|message| format!("'workspace' {message}"))?;
-        plan = plan.with_session(conv_id.to_string());
-        if let Some(team) = &self.order.team {
-            for tool in super::orchestrator::delegation_tools_for_lead(
-                Some(self.runtime.clone()),
-                team.workers.clone(),
-                team.depth,
-                team.limits.clone(),
-                live,
-                team.workspace.clone(),
-            ) {
-                plan = plan.with_extra(tool);
-            }
-        }
-        ToolBridge::start(
-            &self.runtime,
-            plan,
-            self.order.role.clone(),
-            self.order.toolset.clone(),
-            self.order.role_value.clone(),
-            self.order.decision_chain.clone(),
-            true,
-        )
-        .await
-        .map(Some)
     }
 
     /// Record an opened session on the run's branch and publish its choices.
@@ -1062,7 +1162,13 @@ impl AcpJob {
     ) -> Result<(Turn, Option<Cut>), String> {
         let open = Arc::new(AtomicUsize::new(0));
         if let Some(bridge) = &connection.tools {
-            bridge.set_run(self.run_id.to_string(), control.clone(), open.clone(), Some(ears.live.clone()));
+            bridge.set_run(
+                self.run_id.to_string(),
+                control.clone(),
+                open.clone(),
+                Some(ears.live.clone()),
+                self.order.usage_limits.clone(),
+            );
         }
         let questions = Arc::new(Questions {
             inbox: self.runtime.decisions.clone(),

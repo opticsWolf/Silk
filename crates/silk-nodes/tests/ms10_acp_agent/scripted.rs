@@ -229,6 +229,30 @@ impl McpClient {
             return Ok(value.get("result").cloned().unwrap_or(Value::Null));
         }
     }
+
+    /// List the tools, answer the server's `list_changed` notification, and
+    /// list again, the way a real MCP client refreshes its registry.
+    async fn list_tools_ready(&mut self) -> Result<Value, String> {
+        let first = self.request("tools/list", json!({})).await?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let mut line = String::new();
+                let read = self.lines.read_line(&mut line).await.map_err(|error| error.to_string())?;
+                if read == 0 {
+                    return Err("the bridge closed before the tool refresh".to_string());
+                }
+                let Ok(value) = serde_json::from_str::<Value>(line.trim()) else { continue };
+                if value.get("method").and_then(Value::as_str) == Some("notifications/tools/list_changed") {
+                    return Ok(());
+                }
+            }
+        })
+        .await
+        .map_err(|_| "the tool refresh notification did not come".to_string())??;
+        let second = self.request("tools/list", json!({})).await?;
+        let _ = first;
+        Ok(second)
+    }
 }
 
 #[derive(Default)]
@@ -264,7 +288,11 @@ async fn open_mcp(
     }
     let mut clients = Vec::new();
     for server in &servers {
-        if let Ok(client) = McpClient::spawn(server, None).await {
+        if let Ok(mut client) = McpClient::spawn(server, None).await {
+            // Like a real agent: connect and list the tools during session
+            // setup, refresh when the server announces a change, so the first
+            // prompt already sees them.
+            let _ = client.list_tools_ready().await;
             clients.push(client);
         }
     }
@@ -361,6 +389,40 @@ async fn mcp_prompt(
         let accepted = McpClient::spawn(&config, None).await.is_ok();
         log.record(json!({"request": "mcp.secret", "kind": name, "accepted": accepted}));
         return if accepted { "accepted".into() } else { "refused".into() };
+    }
+    if name == "mcp-cancel-call" {
+        let (tool, args_text) = rest.split_once(char::is_whitespace).unwrap_or((rest, "{}"));
+        let args: Value = serde_json::from_str(args_text.trim()).unwrap_or(json!({}));
+        let mut held = sessions.lock().await;
+        let Some(entry) = held.get_mut(session) else { return "no mcp".into() };
+        let Some(client) = entry.clients.first_mut() else { return "no mcp".into() };
+        let id = json!(client.next);
+        client.next += 1;
+        let sent = client
+            .send(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": args},
+            }))
+            .await;
+        if let Err(error) = sent {
+            return format!("mcp-error: {error}");
+        }
+        // Give the call time to start its child before cancelling it.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let cancelled =
+            client.notify("notifications/cancelled", json!({"requestId": id, "reason": "test cancel"})).await;
+        log.record(json!({
+            "request": "mcp.cancel",
+            "session": session,
+            "tool": tool,
+            "cancelled": cancelled.is_ok(),
+        }));
+        return match cancelled {
+            Ok(()) => "cancelled".into(),
+            Err(error) => format!("mcp-error: {error}"),
+        };
     }
     format!("unknown mcp command: {name}")
 }

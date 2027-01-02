@@ -70,6 +70,12 @@ fn main() {
     a_worker_stays_single_and_others_run_in_parallel(&bench);
     a_missing_program_is_reported_plainly(&bench);
     a_worker_that_does_not_report_usage_says_so(&bench);
+    a_stopped_run_keeps_session(&bench, &root);
+    a_changed_tool_inputs_rebuild_server(&bench, &root);
+    a_reused_lead_uses_current_live_and_fresh_budget(&bench, &root);
+    a_tool_events_stream_and_drain(&bench, &root);
+    a_cancelled_delegation_stops_children(&bench, &root);
+    a_dropped_delegations_stop_children(&bench);
     let _ = session;
     drop(kernel);
     let report = runtime.shutdown_blocking().expect("the teardown runs outside a runtime");
@@ -1055,4 +1061,338 @@ fn a_lead_and_its_coding_agent_worker_share_a_worktree(bench: &Bench) {
     assert!(bench.runtime.decisions.is_empty());
     drop(lead);
     wait_processes_closed(&lead_log, 1);
+}
+
+fn a_stopped_run_keeps_session(bench: &Bench, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("stop-keeps-session.log");
+    let mut kernel = AcpAgentKernel::default();
+    let first = bench
+        .node(&log, r#"mcp-call write_file {"path":"stopped-keep.txt","content":"no"}"#)
+        .with("toolset", toolset(root, &["write_file"]))
+        .with("permissions", write_grant(root));
+    let live = bench.start(&mut kernel, &first);
+    let asked = bench.question(&live);
+    assert_eq!(asked.tool, "write_file");
+    bench.pulse(&mut kernel, json!({"action": "stop"}));
+    let (_, line, _) = ended(&live);
+    assert!(line.contains("was stopped"), "{line}");
+    assert!(bench.runtime.decisions.is_empty(), "the question was withdrawn");
+    assert!(!root.join("stopped-keep.txt").exists());
+
+    let second = bench
+        .node(&log, "mcp-list")
+        .with("toolset", toolset(root, &["write_file"]))
+        .with("permissions", write_grant(root));
+    let live = bench.start(&mut kernel, &second);
+    let (outputs, _, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("tools:"), "{response}");
+    let requests = scripted::requests(&log);
+    assert_eq!(requests.iter().filter(|row| row["request"] == "session/new").count(), 1);
+    assert_eq!(requests.iter().filter(|row| row["request"] == "session/load").count(), 0);
+    let prompts: Vec<&Value> = requests.iter().filter(|row| row["request"] == "session/prompt").collect();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0]["session"], prompts[1]["session"], "the stopped session stays open");
+    assert_eq!(prompts[0]["pid"], prompts[1]["pid"], "the same process serves the next run");
+    drop(kernel);
+    wait_processes_closed(&log, 1);
+}
+
+fn a_changed_tool_inputs_rebuild_server(bench: &Bench, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("changed-tools.log");
+    let mut kernel = AcpAgentKernel::default();
+    let base = bench
+        .node(&log, "mcp-list")
+        .with("toolset", toolset(root, &["write_file"]))
+        .with("permissions", write_grant(root));
+    let live = bench.start(&mut kernel, &base);
+    let (outputs, _, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("write_file"), "the tool is offered first: {response}");
+    let requests = scripted::requests(&log);
+    assert_eq!(requests.iter().filter(|row| row["request"] == "session/new").count(), 1);
+
+    let low = json!({"name": "low", "instructions": "", "selector": {"allow_all": true, "max_risk": "low"}});
+    let lowered = base.clone().with("role", low.clone());
+    let live = bench.start(&mut kernel, &lowered);
+    let (outputs, _, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(!response.contains("write_file"), "the lowered ceiling hides the tool: {response}");
+    let requests = scripted::requests(&log);
+    assert_eq!(requests.iter().filter(|row| row["request"] == "session/load").count(), 1);
+    assert_eq!(
+        requests.iter().filter(|row| row["request"] == "session/new").count(),
+        1,
+        "the kept process reopened the same session for the new server"
+    );
+
+    let call = lowered.with(PROMPT_PORT, r#"mcp-call write_file {"path":"changed.txt","content":"no"}"#);
+    let live = bench.start(&mut kernel, &call);
+    let (_, _, _) = ended(&live);
+    assert!(bench.runtime.decisions.is_empty(), "a ceiling refusal never asks");
+    assert!(!root.join("changed.txt").exists());
+    let requests = scripted::requests(&log);
+    let call = requests.iter().rev().find(|row| row["request"] == "mcp.call").expect("the refused call");
+    assert_eq!(call["error"], true, "{call}");
+    let text = call["text"].as_str().unwrap_or_default();
+    assert!(text.contains("role_denied") && text.contains("ceiling of low"), "{text}");
+    drop(kernel);
+    wait_processes_closed(&log, 1);
+
+    // Toolset removed and added again on the same conversation.
+    let log = tmp.path().join("toolset-toggle.log");
+    let mut toggle = AcpAgentKernel::default();
+    let plain = bench.node(&log, "plain");
+    let live = bench.start(&mut toggle, &plain);
+    let (outputs, _, _) = ended(&live);
+    assert_eq!(outputs.get("response").and_then(Value::as_str), Some("Ok"));
+
+    let with_tools = bench
+        .node(&log, "mcp-list")
+        .with("toolset", toolset(root, &["read_file"]))
+        .with("permissions", write_grant(root));
+    let live = bench.start(&mut toggle, &with_tools);
+    let (outputs, _, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("read_file"), "an added toolset is offered: {response}");
+    let requests = scripted::requests(&log);
+    assert_eq!(requests.iter().filter(|row| row["request"] == "session/load").count(), 1);
+    assert_eq!(requests.iter().filter(|row| row["request"] == "session/new").count(), 1);
+
+    let removed = bench.node(&log, "after remove");
+    let live = bench.start(&mut toggle, &removed);
+    let (outputs, line, _) = ended(&live);
+    assert_eq!(outputs.get("response").and_then(Value::as_str), Some("Ok"));
+    assert!(!line.contains("Silk tools mounted"), "removing the toolset closes the server: {line}");
+    let requests = scripted::requests(&log);
+    assert_eq!(
+        requests.iter().filter(|row| row["request"] == "session/new").count(),
+        2,
+        "removing the toolset falls back to a new session with history text"
+    );
+    assert_eq!(requests.iter().filter(|row| row["request"] == "session/load").count(), 1);
+
+    let added_again = bench
+        .node(&log, "mcp-list")
+        .with("toolset", toolset(root, &["read_file"]))
+        .with("permissions", write_grant(root));
+    let live = bench.start(&mut toggle, &added_again);
+    let (outputs, _, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("read_file"), "the toolset added again is offered: {response}");
+    let requests = scripted::requests(&log);
+    assert_eq!(requests.iter().filter(|row| row["request"] == "session/load").count(), 2);
+    assert_eq!(requests.iter().filter(|row| row["request"] == "session/new").count(), 2);
+    drop(toggle);
+    wait_processes_closed(&log, 1);
+}
+
+fn a_reused_lead_uses_current_live_and_fresh_budget(bench: &Bench, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let worker_log = tmp.path().join("reuse-worker.log");
+    let lead_log = tmp.path().join("reuse-lead.log");
+    let worker = describe_worker(bench, &worker_log, |inputs| {
+        inputs.with("worker_name", "worker-acp").with("description", "does the subtask")
+    });
+    let mut lead = AcpAgentKernel::default();
+    let inputs = bench
+        .node(&lead_log, r#"mcp-call delegate {"worker":"worker-acp","task":"do it"}"#)
+        .with("toolset", toolset(root, &["write_file", "read_file"]))
+        .with("permissions", write_grant(root))
+        .with("team", json!([worker]))
+        .with("max_depth", 2)
+        .with("budget", "output=1500");
+
+    let live = bench.start(&mut lead, &inputs);
+    let asked = bench.question(&live);
+    assert_eq!(asked.tool, "delegate");
+    assert!(bench.runtime.decisions.answer(&asked.id, Decision::AllowOnce));
+    let (outputs, _, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("Ok"), "{response}");
+    let first_events = live.streams("events");
+    assert!(
+        first_events.iter().any(|event| event["type"] == "worker.event" && event["worker"] == "worker-acp"),
+        "the first run sees its worker's events: {first_events:?}"
+    );
+
+    let live = bench.start(&mut lead, &inputs);
+    let asked = bench.question(&live);
+    assert_eq!(asked.tool, "delegate");
+    assert!(bench.runtime.decisions.answer(&asked.id, Decision::AllowOnce));
+    let (outputs, _, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("Ok"), "a fresh budget serves the second run: {response}");
+    let second_events = live.streams("events");
+    assert!(
+        second_events.iter().any(|event| event["type"] == "worker.event" && event["worker"] == "worker-acp"),
+        "the second run's live stream gets the worker's events: {second_events:?}"
+    );
+    let requests = scripted::requests(&lead_log);
+    assert_eq!(requests.iter().filter(|row| row["request"] == "session/new").count(), 1);
+    assert_eq!(requests.iter().filter(|row| row["request"] == "session/load").count(), 0);
+    wait_processes_closed(&worker_log, 2);
+    assert!(bench.runtime.runs.is_empty());
+    assert!(bench.runtime.decisions.is_empty());
+    drop(lead);
+    wait_processes_closed(&lead_log, 1);
+}
+
+fn a_tool_events_stream_and_drain(bench: &Bench, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("tool-events.log");
+    let mut kernel = AcpAgentKernel::default();
+    let inputs = bench
+        .node(&log, r#"mcp-call write_file {"path":"events.txt","content":"no"}"#)
+        .with("toolset", toolset(root, &["write_file"]))
+        .with("permissions", write_grant(root));
+    let live = bench.start(&mut kernel, &inputs);
+    let asked = bench.question(&live);
+    assert_eq!(asked.tool, "write_file");
+    until("the tool event streams while the call waits", || {
+        live.streams("events").iter().any(|event| event["type"] == "decision.request").then_some(())
+    });
+    bench.pulse(&mut kernel, json!({"action": "stop"}));
+    let (_, line, _) = ended(&live);
+    assert!(line.contains("was stopped"), "{line}");
+    let events = live.streams("events");
+    assert!(
+        events.iter().any(|event| event["type"] == "decision.request"),
+        "the event is drained on the stop exit too: {events:?}"
+    );
+    drop(kernel);
+    wait_processes_closed(&log, 1);
+}
+
+fn a_cancelled_delegation_stops_children(bench: &Bench, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let worker_log = tmp.path().join("cancel-worker.log");
+    let lead_log = tmp.path().join("cancel-lead.log");
+    let worker = describe_worker(bench, &worker_log, |inputs| {
+        inputs
+            .with("worker_name", "worker-acp")
+            .with("description", "asks and waits")
+            .with("toolset", toolset(root, &["write_file"]))
+            .with("permissions", write_grant(root))
+    });
+    let mut lead = AcpAgentKernel::default();
+    let inputs = bench
+        .node(&lead_log, r#"mcp-cancel-call delegate {"worker":"worker-acp","task":"ask-permission"}"#)
+        .with("toolset", toolset(root, &["write_file"]))
+        .with("permissions", write_grant(root))
+        .with("team", json!([worker]))
+        .with("max_depth", 2);
+    let live = bench.start(&mut lead, &inputs);
+    let asked = bench.question(&live);
+    assert_eq!(asked.tool, "delegate");
+    assert!(bench.runtime.decisions.answer(&asked.id, Decision::AllowOnce));
+    until("the worker started and asked", || {
+        scripted::requests(&worker_log)
+            .iter()
+            .any(|row| row["request"] == "session/prompt" && row["text"] == "ask-permission")
+            .then_some(())
+    });
+    let (outputs, _, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("cancelled"), "{response}");
+    let cancel = scripted::requests(&lead_log)
+        .into_iter()
+        .find(|row| row["request"] == "mcp.cancel")
+        .expect("the cancel notification was sent");
+    assert_eq!(cancel["cancelled"], true, "{cancel}");
+    wait_processes_closed(&worker_log, 1);
+    until("the cancelled delegation left nothing", || {
+        (bench.runtime.runs.is_empty() && bench.runtime.decisions.is_empty()).then_some(())
+    });
+    drop(lead);
+    wait_processes_closed(&lead_log, 1);
+}
+
+fn a_dropped_delegations_stop_children(bench: &Bench) {
+    let tmp = tempfile::tempdir().unwrap();
+    let make_ctx = || ToolCtx {
+        call_id: "c1".into(),
+        run_id: "lead-run".into(),
+        control: RunControl::new("lead"),
+        signals: Default::default(),
+    };
+
+    // Dropping a single delegate call cuts its child.
+    let single_log = tmp.path().join("drop-single.log");
+    let single = describe_worker(bench, &single_log, |inputs| inputs.with("worker_name", "solo"));
+    let roster = orchestrator::workers_of_value(&json!([single])).unwrap();
+    let tools = orchestrator::delegation_tools(
+        Some(bench.runtime.clone()),
+        roster,
+        2,
+        Arc::new(UsageLimits::unlimited()),
+        None,
+    );
+    let args = json!({"worker": "solo", "task": "ask-permission"}).as_object().unwrap().clone();
+    let ctx = make_ctx();
+    bench.runtime.handle().block_on(async {
+        let tool = tools[1].clone();
+        let handle = tokio::spawn(async move { tool.call(args, &ctx).await });
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if !bench.runtime.decisions.list().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the worker asked");
+        handle.abort();
+        let _ = handle.await;
+    });
+    wait_processes_closed(&single_log, 1);
+    until("the dropped delegate left nothing", || {
+        (bench.runtime.runs.is_empty() && bench.runtime.decisions.is_empty()).then_some(())
+    });
+
+    // Dropping a parallel delegation aborts every child it spawned.
+    let one_log = tmp.path().join("drop-one.log");
+    let two_log = tmp.path().join("drop-two.log");
+    let one = describe_worker(bench, &one_log, |inputs| inputs.with("worker_name", "one"));
+    let two = describe_worker(bench, &two_log, |inputs| inputs.with("worker_name", "two"));
+    let roster = orchestrator::workers_of_value(&json!([one, two])).unwrap();
+    let tools = orchestrator::delegation_tools(
+        Some(bench.runtime.clone()),
+        roster,
+        2,
+        Arc::new(UsageLimits::unlimited()),
+        None,
+    );
+    let args = json!({"tasks": [
+        {"worker": "one", "task": "ask-permission"},
+        {"worker": "two", "task": "ask-permission"},
+    ]})
+    .as_object()
+    .unwrap()
+    .clone();
+    let ctx = make_ctx();
+    bench.runtime.handle().block_on(async {
+        let tool = tools[2].clone();
+        let handle = tokio::spawn(async move { tool.call(args, &ctx).await });
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if bench.runtime.decisions.list().len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both workers asked");
+        handle.abort();
+        let _ = handle.await;
+    });
+    wait_processes_closed(&one_log, 1);
+    wait_processes_closed(&two_log, 1);
+    until("the dropped parallel delegation left nothing", || {
+        (bench.runtime.runs.is_empty() && bench.runtime.decisions.is_empty()).then_some(())
+    });
 }

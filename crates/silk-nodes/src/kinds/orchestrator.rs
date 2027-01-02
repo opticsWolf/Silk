@@ -65,6 +65,7 @@ use crate::registry::KindEntry;
 use crate::workspace;
 
 use super::acp_team::{self, AcpWorker};
+use super::acp_tools::RunLender;
 use super::agent::{self, AgentKernel};
 use super::hook_catalog;
 use super::model_wire;
@@ -336,6 +337,7 @@ impl OrchestratorKernel {
             cx.detached_live(),
             self.worker_engines.clone(),
             lead_workspace,
+            None,
         ));
         Ok(())
     }
@@ -403,10 +405,12 @@ pub fn delegation_tools(
     limits: Arc<UsageLimits>,
     live: Option<Arc<dyn DetachedLive>>,
 ) -> Vec<Arc<dyn Tool>> {
-    delegation_tools_with_engines(runtime, workers, depth, limits, live, None, None)
+    delegation_tools_with_engines(runtime, workers, depth, limits, live, None, None, None)
 }
 
-/// The delegation tools a coding-agent lead mounts on its MCP toolbox.
+/// The delegation tools a coding-agent lead mounts on its MCP toolbox. They
+/// read the current run's live stream and usage ceiling from *lead_run* on every
+/// call, so a kept session serves each run with that run's own budget and stream.
 pub(crate) fn delegation_tools_for_lead(
     runtime: Option<Arc<SilkRuntime>>,
     workers: Vec<WorkerSpec>,
@@ -414,10 +418,12 @@ pub(crate) fn delegation_tools_for_lead(
     limits: Arc<UsageLimits>,
     live: Option<Arc<dyn DetachedLive>>,
     workspace: Option<Workspace>,
+    lead_run: RunLender,
 ) -> Vec<Arc<dyn Tool>> {
-    delegation_tools_with_engines(runtime, workers, depth, limits, live, None, workspace)
+    delegation_tools_with_engines(runtime, workers, depth, limits, live, None, workspace, Some(lead_run))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn delegation_tools_with_engines(
     runtime: Option<Arc<SilkRuntime>>,
     workers: Vec<WorkerSpec>,
@@ -426,6 +432,7 @@ fn delegation_tools_with_engines(
     live: Option<Arc<dyn DetachedLive>>,
     engines: Option<agent::EngineFactory>,
     workspace: Option<Workspace>,
+    lead_run: Option<RunLender>,
 ) -> Vec<Arc<dyn Tool>> {
     let roster = Arc::new(workers);
     let mut tools: Vec<Arc<dyn Tool>> = Vec::with_capacity(DELEGATION_TOOLS.len());
@@ -451,6 +458,7 @@ fn delegation_tools_with_engines(
     let one_live = live.clone();
     let one_engines = engines.clone();
     let one_workspace = workspace.clone();
+    let one_lender = lead_run.clone();
     tools.push(
         FnTool::new(
             DELEGATE,
@@ -468,12 +476,18 @@ fn delegation_tools_with_engines(
             move |args, ctx| {
                 let workers = Arc::clone(&one);
                 let runtime = one_runtime.clone();
-                let limits = Arc::clone(&one_limits);
-                let live = one_live.clone();
+                let base_limits = Arc::clone(&one_limits);
+                let base_live = one_live.clone();
                 let engines = one_engines.clone();
                 let workspace = one_workspace.clone();
+                let lender = one_lender.clone();
                 async move {
                     let (worker, task) = one_task(&workers, &Value::Object(args))?;
+                    let limits = lender
+                        .as_ref()
+                        .and_then(RunLender::limits)
+                        .unwrap_or_else(|| Arc::clone(&base_limits));
+                    let live = lender.as_ref().and_then(RunLender::live).or_else(|| base_live.clone());
                     match runtime {
                         Some(runtime) => {
                             let scope = ChildScope {
@@ -505,6 +519,7 @@ fn delegation_tools_with_engines(
     let many_live = live;
     let many_engines = engines;
     let many_workspace = workspace;
+    let many_lender = lead_run;
     tools.push(
         FnTool::new(
             DELEGATE_PARALLEL,
@@ -533,10 +548,11 @@ fn delegation_tools_with_engines(
             move |args, ctx| {
                 let workers = Arc::clone(&many);
                 let runtime = many_runtime.clone();
-                let limits = Arc::clone(&many_limits);
-                let live = many_live.clone();
+                let base_limits = Arc::clone(&many_limits);
+                let base_live = many_live.clone();
                 let engines = many_engines.clone();
                 let workspace = many_workspace.clone();
+                let lender = many_lender.clone();
                 async move {
                     let Some(rows) = args.get("tasks").and_then(Value::as_array) else {
                         return Err(
@@ -558,10 +574,17 @@ fn delegation_tools_with_engines(
                              runtime, or answer the sub-tasks here."
                         ));
                     };
+                    let limits = lender
+                        .as_ref()
+                        .and_then(RunLender::limits)
+                        .unwrap_or_else(|| Arc::clone(&base_limits));
+                    let live = lender.as_ref().and_then(RunLender::live).or_else(|| base_live.clone());
                     // Each child is its own registered run, spawned together so
-                    // they overlap: a fan-out is not a queue.
-                    let mut handles = Vec::with_capacity(asked.len());
-                    for (worker, task) in &asked {
+                    // they overlap: a fan-out is not a queue. A JoinSet aborts
+                    // every child still running when this call is dropped
+                    // (cancelled, timed out or its bridge closed).
+                    let mut tasks = tokio::task::JoinSet::new();
+                    for (index, (worker, task)) in asked.iter().enumerate() {
                         let runtime = runtime.clone();
                         let workers = Arc::clone(&workers);
                         let limits = Arc::clone(&limits);
@@ -571,7 +594,7 @@ fn delegation_tools_with_engines(
                         let control = ctx.control.clone();
                         let run_id = ctx.run_id.clone();
                         let (worker, task) = (worker.clone(), task.clone());
-                        handles.push(tokio::spawn(async move {
+                        tasks.spawn(async move {
                             let ctx = silk_core::toolbox::ToolCtx {
                                 call_id: String::new(),
                                 run_id,
@@ -587,19 +610,25 @@ fn delegation_tools_with_engines(
                                 engines,
                                 workspace,
                             };
-                            run_child(scope, &ctx, &worker, &task).await
-                        }));
+                            (index, run_child(scope, &ctx, &worker, &task).await)
+                        });
                     }
-                    let mut answers = Vec::with_capacity(handles.len());
-                    for (index, handle) in handles.into_iter().enumerate() {
-                        let (worker, _) = &asked[index];
-                        let answer = match handle.await {
-                            Ok(Ok(answer)) => answer,
-                            Ok(Err(message)) => format!("{worker} failed: {message}"),
-                            Err(error) => format!("{worker} was cut: {error}"),
-                        };
-                        answers.push(format!("{worker}:\n{answer}"));
+                    let mut answers: Vec<Option<String>> = vec![None; asked.len()];
+                    while let Some(joined) = tasks.join_next().await {
+                        match joined {
+                            Ok((index, Ok(answer))) => {
+                                answers[index] = Some(format!("{}:\n{answer}", asked[index].0));
+                            }
+                            Ok((index, Err(message))) => {
+                                answers[index] = Some(format!("{} failed: {message}", asked[index].0));
+                            }
+                            Err(error) => {
+                                return Err(format!("a delegated worker was cut: {error}"));
+                            }
+                        }
                     }
+                    let answers: Vec<String> =
+                        answers.into_iter().map(|answer| answer.unwrap_or_default()).collect();
                     Ok(answers.join("\n\n"))
                 }
             },
@@ -720,6 +749,7 @@ async fn run_child(
             live.clone(),
             engines.clone(),
             plan.workspace.clone(),
+            None,
         ) {
             plan = plan.with_extra(tool);
         }

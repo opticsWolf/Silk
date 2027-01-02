@@ -77,6 +77,7 @@ fn main() {
         scenario("a client speaks the protocol to an external agent", speak()).await;
         scenario("choices, usage, cursors and forks", choices_usage_cursors_and_forks()).await;
         scenario("a launch that cannot start says so", a_bad_launch()).await;
+        scenario("close ends the child even with another handle", a_close_with_another_handle()).await;
     });
     println!("all ACP client scenarios passed");
 }
@@ -650,4 +651,18 @@ async fn a_bad_launch() {
     let refused = client.new_session(&cwd).await;
     assert!(refused.is_err(), "session/new needs a directory: {refused:?}");
     client.shutdown().await.expect("the child closes");
+}
+
+/// `close` goes through the shared state, so another `Arc` handle cannot keep
+/// the child alive while the caller waits for it to end.
+async fn a_close_with_another_handle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bye = tmp.path().join("bye");
+    let client = Arc::new(AcpClient::connect(peer_spec(&bye)).await.expect("the peer launches"));
+    let extra = client.clone();
+    assert!(extra.is_connected(), "both handles see the connected child");
+    client.close().await.expect("the connection and its child close cleanly");
+    wait_for("the child to see the EOF after close", || bye.exists()).await;
+    assert!(!extra.is_connected(), "every handle sees the closed client");
+    drop(extra);
 }

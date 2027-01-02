@@ -85,6 +85,27 @@
 
 ### Fixed
 
+- **Coding agents see Silk's tools on their first prompt.** A new, resumed or
+  forked session waits up to 15 seconds for its agent to connect and refresh its
+  tool list after the server announces a change; an agent that never connects
+  does not fail the run, and the status says so. When a kept session's toolset,
+  role ceiling, permissions, workspace or team changes, the old tool server is
+  closed and the session is reopened with the new one (`session/load`, or a new
+  session that receives the conversation as text), so a lowered ceiling hides
+  the tool and refuses calls on the next run.
+- **A kept coding-agent session follows the current run.** A reused lead's
+  delegation tools read that run's stream and shared budget, and workers spend a
+  fresh budget on each run.
+- **Delegated coding agents stop on every cut.** Cancelling a tool call through
+  MCP `notifications/cancelled`, a closed tool bridge, a time cut or a dropped
+  single or parallel delegation aborts the worker's program, tool server and
+  workspace turn; the same shutdown also closes a worker whose `Arc` is still
+  held elsewhere.
+- **Stop keeps the coding agent's process and session.** Stop still cancels the
+  running turn and its waiting tool calls, but the kept connection serves the
+  next run; a failed turn still drops it.
+- **Tool events stream while a call runs and drain on every exit**, including
+  Stop, cancel and a closed bridge.
 - **A lead no longer gives up on a worker after five minutes.** Delegated tasks
   ran under the general tool limit, also while the worker waited for your answer.
 - **An MCP server that was still starting is no longer lost.** The MCP Server

@@ -494,10 +494,13 @@ pub async fn run_delegated(
     sink.emit("status", format!("Working in {cwd_text}"));
     let job = AcpJob { runtime: runtime.clone(), order, memory: memory.clone(), run_id, branch };
     let sink_dyn: Arc<dyn DetachedLive> = sink.clone();
-    let running = job.run(registration, sink_dyn);
-    tokio::pin!(running);
+    // Declared before the pinned run so that if this future is dropped
+    // (cancelled, timed out or its bridge closed), the run is cut and any
+    // connection it left in memory is closed after the run future drops.
+    let mut cleanup = CloseOnDrop { memory: memory.clone(), run_control: run_control.clone(), armed: true };
+    let mut running = std::pin::pin!(job.run(registration, sink_dyn));
     let parent = ctx.control.clone();
-    let mut stop = Box::pin(parent.stopped());
+    let mut stop = std::pin::pin!(parent.stopped());
     let mut watched = false;
     loop {
         tokio::select! {
@@ -509,6 +512,7 @@ pub async fn run_delegated(
         }
     }
     // The fresh session's process, connection and tool-server port end here.
+    cleanup.armed = false;
     close_memory(&memory).await;
     drop(memory);
 
@@ -531,6 +535,34 @@ pub async fn run_delegated(
             }
         }
         DetachedOutcome::Failed { message } => Err(format!("'{worker_name}' failed: {message}")),
+    }
+}
+
+/// Cuts a delegated ACP run and closes its connection when a cancelled
+/// delegation future is dropped. A spawned cleanup task waits for the child's
+/// shutdown; the run future itself is dropped first (it is declared after this
+/// guard), so a connection left in memory is seen and closed here.
+struct CloseOnDrop {
+    memory: SharedMemory,
+    run_control: silk_core::RunControl,
+    armed: bool,
+}
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.run_control.request_stop(true);
+        let memory = self.memory.clone();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            let connection = lock_memory(&memory).connection.take();
+            drop(connection);
+            return;
+        };
+        handle.spawn(async move {
+            close_memory(&memory).await;
+        });
     }
 }
 

@@ -56,6 +56,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -688,9 +689,21 @@ struct Shared {
     choices: Mutex<HashMap<String, Vec<Choice>>>,
     /// Whether the initialize answer advertised `session.fork`.
     can_fork: Mutex<bool>,
+    /// Set by `AcpClient::close` so every clone of the handle stops the driver.
+    closed: AtomicBool,
+    stop: Arc<tokio::sync::Notify>,
 }
 
 impl Shared {
+    fn request_stop(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.stop.notify_one();
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
     fn live(&self, session: &str) -> Option<Arc<Live>> {
         lock(&self.live).get(session).cloned()
     }
@@ -1166,9 +1179,18 @@ async fn serve(cx: &ConnectionTo<Agent>, shared: &Shared, command: Command) {
             if *cancel.borrow_and_update() {
                 let _ = cx.send_notification(CancelNotification::new(ask.session.clone()));
             }
+            let stop = shared.stop.clone();
             let answered = loop {
+                if shared.is_stopped() {
+                    break None;
+                }
                 tokio::select! {
-                    answered = sending.as_mut() => break answered,
+                    answered = sending.as_mut() => break Some(answered),
+                    _ = stop.notified() => {
+                        if shared.is_stopped() {
+                            break None;
+                        }
+                    }
                     _ = cancel.changed() => {
                         // One notification per cancel: the agent ends the turn
                         // and answers `cancelled`, and asking twice would be a
@@ -1182,13 +1204,17 @@ async fn serve(cx: &ConnectionTo<Agent>, shared: &Shared, command: Command) {
             shared.detach(&ask.session);
             shared.close(&ask.session);
             let answer = match answered {
-                Ok(response) => Ok(Turn {
+                Some(Ok(response)) => Ok(Turn {
                     session_id: ask.session,
                     stop_reason: response.stop_reason,
                     text: live.said(),
                     updates: live.count(),
                 }),
-                Err(error) => Err(failed("session/prompt", error)),
+                Some(Err(error)) => Err(failed("session/prompt", error)),
+                // The handle closed while the turn was in flight; returning
+                // from the driver lets the SDK shut its child down instead of
+                // waiting on an answer that no one will read.
+                None => Err(AcpError::new("the ACP connection was closed")),
             };
             let _ = reply.send(answer);
         }
@@ -1255,8 +1281,22 @@ async fn drive(
                     return Err(error);
                 }
             }
-            while let Some(command) = commands.recv().await {
-                serve(&cx, &served, command).await;
+            let stop = served.stop.clone();
+            loop {
+                if served.is_stopped() {
+                    break;
+                }
+                tokio::select! {
+                    _ = stop.notified() => {
+                        if served.is_stopped() {
+                            break;
+                        }
+                    }
+                    command = commands.recv() => match command {
+                        Some(command) => serve(&cx, &served, command).await,
+                        None => break,
+                    },
+                }
             }
             Ok(())
         })
@@ -1282,6 +1322,9 @@ pub struct AcpClient {
     shared: Arc<Shared>,
     commands: Option<mpsc::UnboundedSender<Command>>,
     driver: Mutex<Option<tokio::task::JoinHandle<Result<(), AcpError>>>>,
+    /// The runtime the driver lives on, so a drop outside an async context can
+    /// still let it settle its child instead of aborting it abruptly.
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl std::fmt::Debug for AcpClient {
@@ -1323,9 +1366,13 @@ impl AcpClient {
         let answered = started.await;
         let Some(task) = starting.0.take() else { return Err(gone()) };
         match answered {
-            Ok(Ok(())) => {
-                Ok(AcpClient { spec, shared, commands: Some(commands), driver: Mutex::new(Some(task)) })
-            }
+            Ok(Ok(())) => Ok(AcpClient {
+                spec,
+                shared,
+                commands: Some(commands),
+                driver: Mutex::new(Some(task)),
+                runtime: Some(tokio::runtime::Handle::current()),
+            }),
             Ok(Err(error)) => {
                 let _ = task.await;
                 Err(error)
@@ -1546,30 +1593,75 @@ impl AcpClient {
     /// Whether this client is still connected: not shut down, and its program
     /// has not gone away.
     pub fn is_connected(&self) -> bool {
-        self.commands.as_ref().is_some_and(|commands| !commands.is_closed())
+        !self.shared.is_stopped() && self.commands.as_ref().is_some_and(|commands| !commands.is_closed())
+    }
+
+    /// Close the connection and the child with it, and report how it ended.
+    ///
+    /// Unlike dropping a handle, this works through the shared state and waits
+    /// for the driver, so the child is gone even when another `Arc` clone of
+    /// this client still exists. A turn still running is interrupted rather
+    /// than waited for; if the driver does not settle, it is aborted and the
+    /// SDK kills the child.
+    pub async fn close(&self) -> Result<(), AcpError> {
+        self.shared.request_stop();
+        let driver = self.driver.lock().unwrap_or_else(|error| error.into_inner()).take();
+        let Some(mut task) = driver else { return Ok(()) };
+        match tokio::time::timeout(CLOSE_WAIT, &mut task).await {
+            Ok(Ok(ended)) => ended,
+            Ok(Err(error)) => Err(AcpError::new(format!("the ACP driver stopped: {error}"))),
+            Err(_) => {
+                task.abort();
+                let _ = task.await;
+                Err(AcpError::new("the ACP driver did not close in time and was terminated"))
+            }
+        }
     }
 
     /// Close the connection and the child with it, and report how it ended.
     ///
     /// Dropping the client does the same thing without waiting; this is for a
     /// caller that has to know the child is gone before it returns.
-    pub async fn shutdown(mut self) -> Result<(), AcpError> {
-        self.commands = None;
-        let driver = self.driver.get_mut().unwrap_or_else(|error| error.into_inner()).take();
-        match driver {
-            None => Ok(()),
-            Some(task) => match task.await {
-                Ok(ended) => ended,
-                Err(error) => Err(AcpError::new(format!("the ACP driver stopped: {error}"))),
-            },
-        }
+    pub async fn shutdown(self) -> Result<(), AcpError> {
+        self.close().await
     }
 
     fn send(&self, command: Command) -> Result<(), AcpError> {
+        if self.shared.is_stopped() {
+            return Err(AcpError::new("the client was shut down"));
+        }
         let Some(commands) = &self.commands else {
             return Err(AcpError::new("the client was shut down"));
         };
         commands.send(command).map_err(|_| gone())
+    }
+}
+
+/// How long a closing driver gets to end its child gracefully before the task
+/// is aborted and the SDK kills it.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// End a driver task left by a dropped last handle: let it stop its child
+/// gracefully, then abort it so an unresponsive prompt cannot keep either the
+/// task or the child alive.
+async fn settle_driver(mut task: tokio::task::JoinHandle<Result<(), AcpError>>) {
+    if tokio::time::timeout(CLOSE_WAIT, &mut task).await.is_err() {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
+impl Drop for AcpClient {
+    fn drop(&mut self) {
+        self.shared.request_stop();
+        let driver = self.driver.lock().unwrap_or_else(|error| error.into_inner()).take();
+        let Some(task) = driver else { return };
+        match self.runtime.clone().or_else(|| tokio::runtime::Handle::try_current().ok()) {
+            Some(handle) => {
+                handle.spawn(settle_driver(task));
+            }
+            None => task.abort(),
+        }
     }
 }
 
@@ -2016,6 +2108,7 @@ mod tests {
             shared: Arc::new(Shared::default()),
             commands: None,
             driver: Mutex::new(None),
+            runtime: None,
         };
         lock(&client.shared.choices).insert("s1".to_string(), choices_of(&real_options()));
         let refused = futures::executor::block_on(client.set_choice("s1", "missing", "one")).unwrap_err();
@@ -2033,6 +2126,7 @@ mod tests {
             shared: Arc::new(Shared::default()),
             commands: None,
             driver: Mutex::new(None),
+            runtime: None,
         };
         let refused = futures::executor::block_on(client.set_mode("s1", "plan")).unwrap_err();
         assert_eq!(refused.message, "the agent has no mode 'plan'");
@@ -2205,6 +2299,7 @@ mod tests {
             shared: Arc::new(Shared::default()),
             commands: None,
             driver: Mutex::new(None),
+            runtime: None,
         };
         assert!(!client.can_fork());
         let dir = tempfile::tempdir().unwrap();

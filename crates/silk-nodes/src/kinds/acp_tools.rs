@@ -26,7 +26,7 @@ use serde_json::{json, Map as JsonMap, Value};
 use silk_acp::client::McpStdioServer;
 use silk_core::{
     Answerer, BatchCtx, Decision, DecisionRequest, DecisionScope, HookChain, RoleGate, RoleSpec, RunControl,
-    ToolRegistry,
+    ToolRegistry, UsageLimits,
 };
 use silk_mcp::bridge::{BRIDGE_FLAG, TOKEN_ENV};
 use silk_runtime::{DecisionRegistry, SilkRuntime};
@@ -107,6 +107,7 @@ struct RunState {
     hooks: Arc<HookChain>,
     open: Arc<AtomicUsize>,
     live: Option<Arc<dyn DetachedLive>>,
+    limits: Option<Arc<UsageLimits>>,
     /// Set when the run ends so any call still waiting answers with a clear
     /// cancellation instead of hanging the coding agent.
     cancel: watch::Sender<bool>,
@@ -115,6 +116,52 @@ struct RunState {
 impl Drop for RunState {
     fn drop(&mut self) {
         let _ = self.cancel.send(true);
+    }
+}
+
+/// A shared look at the run currently lent by a tool server. Delegation tools
+/// mounted once on a kept session read this on every call, so a later run's
+/// worker events go to its own live stream and its workers spend its own fresh
+/// budget instead of the budget of the run that first opened the session.
+#[derive(Clone, Default)]
+pub struct RunLender {
+    run: Arc<Mutex<Option<Arc<RunState>>>>,
+}
+
+impl RunLender {
+    fn current(&self) -> Option<Arc<RunState>> {
+        lock(&self.run).clone()
+    }
+
+    fn lend(&self, state: Arc<RunState>) {
+        let old = lock(&self.run).replace(state);
+        drop(old);
+    }
+
+    fn end(&self, run_id: &str) {
+        let ended = {
+            let mut held = lock(&self.run);
+            if held.as_ref().is_some_and(|run| run.run_id == run_id) {
+                held.take()
+            } else {
+                None
+            }
+        };
+        drop(ended);
+    }
+
+    fn take(&self) -> Option<Arc<RunState>> {
+        lock(&self.run).take()
+    }
+
+    /// The current run's live stream, when one is lent.
+    pub fn live(&self) -> Option<Arc<dyn DetachedLive>> {
+        self.current().and_then(|run| run.live.clone())
+    }
+
+    /// The current run's shared usage ceiling, when one is lent.
+    pub fn limits(&self) -> Option<Arc<UsageLimits>> {
+        self.current().and_then(|run| run.limits.clone())
     }
 }
 
@@ -127,24 +174,22 @@ struct Shared {
     chain: Vec<String>,
     use_inbox: bool,
     secret: Secret,
-    run: Mutex<Option<Arc<RunState>>>,
+    run: RunLender,
+    /// Counts authenticated `tools/list` requests. A new, resumed or forked
+    /// session waits for the second list before its first prompt: some agents
+    /// (OpenCode) return from `session/new` before their MCP servers connect,
+    /// miss the first tool-changed event, and are refreshed by a
+    /// `notifications/tools/list_changed` sent after the first list.
+    tools_lists: watch::Sender<u32>,
 }
 
 impl Shared {
     fn run(&self) -> Option<Arc<RunState>> {
-        lock(&self.run).clone()
+        self.run.current()
     }
 
     fn end_run(&self, run_id: &str) {
-        let ended = {
-            let mut held = lock(&self.run);
-            if held.as_ref().is_some_and(|run| run.run_id == run_id) {
-                held.take()
-            } else {
-                None
-            }
-        };
-        drop(ended);
+        self.run.end(run_id);
     }
 }
 
@@ -173,7 +218,7 @@ impl Drop for ToolBridge {
         for connection in lock(&self.connections).drain(..) {
             connection.abort();
         }
-        if let Some(run) = lock(&self.shared.run).take() {
+        if let Some(run) = self.shared.run.take() {
             drop(run);
         }
     }
@@ -182,6 +227,7 @@ impl Drop for ToolBridge {
 impl ToolBridge {
     /// Start the listener for a newly opened session that has already been
     /// mounted. The bridge's secret is new for this session.
+    #[allow(clippy::too_many_arguments)]
     pub async fn start(
         runtime: &Arc<SilkRuntime>,
         plan: ToolMount,
@@ -190,12 +236,14 @@ impl ToolBridge {
         role_value: Value,
         chain: Vec<String>,
         use_inbox: bool,
+        lead_run: RunLender,
     ) -> Result<StartedTools, String> {
         let mounted = mount::mount(Some(runtime), &plan).await;
         mount::apply_mounted_role(&mut role, &mounted.mcp_tools);
         let report =
             ToolReport { wired: true, count: mounted.toolbox.names().len(), notes: mounted.mcp_notes };
         let secret = Secret::new()?;
+        let (tools_lists, _) = watch::channel(0u32);
         let shared = Arc::new(Shared {
             runtime: runtime.clone(),
             toolbox: Arc::new(mounted.toolbox),
@@ -205,7 +253,8 @@ impl ToolBridge {
             chain,
             use_inbox,
             secret: secret.clone(),
-            run: Mutex::new(None),
+            run: lead_run,
+            tools_lists,
         });
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -275,17 +324,42 @@ impl ToolBridge {
         control: RunControl,
         open: Arc<AtomicUsize>,
         live: Option<Arc<dyn DetachedLive>>,
+        limits: Option<Arc<UsageLimits>>,
     ) {
         let hooks = hook_catalog::chain(Some(&self.shared.toolset), Some(&self.shared.role_value));
         let (cancel, _) = watch::channel(false);
-        let state = Arc::new(RunState { run_id, control, hooks: Arc::new(hooks), open, live, cancel });
-        let old = lock(&self.shared.run).replace(state);
-        drop(old);
+        let state =
+            Arc::new(RunState { run_id, control, hooks: Arc::new(hooks), open, live, limits, cancel });
+        self.shared.run.lend(state);
     }
 
     /// The run ended: cancel anything of it still waiting and stop lending it.
     pub fn end_run(&self, run_id: &str) {
         self.shared.end_run(run_id);
+    }
+
+    /// Wait, bounded, until an authenticated agent has listed this server's
+    /// tools twice: the first list gets a `list_changed` notification, and the
+    /// second proves the agent refreshed its tool registry. Returns `false`
+    /// when *limit* passes without that signal.
+    pub async fn wait_tools_listed(&self, limit: Duration) -> bool {
+        let mut ready = self.shared.tools_lists.subscribe();
+        let ready = tokio::time::timeout(limit, async move {
+            loop {
+                if *ready.borrow() >= 2 {
+                    return true;
+                }
+                if ready.changed().await.is_err() {
+                    return false;
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if ready {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        ready
     }
 
     /// How many bridge connections are open now, for a status line or a test.
@@ -408,7 +482,7 @@ async fn serve_connection(stream: TcpStream, shared: Arc<Shared>, _stop: watch::
                 let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
                 let result = json!({
                     "protocolVersion": version,
-                    "capabilities": {"tools": {}},
+                    "capabilities": {"tools": {"listChanged": true}},
                     "serverInfo": {"name": "silk", "version": env!("CARGO_PKG_VERSION")},
                 });
                 write_json(&writer, &json!({"jsonrpc": "2.0", "id": id, "result": result})).await;
@@ -429,7 +503,20 @@ async fn serve_connection(stream: TcpStream, shared: Arc<Shared>, _stop: watch::
                         })
                     })
                     .collect();
+                let seen = {
+                    let mut seen = *shared.tools_lists.borrow();
+                    seen += 1;
+                    shared.tools_lists.send_replace(seen);
+                    seen
+                };
                 write_json(&writer, &json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}})).await;
+                if seen == 1 {
+                    write_json(
+                        &writer,
+                        &json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}),
+                    )
+                    .await;
+                }
             }
             "tools/call" => {
                 let key = id.to_string();
@@ -501,7 +588,12 @@ async fn call_tool(
     if !shared.use_inbox {
         scope = DecisionScope::none();
     }
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let live = run.live.clone();
+    // The guard drains queued events on every way out, including a dropped
+    // future (a closed bridge aborts this task) where code after the loop
+    // would never run.
+    let mut events = EventDrain { rx: events_rx, live: live.clone() };
     let ctx = BatchCtx {
         run_id: run.run_id.clone(),
         role: shared.role.clone(),
@@ -519,9 +611,17 @@ async fn call_tool(
     ticker.tick().await;
     let mut n = 0u64;
     let has_progress = progress.is_some();
-    let results: Vec<silk_wire::ToolResult> = loop {
+    let outcome: Value = loop {
         tokio::select! {
-            results = future.as_mut() => break results,
+            results = future.as_mut() => {
+                break match results.into_iter().next() {
+                    Some(result) => tool_text(&result.result, result.error),
+                    None => tool_text("The tool produced no result.", true),
+                };
+            }
+            Some(event) = events.recv() => {
+                forward_event(live.as_ref(), &event);
+            }
             _ = ticker.tick(), if has_progress => {
                 if let Some(token) = &progress {
                     n += 1;
@@ -533,21 +633,41 @@ async fn call_tool(
                 }
             }
             _ = run.control.stopped() => {
-                return tool_text("Cancelled: the run was stopped before this call finished.", true);
+                break tool_text("Cancelled: the run was stopped before this call finished.", true);
             }
             changed = cancel.changed() => {
                 if changed.is_err() || *cancel.borrow() {
-                    return tool_text("Cancelled: the coding agent run ended before this call finished.", true);
+                    break tool_text("Cancelled: the coding agent run ended before this call finished.", true);
                 }
             }
         }
     };
-    while let Ok(event) = events_rx.try_recv() {
-        forward_event(run.live.as_ref(), &event);
+    events.drain();
+    outcome
+}
+
+/// Streams tool events as they arrive and drains whatever is still queued on
+/// every exit path, including the drop when a bridge disconnect aborts the call.
+struct EventDrain {
+    rx: tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
+    live: Option<Arc<dyn DetachedLive>>,
+}
+
+impl EventDrain {
+    async fn recv(&mut self) -> Option<StreamEvent> {
+        self.rx.recv().await
     }
-    match results.into_iter().next() {
-        Some(result) => tool_text(&result.result, result.error),
-        None => tool_text("The tool produced no result.", true),
+
+    fn drain(&mut self) {
+        while let Ok(event) = self.rx.try_recv() {
+            forward_event(self.live.as_ref(), &event);
+        }
+    }
+}
+
+impl Drop for EventDrain {
+    fn drop(&mut self) {
+        self.drain();
     }
 }
 
