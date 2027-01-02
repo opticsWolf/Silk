@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::toolbox::Risk;
+use crate::toolbox::{AutoPass, Risk};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -24,6 +24,9 @@ pub struct RoleSpec {
     pub deny: Vec<String>,
     /// Highest tool risk this role may use; `None` is no ceiling.
     pub max_risk: Option<Risk>,
+    /// Up to which risk this role's calls run without a question; `None`
+    /// follows the toolbox.
+    pub auto_pass: Option<AutoPass>,
     /// Overrides the loop's `max_rounds`.
     pub max_rounds: Option<u32>,
 }
@@ -34,6 +37,7 @@ impl RoleSpec {
             allow: self.allow.as_ref().map(|a| a.iter().cloned().collect()),
             deny: self.deny.iter().cloned().collect(),
             max_risk: self.max_risk,
+            auto_pass: self.auto_pass,
         }
     }
 }
@@ -45,6 +49,8 @@ pub struct RoleGate {
     pub deny: BTreeSet<String>,
     /// Highest tool risk this role may use; `None` is no ceiling.
     pub max_risk: Option<Risk>,
+    /// The role's own [`AutoPass`] level; `None` follows the toolbox.
+    pub auto_pass: Option<AutoPass>,
 }
 
 impl RoleGate {
@@ -58,6 +64,7 @@ impl RoleGate {
             allow: Some(tools.into_iter().map(Into::into).collect()),
             deny: BTreeSet::new(),
             max_risk: None,
+            auto_pass: None,
         }
     }
 

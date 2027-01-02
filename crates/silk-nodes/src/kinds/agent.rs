@@ -89,7 +89,7 @@ use silk_core::control::{merge_texts, Mode, RunControl, StopLevel};
 use silk_core::message::Message;
 use silk_core::outcome::RunOutcome;
 use silk_core::pictures;
-use silk_core::toolbox::{ApprovalPolicy, Risk, Tool, ToolBox, ToolSet};
+use silk_core::toolbox::{ApprovalPolicy, AutoPass, Risk, Tool, ToolBox, ToolSet};
 use silk_core::{AgentEngine, Caps, DecisionScope, HookChain, RoleSpec, UsageLimits};
 use silk_ledger::registry::{LedgerKind, LedgerRegistry};
 use silk_ledger::transcript::{Links, TranscriptLedger};
@@ -291,6 +291,8 @@ pub struct Prepared {
     pub hooks: HookChain,
     /// The worktree this run works in, when a Workspace is wired.
     pub workspace: Option<Workspace>,
+    /// Up to which risk a call runs without a question, unless the role says.
+    pub auto_pass: AutoPass,
 }
 
 impl Prepared {
@@ -891,8 +893,17 @@ impl AgentKernel {
         let plan = mount::ToolMount::from_toolset(&toolset);
         let plan = if ports::truthy(&wired) { plan.with_permissions(wired) } else { plan };
         let plan = plan.resolve(wired_workspace)?;
-        let mount::ToolMount { selection, roots, permissions, knowledge, toolchains, mcp, workspace, .. } =
-            plan;
+        let mount::ToolMount {
+            selection,
+            roots,
+            permissions,
+            knowledge,
+            toolchains,
+            mcp,
+            workspace,
+            auto_pass,
+            ..
+        } = plan;
 
         Ok(Prepared {
             prompt,
@@ -911,6 +922,7 @@ impl AgentKernel {
             mcp,
             hooks: hook_catalog::chain(Some(&toolset), inputs.get("role")),
             workspace,
+            auto_pass,
         })
     }
 
@@ -1959,6 +1971,7 @@ fn mount_for(
         toolchains: prepared.toolchains.clone(),
         mcp: prepared.mcp.clone(),
         workspace: prepared.workspace.clone(),
+        auto_pass: prepared.auto_pass,
         session: Some(conv_id.to_string()),
         extras: mounts.to_vec(),
     };
@@ -2337,6 +2350,11 @@ pub fn role_spec(wire: Option<&Value>) -> RoleSpec {
         // A saved ceiling that is not text is unknown, never no ceiling.
         Some(_) => Some(Risk::Low),
     };
+    // Nothing said follows the toolbox; what is no level lets nothing pass.
+    let auto_pass = selector
+        .and_then(|selector| selector.get("auto_pass"))
+        .filter(|level| !level.is_null())
+        .map(|level| AutoPass::parse(level.as_str().unwrap_or_default()));
     let max_rounds = wire
         .get("max_rounds")
         .and_then(Value::as_i64)
@@ -2364,7 +2382,7 @@ pub fn role_spec(wire: Option<&Value>) -> RoleSpec {
             name
         }
     };
-    RoleSpec { name, instructions: text("instructions"), allow, deny, max_risk, max_rounds }
+    RoleSpec { name, instructions: text("instructions"), allow, deny, max_risk, auto_pass, max_rounds }
 }
 
 /// The message *value* carries, when it is one.
@@ -3102,6 +3120,7 @@ mod tests {
             mcp: McpBundle::default(),
             hooks: HookChain::new(),
             workspace: None,
+            auto_pass: AutoPass::Low,
         };
         let message = outbox(&prepared, "done", "final");
         ports::validate("agent_message", &message).expect("an agent_message");

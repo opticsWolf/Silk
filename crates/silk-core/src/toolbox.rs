@@ -10,9 +10,9 @@
 //! 2. role gate → `role_denied` (final, I4) and the `tool_denied` hook;
 //! 3. validation (`wrap_tool_validate`, then the JSON Schema) →
 //!    `validation_error` with `correct_schema`;
-//! 4. approval floor → ask through the run's `DecisionScope` unless the tool
-//!    is rated [`Risk::Low`] or a grant covers the call (a low-risk tool that
-//!    says [`Tool::ask_despite_low_risk`] is asked about like any other); a
+//! 4. approval floor → ask through the run's `DecisionScope` unless a grant
+//!    covers the call, or its risk is within the [`AutoPass`] level the toolbox
+//!    or the role sets and a person confirmed that level for the project; a
 //!    `Floor::Load` or [`Tool::always_ask`] call always
 //!    asks and stores no grant; no answer is a deny (D36);
 //! 5. stop check → every call not yet started after a stop or an interrupt
@@ -64,10 +64,10 @@ pub enum Floor {
 /// Ordered from safest to riskiest. A tool's default follows its
 /// [`Floor`]: read-only is low, mutating and external are medium, and process
 /// and load are high. A tool where that is wrong says its own level next to
-/// its definition. A low-risk call runs without a question, medium and high
-/// ones are asked about as their floor says. Risk never opens a
-/// [`Floor::Load`] or [`Tool::always_ask`] tool and never changes a tool's own
-/// `check`, the role gate, file permissions or hooks.
+/// its definition. An [`AutoPass`] level says up to which risk a call may run
+/// without a question. Risk never opens a [`Floor::Load`] or
+/// [`Tool::always_ask`] tool and never changes a tool's own `check`, the role
+/// gate, file permissions or hooks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Risk {
@@ -118,6 +118,61 @@ impl Risk {
     }
 }
 
+/// Up to which risk a call runs without a question.
+///
+/// A toolbox sets it and a role may set its own. It is a wish until a person
+/// confirmed it for the project ([`AutoPass::grant_name`]): a graph is a file
+/// that someone else may have written, so a graph alone never takes the
+/// questions away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoPass {
+    #[default]
+    Nothing,
+    Low,
+    /// Medium risk, and low with it. There is no level for high risk.
+    Medium,
+}
+
+impl AutoPass {
+    /// The saved name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AutoPass::Nothing => "nothing",
+            AutoPass::Low => "low",
+            AutoPass::Medium => "medium",
+        }
+    }
+
+    /// Read a saved level; a word nobody knows is [`AutoPass::Nothing`].
+    pub fn parse(text: &str) -> AutoPass {
+        match text.trim() {
+            "low" => AutoPass::Low,
+            "medium" => AutoPass::Medium,
+            _ => AutoPass::Nothing,
+        }
+    }
+
+    /// Whether a call of *risk* is within this level.
+    pub fn covers(self, risk: Risk) -> bool {
+        match self {
+            AutoPass::Nothing => false,
+            AutoPass::Low => risk == Risk::Low,
+            AutoPass::Medium => risk <= Risk::Medium,
+        }
+    }
+
+    /// What a person confirms, and the name the confirmation is stored and
+    /// listed under. The blanks keep it apart from every tool name.
+    pub fn grant_name(self) -> &'static str {
+        match self {
+            AutoPass::Nothing => "",
+            AutoPass::Low => "all low-risk tools",
+            AutoPass::Medium => "all low and medium-risk tools",
+        }
+    }
+}
+
 impl std::fmt::Display for Risk {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
@@ -153,11 +208,6 @@ pub trait Tool: Send + Sync {
     /// answer (`AllowRun`, `AllowAlways`) is remembered. For actions that can
     /// reach outside the machine, such as pushing a branch.
     fn always_ask(&self) -> bool {
-        false
-    }
-    /// A low-risk tool that is asked about all the same, until a grant covers
-    /// it. For steps a person wants to see, such as a commit.
-    fn ask_despite_low_risk(&self) -> bool {
         false
     }
     /// Whether the tool's own rules allow a call with *args*. Asked after the
@@ -199,7 +249,6 @@ pub struct FnTool {
     floor: Floor,
     risk: Option<Risk>,
     always_ask: bool,
-    ask_despite_low_risk: bool,
     check: Option<Check>,
     sequential: bool,
     timeout: Option<Duration>,
@@ -219,7 +268,6 @@ impl FnTool {
             floor: Floor::ReadOnly,
             risk: None,
             always_ask: false,
-            ask_despite_low_risk: false,
             check: None,
             sequential: false,
             timeout: None,
@@ -240,12 +288,6 @@ impl FnTool {
 
     pub fn always_ask(mut self) -> Self {
         self.always_ask = true;
-        self
-    }
-
-    /// Asked about although it is low risk ([`Tool::ask_despite_low_risk`]).
-    pub fn ask_despite_low_risk(mut self) -> Self {
-        self.ask_despite_low_risk = true;
         self
     }
 
@@ -293,9 +335,6 @@ impl Tool for FnTool {
     fn always_ask(&self) -> bool {
         self.always_ask
     }
-    fn ask_despite_low_risk(&self) -> bool {
-        self.ask_despite_low_risk
-    }
     fn check(&self, args: &Map<String, J>) -> Result<(), String> {
         self.check.as_ref().map_or(Ok(()), |check| check(args))
     }
@@ -340,11 +379,12 @@ pub trait SpillStore: Send + Sync {
     fn store(&self, call: &ToolCall, content: &str) -> Result<String, String>;
 }
 
-/// Which floors are asked about. Read-only calls never are, and neither is a
-/// tool rated [`Risk::Low`], unless it says [`Tool::ask_despite_low_risk`].
+/// Which floors are asked about. Read-only calls never are.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApprovalPolicy {
     pub ask: BTreeSet<Floor>,
+    /// Up to which risk a call passes all the same; a role may say otherwise.
+    pub auto_pass: AutoPass,
 }
 
 impl ApprovalPolicy {
@@ -353,9 +393,19 @@ impl ApprovalPolicy {
         Self::default()
     }
 
-    /// Every call that is neither read-only nor low risk is asked about.
+    /// Every call that is not read-only is asked about.
     pub fn standard() -> Self {
-        ApprovalPolicy { ask: [Floor::Mutating, Floor::External, Floor::Process].into_iter().collect() }
+        ApprovalPolicy {
+            ask: [Floor::Mutating, Floor::External, Floor::Process].into_iter().collect(),
+            auto_pass: AutoPass::Nothing,
+        }
+    }
+
+    /// This policy with *level* passing once a person confirmed it.
+    #[must_use]
+    pub fn passing(mut self, level: AutoPass) -> Self {
+        self.auto_pass = level;
+        self
     }
 }
 
@@ -608,6 +658,16 @@ impl GrantStore {
             }
             _ => Ok(None),
         }
+    }
+
+    /// Remember that *level* was refused, for the rest of *run_id*: the run
+    /// asks about each call instead of asking for the level again.
+    fn decline(&self, run_id: &str, level: AutoPass) {
+        self.runs().entry(run_id.to_string()).or_default().insert(format!("not {}", level.grant_name()));
+    }
+
+    fn declined(&self, run_id: &str, level: AutoPass) -> bool {
+        self.runs().get(run_id).is_some_and(|names| names.contains(&format!("not {}", level.grant_name())))
     }
 
     /// Forget a run's `AllowRun` grants (it ended, or was cancelled).
@@ -930,16 +990,12 @@ impl ToolBox {
         let floor = tool.floor();
         let load = floor == Floor::Load;
         let always_ask = tool.always_ask();
-        if always_ask {
+        if always_ask || [AutoPass::Low, AutoPass::Medium].iter().any(|level| level.grant_name() == name) {
             self.grants.bar(&name);
         }
-        let passes = risk == Risk::Low && !tool.ask_despite_low_risk();
-        if load
-            || always_ask
-            || (!passes
-                && self.approval.ask.contains(&floor)
-                && !self.grants.covers_scoped(&self.project, &ctx.run_id, &name, floor))
-        {
+        let asked_about = self.approval.ask.contains(&floor)
+            && !self.grants.covers_scoped(&self.project, &ctx.run_id, &name, floor);
+        if load || always_ask || (asked_about && !self.passes_unasked(&call, risk, ctx).await) {
             let decision = self.ask(&call, floor, risk, ctx).await;
             if !decision.approved() {
                 let why = decision.reason();
@@ -973,6 +1029,65 @@ impl ToolBox {
         Prepared::Run(tool, call)
     }
 
+    /// Whether a call of *risk* runs without its own question: the role's
+    /// level (else the toolbox's) covers it, and a person confirmed the level
+    /// for this project or this run. The first such call asks for that.
+    async fn passes_unasked(&self, call: &ToolCall, risk: Risk, ctx: &BatchCtx) -> bool {
+        let level = ctx.role.auto_pass.unwrap_or(self.approval.auto_pass);
+        if !level.covers(risk) {
+            return false;
+        }
+        // A confirmation of the higher level holds for the lower one too.
+        let confirmed = [AutoPass::Low, AutoPass::Medium].into_iter().any(|given| {
+            given.covers(risk)
+                && self.grants.covers_scoped(&self.project, &ctx.run_id, given.grant_name(), Floor::Mutating)
+        });
+        if confirmed {
+            return true;
+        }
+        if self.grants.declined(&ctx.run_id, level) {
+            return false;
+        }
+        let name = level.grant_name();
+        let decision = self
+            .put(
+                DecisionRequest {
+                    id: DecisionScope::next_id(),
+                    run_id: ctx.run_id.clone(),
+                    chain: ctx.decisions.chain().to_vec(),
+                    tool: name.to_string(),
+                    call_id: call.call_id.clone(),
+                    args_preview: format!(
+                        "May {name} run without asking in this project? This call: {}. \
+                         After a no, every call is asked about on its own.",
+                        call.tool_name
+                    ),
+                    floor: Floor::Mutating,
+                    risk: if level == AutoPass::Low { Risk::Low } else { Risk::Medium },
+                    reason: String::new(),
+                },
+                format!("Let {name} run without asking in this project?"),
+                ctx,
+            )
+            .await;
+        if !decision.approved() {
+            self.grants.decline(&ctx.run_id, level);
+            return false;
+        }
+        let actor = ctx.decisions.actor();
+        let note = "runs without asking";
+        let _ = self.grants.grant_scoped(
+            &self.project,
+            &ctx.run_id,
+            name,
+            Floor::Mutating,
+            &decision,
+            &actor,
+            note,
+        );
+        true
+    }
+
     async fn ask(&self, call: &ToolCall, floor: Floor, risk: Risk, ctx: &BatchCtx) -> Decision {
         let preview = match floor {
             Floor::ReadOnly | Floor::External => J::Object(call.tool_args.clone()).to_string(),
@@ -993,13 +1108,18 @@ impl ToolBox {
             risk,
             reason: String::new(),
         };
+        self.put(request, format!("Allow '{}'?", call.tool_name), ctx).await
+    }
+
+    /// Put *request* to whoever answers this run, and tell the run's stream.
+    async fn put(&self, request: DecisionRequest, prompt: String, ctx: &BatchCtx) -> Decision {
         ctx.emit(StreamEvent::DecisionRequest {
             decision_id: request.id.clone(),
             kind: "approval".into(),
-            prompt: format!("Allow '{}'?", call.tool_name),
-            tool_name: call.tool_name.clone(),
+            prompt,
+            tool_name: request.tool.clone(),
             tool_args: Map::new(),
-            risk: risk.as_str().into(),
+            risk: request.risk.as_str().into(),
         });
         let decision = ctx.decisions.ask(&request, &ctx.control).await;
         ctx.emit(StreamEvent::DecisionResponse {

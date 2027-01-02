@@ -135,18 +135,18 @@ pub const OPS: &[CodeOp] = &[
     op("code_status", "craie.status", OpKind::Read, "Index and store status: whether the index is fresh enough to trust."),
     op("code_reindex", "craie.reindex", OpKind::Reindex, "Refresh the index after files changed outside the code tools. Changes the index only, never a source file."),
     op("code_plan_replace_body", "craie.replace_body", OpKind::Plan, "Plan replacing one function or method body. Shows the change; writes nothing. Apply it with code_replace_body and the same arguments."),
-    op("code_replace_body", "craie.replace_body", OpKind::Apply, "Apply a body replacement you planned with code_plan_replace_body, with exactly the same arguments. Asks the user first."),
+    op("code_replace_body", "craie.replace_body", OpKind::Apply, "Apply a body replacement you planned with code_plan_replace_body, with exactly the same arguments. The user may be asked first."),
     op("code_plan_update_signature", "craie.update_signature", OpKind::Plan, "Plan changing one function or method signature. Shows the change; writes nothing. Apply it with code_update_signature and the same arguments."),
-    op("code_update_signature", "craie.update_signature", OpKind::Apply, "Apply a signature change you planned with code_plan_update_signature, with exactly the same arguments. Asks the user first."),
+    op("code_update_signature", "craie.update_signature", OpKind::Apply, "Apply a signature change you planned with code_plan_update_signature, with exactly the same arguments. The user may be asked first."),
     op("code_plan_rename", "craie.rename", OpKind::Plan, "Plan renaming one entity and its references. Shows the change; writes nothing. Apply it with code_rename and the same arguments."),
-    op("code_rename", "craie.rename", OpKind::Apply, "Apply a rename you planned with code_plan_rename, with exactly the same arguments. Asks the user first."),
+    op("code_rename", "craie.rename", OpKind::Apply, "Apply a rename you planned with code_plan_rename, with exactly the same arguments. The user may be asked first."),
     op("code_plan_create_entity", "craie.create_entity", OpKind::Plan, "Plan creating a new entity in a file. Shows the change; writes nothing. Apply it with code_create_entity and the same arguments."),
-    op("code_create_entity", "craie.create_entity", OpKind::Apply, "Apply an entity creation you planned with code_plan_create_entity, with exactly the same arguments. Asks the user first."),
+    op("code_create_entity", "craie.create_entity", OpKind::Apply, "Apply an entity creation you planned with code_plan_create_entity, with exactly the same arguments. The user may be asked first."),
     op("code_plan_branch_create", "craie.branch_create", OpKind::Plan, "Plan creating a local branch from the current commit or a start point, optionally switching to it. Shows what would be created; changes nothing. Apply it with code_branch_create and the same arguments."),
-    rated("code_branch_create", "craie.branch_create", OpKind::Apply, Risk::Low, "Apply a branch creation you planned with code_plan_branch_create, with exactly the same arguments. Asks the user first."),
+    rated("code_branch_create", "craie.branch_create", OpKind::Apply, Risk::Low, "Apply a branch creation you planned with code_plan_branch_create, with exactly the same arguments. The user may be asked first."),
     op("code_plan_commit", "craie.commit", OpKind::Plan, "Plan committing the listed files or folders, or all changes when all is true. Shows what would be committed; changes nothing. Apply it with code_commit and the same arguments."),
-    rated("code_commit", "craie.commit", OpKind::Apply, Risk::Low, "Apply a commit you planned with code_plan_commit, with exactly the same arguments. Asks the user first."),
-    op("code_update_file", "craie.update_file", OpKind::Sync, "Sync one file into the code graph after you changed it, or drop it from the graph when it is gone. Asks the user first."),
+    rated("code_commit", "craie.commit", OpKind::Apply, Risk::Low, "Apply a commit you planned with code_plan_commit, with exactly the same arguments. The user may be asked first."),
+    op("code_update_file", "craie.update_file", OpKind::Sync, "Sync one file into the code graph after you changed it, or drop it from the graph when it is gone. The user may be asked first."),
 ];
 
 /// Every `code` tool name.
@@ -355,11 +355,6 @@ pub fn code_tools(client: CraieClient, env: CodeEnv) -> Vec<Arc<dyn Tool>> {
                 .risk(op.risk());
             if matches!(op.kind, OpKind::Apply | OpKind::Sync | OpKind::Reindex) {
                 tool = tool.sequential();
-            }
-            if op.kind == OpKind::Apply {
-                // A commit or a new branch is low risk, and still a step the
-                // person wants to see.
-                tool = tool.ask_despite_low_risk();
             }
             if op.kind == OpKind::Reindex {
                 tool = tool.timeout(REINDEX_TIMEOUT);

@@ -19,7 +19,7 @@
 //!
 //! | key | what it is |
 //! |---|---|
-//! | `recipe` | the sources whose data arrived, in the order Python appends them: `toolchains`, `mcp`, `hooks`, `tool_selection` |
+//! | `recipe` | the sources whose data arrived, in the order Python appends them: `toolchains`, `mcp`, `hooks`, `auto_pass` (when it is not the default), `tool_selection` |
 //! | `roots` | the sandbox roots, in order; `roots[0]` is the working root |
 //! | `sandbox` | the ceiling Python handed `FileToolSandbox`: root, allowed paths, max read |
 //! | `selection` | the ticked tools (`enabled_tools`) |
@@ -53,6 +53,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
+use silk_core::AutoPass;
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::registry::KindEntry;
@@ -131,6 +132,24 @@ pub fn level(inputs: &PortValues) -> Result<String, NodeError> {
 pub fn ingest_before(inputs: &PortValues) -> Result<String, NodeError> {
     let read = controls::text_trimmed(inputs, "context_ingest_before", DEFAULT_INGEST_BEFORE)?;
     Ok(if INGEST_MODES.contains(&read.as_str()) { read } else { DEFAULT_INGEST_BEFORE.to_string() })
+}
+
+/// The `AutoPass` level of a toolbox that states none: low-risk tools run
+/// without a question, once a person confirmed it for the project.
+pub const DEFAULT_AUTO_PASS: AutoPass = AutoPass::Low;
+
+/// The level a box was told to let pass, or [`DEFAULT_AUTO_PASS`] when it says
+/// nothing. A word nobody knows lets nothing pass.
+pub fn auto_pass(inputs: &PortValues) -> Result<AutoPass, NodeError> {
+    Ok(AutoPass::parse(&controls::text_trimmed(inputs, "auto_pass", DEFAULT_AUTO_PASS.as_str())?))
+}
+
+/// The level a toolbox or a toolset carries in its recipe.
+pub fn auto_pass_of(toolset: &Value) -> AutoPass {
+    recipe_of(toolset)
+        .iter()
+        .find(|entry| entry["source"].as_str() == Some("auto_pass"))
+        .map_or(DEFAULT_AUTO_PASS, |entry| AutoPass::parse(entry["level"].as_str().unwrap_or_default()))
 }
 
 /// A hook selection: Python's `{"names": […], "configs": {…}}`.
@@ -246,8 +265,17 @@ pub fn selection_entry(selection: &[String], offered: &BTreeSet<String>) -> Opti
 
 /// The `silk_toolbox` descriptor one box describes.
 pub fn descriptor(inputs: &PortValues, spec: &ToolboxSpec<'_>) -> Value {
-    let ToolboxSpec { roots, max_read_kib, selection, offered, hooks, level, ingest_before, workspace } =
-        *spec;
+    let ToolboxSpec {
+        roots,
+        max_read_kib,
+        selection,
+        offered,
+        hooks,
+        level,
+        ingest_before,
+        auto_pass,
+        workspace,
+    } = *spec;
     let toolchains = inputs.get("toolchains").cloned().unwrap_or(Value::Null);
     let mcp = inputs.get("mcp").cloned().unwrap_or(Value::Null);
     let mut recipe: Vec<Value> = Vec::new();
@@ -259,6 +287,10 @@ pub fn descriptor(inputs: &PortValues, spec: &ToolboxSpec<'_>) -> Value {
     }
     if let Some(entry) = hooks_entry(hooks) {
         recipe.push(entry);
+    }
+    // The default goes without saying, as it did for every box saved before.
+    if auto_pass != DEFAULT_AUTO_PASS {
+        recipe.push(json!({"source": "auto_pass", "level": auto_pass.as_str()}));
     }
     if let Some(entry) = selection_entry(selection, offered) {
         recipe.push(entry);
@@ -291,6 +323,7 @@ pub struct ToolboxSpec<'a> {
     pub hooks: &'a Hooks,
     pub level: &'a str,
     pub ingest_before: &'a str,
+    pub auto_pass: AutoPass,
     pub workspace: Option<&'a Workspace>,
 }
 
@@ -473,6 +506,7 @@ impl SilkKernel for ToolboxKernel {
             hooks: &hooks,
             level: &level,
             ingest_before: &ingest_before,
+            auto_pass: auto_pass(inputs)?,
             workspace: workspace.as_ref(),
         };
         let toolbox = descriptor(inputs, &spec);
@@ -644,6 +678,29 @@ mod tests {
         let (_kernel, outputs, _status) = compute(inputs);
         let recipe = outputs.get("toolbox").expect("toolbox")[RECIPE].as_array().expect("a list").len();
         assert_eq!(recipe, 1, "only the per-tool narrowing is left");
+    }
+
+    #[test]
+    fn what_runs_without_asking_travels_through_a_toolset_to_the_agent() {
+        let level = |inputs: PortValues| {
+            let (_kernel, outputs, _status) = compute(inputs);
+            let boxed = outputs.get("toolbox").expect("toolbox").clone();
+            let mut sink = RecordingSink::new();
+            let mut cx = SilkCx::detached("uid-set", &mut sink);
+            let inputs = PortValues::new().with("toolbox", boxed).with("checked_tools", json!(["read_file"]));
+            let outputs = super::super::toolset::ToolsetKernel.compute(&inputs, &mut cx).expect("a toolset");
+            mount::ToolMount::from_toolset(outputs.get("toolset").expect("toolset")).auto_pass
+        };
+        assert_eq!(level(wired()), AutoPass::Low, "the default, and every graph saved before");
+        for (saved, expected) in [
+            ("nothing", AutoPass::Nothing),
+            ("low", AutoPass::Low),
+            ("medium", AutoPass::Medium),
+            ("high", AutoPass::Nothing),
+        ] {
+            assert_eq!(level(wired().with("auto_pass", saved)), expected, "{saved}");
+        }
+        assert_eq!(mount::ToolMount::empty().auto_pass, AutoPass::Low, "a lead without a ToolBox");
     }
 
     #[test]

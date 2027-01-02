@@ -72,8 +72,8 @@ pub use reflection::ReflectionConfig;
 pub use role::{RoleGate, RoleSpec};
 pub use secrets::{missing_credential, SecretResolver, Secrets};
 pub use toolbox::{
-    ApprovalPolicy, Capability, Floor, FnTool, Grant, GrantStore, MemoryGrantBackend, Risk, RunGrantGuard,
-    StandingGrantBackend, Tool, ToolBox, ToolCtx, ToolSet,
+    ApprovalPolicy, AutoPass, Capability, Floor, FnTool, Grant, GrantStore, MemoryGrantBackend, Risk,
+    RunGrantGuard, StandingGrantBackend, Tool, ToolBox, ToolCtx, ToolSet,
 };
 pub use tools::{BatchCtx, Signals, ToolRegistry, ToolSchema};
 pub use validate::OutputValidator;

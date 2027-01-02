@@ -468,6 +468,7 @@ fn mount_helpers_keep_unknown_ticks_and_expand_the_mcp_row_without_overriding_de
         allow: Some(vec!["mcp:*".into(), "read_file".into()]),
         deny: vec!["fake__echo".into()],
         max_risk: None,
+        auto_pass: None,
         max_rounds: None,
     };
     mount::apply_mounted_role(&mut role, &["fake__echo".into(), "fake__add".into()]);
@@ -480,6 +481,7 @@ fn mount_helpers_keep_unknown_ticks_and_expand_the_mcp_row_without_overriding_de
         allow: Some(vec!["mcp:*".into(), "fake__echo".into()]),
         deny: vec!["mcp:*".into()],
         max_risk: None,
+        auto_pass: None,
         max_rounds: None,
     };
     mount::apply_mounted_role(&mut denied_star, &["fake__echo".into(), "fake__add".into()]);
@@ -1474,7 +1476,8 @@ fn an_orchestrator_worker_mounts_mcp_and_calls_it_before_answering() {
     });
     let (outputs, displays, _) = completed(outcome);
     assert_eq!(said(outputs.get(agent::RESPONSE_PORT).expect("response")), "parent done");
-    assert!(asked.is_empty(), "handing a task over asks nothing: {asked:?}");
+    assert_eq!(asked.len(), 1, "one confirmation: {asked:?}");
+    assert_eq!(asked[0].tool, silk_core::AutoPass::Low.grant_name());
     assert!(worker.history_text(1).contains("worker echo"), "{}", worker.history_text(1));
     assert!(parent.history_text(1).contains("worker answer"), "{}", parent.history_text(1));
     let events = live.streams(agent::EVENTS_PORT);
@@ -1608,9 +1611,11 @@ fn wait_for_question_allowing_delegation(
 ) -> silk_core::QuestionRequest {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Some(request) =
-            runtime.decisions.list().into_iter().find(|request| request.tool.starts_with("delegate"))
-        {
+        // Handing over is low risk, so what comes up first is the question
+        // whether low-risk tools may run without asking.
+        if let Some(request) = runtime.decisions.list().into_iter().find(|request| {
+            request.tool.starts_with("delegate") || request.tool == silk_core::AutoPass::Low.grant_name()
+        }) {
             assert!(runtime.decisions.answer(&request.id, Decision::AllowOnce), "allow delegation");
             continue;
         }

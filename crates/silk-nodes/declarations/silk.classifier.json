@@ -76,9 +76,9 @@
           "doc": "Score and record classifications but never skip a person."
         },
         {
-          "label": "Live - may skip triage-level questions",
+          "label": "Live (no effect yet)",
           "value": "live",
-          "doc": "May skip triage-level questions when the classifier is confident."
+          "doc": "No effect yet: agents do not read this. What runs without asking is set on the ToolBox and the Role."
         }
       ]
     },

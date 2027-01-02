@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use silk_core::fake::{FakeEngine, Reply};
 use silk_core::limits::Caps;
 use silk_core::toolbox::ToolCtx;
-use silk_core::{Decision, DecisionScope, Message, QuestionAnswer, RunControl, UsageLimits};
+use silk_core::{AutoPass, Decision, DecisionScope, Message, QuestionAnswer, RunControl, UsageLimits};
 use silk_mcp::bridge::BRIDGE_FLAG;
 use silk_nodes::kinds::acp_agent::{
     AcpAgentKernel, AGENT_CONTROL, APPROVAL_CONTROL, ARGS_CONTROL, COMMAND_CONTROL, CWD_PORT, ENV_CONTROL,
@@ -535,10 +535,15 @@ fn progress_messages(live: &RecordingDetachedLive) -> Vec<String> {
         .collect()
 }
 
-fn wait_question_without_delegation_approval(bench: &Bench, prompt: &str) -> silk_core::QuestionRequest {
+fn wait_question_answering_delegation(bench: &Bench, prompt: &str) -> silk_core::QuestionRequest {
     until("the agent's question", || {
         for request in bench.runtime.decisions.list() {
-            assert!(!request.tool.starts_with("delegate"), "handing a task over asks nothing");
+            if request.tool == AutoPass::Low.grant_name() {
+                assert!(
+                    bench.runtime.decisions.answer(&request.id, Decision::AllowOnce),
+                    "let low risk pass"
+                );
+            }
         }
         bench.runtime.decisions.questions().into_iter().find(|question| question.prompt == prompt)
     })
@@ -648,7 +653,7 @@ fn a_model_lead_gets_a_coding_agent_workers_question(bench: &Bench, root: &Path)
             ComputeOutcome::Done(_) => panic!("the orchestrator should detach"),
         }
     };
-    let question = wait_question_without_delegation_approval(bench, "Which colour?");
+    let question = wait_question_answering_delegation(bench, "Which colour?");
     assert_eq!(question.chain, vec!["Lead".to_string(), "Coder".to_string()]);
     let worker_id = format!("delegate-{root_id}-coder");
     assert_eq!(question.run_id, worker_id);
@@ -703,7 +708,7 @@ fn a_coding_agent_lead_gets_a_model_workers_question(bench: &Bench, root: &Path)
         .with("team", json!([worker]))
         .with("max_depth", 2);
     let live = bench.start_titled(&mut lead, &inputs, Some("Lead"));
-    let question = wait_question_without_delegation_approval(bench, "Which env?");
+    let question = wait_question_answering_delegation(bench, "Which env?");
     assert_eq!(question.chain, vec!["Lead".to_string(), "Asker".to_string()]);
     let worker_id = question.run_id.clone();
     let lead_id = worker_id
@@ -1163,6 +1168,9 @@ fn a_coding_agent_lead_delegates_over_mcp(bench: &Bench, root: &Path) {
     let delegate_inputs =
         base.clone().with(PROMPT_PORT, r#"mcp-call delegate {"worker":"worker-acp","task":"do it"}"#);
     let live = bench.start(&mut lead, &delegate_inputs);
+    let asked = bench.question(&live);
+    assert_eq!(asked.tool, AutoPass::Low.grant_name(), "handing a task over is low risk");
+    assert!(bench.runtime.decisions.answer(&asked.id, Decision::AllowOnce));
     let (outputs, _, _) = ended(&live);
     let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
     assert!(response.contains("mcp:"), "{response}");
@@ -1431,6 +1439,9 @@ fn a_lead_and_its_coding_agent_worker_share_a_worktree(bench: &Bench) {
         .with("team", json!([worker]))
         .with("max_depth", 2);
     let live = bench.start(&mut lead, &inputs);
+    let asked = bench.question(&live);
+    assert_eq!(asked.tool, AutoPass::Low.grant_name(), "handing a task over is low risk");
+    assert!(bench.runtime.decisions.answer(&asked.id, Decision::AllowOnce));
     let (outputs, line, _) = ended(&live);
     let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
     assert!(response.contains("Ok"), "{response}");
@@ -1599,6 +1610,9 @@ fn a_reused_lead_uses_current_live_and_fresh_budget(bench: &Bench, root: &Path) 
         .with("budget", "output=1500");
 
     let live = bench.start(&mut lead, &inputs);
+    let asked = bench.question(&live);
+    assert_eq!(asked.tool, AutoPass::Low.grant_name(), "handing a task over is low risk");
+    assert!(bench.runtime.decisions.answer(&asked.id, Decision::AllowOnce));
     let (outputs, _, _) = ended(&live);
     let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
     assert!(response.contains("Ok"), "{response}");
@@ -1609,6 +1623,9 @@ fn a_reused_lead_uses_current_live_and_fresh_budget(bench: &Bench, root: &Path) 
     );
 
     let live = bench.start(&mut lead, &inputs);
+    let asked = bench.question(&live);
+    assert_eq!(asked.tool, AutoPass::Low.grant_name(), "handing a task over is low risk");
+    assert!(bench.runtime.decisions.answer(&asked.id, Decision::AllowOnce));
     let (outputs, _, _) = ended(&live);
     let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
     assert!(response.contains("Ok"), "a fresh budget serves the second run: {response}");
@@ -1672,6 +1689,9 @@ fn a_cancelled_delegation_stops_children(bench: &Bench, root: &Path) {
         .with("team", json!([worker]))
         .with("max_depth", 2);
     let live = bench.start(&mut lead, &inputs);
+    let asked = bench.question(&live);
+    assert_eq!(asked.tool, AutoPass::Low.grant_name(), "handing a task over is low risk");
+    assert!(bench.runtime.decisions.answer(&asked.id, Decision::AllowOnce));
     until("the worker started and asked", || {
         scripted::requests(&worker_log)
             .iter()

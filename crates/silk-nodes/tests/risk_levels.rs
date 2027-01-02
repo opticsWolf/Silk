@@ -362,7 +362,7 @@ fn allow_all_does_not_lift_the_ceiling() {
 }
 
 #[test]
-fn a_commit_is_allowed_with_a_low_ceiling_and_still_asks() {
+fn a_commit_is_allowed_with_a_low_ceiling_and_follows_the_low_risk_setting() {
     let (state, runtime) = runtime();
     let project = tempfile::tempdir().expect("a project");
     let root = project.path().display().to_string();
@@ -376,7 +376,9 @@ fn a_commit_is_allowed_with_a_low_ceiling_and_still_asks() {
     let live = start_detached(&mut kernel, &runtime, inputs);
 
     let asked = wait_for_decision(&runtime, &live);
-    assert_eq!(asked.tool, "code_commit");
+    // Nobody confirmed the setting in this project yet, so that is asked.
+    assert_eq!(asked.tool, silk_core::AutoPass::Low.grant_name());
+    assert!(asked.args_preview.contains("This call: code_commit."), "{}", asked.args_preview);
     assert_eq!(asked.floor, Floor::Mutating, "a commit keeps its mutating floor");
     assert_eq!(asked.risk, Risk::Low, "a commit is low risk");
     assert!(last_offered(&offered).contains(&"code_commit".to_string()));
@@ -545,6 +547,7 @@ fn a_worker_with_no_ceiling_keeps_every_tool() {
             allow: None,
             deny: Vec::new(),
             max_risk: None,
+            auto_pass: None,
             max_rounds: None
         }
     );

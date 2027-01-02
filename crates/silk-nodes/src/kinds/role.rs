@@ -20,7 +20,7 @@
 //! | `id` / `name` | the role's id, Python's two spellings of one value |
 //! | `instructions` | the persona text |
 //! | `toolset` | the wired toolset, carried as it arrived |
-//! | `selector` | `{"allow_names": […], "max_risk": …, "allow_all": …}` |
+//! | `selector` | `{"allow_names": […], "max_risk": …, "allow_all": …}`, and `"auto_pass"` when the role sets its own level |
 //! | `max_rounds` | the loop bound |
 //! | `hooks` | `{names, configs}`, without the ToolBox-only hooks |
 //! | `file_grants` | the grant this role carries (the `<permissions>` output too) |
@@ -41,7 +41,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
-use silk_core::toolbox::{Floor, Risk};
+use silk_core::toolbox::{AutoPass, Floor, Risk};
 
 use crate::kernel::{NodeError, Outputs, PortValues, SilkCx, SilkKernel};
 use crate::ports;
@@ -66,6 +66,9 @@ pub const MOST_ROUNDS: i64 = 1000;
 
 /// The risks the `max_risk` row offers above "no ceiling" — narrowest first.
 pub const RISKS: &[&str] = &["low", "medium", "high"];
+
+/// The `auto_pass` choice that follows the ToolBox.
+pub const AS_TOOLBOX: &str = "as_toolbox";
 
 /// The Role node's status display has room for four lines.
 const STATUS_LINES: usize = 4;
@@ -215,7 +218,7 @@ pub fn ignored_hooks(hooks: &toolbox::Hooks) -> Vec<String> {
 /// the graph can see why a hook they ticked did nothing.
 pub fn descriptor(spec: &RoleSpec<'_>) -> Value {
     let selector = &spec.selector;
-    json!({
+    let mut value = json!({
         "id": spec.id,
         "name": spec.id,
         "instructions": spec.instructions,
@@ -229,7 +232,11 @@ pub fn descriptor(spec: &RoleSpec<'_>) -> Value {
         "hooks": spec.hooks.value(),
         "ignored_hooks": spec.ignored,
         "file_grants": spec.grants,
-    })
+    });
+    if let Some(level) = selector.auto_pass {
+        value["selector"]["auto_pass"] = json!(level.as_str());
+    }
+    value
 }
 
 /// Everything a role descriptor is built from (see [`descriptor`]).
@@ -250,6 +257,8 @@ pub struct RoleSpec<'a> {
 pub struct Selector<'a> {
     pub allow: &'a [String],
     pub max_risk: &'a str,
+    /// The role's own level, or `None` to follow the ToolBox.
+    pub auto_pass: Option<AutoPass>,
     pub allow_all: bool,
 }
 
@@ -300,6 +309,10 @@ impl SilkKernel for RoleKernel {
                 .then_some(raw_risk.as_str());
         let max_risk = Risk::ceiling(&raw_risk);
         let max_risk_text = max_risk.map(Risk::as_str).unwrap_or("").to_string();
+        let auto_pass = match controls::text_trimmed(inputs, "auto_pass", AS_TOOLBOX)?.as_str() {
+            "" | AS_TOOLBOX => None,
+            level => Some(AutoPass::parse(level)),
+        };
         let allow_all = controls::flag(inputs, "allow_all", false)?;
         let max_rounds = controls::int(inputs, "max_rounds", DEFAULT_MAX_ROUNDS)?.clamp(1, MOST_ROUNDS);
 
@@ -315,7 +328,7 @@ impl SilkKernel for RoleKernel {
             id: &id,
             instructions: &instructions,
             toolset: &toolset,
-            selector: Selector { allow: &allow, max_risk: &max_risk_text, allow_all },
+            selector: Selector { allow: &allow, max_risk: &max_risk_text, auto_pass, allow_all },
             max_rounds,
             hooks: &hooks,
             grants: &grants,
@@ -490,6 +503,22 @@ mod tests {
             assert!(!status.contains(name), "{name} is low and should not be named: {status}");
         }
         assert_eq!(outputs.get("role").expect("role")["selector"]["max_risk"], "low");
+    }
+
+    #[test]
+    fn a_role_follows_the_toolbox_until_it_sets_its_own_level() {
+        let level = |inputs: PortValues| {
+            let (outputs, _sink) = compute(inputs.with("toolset", toolset()));
+            crate::kinds::agent::role_spec(outputs.get("role")).auto_pass
+        };
+        assert_eq!(level(PortValues::new()), None);
+        assert_eq!(level(PortValues::new().with("auto_pass", "as_toolbox")), None);
+        for (saved, expected) in
+            [("nothing", AutoPass::Nothing), ("low", AutoPass::Low), ("medium", AutoPass::Medium)]
+        {
+            assert_eq!(level(PortValues::new().with("auto_pass", saved)), Some(expected), "{saved}");
+        }
+        assert_eq!(level(PortValues::new().with("auto_pass", "high")), Some(AutoPass::Nothing));
     }
 
     #[test]

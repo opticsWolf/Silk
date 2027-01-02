@@ -385,15 +385,6 @@ async fn a_method_outside_the_namespace_is_refused_before_it_is_sent() {
 }
 
 #[tokio::test]
-async fn every_change_is_asked_about_a_low_risk_commit_too() {
-    let (weave, _calls) = fake_weave();
-    for tool in code_tools(CraieClient::over_weave(weave), CodeEnv::new("/repo")) {
-        let op = OPS.iter().find(|op| op.tool == tool.name()).expect("a code op");
-        assert_eq!(tool.ask_despite_low_risk(), op.kind == OpKind::Apply, "{}", tool.name());
-    }
-}
-
-#[tokio::test]
 async fn git_branch_create_and_commit_are_planned_then_applied() {
     let (weave, calls) = fake_weave();
     let (tools, ctx) = boxed(CraieClient::over_weave(weave), DecisionScope::new(Arc::new(AlwaysAllow)));

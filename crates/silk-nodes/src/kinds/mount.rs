@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use silk_core::toolbox::{ApprovalPolicy, Tool, ToolBox};
+use silk_core::toolbox::{ApprovalPolicy, AutoPass, Tool, ToolBox};
 use silk_core::RoleSpec;
 use silk_mcp::supervisor::ServerState;
 use silk_mcp::{Expose, McpBundle, McpSupervisor};
@@ -62,6 +62,8 @@ pub struct ToolMount {
     pub toolchains: Vec<silk_tools::ToolchainEnv>,
     pub mcp: McpBundle,
     pub workspace: Option<Workspace>,
+    /// Up to which risk a call runs without a question, unless the role says.
+    pub auto_pass: AutoPass,
     /// The conversation id the code mutations carry as their session.
     pub session: Option<String>,
     /// Kind-owned tools (the Orchestrator's delegation tools) added before
@@ -80,6 +82,7 @@ impl ToolMount {
             toolchains: Vec::new(),
             mcp: McpBundle::default(),
             workspace: None,
+            auto_pass: toolbox::DEFAULT_AUTO_PASS,
             session: None,
             extras: Vec::new(),
         }
@@ -101,6 +104,7 @@ impl ToolMount {
             toolchains: toolbox::toolchains_of(toolset),
             mcp: mcp_of(toolset),
             workspace: toolbox::workspace_of(toolset),
+            auto_pass: toolbox::auto_pass_of(toolset),
             session: None,
             extras: Vec::new(),
         }
@@ -308,7 +312,7 @@ pub async fn mount(runtime: Option<&Arc<SilkRuntime>>, plan: &ToolMount) -> Moun
     if let Some(runtime) = runtime {
         // MCP and the other mounted tools must never get a quiet pass because
         // the file selection happened to be empty or its root was gone.
-        boxed.approval = ApprovalPolicy::standard();
+        boxed.approval = ApprovalPolicy::standard().passing(plan.auto_pass);
         boxed.grants = runtime.grants.clone();
         if let Some(root) = plan.roots.first() {
             boxed.project = silk_sandbox::project_key(Some(Path::new(root)));

@@ -75,12 +75,17 @@
   are medium; `git_push`, `run_python` and the Maturin builds are high. The
   tool lists in ToolBox, ToolSet and Role show the risk beside each name,
   and a question about a tool shows its risk.
-- **Low-risk tools run without a question.** Handing a task to a worker,
-  formatting and report-only checks no longer ask you; medium and high risk
-  ask as before. Commits and new branches are low risk but still ask, until
-  you allow them for the run or always. The Role's ceiling, file permissions
-  and hooks apply to every call as before, and what a worker does asks for
-  itself.
+- **You decide what runs without asking.** The ToolBox has a new setting
+  *Runs without asking*: *Nothing*, *Low risk* (the default) or *Medium risk*,
+  which includes low. A Role follows its ToolBox or sets its own level. The
+  setting alone changes nothing: the first call it covers asks you in Decisions
+  whether it may hold for this project, and you can allow it once, for the run
+  or always, and withdraw it later in the grants list. After a no, the run asks
+  about each call as before. High risk, loading code and tools that always ask
+  (such as `git_push`) are never covered. The Role's ceiling, file permissions
+  and hooks apply to every call as before. With *Low risk*, handing a task to a
+  worker, formatting, report-only checks, commits and new branches pass.
+  Graphs saved before have the default.
 - **A Role's *Highest risk* ceiling is enforced.** Tools above the ceiling
   are not offered to the model, and a call to one is refused with
   `role_denied` naming the tool's risk and the ceiling, without asking you

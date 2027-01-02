@@ -408,6 +408,7 @@
       "description": "Show or hide these settings.",
       "owns": [
         "category_filter",
+        "auto_pass",
         "enabled_tools"
       ],
       "view": {
@@ -422,6 +423,9 @@
             "children": [
               {
                 "field": "category_filter"
+              },
+              {
+                "field": "auto_pass"
               },
               {
                 "field": "enabled_tools"
@@ -490,6 +494,33 @@
           "label": "web",
           "value": "web",
           "doc": "Web search and fetch tools."
+        }
+      ]
+    },
+    {
+      "kind": "choice",
+      "name": "auto_pass",
+      "label": "Runs without asking",
+      "description": "Up to which risk tools run without asking you. You confirm it once for each project, in Decisions, and can withdraw that later. High risk always asks. A Role can set its own.",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "low",
+      "options": [
+        {
+          "label": "Nothing",
+          "value": "nothing",
+          "doc": "Ask about every tool that does more than read."
+        },
+        {
+          "label": "Low risk",
+          "value": "low",
+          "doc": "Low-risk tools run without asking, such as giving a worker a task, formatting or a commit."
+        },
+        {
+          "label": "Medium risk",
+          "value": "medium",
+          "doc": "Low and medium-risk tools run without asking, such as writing files and reading the web."
         }
       ]
     },

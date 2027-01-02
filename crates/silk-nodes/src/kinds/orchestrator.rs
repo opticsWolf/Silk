@@ -24,8 +24,8 @@
 //! `tool_events`, and a role that does not permit `delegate` blocks delegation by
 //! design rather than by a second check. The floor is
 //! [`Floor::Mutating`](silk_core::toolbox::Floor), because a delegation starts
-//! work, and the risk is low: handing work over needs no question, since each
-//! tool the worker uses passes its own gate and asks for itself.
+//! work, and the risk is low, so by default one confirmation per project lets it
+//! run without a question; each tool the worker uses passes its own gate.
 //!
 //! ## The three guards (D54, D55, D26)
 //!

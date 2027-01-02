@@ -130,8 +130,7 @@ async fn i1_one_result_per_call_property() {
     let mut rng = Rng(0x5eed_1234_abcd_ef01);
     for round in 0..300 {
         let (mut ctx, _rx) = BatchCtx::detached();
-        ctx.role =
-            RoleGate { allow: None, deny: ["secret".to_string()].into_iter().collect(), max_risk: None };
+        ctx.role = RoleGate { deny: ["secret".to_string()].into_iter().collect(), ..RoleGate::open() };
         ctx.decisions = DecisionScope::new(Arc::new(Alternate(AtomicUsize::new(round))));
         let control = RunControl::new("p");
         if rng.below(10) == 0 {
