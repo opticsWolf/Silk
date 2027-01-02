@@ -447,6 +447,7 @@ fn an_orchestrator_worker_follows_its_own_role_ceiling() {
     let selection = ["read_file", "write_file", "code_commit"];
     let worker = |name: &str, max_risk: &str| WorkerSpec {
         name: name.to_string(),
+        title: None,
         description: "tests ceilings".into(),
         role: json!({"name": name, "selector": {"allow_all": true, "max_risk": max_risk}}),
         model: model(),
@@ -527,6 +528,7 @@ fn an_orchestrator_worker_follows_its_own_role_ceiling() {
 fn a_worker_with_no_ceiling_keeps_every_tool() {
     let worker = WorkerSpec {
         name: "open-worker".into(),
+        title: None,
         description: "no ceiling".into(),
         role: json!({"name": "open-worker", "selector": {"allow_all": true}}),
         model: model(),

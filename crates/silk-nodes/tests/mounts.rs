@@ -25,7 +25,7 @@ use silk_core::secrets::Secrets;
 use silk_core::toolbox::ToolCtx;
 use silk_core::{
     AgentEngine, CancelToken, Decision, DecisionRequest, FnTool, GenParams, Message, ModelError,
-    RequestStats, RunControl, ToolSchema,
+    QuestionAnswer, RequestStats, RunControl, ToolSchema,
 };
 use silk_mcp::{McpBundle, McpServerSpec, McpSessionRef, SupervisorConfig};
 use silk_nodes::kernel::{ComputeOutcome, DetachedOutcome, Outputs, PortValues, SilkCx, SilkKernel};
@@ -33,7 +33,7 @@ use silk_nodes::kinds::{agent, mcp_aggregator, mount, orchestrator, role, sub_ag
 use silk_nodes::sinks::{Frame, RecordingDetachedLive, RecordingSink};
 use silk_nodes::workspace::git;
 use silk_runtime::{RuntimeConfig, SilkRuntime};
-use silk_wire::ToolCall;
+use silk_wire::{RunId, ToolCall};
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -406,11 +406,35 @@ fn start_detached_agent(
     inputs: &PortValues,
     live: &Arc<RecordingDetachedLive>,
 ) -> String {
+    start_detached_agent_titled(kernel, runtime, inputs, live, None)
+}
+
+fn start_detached_agent_titled(
+    kernel: &mut agent::AgentKernel,
+    runtime: &Arc<SilkRuntime>,
+    inputs: &PortValues,
+    live: &Arc<RecordingDetachedLive>,
+    title: Option<&str>,
+) -> String {
     let mut sink = RecordingSink::new();
-    let mut cx = SilkCx::new(runtime, "uid-agent", &mut sink).with_detached_live(live.clone());
+    let mut cx = SilkCx::new(runtime, "uid-agent", &mut sink)
+        .with_detached_live(live.clone())
+        .with_title(title.map(str::to_string));
     match kernel.compute_or_detach(inputs, &mut cx).expect("a detached agent run starts") {
         ComputeOutcome::Detached { token } => token,
         ComputeOutcome::Done(_) => panic!("the agent did not detach"),
+    }
+}
+
+fn wait_for_questions(runtime: &SilkRuntime, count: usize, what: &str) -> Vec<silk_core::QuestionRequest> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let open = runtime.decisions.questions();
+        if open.len() >= count {
+            return open;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}: {open:?}");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -1373,6 +1397,7 @@ fn an_mcp_name_never_replaces_a_kind_tool_already_on_the_box() {
         run_id: "r1".into(),
         control: RunControl::new("test"),
         signals: Default::default(),
+        decisions: Default::default(),
     };
     let body = runtime
         .handle()
@@ -1529,7 +1554,11 @@ fn an_orchestrator_worker_obeys_its_toolsets_own_permissions() {
     let (outputs, _, _) = completed(outcome);
     assert_eq!(said(outputs.get(agent::RESPONSE_PORT).expect("response")), "parent done");
     let write = asked.iter().find(|request| request.tool == "write_file").expect("the write was asked about");
-    assert_eq!(write.chain, vec!["writer".to_string()], "the worker's approval is attributable");
+    assert_eq!(
+        write.chain,
+        vec!["agent".to_string(), "writer".to_string()],
+        "the worker's approval names the orchestrator and the worker"
+    );
     assert!(!root.path().join("written.txt").exists(), "the read-only grant refused the write");
     let history = worker.history_text(1);
     assert!(
@@ -1537,6 +1566,688 @@ fn an_orchestrator_worker_obeys_its_toolsets_own_permissions() {
         "the worker saw the permission refusal: {history}"
     );
     assert!(parent.history_text(1).contains("could not write"), "{}", parent.history_text(1));
+
+    shutdown(&runtime);
+    drop(state);
+}
+
+// ---------------------------------------------------------------------------
+// ask_user and relay chains
+// ---------------------------------------------------------------------------
+
+fn titled_worker_row(name: &str, title: &str, toolset: Value) -> Value {
+    let mut row = worker_row(name, toolset);
+    row["title"] = json!(title);
+    row
+}
+
+fn wait_for_question_prompt(
+    runtime: &SilkRuntime,
+    prompt: &str,
+    timeout: Duration,
+) -> silk_core::QuestionRequest {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(q) = runtime.decisions.questions().into_iter().find(|q| q.prompt == prompt) {
+            return q;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "waiting for question {prompt:?}; open: {:?}",
+            runtime.decisions.questions()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Wait for a question while allowing the orchestrator's own delegation
+/// approvals, which are not what these tests are about.
+fn wait_for_question_allowing_delegation(
+    runtime: &SilkRuntime,
+    prompt: &str,
+    timeout: Duration,
+) -> silk_core::QuestionRequest {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(request) =
+            runtime.decisions.list().into_iter().find(|request| request.tool.starts_with("delegate"))
+        {
+            assert!(runtime.decisions.answer(&request.id, Decision::AllowOnce), "allow delegation");
+            continue;
+        }
+        if let Some(q) = runtime.decisions.questions().into_iter().find(|q| q.prompt == prompt) {
+            return q;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "waiting for question {prompt:?}; approvals: {:?}; questions: {:?}",
+            runtime.decisions.list(),
+            runtime.decisions.questions()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn ask_user_picked_choice_waits_without_ending_the_run_and_answers_the_model() {
+    let (state, runtime) = runtime();
+    runtime.decisions.mark_typed_answers();
+    let root = tempfile::tempdir().expect("a root");
+    let probe = Probe::new(
+        true,
+        vec![vec![
+            Reply::Native(
+                "asking".into(),
+                vec![call(
+                    "ask-1",
+                    "ask_user",
+                    json!({
+                        "prompt": "Which branch?",
+                        "reason": "To know where to push.",
+                        "choices": ["main", "release"]
+                    }),
+                )],
+            ),
+            Reply::Text("done: release".into()),
+        ]],
+    );
+    let mut kernel = agent::AgentKernel::new().with_engine_factory(probe.factory());
+    let live = RecordingDetachedLive::shared();
+    let inputs = agent_inputs(root.path(), &["ask_user"], None, "ask me");
+    let token = start_detached_agent_titled(&mut kernel, &runtime, &inputs, &live, Some("Asker"));
+    let open = wait_for_questions(&runtime, 1, "the question");
+    let question = &open[0];
+    assert_eq!(question.prompt, "Which branch?");
+    assert_eq!(question.reason.as_deref(), Some("To know where to push."));
+    assert_eq!(question.choices.clone().unwrap(), vec!["main".to_string(), "release".to_string()]);
+    assert_eq!(question.chain, vec!["Asker".to_string()]);
+    assert!(runtime.decisions.list().is_empty(), "a question never appears as an approval");
+    // Waiting on the person does not end the run.
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(live.outcome().is_none(), "the run stays live while waiting for an answer");
+    assert!(runtime.runs.get(&RunId::from(token.clone())).is_some());
+
+    // Picking a choice is a text answer through decision.answer's registry.
+    runtime
+        .decisions
+        .answer_question(&question.id, &QuestionAnswer::Text { text: "release".into() })
+        .expect("answer the question");
+    assert!(runtime.decisions.questions().is_empty());
+    let outcome = live.wait_outcome(Duration::from_secs(10)).expect("the run completes after the answer");
+    let (outputs, _, _) = completed(outcome);
+    assert_eq!(said(outputs.get(agent::RESPONSE_PORT).expect("response")), "done: release");
+    assert!(probe.schema_at(0).iter().any(|name| name == "ask_user"), "{:?}", probe.schema_at(0));
+    assert!(
+        probe.history_text(1).contains("release"),
+        "the model saw the picked answer: {}",
+        probe.history_text(1)
+    );
+
+    shutdown(&runtime);
+    drop(state);
+}
+
+#[test]
+fn ask_user_written_text_reaches_the_model() {
+    let (state, runtime) = runtime();
+    runtime.decisions.mark_typed_answers();
+    let root = tempfile::tempdir().expect("a root");
+    let probe = Probe::new(
+        true,
+        vec![vec![
+            Reply::Native(
+                "asking".into(),
+                vec![call("ask-1", "ask_user", json!({"prompt": "Which environment should I target?"}))],
+            ),
+            Reply::Text("done: staging".into()),
+        ]],
+    );
+    let mut kernel = agent::AgentKernel::new().with_engine_factory(probe.factory());
+    let live = RecordingDetachedLive::shared();
+    let inputs = agent_inputs(root.path(), &["ask_user"], None, "ask me");
+    start_detached_agent_titled(&mut kernel, &runtime, &inputs, &live, Some("Asker"));
+    let question =
+        wait_for_question_prompt(&runtime, "Which environment should I target?", Duration::from_secs(10));
+    assert!(question.choices.is_none());
+    runtime
+        .decisions
+        .answer_question(&question.id, &QuestionAnswer::Text { text: "the staging cluster".into() })
+        .unwrap();
+    let outcome = live.wait_outcome(Duration::from_secs(10)).expect("the run completes");
+    let (outputs, _, _) = completed(outcome);
+    assert_eq!(said(outputs.get(agent::RESPONSE_PORT).expect("response")), "done: staging");
+    assert!(
+        probe.history_text(1).contains("the staging cluster"),
+        "the model saw the written answer: {}",
+        probe.history_text(1)
+    );
+
+    shutdown(&runtime);
+    drop(state);
+}
+
+#[test]
+fn ask_user_declined_says_so_and_is_not_a_yes_to_anything() {
+    let (state, runtime) = runtime();
+    runtime.decisions.mark_typed_answers();
+    let root = tempfile::tempdir().expect("a root");
+    let probe = Probe::new(
+        true,
+        vec![vec![
+            Reply::Native(
+                "asking".into(),
+                vec![call("ask-1", "ask_user", json!({"prompt": "Which branch?"}))],
+            ),
+            Reply::Text("after decline".into()),
+        ]],
+    );
+    let mut kernel = agent::AgentKernel::new().with_engine_factory(probe.factory());
+    let live = RecordingDetachedLive::shared();
+    let inputs = agent_inputs(root.path(), &["ask_user"], None, "ask me");
+    start_detached_agent_titled(&mut kernel, &runtime, &inputs, &live, Some("Asker"));
+    let question = wait_for_question_prompt(&runtime, "Which branch?", Duration::from_secs(10));
+    runtime.decisions.answer_question(&question.id, &QuestionAnswer::Declined).unwrap();
+    let outcome = live.wait_outcome(Duration::from_secs(10)).expect("the run completes");
+    let (outputs, _, _) = completed(outcome);
+    assert_eq!(said(outputs.get(agent::RESPONSE_PORT).expect("response")), "after decline");
+    assert!(probe.history_text(1).contains("The person declined to answer."), "{}", probe.history_text(1));
+    assert!(runtime.decisions.list().is_empty(), "a declined question never becomes an approval");
+
+    shutdown(&runtime);
+    drop(state);
+}
+
+#[test]
+fn ask_user_stopped_run_withdraws_the_question_and_reports_the_stop() {
+    let (state, runtime) = runtime();
+    runtime.decisions.mark_typed_answers();
+    let root = tempfile::tempdir().expect("a root");
+    let probe = Probe::new(
+        true,
+        vec![vec![
+            Reply::Native(
+                "asking".into(),
+                vec![call("ask-1", "ask_user", json!({"prompt": "Which branch?"}))],
+            ),
+            Reply::Text("never reached".into()),
+        ]],
+    );
+    let mut kernel = agent::AgentKernel::new().with_engine_factory(probe.factory());
+    let live = RecordingDetachedLive::shared();
+    let inputs = agent_inputs(root.path(), &["ask_user"], None, "ask me");
+    let token = start_detached_agent_titled(&mut kernel, &runtime, &inputs, &live, Some("Asker"));
+    let _question = wait_for_questions(&runtime, 1, "the question");
+    let handle = runtime.runs.get(&RunId::from(token.clone())).expect("the live run");
+    handle.request_stop(true);
+    let outcome = live.wait_outcome(Duration::from_secs(10)).expect("a stopped run ends instead of hanging");
+    assert!(runtime.decisions.questions().is_empty(), "the stopped question leaves the inbox");
+    assert!(runtime.decisions.list().is_empty(), "the stopped question never becomes an approval");
+    if let DetachedOutcome::Complete { displays, .. } = &outcome {
+        let status = displays
+            .iter()
+            .rev()
+            .find(|(name, _)| name == agent::STATUS_CONTROL)
+            .and_then(|(_, value)| value.as_str())
+            .unwrap_or_default();
+        assert!(status.contains("Stopped"), "the run says it was stopped: {status}");
+    }
+    let events = live.streams(agent::EVENTS_PORT);
+    let stopped_result = events.iter().any(|event| {
+        event["type"] == "tool.result"
+            && event["body"]["tool_name"] == "ask_user"
+            && event["body"]["error"] == true
+            && event["body"]
+                .get("error_message")
+                .and_then(Value::as_str)
+                .is_some_and(|message| message.contains("stopped") || message.contains("no answer"))
+    });
+    assert!(stopped_result, "the asked tool reports the stop: {events:#?}");
+
+    shutdown(&runtime);
+    drop(state);
+}
+
+#[test]
+fn ask_user_without_a_host_typed_answer_statement_is_unavailable() {
+    let (state, runtime) = runtime();
+    // Deliberately no mark_typed_answers: an old host never announces it.
+    let root = tempfile::tempdir().expect("a root");
+    let probe = Probe::new(
+        true,
+        vec![vec![
+            Reply::Native(
+                "asking".into(),
+                vec![call("ask-1", "ask_user", json!({"prompt": "Which branch?"}))],
+            ),
+            Reply::Text("after unavailable".into()),
+        ]],
+    );
+    let mut kernel = agent::AgentKernel::new().with_engine_factory(probe.factory());
+    let live = RecordingDetachedLive::shared();
+    let inputs = agent_inputs(root.path(), &["ask_user"], None, "ask me");
+    start_detached_agent_titled(&mut kernel, &runtime, &inputs, &live, Some("Asker"));
+    let outcome = live.wait_outcome(Duration::from_secs(12)).expect("the run ends after the bounded wait");
+    let (outputs, _, _) = completed(outcome);
+    assert_eq!(said(outputs.get(agent::RESPONSE_PORT).expect("response")), "after unavailable");
+    assert!(runtime.decisions.questions().is_empty(), "an old host never lists a question");
+    assert!(
+        probe.history_text(1).contains("ask_user is unavailable"),
+        "the model is told nobody could show a typed answer: {}",
+        probe.history_text(1)
+    );
+
+    shutdown(&runtime);
+    drop(state);
+}
+
+#[test]
+fn two_ask_user_calls_at_once_are_listed_together_and_answered_independently() {
+    let (state, runtime) = runtime();
+    runtime.decisions.mark_typed_answers();
+    let root = tempfile::tempdir().expect("a root");
+    let probe = Probe::new(
+        true,
+        vec![vec![
+            Reply::Native(
+                "asking twice".into(),
+                vec![
+                    call("ask-1", "ask_user", json!({"prompt": "First?"})),
+                    call("ask-2", "ask_user", json!({"prompt": "Second?"})),
+                ],
+            ),
+            Reply::Text("both done".into()),
+        ]],
+    );
+    let mut kernel = agent::AgentKernel::new().with_engine_factory(probe.factory());
+    let live = RecordingDetachedLive::shared();
+    let inputs = agent_inputs(root.path(), &["ask_user"], None, "ask two");
+    start_detached_agent_titled(&mut kernel, &runtime, &inputs, &live, Some("Asker"));
+    let open = wait_for_questions(&runtime, 2, "two questions at once");
+    assert_eq!(open.len(), 2, "both questions are open together: {open:?}");
+    let first = open.iter().find(|q| q.prompt == "First?").expect("first question");
+    let second = open.iter().find(|q| q.prompt == "Second?").expect("second question");
+    assert_ne!(first.id, second.id);
+    runtime.decisions.answer_question(&first.id, &QuestionAnswer::Text { text: "one".into() }).unwrap();
+    assert_eq!(runtime.decisions.questions().len(), 1, "the other stays open");
+    runtime.decisions.answer_question(&second.id, &QuestionAnswer::Text { text: "two".into() }).unwrap();
+    let outcome = live.wait_outcome(Duration::from_secs(10)).expect("both answers finish the run");
+    let (outputs, _, _) = completed(outcome);
+    assert_eq!(said(outputs.get(agent::RESPONSE_PORT).expect("response")), "both done");
+    let history = probe.history_text(1);
+    assert!(history.contains("one") && history.contains("two"), "{history}");
+
+    shutdown(&runtime);
+    drop(state);
+}
+
+#[test]
+fn answering_ask_user_does_not_approve_a_later_tool() {
+    let (state, runtime) = runtime();
+    runtime.decisions.mark_typed_answers();
+    let root = tempfile::tempdir().expect("a root");
+    let probe = Probe::new(
+        true,
+        vec![vec![
+            Reply::Native("asking".into(), vec![call("ask-1", "ask_user", json!({"prompt": "Your name?"}))]),
+            Reply::Native(
+                "writing".into(),
+                vec![call(
+                    "write-1",
+                    "write_file",
+                    json!({"path": "written.txt", "content": "after the answer"}),
+                )],
+            ),
+            Reply::Text("finished".into()),
+        ]],
+    );
+    let mut kernel = agent::AgentKernel::new().with_engine_factory(probe.factory());
+    let live = RecordingDetachedLive::shared();
+    let inputs = agent_inputs(root.path(), &["ask_user", "write_file"], None, "ask then write");
+    start_detached_agent_titled(&mut kernel, &runtime, &inputs, &live, Some("Asker"));
+    let question = wait_for_question_prompt(&runtime, "Your name?", Duration::from_secs(10));
+    assert!(runtime.decisions.list().is_empty(), "ask_user itself never asks for approval");
+    runtime.decisions.answer_question(&question.id, &QuestionAnswer::Text { text: "Ada".into() }).unwrap();
+    // The later write still has to be approved by a person.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let approval = loop {
+        if let Some(request) = runtime.decisions.list().into_iter().next() {
+            break request;
+        }
+        assert!(Instant::now() < deadline, "answering a question did not approve write_file");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(approval.tool.contains("write_file"), "{approval:?}");
+    assert_eq!(approval.chain, vec!["Asker".to_string()]);
+    assert_eq!(runtime.decisions.questions().len(), 0);
+    assert!(!root.path().join("written.txt").exists());
+    assert!(runtime.decisions.answer(&approval.id, Decision::Deny { reason: Some("not this time".into()) }));
+    let outcome = live.wait_outcome(Duration::from_secs(10)).expect("the run finishes after the denial");
+    let (outputs, _, _) = completed(outcome);
+    assert_eq!(said(outputs.get(agent::RESPONSE_PORT).expect("response")), "finished");
+    assert!(!root.path().join("written.txt").exists(), "the write stayed denied");
+
+    shutdown(&runtime);
+    drop(state);
+}
+
+#[test]
+fn depth_two_delegation_chain_carries_titles_and_unique_worker_run_ids() {
+    let (state, runtime) = runtime();
+    runtime.decisions.mark_typed_answers();
+    let root = tempfile::tempdir().expect("a root");
+    let parent_probe = Probe::new(
+        true,
+        vec![vec![
+            Reply::Native(
+                "delegating to researcher".into(),
+                vec![call("p1", "delegate", json!({"worker": "researcher", "task": "run the coder"}))],
+            ),
+            Reply::Text("lead done".into()),
+        ]],
+    );
+    let worker_probe = Probe::new(
+        true,
+        vec![
+            vec![
+                Reply::Native(
+                    "researcher delegating to coder".into(),
+                    vec![call("a1", "delegate", json!({"worker": "coder", "task": "ask the person"}))],
+                ),
+                Reply::Text("researcher done".into()),
+            ],
+            vec![
+                Reply::Native(
+                    "coder asking".into(),
+                    vec![call("c1", "ask_user", json!({"prompt": "Which colour?"}))],
+                ),
+                Reply::Text("coder done".into()),
+            ],
+        ],
+    );
+    let mut kernel = orchestrator::OrchestratorKernel::new()
+        .with_engine_factory(parent_probe.factory())
+        .with_worker_engine_factory(worker_probe.factory());
+    let live = RecordingDetachedLive::shared();
+    let mut sink = RecordingSink::new();
+    let coder_toolset = toolset_value(root.path(), &["ask_user"], None);
+    let inputs = PortValues::new()
+        .with("model_obj", model())
+        .with("user_prompt", "delegate deeply")
+        .with("transcript_ledger", false)
+        .with(
+            "workers",
+            json!([
+                titled_worker_row("researcher", "Researcher", Value::Null),
+                titled_worker_row("coder", "Coder", coder_toolset),
+            ]),
+        )
+        .with("max_depth", 3);
+    let root_id = {
+        let mut cx = SilkCx::new(&runtime, "uid-orch", &mut sink)
+            .with_detached_live(live.clone())
+            .with_title(Some("Lead".to_string()));
+        match kernel.compute_or_detach(&inputs, &mut cx).expect("the orchestrator starts") {
+            ComputeOutcome::Detached { token } => token,
+            ComputeOutcome::Done(_) => panic!("the orchestrator should detach"),
+        }
+    };
+    let question = wait_for_question_allowing_delegation(&runtime, "Which colour?", Duration::from_secs(20));
+    assert_eq!(
+        question.chain,
+        vec!["Lead".to_string(), "Researcher".to_string(), "Coder".to_string()],
+        "the chain shows the titled node at each level"
+    );
+    let researcher_id = format!("delegate-{root_id}-researcher");
+    let coder_id = format!("delegate-{researcher_id}-coder");
+    let live_ids: Vec<String> = runtime.runs.list().iter().map(|run| run.run_id().to_string()).collect();
+    assert!(live_ids.contains(&root_id), "{live_ids:?}");
+    assert!(live_ids.contains(&researcher_id), "{live_ids:?}");
+    assert!(live_ids.contains(&coder_id), "unique per-team worker ids: {live_ids:?}");
+    let asker = runtime.runs.get(&RunId::from(coder_id.clone())).expect("the coder run");
+    let snapshot = asker.snapshot();
+    assert_eq!(snapshot.agent, "coder");
+    runtime.decisions.answer_question(&question.id, &QuestionAnswer::Text { text: "blue".into() }).unwrap();
+    let outcome = live.wait_outcome(Duration::from_secs(20)).expect("the depth-two delegation completes");
+    let (outputs, _, _) = completed(outcome);
+    assert_eq!(said(outputs.get(agent::RESPONSE_PORT).expect("response")), "lead done");
+    assert!(worker_probe.all_history_text().contains("blue"), "{}", worker_probe.all_history_text());
+
+    shutdown(&runtime);
+    drop(state);
+}
+
+fn orchestrator_inputs(worker_rows: Value) -> PortValues {
+    PortValues::new()
+        .with("model_obj", model())
+        .with("user_prompt", "delegate")
+        .with("transcript_ledger", false)
+        .with("workers", worker_rows)
+        .with("max_depth", 2)
+}
+
+fn start_orchestrator(
+    kernel: &mut orchestrator::OrchestratorKernel,
+    runtime: &Arc<SilkRuntime>,
+    inputs: &PortValues,
+    live: &Arc<RecordingDetachedLive>,
+    title: &str,
+) -> String {
+    let mut sink = RecordingSink::new();
+    let mut cx = SilkCx::new(runtime, "uid-orch", &mut sink)
+        .with_detached_live(live.clone())
+        .with_title(Some(title.to_string()));
+    match kernel.compute_or_detach(inputs, &mut cx).expect("the orchestrator starts") {
+        ComputeOutcome::Detached { token } => token,
+        ComputeOutcome::Done(_) => panic!("the orchestrator should detach"),
+    }
+}
+
+#[test]
+fn two_teams_run_the_same_worker_side_by_side_and_stop_hits_only_its_own() {
+    let (state, runtime) = runtime();
+    runtime.decisions.mark_typed_answers();
+    let root = tempfile::tempdir().expect("a root");
+    let worker_row =
+        titled_worker_row("researcher", "Researcher", toolset_value(root.path(), &["ask_user"], None));
+    let rows = json!([worker_row]);
+    let parent_script = |done: &str| {
+        Probe::new(
+            true,
+            vec![vec![
+                Reply::Native(
+                    "delegating".into(),
+                    vec![call("p1", "delegate", json!({"worker": "researcher", "task": "ask"}))],
+                ),
+                Reply::Text(done.into()),
+            ]],
+        )
+    };
+    let worker_script = |prompt: &str, done: &str| {
+        Probe::new(
+            true,
+            vec![vec![
+                Reply::Native("asking".into(), vec![call("w1", "ask_user", json!({"prompt": prompt}))]),
+                Reply::Text(done.into()),
+            ]],
+        )
+    };
+    let parent1 = parent_script("team1 done");
+    let parent2 = parent_script("team2 done");
+    let worker1 = worker_script("team1 question?", "worker1 done");
+    let worker2 = worker_script("team2 question?", "worker2 done");
+    let mut kernel1 = orchestrator::OrchestratorKernel::new()
+        .with_engine_factory(parent1.factory())
+        .with_worker_engine_factory(worker1.factory());
+    let mut kernel2 = orchestrator::OrchestratorKernel::new()
+        .with_engine_factory(parent2.factory())
+        .with_worker_engine_factory(worker2.factory());
+    let live1 = RecordingDetachedLive::shared();
+    let live2 = RecordingDetachedLive::shared();
+    let inputs = orchestrator_inputs(rows);
+    let root1 = start_orchestrator(&mut kernel1, &runtime, &inputs, &live1, "Team One");
+    let root2 = start_orchestrator(&mut kernel2, &runtime, &inputs, &live2, "Team Two");
+    let q1 = wait_for_question_allowing_delegation(&runtime, "team1 question?", Duration::from_secs(20));
+    let q2 = wait_for_question_allowing_delegation(&runtime, "team2 question?", Duration::from_secs(20));
+    assert_eq!(q1.chain, vec!["Team One".to_string(), "Researcher".to_string()]);
+    assert_eq!(q2.chain, vec!["Team Two".to_string(), "Researcher".to_string()]);
+    let child1 = format!("delegate-{root1}-researcher");
+    let child2 = format!("delegate-{root2}-researcher");
+    assert_ne!(child1, child2);
+    let live_ids: Vec<String> = runtime.runs.list().iter().map(|run| run.run_id().to_string()).collect();
+    assert!(live_ids.contains(&child1), "{live_ids:?}");
+    assert!(live_ids.contains(&child2), "{live_ids:?}");
+
+    // Stop only team one's root: its worker and question go, team two's stay.
+    runtime.runs.get(&RunId::from(root1.clone())).expect("team one's run").request_stop(true);
+    let outcome1 = live1.wait_outcome(Duration::from_secs(20)).expect("team one stops");
+    assert!(live2.outcome().is_none(), "team two keeps running");
+    assert!(
+        runtime.decisions.questions().iter().all(|q| q.prompt != "team1 question?"),
+        "team one's question was withdrawn"
+    );
+    let still_open = wait_for_question_prompt(&runtime, "team2 question?", Duration::from_secs(10));
+    assert_eq!(still_open.chain, vec!["Team Two".to_string(), "Researcher".to_string()]);
+    assert!(runtime.runs.get(&RunId::from(child2.clone())).is_some(), "team two's worker is still live");
+    wait_until("team one's worker run ended", || runtime.runs.get(&RunId::from(child1.clone())).is_none());
+    assert!(runtime.runs.get(&RunId::from(child2.clone())).is_some());
+    if let DetachedOutcome::Complete { displays, .. } = &outcome1 {
+        let status = displays
+            .iter()
+            .rev()
+            .find(|(name, _)| name == agent::STATUS_CONTROL)
+            .and_then(|(_, value)| value.as_str())
+            .unwrap_or_default();
+        assert!(!status.contains("Done."), "team one was stopped, not completed: {status}");
+    }
+
+    runtime
+        .decisions
+        .answer_question(&still_open.id, &QuestionAnswer::Text { text: "for team two".into() })
+        .unwrap();
+    let outcome2 = live2.wait_outcome(Duration::from_secs(20)).expect("team two finishes");
+    let (outputs2, _, _) = completed(outcome2);
+    assert_eq!(said(outputs2.get(agent::RESPONSE_PORT).expect("response")), "team2 done");
+    assert!(worker2.all_history_text().contains("for team two"));
+    assert!(!worker1.all_history_text().contains("for team two"));
+
+    shutdown(&runtime);
+    drop(state);
+}
+
+#[test]
+fn the_same_worker_at_once_on_one_team_is_refused_clearly() {
+    let (state, runtime) = runtime();
+    runtime.decisions.mark_typed_answers();
+    let root = tempfile::tempdir().expect("a root");
+    let parent = Probe::new(
+        true,
+        vec![vec![
+            Reply::Native(
+                "delegating twice".into(),
+                vec![call(
+                    "p1",
+                    "delegate_parallel",
+                    json!({"tasks": [
+                        {"worker": "researcher", "task": "one"},
+                        {"worker": "researcher", "task": "two"}
+                    ]}),
+                )],
+            ),
+            Reply::Text("parent done".into()),
+        ]],
+    );
+    let worker = Probe::new(
+        true,
+        vec![
+            vec![
+                Reply::Native("asking".into(), vec![call("w1", "ask_user", json!({"prompt": "Which one?"}))]),
+                Reply::Text("worker done".into()),
+            ],
+            vec![
+                Reply::Native("asking".into(), vec![call("w2", "ask_user", json!({"prompt": "Which one?"}))]),
+                Reply::Text("worker done".into()),
+            ],
+        ],
+    );
+    let mut kernel = orchestrator::OrchestratorKernel::new()
+        .with_engine_factory(parent.factory())
+        .with_worker_engine_factory(worker.factory());
+    let live = RecordingDetachedLive::shared();
+    let rows = json!([titled_worker_row(
+        "researcher",
+        "Researcher",
+        toolset_value(root.path(), &["ask_user"], None),
+    )]);
+    let inputs = orchestrator_inputs(rows);
+    start_orchestrator(&mut kernel, &runtime, &inputs, &live, "Lead");
+    let question = wait_for_question_allowing_delegation(&runtime, "Which one?", Duration::from_secs(20));
+    assert_eq!(runtime.decisions.questions().len(), 1, "only one worker run reaches the person");
+    runtime.decisions.answer_question(&question.id, &QuestionAnswer::Text { text: "one".into() }).unwrap();
+    let outcome = live.wait_outcome(Duration::from_secs(20)).expect("the parent finishes");
+    let (outputs, _, _) = completed(outcome);
+    assert_eq!(said(outputs.get(agent::RESPONSE_PORT).expect("response")), "parent done");
+    let history = parent.history_text(1);
+    assert!(history.contains("already running on this team"), "{history}");
+    assert!(history.contains("one"), "{history}");
+
+    shutdown(&runtime);
+    drop(state);
+}
+
+#[test]
+fn a_parallel_delegation_keeps_other_answers_when_one_worker_panics() {
+    let (state, runtime) = runtime();
+    let parent = Probe::new(
+        true,
+        vec![vec![
+            Reply::Native(
+                "delegating three".into(),
+                vec![call(
+                    "p1",
+                    "delegate_parallel",
+                    json!({"tasks": [
+                        {"worker": "first", "task": "one"},
+                        {"worker": "boom", "task": "two"},
+                        {"worker": "broken", "task": "three"}
+                    ]}),
+                )],
+            ),
+            Reply::Text("parent done".into()),
+        ]],
+    );
+    let factory: agent::EngineFactory = Arc::new(|handle, _session, _system| match handle.pool_id() {
+        Some("boom") => panic!("boom worker engine panicked"),
+        Some("broken") => Err("broken engine refused".to_string()),
+        _ => Ok(FakeEngine::new(vec![Reply::Text("good".into())]).boxed()),
+    });
+    let mut kernel = orchestrator::OrchestratorKernel::new()
+        .with_engine_factory(parent.factory())
+        .with_worker_engine_factory(factory);
+    let live = RecordingDetachedLive::shared();
+    let row = |name: &str, pool: &str| {
+        let mut row = worker_row(name, Value::Null);
+        row["model"] =
+            silk_nodes::kinds::model_wire::to_value(&silk_nodes::kinds::model_wire::pool(pool, None));
+        row
+    };
+    let rows = json!([row("first", "ok"), row("boom", "boom"), row("broken", "broken")]);
+    let inputs = orchestrator_inputs(rows);
+    start_orchestrator(&mut kernel, &runtime, &inputs, &live, "Lead");
+    let outcome = settle(&runtime, &live, Duration::from_secs(20), |_| Decision::AllowOnce);
+    let (outputs, _, _) = completed(outcome);
+    assert_eq!(said(outputs.get(agent::RESPONSE_PORT).expect("response")), "parent done");
+    let history = parent.all_history_text();
+    let first = history.find(r"first:\ngood").unwrap_or_else(|| panic!("first answer kept: {history}"));
+    let boom = history
+        .find(r"boom:\nboom was cut:")
+        .unwrap_or_else(|| panic!("the panicking worker is a cut answer: {history}"));
+    let broken = history
+        .find(r"broken:\nbroken failed:")
+        .unwrap_or_else(|| panic!("the failed worker keeps its failed answer: {history}"));
+    assert!(first < boom && boom < broken, "answers stay in the order asked: {history}");
+    assert!(history.contains("broken engine refused"), "{history}");
+    assert!(runtime.runs.is_empty());
+    assert!(runtime.decisions.is_empty());
 
     shutdown(&runtime);
     drop(state);

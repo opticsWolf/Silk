@@ -446,6 +446,10 @@ struct Coalesce {
     pending: Vec<Pending>,
     frames: u64,
     finished: bool,
+    /// The last progress the run itself reported, to put back after waiting.
+    activity: Option<(f64, Option<String>)>,
+    /// Whether the host is showing the waiting progress for an open decision.
+    waiting: bool,
 }
 
 impl Coalesce {
@@ -520,6 +524,8 @@ impl CoalescingDetachedLive {
                 pending: Vec::new(),
                 frames: 0,
                 finished: false,
+                activity: None,
+                waiting: false,
             }),
         }
     }
@@ -542,6 +548,26 @@ impl CoalescingDetachedLive {
     /// The window text is flushed at.
     pub fn window(&self) -> Duration {
         self.lock().window
+    }
+
+    /// Show the waiting progress while a decision is open, or put the run's
+    /// own last progress back once it closes. Calling it again with the same
+    /// state does nothing.
+    pub fn set_waiting(&self, waiting: bool) -> bool {
+        let mut state = self.lock();
+        if state.finished || state.waiting == waiting {
+            return false;
+        }
+        state.waiting = waiting;
+        state.flush();
+        let (percent, message) = if waiting {
+            (0.0, Some(silk_nodes::kinds::agent::WAITING_TEXT.to_string()))
+        } else {
+            state.activity.clone().unwrap_or((0.0, None))
+        };
+        let sent = state.target.progress(percent, message.as_deref());
+        state.frames += 1;
+        sent
     }
 
     /// Whether the run has handed its ending over.
@@ -591,6 +617,12 @@ impl DetachedLive for CoalescingDetachedLive {
         state.flush();
         let sent = state.target.progress(percent, message);
         state.frames += 1;
+        if message == Some(silk_nodes::kinds::agent::WAITING_TEXT) {
+            state.waiting = true;
+        } else {
+            state.waiting = false;
+            state.activity = Some((percent, message.map(str::to_string)));
+        }
         sent
     }
 

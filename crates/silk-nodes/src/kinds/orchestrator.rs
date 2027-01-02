@@ -49,6 +49,7 @@
 //! previews, never truth (R1), so a worker's deltas are summarised to a digest
 //! rather than replayed.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -58,7 +59,8 @@ use silk_runtime::{RunSpec, SilkRuntime};
 use silk_wire::StreamEvent;
 
 use crate::kernel::{
-    ActionOutcome, ComputeOutcome, DetachedLive, NodeError, Outputs, PortValues, SilkCx, SilkKernel,
+    clean_title, ActionOutcome, ComputeOutcome, DetachedLive, NodeError, Outputs, PortValues, SilkCx,
+    SilkKernel,
 };
 use crate::ports;
 use crate::registry::KindEntry;
@@ -119,6 +121,9 @@ pub const DELEGATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 pub struct WorkerSpec {
     /// What the model addresses it by.
     pub name: String,
+    /// The Worker node's display title, cleaned; relay labels prefer it and
+    /// fall back to `name`.
+    pub title: Option<String>,
     /// Its speciality, advertised through `list_workers`.
     pub description: String,
     /// A `silk_role` value.
@@ -132,6 +137,12 @@ pub struct WorkerSpec {
 }
 
 impl WorkerSpec {
+    /// The label a relay chain uses for this worker: its title when the host
+    /// gave one, else its name. Display only, never used to find the worker.
+    pub fn relay_label(&self) -> String {
+        self.title.clone().filter(|title| !title.is_empty()).unwrap_or_else(|| self.name.clone())
+    }
+
     /// The model a worker generates with, when its handle names one.
     pub fn handle(&self) -> Option<silk_models::ModelHandle> {
         if self.acp.is_some() {
@@ -228,6 +239,7 @@ pub fn workers_of_value(value: &Value) -> Result<Vec<WorkerSpec>, NodeError> {
             })?;
             out.push(WorkerSpec {
                 name,
+                title: acp.title.clone(),
                 description: acp.description.clone(),
                 role: acp.role.clone(),
                 model: Value::Null,
@@ -245,6 +257,7 @@ pub fn workers_of_value(value: &Value) -> Result<Vec<WorkerSpec>, NodeError> {
         }
         out.push(WorkerSpec {
             name,
+            title: row.get("title").and_then(Value::as_str).and_then(clean_title),
             description: row.get("description").and_then(Value::as_str).unwrap_or_default().to_string(),
             role: row.get("role").cloned().unwrap_or(Value::Null),
             model,
@@ -411,16 +424,18 @@ pub fn delegation_tools(
 /// The delegation tools a coding-agent lead mounts on its MCP toolbox. They
 /// read the current run's live stream and usage ceiling from *lead_run* on every
 /// call, so a kept session serves each run with that run's own budget and stream.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn delegation_tools_for_lead(
     runtime: Option<Arc<SilkRuntime>>,
     workers: Vec<WorkerSpec>,
     depth: usize,
     limits: Arc<UsageLimits>,
     live: Option<Arc<dyn DetachedLive>>,
+    engines: Option<agent::EngineFactory>,
     workspace: Option<Workspace>,
     lead_run: RunLender,
 ) -> Vec<Arc<dyn Tool>> {
-    delegation_tools_with_engines(runtime, workers, depth, limits, live, None, workspace, Some(lead_run))
+    delegation_tools_with_engines(runtime, workers, depth, limits, live, engines, workspace, Some(lead_run))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -584,6 +599,7 @@ fn delegation_tools_with_engines(
                     // every child still running when this call is dropped
                     // (cancelled, timed out or its bridge closed).
                     let mut tasks = tokio::task::JoinSet::new();
+                    let mut task_indexes: HashMap<tokio::task::Id, usize> = HashMap::new();
                     for (index, (worker, task)) in asked.iter().enumerate() {
                         let runtime = runtime.clone();
                         let workers = Arc::clone(&workers);
@@ -591,15 +607,17 @@ fn delegation_tools_with_engines(
                         let live = live.clone();
                         let engines = engines.clone();
                         let workspace = workspace.clone();
+                        let decisions = ctx.decisions.clone();
                         let control = ctx.control.clone();
                         let run_id = ctx.run_id.clone();
                         let (worker, task) = (worker.clone(), task.clone());
-                        tasks.spawn(async move {
+                        let handle = tasks.spawn(async move {
                             let ctx = silk_core::toolbox::ToolCtx {
                                 call_id: String::new(),
                                 run_id,
                                 control,
                                 signals: Default::default(),
+                                decisions,
                             };
                             let scope = ChildScope {
                                 runtime: &runtime,
@@ -612,18 +630,30 @@ fn delegation_tools_with_engines(
                             };
                             (index, run_child(scope, &ctx, &worker, &task).await)
                         });
+                        task_indexes.insert(handle.id(), index);
                     }
                     let mut answers: Vec<Option<String>> = vec![None; asked.len()];
-                    while let Some(joined) = tasks.join_next().await {
+                    while let Some(joined) = tasks.join_next_with_id().await {
                         match joined {
-                            Ok((index, Ok(answer))) => {
-                                answers[index] = Some(format!("{}:\n{answer}", asked[index].0));
-                            }
-                            Ok((index, Err(message))) => {
-                                answers[index] = Some(format!("{} failed: {message}", asked[index].0));
+                            Ok((id, (index, answer))) => {
+                                task_indexes.remove(&id);
+                                answers[index] = Some(match answer {
+                                    Ok(answer) => format!("{}:\n{answer}", asked[index].0),
+                                    Err(message) => {
+                                        format!("{}:\n{} failed: {message}", asked[index].0, asked[index].0)
+                                    }
+                                });
                             }
                             Err(error) => {
-                                return Err(format!("a delegated worker was cut: {error}"));
+                                // One worker that panicked or was cut is only its
+                                // own failed answer; the others finish and keep
+                                // theirs, in the order asked.
+                                let index = task_indexes.remove(&error.id());
+                                let Some(index) = index else {
+                                    return Err(format!("a delegated worker was cut: {error}"));
+                                };
+                                let worker = &asked[index].0;
+                                answers[index] = Some(format!("{worker}:\n{worker} was cut: {error}"));
                             }
                         }
                     }
@@ -722,6 +752,7 @@ async fn run_child(
         .iter()
         .find(|spec| spec.name == worker_name)
         .ok_or_else(|| format!("no worker named '{worker_name}' is on this roster"))?;
+    let worker_label = spec.relay_label();
     if let Some(acp) = &spec.acp {
         return acp_team::run_delegated(runtime, acp, worker_name, task, ctx, workspace, live, limits).await;
     }
@@ -802,30 +833,36 @@ async fn run_child(
         lp = lp.tools(Arc::new(boxed));
     }
     lp = lp.hooks(hook_catalog::chain(spec.toolset.as_ref(), Some(&spec.role)));
-    lp = lp.decisions(if live.is_some() {
-        DecisionScope::new(Arc::new(runtime.decisions.clone())).child(worker_name)
-    } else {
-        DecisionScope::none()
-    });
-    let child_control = ctx.control.child(worker_name);
-    lp = lp.control(child_control.clone());
-    let run_id = acp_team::delegation_run_id(worker_name);
+    // The relay chain carries the delegating run's names and adds this worker's
+    // display label (its Worker node title, else its name).
+    lp =
+        lp.decisions(if live.is_some() { ctx.decisions.child(&worker_label) } else { DecisionScope::none() });
+    // A worker's run id is unique to its team: two orchestrators delegating to
+    // the same worker run side by side, while a second concurrent delegation
+    // to the same worker on one team is refused as still running.
+    let run_id = acp_team::delegation_run_id(&ctx.run_id, worker_name);
     let registration = runtime
         .runs
-        .start(RunSpec::new(run_id).agent(worker_name.to_string()))
-        .map_err(|error| format!("'{worker_name}' could not start: {error}"))?;
+        .start(
+            RunSpec::new(run_id.clone())
+                .agent(worker_name.to_string())
+                .child_of(ctx.control.clone(), worker_label.clone()),
+        )
+        .map_err(|error| acp_team::worker_start_error(&worker_label, error))?;
     let run_control = registration.control().clone();
+    lp = lp.ids(silk_core::agent_loop::RunIds {
+        run_id: run_id.clone(),
+        agent: worker_name.to_string(),
+        agent_id: session.clone(),
+        worker: Some(worker_name.to_string()),
+    });
     let turn = match &workspace {
         Some(workspace) => {
             let waiting_live = live.clone();
             let stop_wait = {
-                let child_control = child_control.clone();
                 let run_control = run_control.clone();
                 async move {
-                    tokio::select! {
-                        _ = child_control.stopped() => {}
-                        _ = run_control.stopped() => {}
-                    }
+                    run_control.stopped().await;
                 }
             };
             match workspace::take_turn(
@@ -1005,6 +1042,7 @@ mod tests {
             run_id: "r".into(),
             control: silk_core::RunControl::new(""),
             signals: Default::default(),
+            decisions: Default::default(),
         };
         let listed = tools[0].call(serde_json::Map::new(), &ctx).await.unwrap();
         assert!(listed.contains("a — researches things"), "{listed}");
@@ -1021,6 +1059,7 @@ mod tests {
             run_id: "r".into(),
             control: silk_core::RunControl::new(""),
             signals: Default::default(),
+            decisions: Default::default(),
         };
         let mut args = serde_json::Map::new();
         args.insert("worker".into(), json!("researcher"));

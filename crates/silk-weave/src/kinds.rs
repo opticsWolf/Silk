@@ -49,6 +49,13 @@ pub fn is_agent_kind(kind: &str) -> bool {
     AGENTS.contains(&kind)
 }
 
+/// Whether *kind*'s detached frames go through [`crate::agent_ui::AgentUiView`].
+/// The agent kinds stream a transcript; `silk.sub_agent` has a transcript
+/// output and its own decisions surface, so it clears them when it finishes.
+pub fn has_agent_view(kind: &str) -> bool {
+    is_agent_kind(kind) || kind == "silk.sub_agent"
+}
+
 /// The kinds that wait for a person, a model, a download or another program,
 /// and answer in `compute`. The host sends one ordinary request at a time and
 /// some of them from its window's thread, so such a compute must not hold the

@@ -54,6 +54,7 @@ pub fn default_native() -> ToolFactory {
         let mut tools = silk_tools::file_tools(sandbox.clone());
         tools.push(silk_tools::ripgrep_search(sandbox.clone()));
         tools.extend(silk_tools::web_tools(sandbox));
+        tools.push(silk_tools::ask_user());
         tools
     })
 }

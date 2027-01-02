@@ -11,7 +11,8 @@
   waiting call, and long calls send MCP progress. A small stdio bridge in the
   plugin authenticates to a local-only listener with a fresh per-session secret
   that is never logged or saved in the graph. The port and secret end with the
-  session.
+  session. `ask_user` works over that tool server too: the question waits in
+  Decisions, pauses the run's work clock and never fills the Allow/Deny control.
 - **A coding agent can be a team worker.** *Use as a team worker* on
   `silk.acp_agent` adds it to an Orchestrator's worker chain (`workers_in` to
   `workers`), with a name and description; unfilled or duplicate names and
@@ -33,6 +34,33 @@
   reports none the status says so instead of inventing numbers. The `role` input
   limits Silk tools, their risk ceiling and hooks; it does not limit the coding
   agent's own tools, which follow `approval`.
+- **Agents can ask you a question.** The new `ask_user` tool lets an agent ask
+  for a typed answer or a choice when it cannot find out itself. It is low
+  risk, read-only, never asks for approval, and is ticked by default in a new
+  ToolBox; ToolSet and Role can tick it too. A question waits in Decisions
+  without ending the run, and a stop withdraws it. A declined or unanswered
+  question is never treated as a yes to anything, and only an answer from a
+  host that announced it supports typed answers is asked at all. An older host
+  never receives a question. A question is not cut by the five-minute tool
+  limit: like delegation, it may wait up to a day for a person, and Stop still
+  ends the wait at once. While an approval or a question is open, the node
+  shows it is waiting — its Decisions display names the question and its
+  progress says so — and clears both when it is answered, declined, withdrawn
+  or stopped; a question never appears as an Allow/Deny approval control.
+  Inside a coding agent it is answered over the MCP tool server. OpenCode 2.1.4
+  cuts a single local MCP call after 12 hours (its execution limit; progress
+  notifications are sent but do not reset it), so a question asked from
+  OpenCode is cut then, before Silk's own 24-hour wait ends.
+- **Nodes carry their titles into a run, and worker runs have unique ids.** A
+  host may send `$title` beside `$uid`; it is cleaned, bounded and shown only,
+  never used to find a node, worker or run, and an old host's missing title
+  falls back to the agent or worker name. The chain shown on an approval or
+  question names each titled node, from the root through each delegated worker.
+  A worker run is now `delegate-<parent run id>-<worker>`, so two teams can run
+  the same worker side by side and Stop reaches only the right one. An approval
+  or question raised by a delegated worker belongs to the nearest node above
+  it, so the lead node shows waiting and filtering the Decisions list by that
+  node includes the worker's request.
 - **Tools have risk levels.** Every tool is *low*, *medium* or *high* risk.
   By default a tool follows its approval floor: read-only is low, writing
   files and reaching the web are medium, running programs and loading code
@@ -86,13 +114,16 @@
 ### Fixed
 
 - **Coding agents see Silk's tools on their first prompt.** A new, resumed or
-  forked session waits up to 15 seconds for its agent to connect and refresh its
-  tool list after the server announces a change; an agent that never connects
-  does not fail the run, and the status says so. When a kept session's toolset,
-  role ceiling, permissions, workspace or team changes, the old tool server is
-  closed and the session is reopened with the new one (`session/load`, or a new
-  session that receives the conversation as text), so a lowered ceiling hides
-  the tool and refuses calls on the next run.
+  forked session waits up to 15 seconds for its agent to connect and list its
+  tools; once the agent has listed them, it waits only about two seconds for the
+  refresh after the server announces a change, so an agent that lists once and
+  ignores the notification still starts soon. The status says the agent did not
+  connect only when no list arrived at all, and an agent that never connects
+  does not fail the run. When a kept session's toolset, role ceiling,
+  permissions, workspace or team changes, the old tool server is closed and the
+  session is reopened with the new one (`session/load`, or a new session that
+  receives the conversation as text), so a lowered ceiling hides the tool and
+  refuses calls on the next run.
 - **A kept coding-agent session follows the current run.** A reused lead's
   delegation tools read that run's stream and shared budget, and workers spend a
   fresh budget on each run.
@@ -106,6 +137,20 @@
   next run; a failed turn still drops it.
 - **Tool events stream while a call runs and drain on every exit**, including
   Stop, cancel and a closed bridge.
+- **Coding-agent questions and approvals carry the panel's chain.** A coding
+  agent's own ACP permission requests and Silk tool calls (including `ask_user`)
+  start from the leading run's decision chain and add the worker's label — its
+  node title when it has one, else its name. A model lead and a coding-agent
+  worker use the same unique run id and refusal message as a wholly Silk team,
+  and the lead node shows waiting while its coding-agent worker asks.
+- **A parallel delegation keeps the other answers when one worker fails.** A
+  worker that fails or is cut is reported in its place as
+  `worker:\nworker failed: ...` or `worker:\nworker was cut: ...`, while the
+  other workers finish and keep their answers in the order asked.
+- **The same worker cannot run twice at once on one team.** A second
+  delegation to a worker already running is refused with a clear message
+  naming the worker, instead of being given the first run's id and racing it.
+  Two different teams may still run the same worker at the same time.
 - **A lead no longer gives up on a worker after five minutes.** Delegated tasks
   ran under the general tool limit, also while the worker waited for your answer.
 - **An MCP server that was still starting is no longer lost.** The MCP Server

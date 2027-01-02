@@ -25,8 +25,8 @@ use std::time::Duration;
 use serde_json::{json, Map as JsonMap, Value};
 use silk_acp::client::McpStdioServer;
 use silk_core::{
-    Answerer, BatchCtx, Decision, DecisionRequest, DecisionScope, HookChain, RoleGate, RoleSpec, RunControl,
-    ToolRegistry, UsageLimits,
+    Answerer, BatchCtx, Decision, DecisionRequest, DecisionScope, HookChain, QuestionReply, QuestionRequest,
+    RoleGate, RoleSpec, RunControl, ToolRegistry, UsageLimits,
 };
 use silk_mcp::bridge::{BRIDGE_FLAG, TOKEN_ENV};
 use silk_runtime::{DecisionRegistry, SilkRuntime};
@@ -39,7 +39,7 @@ use tokio::task::AbortHandle;
 
 use crate::kernel::DetachedLive;
 
-use super::agent::{DECISION_CONTROL, EVENTS_PORT};
+use super::agent::{DECISION_CONTROL, EVENTS_PORT, WAITING_TEXT};
 use super::clock;
 use super::hook_catalog;
 use super::mount::{self, ToolMount};
@@ -54,6 +54,12 @@ pub const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 const AUTH_WAIT: Duration = Duration::from_secs(10);
 /// How often a running tool call reports MCP progress when the client asked.
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
+/// How long a session that already listed its tools waits for the agent to
+/// refresh after `notifications/tools/list_changed`. An agent that lists once
+/// and ignores the refresh still reaches its first prompt soon.
+pub const TOOLS_REFRESH_WAIT: Duration = Duration::from_secs(2);
+/// How long to let a refreshed tool registry settle before the first prompt.
+const TOOLS_REFRESH_SETTLE: Duration = Duration::from_millis(250);
 
 /// The one-line summary of the Silk tools a session was given.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -339,12 +345,28 @@ impl ToolBridge {
     }
 
     /// Wait, bounded, until an authenticated agent has listed this server's
-    /// tools twice: the first list gets a `list_changed` notification, and the
-    /// second proves the agent refreshed its tool registry. Returns `false`
-    /// when *limit* passes without that signal.
+    /// tools at least once. After that first list, give the agent only
+    /// [`TOOLS_REFRESH_WAIT`] to answer the `list_changed` notification and
+    /// list again: an agent that lists once and ignores the refresh still
+    /// starts soon. Returns `false` only when no list came within *limit*.
     pub async fn wait_tools_listed(&self, limit: Duration) -> bool {
         let mut ready = self.shared.tools_lists.subscribe();
-        let ready = tokio::time::timeout(limit, async move {
+        let listed = tokio::time::timeout(limit, async {
+            loop {
+                if *ready.borrow() >= 1 {
+                    return true;
+                }
+                if ready.changed().await.is_err() {
+                    return false;
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if !listed {
+            return false;
+        }
+        let refreshed = tokio::time::timeout(TOOLS_REFRESH_WAIT, async {
             loop {
                 if *ready.borrow() >= 2 {
                     return true;
@@ -356,10 +378,10 @@ impl ToolBridge {
         })
         .await
         .unwrap_or(false);
-        if ready {
-            tokio::time::sleep(Duration::from_millis(250)).await;
+        if refreshed {
+            tokio::time::sleep(TOOLS_REFRESH_SETTLE).await;
         }
-        ready
+        true
     }
 
     /// How many bridge connections are open now, for a status line or a test.
@@ -695,13 +717,18 @@ struct CountingAnswerer {
 struct OpenQuestion {
     open: Arc<AtomicUsize>,
     live: Option<Arc<dyn DetachedLive>>,
+    /// Approvals also clear the legacy Allow/Deny control they filled; a typed
+    /// question never fills that control and must not clear one it did not set.
+    clear_decision: bool,
 }
 
 impl Drop for OpenQuestion {
     fn drop(&mut self) {
         self.open.fetch_sub(1, Ordering::AcqRel);
         if let Some(live) = &self.live {
-            live.display(DECISION_CONTROL, Value::Null);
+            if self.clear_decision {
+                live.display(DECISION_CONTROL, Value::Null);
+            }
             live.progress(0.0, Some("working"));
         }
     }
@@ -711,7 +738,7 @@ impl Drop for OpenQuestion {
 impl silk_core::Answerer for CountingAnswerer {
     async fn answer(&self, request: &DecisionRequest) -> Decision {
         self.open.fetch_add(1, Ordering::AcqRel);
-        let _open = OpenQuestion { open: self.open.clone(), live: self.live.clone() };
+        let _open = OpenQuestion { open: self.open.clone(), live: self.live.clone(), clear_decision: true };
         if let Some(live) = &self.live {
             live.progress(0.0, Some("waiting for an answer"));
             live.display(
@@ -728,6 +755,18 @@ impl silk_core::Answerer for CountingAnswerer {
         }
         let ticket = self.inbox.open(request.clone());
         ticket.wait().await
+    }
+
+    async fn answer_question(&self, request: &QuestionRequest) -> QuestionReply {
+        // A typed question waits for a person just like an approval, so the
+        // run's work clock pauses while it is open. It never fills the
+        // Allow/Deny decision control: the host shows questions in Decisions.
+        self.open.fetch_add(1, Ordering::AcqRel);
+        let _open = OpenQuestion { open: self.open.clone(), live: self.live.clone(), clear_decision: false };
+        if let Some(live) = &self.live {
+            live.progress(0.0, Some(WAITING_TEXT));
+        }
+        <DecisionRegistry as Answerer>::answer_question(&self.inbox, request).await
     }
 
     fn actor(&self) -> String {

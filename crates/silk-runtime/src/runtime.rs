@@ -1413,6 +1413,7 @@ mod tests {
             run_id: "r".into(),
             control: Default::default(),
             signals: Default::default(),
+            decisions: Default::default(),
         };
         let mut args = serde_json::Map::new();
         args.insert("query".into(), serde_json::json!("parse"));

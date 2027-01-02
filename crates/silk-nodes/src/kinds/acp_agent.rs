@@ -143,6 +143,9 @@ pub struct AcpAgentKernel {
     active: Option<RunId>,
     /// Run or a message asked for a run, as opposed to a graph evaluation.
     run_requested: bool,
+    /// A test's engine seam for model workers this coding agent leads; `None`
+    /// (the production default) resolves them through the runtime.
+    worker_engines: Option<super::agent::EngineFactory>,
 }
 
 impl std::fmt::Debug for AcpAgentKernel {
@@ -356,6 +359,15 @@ impl SilkKernel for AcpAgentKernel {
 }
 
 impl AcpAgentKernel {
+    /// This kernel with *factory* resolving the models of workers this coding
+    /// agent leads; `None` (the production default) resolves them through the
+    /// runtime.
+    #[must_use]
+    pub fn with_worker_engine_factory(mut self, factory: super::agent::EngineFactory) -> Self {
+        self.worker_engines = Some(factory);
+        self
+    }
+
     /// Check everything the ports say, then register the run. Nothing is
     /// started yet, so every refusal is an error here and never a run that
     /// hangs.
@@ -377,7 +389,7 @@ impl AcpAgentKernel {
         cx: &SilkCx<'_>,
     ) -> Result<(AcpJob, RunRegistration), NodeError> {
         let pending = lock(&self.memory).pending.clone();
-        let order = order(inputs, pending)?;
+        let order = order(inputs, pending, cx.title())?;
         let runtime: Arc<SilkRuntime> = cx.runtime_arc().cloned().ok_or_else(|| detached_error(ASKING))?;
         let run_id = RunId::new(format!("acp-{}", next_id()));
         let spec = RunSpec::new(run_id.clone()).node(cx.node_uid().to_string()).agent(order.preset.label());
@@ -397,7 +409,17 @@ impl AcpAgentKernel {
             branch
         };
         self.active = Some(run_id.clone());
-        Ok((AcpJob { runtime, order, memory: self.memory.clone(), run_id, branch }, registration))
+        Ok((
+            AcpJob {
+                runtime,
+                order,
+                memory: self.memory.clone(),
+                run_id,
+                branch,
+                worker_engines: self.worker_engines.clone(),
+            },
+            registration,
+        ))
     }
 
     /// The live run, when there is one.
@@ -468,9 +490,11 @@ fn show(cx: &mut SilkCx<'_>, text: &str) {
 }
 
 /// What the ports ask for; *pending* is a message that waited for this run and
-/// goes before the `prompt` port.
-fn order(inputs: &PortValues, pending: Option<String>) -> Result<Order, NodeError> {
+/// goes before the `prompt` port. *title* is the node's display title, the
+/// first relay-chain name when present.
+fn order(inputs: &PortValues, pending: Option<String>, title: Option<&str>) -> Result<Order, NodeError> {
     let preset = choice(inputs, AGENT_CONTROL, Preset::ClaudeCode, Preset::parse)?;
+    let label = title.and_then(crate::kernel::clean_title).unwrap_or_else(|| preset.label().to_string());
     let approval = choice(inputs, APPROVAL_CONTROL, Approval::Ask, Approval::parse)?;
     let prompt = match pending {
         Some(text) => text,
@@ -558,7 +582,7 @@ fn order(inputs: &PortValues, pending: Option<String>) -> Result<Order, NodeErro
     let tools_wired = !toolset.is_null() || team.is_some();
     let workers_in = if as_worker {
         let chain = acp_team::chain_of(inputs)?;
-        match acp_team::describe_worker(inputs) {
+        match acp_team::describe_worker(inputs, title) {
             Ok(descriptor) => {
                 let name = descriptor.get("name").and_then(Value::as_str).unwrap_or_default();
                 if chain.iter().any(|row| row.get("name").and_then(Value::as_str) == Some(name)) {
@@ -588,8 +612,7 @@ fn order(inputs: &PortValues, pending: Option<String>) -> Result<Order, NodeErro
         permissions: wired_permissions,
         tools_wired,
         workers_in,
-        decision_chain: Vec::new(),
-        parent_control: None,
+        decision_chain: vec![label],
         team,
         usage_limits: if has_budget || has_team { Some(limits) } else { None },
     })
@@ -680,7 +703,7 @@ mod tests {
 
     #[test]
     fn an_untouched_node_asks_claude_code_and_asks_first() {
-        let order = order(&PortValues::new().with(PROMPT_PORT, "hi"), None).unwrap();
+        let order = order(&PortValues::new().with(PROMPT_PORT, "hi"), None, None).unwrap();
         assert_eq!((order.preset, order.approval), (Preset::ClaudeCode, Approval::Ask));
         assert_eq!(order.limit, Duration::from_secs(7200));
         assert_eq!(order.cwd, std::env::current_dir().unwrap());
@@ -701,7 +724,7 @@ mod tests {
             .with(PROMPT_PORT, "hi")
             .with(CWD_PORT, tmp.path().display().to_string())
             .with("workspace", workspace.to_value());
-        let ordered = order(&inputs, None).expect("a workspace orders the run");
+        let ordered = order(&inputs, None, None).expect("a workspace orders the run");
         assert_eq!(ordered.cwd, folder, "the worktree folder is the session's cwd");
         assert_eq!(ordered.workspace, Some(workspace));
 
@@ -709,6 +732,7 @@ mod tests {
             &PortValues::new()
                 .with(PROMPT_PORT, "hi")
                 .with("workspace", json!({"project": "p", "folder": "f", "branch": "b"})),
+            None,
             None,
         )
         .unwrap_err();
@@ -733,6 +757,7 @@ mod tests {
         let error = order(
             &PortValues::new().with(PROMPT_PORT, "hi").with(CWD_PORT, shared.display().to_string()),
             None,
+            None,
         )
         .unwrap_err();
         assert!(error.message.contains("shared worktree"), "{error}");
@@ -741,8 +766,8 @@ mod tests {
     #[test]
     fn a_waiting_message_goes_before_the_task() {
         let inputs = PortValues::new().with(PROMPT_PORT, "the task");
-        assert_eq!(order(&inputs, Some("the message".into())).unwrap().prompt, "the message");
-        assert_eq!(order(&inputs, None).unwrap().prompt, "the task");
+        assert_eq!(order(&inputs, Some("the message".into()), None).unwrap().prompt, "the message");
+        assert_eq!(order(&inputs, None, None).unwrap().prompt, "the task");
     }
 
     #[test]

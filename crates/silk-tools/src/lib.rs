@@ -23,6 +23,7 @@
 //!   channel, or a standalone `craie serve` on stdio).
 //! * `code`: the `code` toolbox, one typed `craie.*` call per tool.
 
+pub mod ask;
 pub mod code;
 pub mod context;
 pub mod craie;
@@ -39,6 +40,7 @@ pub mod wasm;
 pub mod weave;
 pub mod web;
 
+pub use ask::{ask_user, ASK_USER};
 pub use code::{code_tools, code_tools_selected, CodeEnv};
 pub use context::{compact_context, memories, recall, Memory};
 pub use craie::{CraieClient, CraieConfig, CraieError, CraieTransport};
@@ -72,7 +74,7 @@ pub fn risk_of(name: &str) -> Option<Risk> {
         | "file_info" | "diff_files" => Floor::ReadOnly,
         "write_file" | "append_file" | "create_directory" | "edit_file" | "insert_text" | "copy_file"
         | "move_file" | "delete_file" => Floor::Mutating,
-        "ripgrep_search" => Floor::ReadOnly,
+        "ripgrep_search" | "ask_user" => Floor::ReadOnly,
         "web_search"
         | "research_by_category"
         | "check_sources"

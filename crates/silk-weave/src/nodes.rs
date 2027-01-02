@@ -64,6 +64,9 @@ pub struct SilkNode {
     kernel: Mutex<KernelSlot>,
     live: Mutex<LiveSlot>,
     talk: Option<SharedTalk>,
+    /// The host's latest display title, cleaned. Display only: not saved,
+    /// not a key, not dirty state.
+    title: Mutex<Option<String>>,
 }
 
 /// A kernel's state as the text weave-node carries (`None` for `Null`).
@@ -85,7 +88,19 @@ impl SilkNode {
             talk: kernel.talk(),
             kernel: Mutex::new(KernelSlot { kernel, host_state: None }),
             live: Mutex::new(LiveSlot::default()),
+            title: Mutex::new(None),
         }
+    }
+
+    /// Update the node's display title from a host compute's `$title`.
+    pub fn set_title(&self, title: Option<String>) {
+        *self.title.lock().unwrap_or_else(|e| e.into_inner()) =
+            title.and_then(|title| silk_nodes::kernel::clean_title(&title));
+    }
+
+    /// The node's cleaned display title, when the host gave one.
+    pub fn title(&self) -> Option<String> {
+        self.title.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Record the host's document uid when it provided `$uid`.
@@ -281,6 +296,18 @@ mod tests {
         }
         let state = node.prepare(Some(&old)).kernel.get_state();
         assert_eq!(state, serde_json::json!({"version": 1, "edited": true}));
+    }
+
+    #[test]
+    fn a_node_title_is_display_only_and_bounded() {
+        let node = node();
+        node.set_title(Some("  Team\nResearch ".into()));
+        assert_eq!(node.title().as_deref(), Some("Team Research"));
+        assert_eq!(node.state(), serde_json::json!({"version": 0}), "a title never enters state");
+        node.set_title(Some("y".repeat(silk_nodes::kernel::MAX_NODE_TITLE_CHARS + 20)));
+        assert_eq!(node.title().unwrap().chars().count(), silk_nodes::kernel::MAX_NODE_TITLE_CHARS);
+        node.set_title(Some(" \n ".into()));
+        assert_eq!(node.title(), None, "a blank title is no title");
     }
 
     #[test]

@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value as J};
 use silk_core::toolbox::Floor;
-use silk_core::{Decision, DecisionRequest};
+use silk_core::{Decision, DecisionRequest, QuestionAnswer, QuestionReply, QuestionRequest};
+use silk_nodes::DetachedLive;
 use silk_runtime::{RunSpec, SilkRuntime};
 use silk_weave::nodes::SilkNode;
 use silk_weave::{kinds, ControlChannel, Out, RpcError, Service};
@@ -74,6 +75,71 @@ fn agent(fixture: &Fixture, state: &J) -> Arc<SilkNode> {
     });
     drop(node.prepare(Some(&state.to_string())));
     node
+}
+
+/// Give *node* a live frame target, agent-ui view and coalescer, as a
+/// detached run has while it is working, and return the coalescer.
+fn attach_live(fixture: &Fixture, node: &Arc<SilkNode>) -> Arc<silk_weave::live::CoalescingDetachedLive> {
+    use silk_weave::live::{CoalescingDetachedLive, FrameTarget};
+    use silk_weave::{AgentUiView, BlobStore};
+    let out = Out::new(Box::new(SharedBuf(Arc::clone(&fixture.frames))));
+    let target = Arc::new(FrameTarget::new(out.clone(), node.instance));
+    out.send(&json!({"op": "detached", "instance": node.instance}), &[]);
+    target.open();
+    let view: Arc<dyn silk_weave::LiveTarget> = Arc::new(AgentUiView::new(
+        target.clone(),
+        &node.uid,
+        Arc::clone(&fixture.runtime),
+        Arc::new(BlobStore::new()),
+    ));
+    let coalescer = Arc::new(CoalescingDetachedLive::new(Arc::clone(&view)));
+    {
+        let mut live = node.live();
+        live.target = Some(target);
+        live.coalescer = Some(Arc::clone(&coalescer));
+        live.view = Some(view);
+    }
+    coalescer
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The JSON value carried by a display frame.
+fn frame_json(frame: &J) -> Option<J> {
+    let text = frame.get("value")?.get("json")?.as_str()?;
+    serde_json::from_str(text).ok()
+}
+
+/// The `decisions` displays sent for *uid*, oldest first.
+fn decisions_frames(fixture: &Fixture, uid: &str) -> Vec<J> {
+    fixture
+        .captured_frames()
+        .into_iter()
+        .filter(|frame| frame["op"] == "display" && frame["name"] == "decisions")
+        .filter_map(|frame| frame_json(&frame))
+        .filter(|value| value["uid"] == uid)
+        .collect()
+}
+
+/// The progress messages sent so far, in order.
+fn progress_messages(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .captured_frames()
+        .into_iter()
+        .filter(|frame| frame["op"] == "progress")
+        .filter_map(|frame| frame["message"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn run_state(fixture: &Fixture, uid: &str) -> RunState {
+    let list: RunList = serde_json::from_value(rpc(fixture, "silk.run.list", json!({"uid": uid}))).unwrap();
+    list.runs.first().expect("a run row").state
 }
 
 /// A resident `silk.acp_agent` node "acp" holding *state*.
@@ -221,6 +287,98 @@ fn decisions_list_resolve_once_and_then_are_gone() {
     let again = rpc_error(&fixture, "silk.decision.resolve", json!({"id": "d1", "verdict": "allow"}));
     assert_eq!(again.code, RpcError::NOT_FOUND);
     assert!(rpc(&fixture, "silk.decision.list", json!({}))["decisions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn questions_list_with_typed_answers_and_never_cross_approvals() {
+    let fixture = fixture();
+    agent(&fixture, &json!({}));
+    let _run = fixture.runtime.runs.start(RunSpec::new("run-q").node("1").agent("Asker")).unwrap();
+    assert!(!fixture.runtime.decisions.typed_answers());
+    rpc(&fixture, "silk.decision.list", json!({}));
+    assert!(!fixture.runtime.decisions.typed_answers(), "a plain list is not a typed-answer statement");
+    rpc(&fixture, "silk.decision.list", json!({"typed_answers": true}));
+    assert!(fixture.runtime.decisions.typed_answers(), "decision.list's flag marks this process");
+
+    let question = fixture.runtime.decisions.open_question(QuestionRequest {
+        id: "q1".into(),
+        run_id: "run-q".into(),
+        chain: vec!["Lead".into(), "Asker".into()],
+        prompt: "Which branch?".into(),
+        reason: Some("To know where to push.".into()),
+        choices: Some(vec!["main".into(), "release".into()]),
+    });
+    let list = rpc(&fixture, "silk.decision.list", json!({}));
+    let rows = list["decisions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{list}");
+    assert_eq!(rows[0]["id"], "q1");
+    assert_eq!(rows[0]["uid"], "1");
+    assert_eq!(rows[0]["agent"], "Asker");
+    assert_eq!(rows[0]["tool"], "ask_user");
+    assert_eq!(rows[0]["chain"], json!(["Lead", "Asker"]));
+    assert_eq!(rows[0]["question"]["prompt"], "Which branch?");
+    assert_eq!(rows[0]["question"]["reason"], "To know where to push.");
+    assert_eq!(rows[0]["question"]["choices"], json!(["main", "release"]));
+    let runs: RunList = serde_json::from_value(rpc(&fixture, "silk.run.list", json!({"uid": "1"}))).unwrap();
+    assert_eq!(runs.runs[0].state, RunState::Waiting, "a question holds the run waiting too");
+
+    // resolve refuses a question; answer refuses an approval.
+    let resolve = rpc_error(&fixture, "silk.decision.resolve", json!({"id": "q1", "verdict": "allow"}));
+    assert_eq!(resolve.code, RpcError::REFUSED);
+    let blank = rpc_error(
+        &fixture,
+        "silk.decision.answer",
+        json!({"id": "q1", "answer": {"kind": "text", "text": " \n\t "}}),
+    );
+    assert_eq!(blank.code, RpcError::INVALID_PARAMS);
+    let long = "x".repeat(silk_core::decision::MAX_ANSWER_TEXT + 1);
+    let over = rpc_error(
+        &fixture,
+        "silk.decision.answer",
+        json!({"id": "q1", "answer": {"kind": "text", "text": long}}),
+    );
+    assert_eq!(over.code, RpcError::LIMIT);
+    assert!(over.message.contains(&silk_core::decision::MAX_ANSWER_TEXT.to_string()), "{over:?}");
+    assert!(fixture.runtime.decisions.questions().iter().any(|q| q.id == "q1"), "refusals leave it open");
+
+    rpc(&fixture, "silk.decision.answer", json!({"id": "q1", "answer": {"kind": "text", "text": "release"}}));
+    assert_eq!(
+        question.answered(),
+        Some(QuestionReply::Answered(QuestionAnswer::Text { text: "release".into() }))
+    );
+    assert!(rpc(&fixture, "silk.decision.list", json!({}))["decisions"].as_array().unwrap().is_empty());
+    let missing =
+        rpc_error(&fixture, "silk.decision.answer", json!({"id": "q1", "answer": {"kind": "declined"}}));
+    assert_eq!(missing.code, RpcError::NOT_FOUND);
+
+    let approval_ticket = fixture.runtime.decisions.open(DecisionRequest {
+        id: "d1".into(),
+        run_id: "run-q".into(),
+        chain: vec!["Asker".into()],
+        tool: "write_file".into(),
+        call_id: "call-1".into(),
+        args_preview: "{}".into(),
+        floor: Floor::Mutating,
+        risk: silk_core::toolbox::Risk::Medium,
+        reason: "writes a file".into(),
+    });
+    let crossing =
+        rpc_error(&fixture, "silk.decision.answer", json!({"id": "d1", "answer": {"kind": "declined"}}));
+    assert_eq!(crossing.code, RpcError::REFUSED);
+    assert!(fixture.runtime.decisions.list().iter().any(|d| d.id == "d1"), "approval stays open");
+
+    let decline_me = fixture.runtime.decisions.open_question(QuestionRequest {
+        id: "q2".into(),
+        run_id: "run-q".into(),
+        chain: vec!["Asker".into()],
+        prompt: "Sure?".into(),
+        reason: None,
+        choices: None,
+    });
+    rpc(&fixture, "silk.decision.answer", json!({"id": "q2", "answer": {"kind": "declined"}}));
+    assert_eq!(decline_me.answered(), Some(QuestionReply::Answered(QuestionAnswer::Declined)));
+    rpc(&fixture, "silk.decision.resolve", json!({"id": "d1", "verdict": "allow"}));
+    assert_eq!(approval_ticket.answered(), Some(Decision::AllowOnce));
 }
 
 #[test]
@@ -536,6 +694,289 @@ fn decision_resolve_flushes_coalesced_text_before_decisions_display() {
         .position(|f| f["op"] == "display" && f["name"] == DECISIONS_DISPLAY)
         .unwrap_or_else(|| panic!("expected decisions display: {frames:?}"));
     assert!(chat_pos < decisions_pos, "chat text must flush before decisions: {frames:?}");
+}
+
+#[test]
+fn an_open_question_shows_the_agent_waiting_and_clears_after_the_answer() {
+    let fixture = fixture();
+    let node = agent(&fixture, &json!({}));
+    let live = attach_live(&fixture, &node);
+    live.progress(0.0, Some("using ask_user"));
+    let _run = fixture.runtime.runs.start(RunSpec::new("run-q").node("1").agent("Asker")).unwrap();
+    let _question = fixture.runtime.decisions.open_question(QuestionRequest {
+        id: "q-open".into(),
+        run_id: "run-q".into(),
+        chain: vec!["Asker".into()],
+        prompt: "Which branch?".into(),
+        reason: Some("To know where to push.".into()),
+        choices: Some(vec!["main".into(), "release".into()]),
+    });
+
+    wait_until("the node's question display and waiting progress", || {
+        let shown = decisions_frames(&fixture, "1");
+        let waiting = progress_messages(&fixture).last().is_some_and(|m| m == "waiting for an answer");
+        waiting
+            && shown.last().is_some_and(|value| {
+                value["pending"].as_array().is_some_and(|pending| {
+                    pending.iter().any(|row| {
+                        row["id"] == "q-open"
+                            && row["question"]["prompt"] == "Which branch?"
+                            && row["question"]["choices"] == json!(["main", "release"])
+                    })
+                })
+            })
+    });
+    assert_eq!(run_state(&fixture, "1"), RunState::Waiting, "the open question holds the run waiting");
+    let decisions = rpc(&fixture, "silk.decision.list", json!({"uid": "1"}));
+    assert_eq!(decisions["decisions"][0]["id"], "q-open");
+    let frames = fixture.captured_frames();
+    assert!(
+        !frames.iter().any(|frame| frame["op"] == "display" && frame["name"] == "decision"),
+        "a question never fills the approval control: {frames:?}"
+    );
+
+    rpc(
+        &fixture,
+        "silk.decision.answer",
+        json!({"id": "q-open", "answer": {"kind": "text", "text": "release"}}),
+    );
+    wait_until("the empty decisions display and restored progress", || {
+        decisions_frames(&fixture, "1").last().is_some_and(|value| value["pending"] == json!([]))
+            && progress_messages(&fixture).last().is_some_and(|m| m == "using ask_user")
+    });
+    assert_eq!(run_state(&fixture, "1"), RunState::Running, "with the question gone the run runs again");
+}
+
+#[test]
+fn a_withdrawn_question_clears_the_agent_and_restores_progress() {
+    let fixture = fixture();
+    let node = agent(&fixture, &json!({}));
+    let live = attach_live(&fixture, &node);
+    live.progress(0.0, Some("using ask_user"));
+    let _run = fixture.runtime.runs.start(RunSpec::new("run-w").node("1").agent("Asker")).unwrap();
+    let ticket = fixture.runtime.decisions.open_question(QuestionRequest {
+        id: "q-gone".into(),
+        run_id: "run-w".into(),
+        chain: vec!["Asker".into()],
+        prompt: "Still there?".into(),
+        reason: None,
+        choices: None,
+    });
+    wait_until("the question's waiting display", || {
+        decisions_frames(&fixture, "1")
+            .last()
+            .is_some_and(|value| value["pending"].as_array().is_some_and(|p| !p.is_empty()))
+            && progress_messages(&fixture).last().is_some_and(|m| m == "waiting for an answer")
+    });
+    drop(ticket);
+    wait_until("the withdrawn question's empty display", || {
+        decisions_frames(&fixture, "1").last().is_some_and(|value| value["pending"] == json!([]))
+            && progress_messages(&fixture).last().is_some_and(|m| m == "using ask_user")
+    });
+    assert_eq!(run_state(&fixture, "1"), RunState::Running);
+}
+
+/// A lead orchestrator node with a delegated worker run under it.
+fn orchestrator_with_worker(fixture: &Fixture) -> (Arc<silk_weave::live::CoalescingDetachedLive>, RunSpec) {
+    let node = fixture.service.nodes().get_or_insert(1, "silk.orchestrator", || {
+        Arc::new(SilkNode::new("silk.orchestrator", "lead", 1, kinds::make("silk.orchestrator").unwrap()))
+    });
+    drop(node.prepare(Some(&json!({}).to_string())));
+    let live = attach_live(fixture, &node);
+    (live, RunSpec::new("run-lead").node("lead").agent("Lead"))
+}
+
+#[test]
+fn a_delegated_workers_question_waits_on_the_leads_uid() {
+    let fixture = fixture();
+    let (live, lead_spec) = orchestrator_with_worker(&fixture);
+    live.progress(0.0, Some("using delegate"));
+    let lead = fixture.runtime.runs.start(lead_spec).unwrap();
+    let worker_id = "delegate-run-lead-researcher";
+    let _worker = fixture
+        .runtime
+        .runs
+        .start(RunSpec::new(worker_id).agent("researcher").child_of(lead.control().clone(), "Researcher"))
+        .unwrap();
+    let _question = fixture.runtime.decisions.open_question(QuestionRequest {
+        id: "q-worker".into(),
+        run_id: worker_id.into(),
+        chain: vec!["Lead".into(), "Researcher".into()],
+        prompt: "Which branch?".into(),
+        reason: None,
+        choices: None,
+    });
+
+    wait_until("the lead's decisions display for the worker's question", || {
+        let shown = decisions_frames(&fixture, "lead");
+        progress_messages(&fixture).last().is_some_and(|m| m == "waiting for an answer")
+            && shown.last().is_some_and(|value| {
+                value["pending"].as_array().is_some_and(|pending| {
+                    pending.iter().any(|row| {
+                        row["id"] == "q-worker"
+                            && row["uid"] == "lead"
+                            && row["agent"] == "researcher"
+                            && row["chain"] == json!(["Lead", "Researcher"])
+                    })
+                })
+            })
+    });
+    assert_eq!(run_state(&fixture, "lead"), RunState::Waiting, "the lead shows its worker's wait");
+    let on_lead = rpc(&fixture, "silk.decision.list", json!({"uid": "lead"}));
+    assert_eq!(on_lead["decisions"][0]["id"], "q-worker");
+    let on_worker = rpc(&fixture, "silk.decision.list", json!({"uid": worker_id}));
+    assert!(on_worker["decisions"].as_array().unwrap().is_empty(), "the worker's run id is not its owner");
+
+    rpc(&fixture, "silk.decision.answer", json!({"id": "q-worker", "answer": {"kind": "declined"}}));
+    wait_until("the lead's empty display after the worker's decline", || {
+        decisions_frames(&fixture, "lead").last().is_some_and(|value| value["pending"] == json!([]))
+            && progress_messages(&fixture).last().is_some_and(|m| m == "using delegate")
+    });
+    assert_eq!(run_state(&fixture, "lead"), RunState::Running);
+}
+
+#[test]
+fn a_delegated_workers_approval_waits_on_the_leads_uid() {
+    let fixture = fixture();
+    let (live, lead_spec) = orchestrator_with_worker(&fixture);
+    live.progress(0.0, Some("using delegate"));
+    let lead = fixture.runtime.runs.start(lead_spec).unwrap();
+    let worker_id = "delegate-run-lead-writer";
+    let _worker = fixture
+        .runtime
+        .runs
+        .start(RunSpec::new(worker_id).agent("writer").child_of(lead.control().clone(), "Writer"))
+        .unwrap();
+    let _approval = fixture.runtime.decisions.open(DecisionRequest {
+        id: "d-worker".into(),
+        run_id: worker_id.into(),
+        chain: vec!["Lead".into(), "Writer".into()],
+        tool: "write_file".into(),
+        call_id: "call-1".into(),
+        args_preview: "{}".into(),
+        floor: Floor::Mutating,
+        risk: silk_core::toolbox::Risk::Medium,
+        reason: "writes a file".into(),
+    });
+
+    wait_until("the lead's decisions display for the worker's approval", || {
+        let shown = decisions_frames(&fixture, "lead");
+        progress_messages(&fixture).last().is_some_and(|m| m == "waiting for an answer")
+            && shown.last().is_some_and(|value| {
+                value["pending"].as_array().is_some_and(|pending| {
+                    pending.iter().any(|row| {
+                        row["id"] == "d-worker"
+                            && row["uid"] == "lead"
+                            && row["agent"] == "writer"
+                            && row["chain"] == json!(["Lead", "Writer"])
+                            && row["question"].is_null()
+                    })
+                })
+            })
+    });
+    assert_eq!(run_state(&fixture, "lead"), RunState::Waiting, "the lead shows its worker's approval");
+    let on_lead = rpc(&fixture, "silk.decision.list", json!({"uid": "lead"}));
+    assert_eq!(on_lead["decisions"][0]["id"], "d-worker");
+    let on_worker = rpc(&fixture, "silk.decision.list", json!({"uid": worker_id}));
+    assert!(on_worker["decisions"].as_array().unwrap().is_empty(), "the worker's run id is not its owner");
+
+    rpc(&fixture, "silk.decision.resolve", json!({"id": "d-worker", "verdict": "allow"}));
+    wait_until("the lead's empty display after the approval", || {
+        decisions_frames(&fixture, "lead").last().is_some_and(|value| value["pending"] == json!([]))
+            && progress_messages(&fixture).last().is_some_and(|m| m == "using delegate")
+    });
+    assert_eq!(run_state(&fixture, "lead"), RunState::Running);
+}
+
+#[test]
+fn an_acp_agents_own_permission_request_shows_once_and_clears() {
+    let fixture = fixture();
+    let node = acp_agent(&fixture, &json!({}));
+    let live = attach_live(&fixture, &node);
+    live.progress(0.0, Some("using write_file"));
+    let _run = fixture.runtime.runs.start(RunSpec::new("acp-perm").node("acp").agent("Custom")).unwrap();
+    let _approval = fixture.runtime.decisions.open(DecisionRequest {
+        id: "d-acp".into(),
+        run_id: "acp-perm".into(),
+        chain: vec!["ACP".into()],
+        tool: "write_file".into(),
+        call_id: "call-1".into(),
+        args_preview: "{}".into(),
+        floor: Floor::Mutating,
+        risk: silk_core::toolbox::Risk::Medium,
+        reason: "the agent asks to write".into(),
+    });
+    let shows = |value: &J| {
+        value["pending"].as_array().is_some_and(|pending| pending.iter().any(|row| row["id"] == "d-acp"))
+    };
+    wait_until("the ACP permission request on its node", || {
+        decisions_frames(&fixture, "acp").last().is_some_and(|value| {
+            value["pending"].as_array().is_some_and(|pending| {
+                pending.iter().any(|row| {
+                    row["id"] == "d-acp"
+                        && row["uid"] == "acp"
+                        && row["agent"] == "Custom"
+                        && row["chain"] == json!(["ACP"])
+                        && row["question"].is_null()
+                })
+            })
+        })
+    });
+    assert_eq!(run_state(&fixture, "acp"), RunState::Waiting);
+    assert_eq!(decisions_frames(&fixture, "acp").iter().filter(|value| shows(value)).count(), 1);
+
+    rpc(&fixture, "silk.decision.resolve", json!({"id": "d-acp", "verdict": "allow"}));
+    wait_until("the cleared ACP decisions display", || {
+        decisions_frames(&fixture, "acp").last().is_some_and(|value| value["pending"] == json!([]))
+    });
+    assert_eq!(run_state(&fixture, "acp"), RunState::Running);
+    let frames = decisions_frames(&fixture, "acp");
+    assert_eq!(frames.iter().filter(|value| shows(value)).count(), 1, "the request was shown exactly once");
+    assert_eq!(frames.last().unwrap()["pending"], json!([]));
+}
+
+#[test]
+fn a_coding_agent_leads_delegated_workers_question_waits_on_its_uid() {
+    let fixture = fixture();
+    let node = acp_agent(&fixture, &json!({}));
+    let live = attach_live(&fixture, &node);
+    live.progress(0.0, Some("using delegate"));
+    let lead = fixture.runtime.runs.start(RunSpec::new("acp-lead").node("acp").agent("Custom")).unwrap();
+    let worker_id = "delegate-acp-lead-coder";
+    let _worker = fixture
+        .runtime
+        .runs
+        .start(RunSpec::new(worker_id).agent("coder").child_of(lead.control().clone(), "Coder"))
+        .unwrap();
+    let _question = fixture.runtime.decisions.open_question(QuestionRequest {
+        id: "q-acp-worker".into(),
+        run_id: worker_id.into(),
+        chain: vec!["Lead".into(), "Coder".into()],
+        prompt: "Which branch?".into(),
+        reason: None,
+        choices: None,
+    });
+    wait_until("the ACP lead's decisions display for its coding-agent worker", || {
+        let shown = decisions_frames(&fixture, "acp");
+        progress_messages(&fixture).last().is_some_and(|m| m == "waiting for an answer")
+            && shown.last().is_some_and(|value| {
+                value["pending"].as_array().is_some_and(|pending| {
+                    pending.iter().any(|row| {
+                        row["id"] == "q-acp-worker"
+                            && row["uid"] == "acp"
+                            && row["agent"] == "coder"
+                            && row["chain"] == json!(["Lead", "Coder"])
+                    })
+                })
+            })
+    });
+    assert_eq!(run_state(&fixture, "acp"), RunState::Waiting);
+    rpc(&fixture, "silk.decision.answer", json!({"id": "q-acp-worker", "answer": {"kind": "declined"}}));
+    wait_until("the ACP lead's empty display after the worker's decline", || {
+        decisions_frames(&fixture, "acp").last().is_some_and(|value| value["pending"] == json!([]))
+            && progress_messages(&fixture).last().is_some_and(|m| m == "using delegate")
+    });
+    assert_eq!(run_state(&fixture, "acp"), RunState::Running);
 }
 
 #[test]

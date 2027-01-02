@@ -98,11 +98,15 @@ pub struct RunSpec {
     pub node: Option<NodeUid>,
     /// The agent's own name, for a status row.
     pub agent: String,
+    /// A delegated run's parent control and worker label: the registry makes
+    /// the control a `child` of the parent, so stopping the parent reaches
+    /// this run and `@worker` can steer or stop it by label.
+    pub parent: Option<(RunControl, String)>,
 }
 
 impl RunSpec {
     pub fn new(run_id: impl Into<RunId>) -> Self {
-        RunSpec { run_id: run_id.into(), node: None, agent: String::new() }
+        RunSpec { run_id: run_id.into(), node: None, agent: String::new(), parent: None }
     }
 
     pub fn node(mut self, node: impl Into<NodeUid>) -> Self {
@@ -112,6 +116,13 @@ impl RunSpec {
 
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = agent.into();
+        self
+    }
+
+    /// This run is a delegated worker under *parent*, named *label* in the
+    /// parent's worker list and stopped with it.
+    pub fn child_of(mut self, parent: RunControl, label: impl Into<String>) -> Self {
+        self.parent = Some((parent, label.into()));
         self
     }
 }
@@ -403,14 +414,6 @@ impl RunRegistry {
     /// registered now would be invisible to §4.1 step 1, which has already
     /// looked, and nothing would stop it.
     pub fn start(&self, spec: RunSpec) -> Result<RunRegistration, RunError> {
-        let entry = Arc::new(Entry {
-            control: RunControl::new(spec.run_id.to_string()),
-            run_id: spec.run_id.clone(),
-            node: spec.node,
-            agent: spec.agent,
-            started: Instant::now(),
-            abort: Mutex::new(None),
-        });
         let mut runs = self.map();
         // Under the same lock `begin_shutdown` takes: either this insert is in
         // the map before the teardown looks, or the flag is up and it is
@@ -420,9 +423,24 @@ impl RunRegistry {
         }
         // A second run under a live id would replace the first in the map, and
         // the first would then escape every stop and the teardown.
-        if runs.contains_key(&entry.run_id) {
+        if runs.contains_key(&spec.run_id) {
             return Err(RunError::AlreadyRunning);
         }
+        // The registry makes the one control the loop runs under. A delegated
+        // worker's control is a child of its parent's, so a stop above reaches
+        // it and it appears in the parent's worker list under its label.
+        let control = match spec.parent {
+            Some((parent, label)) => parent.child(&label),
+            None => RunControl::new(spec.run_id.to_string()),
+        };
+        let entry = Arc::new(Entry {
+            control,
+            run_id: spec.run_id.clone(),
+            node: spec.node,
+            agent: spec.agent,
+            started: Instant::now(),
+            abort: Mutex::new(None),
+        });
         runs.insert(entry.run_id.clone(), entry.clone());
         self.changed(runs.len());
         drop(runs);
@@ -500,6 +518,8 @@ impl RunRegistry {
             grants.clear_run(entry.run_id.as_str());
         }
         drop(runs);
+        // A delegated worker leaves its parent's worker list when it ends.
+        entry.control.close();
         self.inner.finished.fetch_add(1, Ordering::Relaxed);
         true
     }

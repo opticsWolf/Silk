@@ -82,8 +82,8 @@ use silk_core::message::Message;
 use silk_core::outcome::RunOutcome;
 use silk_core::toolbox::ToolBox;
 use silk_core::{
-    AgentEngine, Answerer, Decision, DecisionRequest, DecisionScope, HookChain, RoleSpec, RunControl,
-    StopLevel,
+    AgentEngine, Answerer, Decision, DecisionRequest, DecisionScope, HookChain, QuestionReply,
+    QuestionRequest, RoleSpec, RunControl, StopLevel,
 };
 use silk_models::ModelHandle;
 use silk_runtime::{RunSpec, SilkRuntime};
@@ -351,6 +351,8 @@ struct PreparedTurn {
 struct DetachedTurn {
     runtime: Arc<SilkRuntime>,
     engines: Option<EngineFactory>,
+    /// The node's display title, cleaned; the root of its relay chain.
+    title: Option<String>,
     prompt: String,
     session: String,
     reset: bool,
@@ -496,6 +498,7 @@ impl SubAgentKernel {
 
         let factory = self.engines.clone();
         let sid = session.clone();
+        let label = cx.title().map(str::to_string).unwrap_or_else(|| SUB_AGENT_NAME.to_string());
         let turn = cx.wait(RUNNING, TURN_TIMEOUT, async move {
             let lock = session_lock(&sid);
             let _guard = lock.lock().await;
@@ -525,7 +528,7 @@ impl SubAgentKernel {
             }
             let mut lp = AgentLoop::new(engine)
                 .role(role)
-                .decisions(DecisionScope::none())
+                .decisions(DecisionScope::none().named(&label))
                 .hooks(hooks)
                 .max_rounds(rounds);
             if !toolbox.names().is_empty() {
@@ -601,6 +604,7 @@ impl SubAgentKernel {
         let turn = DetachedTurn {
             runtime: runtime.clone(),
             engines: self.engines.clone(),
+            title: cx.title().map(str::to_string),
             prompt,
             session,
             reset,
@@ -736,6 +740,13 @@ impl Answerer for PausingAnswerer {
         decision
     }
 
+    async fn answer_question(&self, request: &QuestionRequest) -> QuestionReply {
+        self.clock.begin_wait();
+        let reply = <silk_runtime::DecisionRegistry as Answerer>::answer_question(&self.inner, request).await;
+        self.clock.end_wait();
+        reply
+    }
+
     fn actor(&self) -> String {
         self.inner.actor()
     }
@@ -843,10 +854,12 @@ async fn run_detached_turn(
     for message in session_turns(&turn.session) {
         engine.append(message);
     }
+    let label = turn.title.clone().unwrap_or_else(|| SUB_AGENT_NAME.to_string());
     let decisions = DecisionScope::new(Arc::new(PausingAnswerer {
         inner: runtime.decisions.clone(),
         clock: clock.clone(),
-    }));
+    }))
+    .named(&label);
     let mut lp = AgentLoop::new(engine)
         .role(turn.role.clone())
         .decisions(decisions)

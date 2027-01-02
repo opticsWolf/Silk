@@ -58,7 +58,9 @@ pub use agent_loop::{
 };
 pub use compaction::{CompactionReport, Compactor, Reason};
 pub use control::{Mode, PendingItem, RunControl, StopLevel};
-pub use decision::{Answerer, Decision, DecisionRequest, DecisionScope};
+pub use decision::{
+    Answerer, Decision, DecisionRequest, DecisionScope, QuestionAnswer, QuestionReply, QuestionRequest,
+};
 pub use engine::{AgentEngine, CancelToken, GenParams, HistoryObserver, ModelError, RequestStats};
 pub use hooks::{Hook, HookChain, HookCtx, HookEvent, HookFlow, HookNote, HookOutcome};
 pub use limits::{Caps, LimitExceeded, LimitKind, LimitScope, UsageLimits};

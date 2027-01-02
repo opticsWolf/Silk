@@ -7,27 +7,30 @@
 #[path = "ms10_acp_agent/scripted.rs"]
 mod scripted;
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use silk_core::fake::{FakeEngine, Reply};
 use silk_core::limits::Caps;
 use silk_core::toolbox::ToolCtx;
-use silk_core::{Decision, RunControl, UsageLimits};
+use silk_core::{Decision, DecisionScope, Message, QuestionAnswer, RunControl, UsageLimits};
 use silk_mcp::bridge::BRIDGE_FLAG;
 use silk_nodes::kinds::acp_agent::{
     AcpAgentKernel, AGENT_CONTROL, APPROVAL_CONTROL, ARGS_CONTROL, COMMAND_CONTROL, CWD_PORT, ENV_CONTROL,
     PROMPT_PORT, RUN_PORT, STATUS_CONTROL, TIMEOUT_CONTROL,
 };
-use silk_nodes::kinds::orchestrator;
+use silk_nodes::kinds::agent::{self, DECISION_CONTROL, RESPONSE_PORT, WAITING_TEXT};
 use silk_nodes::kinds::talk::TalkEdit;
+use silk_nodes::kinds::{model_wire, orchestrator};
 use silk_nodes::{
-    ActionOutcome, ComputeOutcome, DetachedOutcome, Outputs, PortValues, RecordingDetachedLive,
+    ActionOutcome, ComputeOutcome, DetachedOutcome, Frame, Outputs, PortValues, RecordingDetachedLive,
     RecordingSink, SilkCx, SilkKernel,
 };
 use silk_runtime::{RuntimeConfig, SilkRuntime};
-use silk_wire::RunId;
+use silk_wire::{RunId, ToolCall};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -43,6 +46,7 @@ fn main() {
     let state = tempfile::tempdir().expect("a temporary root");
     let config = RuntimeConfig::at(state.path().join("silk")).environment_only();
     let runtime = SilkRuntime::builder().config(config).build().expect("a Silk runtime");
+    runtime.decisions.mark_typed_answers();
     let work = state.path().join("work");
     let root = work.join("root");
     let outside = work.join("outside.txt");
@@ -53,6 +57,10 @@ fn main() {
     let mut kernel = AcpAgentKernel::default();
     let state_after = a_tool_call_works(&bench, &mut kernel, &root);
     let session = state_after["session"].as_str().unwrap().to_string();
+    a_list_once_agent_starts_soon_and_is_not_reported_unconnected(&bench, &root);
+    a_standalone_coding_agent_asks_user_over_tools(&bench, &root);
+    a_model_lead_gets_a_coding_agent_workers_question(&bench, &root);
+    a_coding_agent_lead_gets_a_model_workers_question(&bench, &root);
     a_call_that_must_ask_does_and_both_answers_reach(&bench, &mut kernel, &root, &outside);
     a_refused_risk_does_not_ask(&bench, &root, &log);
     a_wrong_or_missing_secret_lists_nothing(&bench, &mut kernel, &root, &log);
@@ -68,6 +76,7 @@ fn main() {
     a_coding_agent_lead_excludes_itself(&bench, &root);
     a_lead_and_its_coding_agent_worker_share_a_worktree(&bench);
     a_worker_stays_single_and_others_run_in_parallel(&bench);
+    two_teams_run_the_same_named_coding_agent_worker_side_by_side(&bench);
     a_missing_program_is_reported_plainly(&bench);
     a_worker_that_does_not_report_usage_says_so(&bench);
     a_stopped_run_keeps_session(&bench, &root);
@@ -136,9 +145,20 @@ impl Bench {
     }
 
     fn start(&self, kernel: &mut AcpAgentKernel, inputs: &PortValues) -> Arc<RecordingDetachedLive> {
+        self.start_titled(kernel, inputs, None)
+    }
+
+    fn start_titled(
+        &self,
+        kernel: &mut AcpAgentKernel,
+        inputs: &PortValues,
+        title: Option<&str>,
+    ) -> Arc<RecordingDetachedLive> {
         let live = RecordingDetachedLive::shared();
         let mut sink = RecordingSink::new();
-        let mut cx = SilkCx::new(&self.runtime, "uid-acp-tools", &mut sink).with_detached_live(live.clone());
+        let mut cx = SilkCx::new(&self.runtime, "uid-acp-tools", &mut sink)
+            .with_detached_live(live.clone())
+            .with_title(title.map(str::to_string));
         match kernel.compute_or_detach(inputs, &mut cx).expect("the run starts") {
             ComputeOutcome::Detached { .. } => live,
             other => panic!("a detached run expected, got {other:?}"),
@@ -448,6 +468,270 @@ fn wait_processes_closed(log: &Path, expected: usize) {
     });
 }
 
+fn model() -> Value {
+    model_wire::to_value(&model_wire::pool("gguf:test", None))
+}
+
+fn model_call(id: &str, name: &str, args: Value) -> ToolCall {
+    ToolCall {
+        call_id: id.to_string(),
+        tool_name: name.to_string(),
+        tool_args: args.as_object().cloned().unwrap_or_default(),
+    }
+}
+
+fn scripted_factory_with_seen(
+    scripts: Vec<Vec<Reply>>,
+) -> (agent::EngineFactory, Arc<Mutex<Vec<Vec<Message>>>>) {
+    let runs = Arc::new(Mutex::new(VecDeque::from(scripts)));
+    let seen: Arc<Mutex<Vec<Vec<Message>>>> = Arc::default();
+    let seen_for = Arc::clone(&seen);
+    let factory: agent::EngineFactory = Arc::new(move |_model, _session, _system| {
+        let script = runs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .pop_front()
+            .unwrap_or_else(|| vec![Reply::Text("(no scripted answer)".to_string())]);
+        let mut engine = FakeEngine::new(script);
+        engine.native = true;
+        engine.prompt_tokens = Some(4);
+        engine.seen = Arc::clone(&seen_for);
+        Ok(engine.boxed())
+    });
+    (factory, seen)
+}
+
+fn scripted_factory(scripts: Vec<Vec<Reply>>) -> agent::EngineFactory {
+    scripted_factory_with_seen(scripts).0
+}
+
+fn describe_worker_titled(
+    bench: &Bench,
+    log: &Path,
+    title: &str,
+    extras: impl FnOnce(PortValues) -> PortValues,
+) -> Value {
+    let mut kernel = AcpAgentKernel::default();
+    let inputs = extras(bench.node(log, "unused").with("as_worker", true));
+    let mut sink = RecordingSink::new();
+    let outputs = {
+        let mut cx =
+            SilkCx::new(&bench.runtime, "uid-acp-tools", &mut sink).with_title(Some(title.to_string()));
+        kernel.compute(&inputs, &mut cx).expect("the worker node evaluates")
+    };
+    let workers = outputs.get("workers").cloned().expect("the workers output");
+    workers.as_array().and_then(|rows| rows.last()).cloned().expect("a worker descriptor")
+}
+
+fn progress_messages(live: &RecordingDetachedLive) -> Vec<String> {
+    live.frames()
+        .into_iter()
+        .filter_map(|frame| match frame {
+            Frame::Progress { message: Some(message), .. } => Some(message),
+            _ => None,
+        })
+        .collect()
+}
+
+fn wait_question_answering_delegation(bench: &Bench, prompt: &str) -> silk_core::QuestionRequest {
+    until("the agent's question", || {
+        for request in bench.runtime.decisions.list() {
+            if request.tool.starts_with("delegate") {
+                assert!(bench.runtime.decisions.answer(&request.id, Decision::AllowOnce), "allow delegation");
+            }
+        }
+        bench.runtime.decisions.questions().into_iter().find(|question| question.prompt == prompt)
+    })
+}
+
+fn a_list_once_agent_starts_soon_and_is_not_reported_unconnected(bench: &Bench, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("list-once.log");
+    let mut kernel = AcpAgentKernel::default();
+    let inputs = bench.inputs("mcp-list", toolset(root, &["read_file"]), Value::Null, Value::Null).with(
+        ARGS_CONTROL,
+        format!("{} \"{}\" {}", scripted::FLAG, log.display(), scripted::LIST_TOOLS_ONCE),
+    );
+    let started = Instant::now();
+    let live = bench.start(&mut kernel, &inputs);
+    let (outputs, line, _) = ended(&live);
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(5), "a list-once agent started after {elapsed:?}: {line}");
+    assert!(!line.contains("did not connect"), "a list-once agent did connect: {line}");
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("tools:"), "{response}");
+    drop(kernel);
+    wait_processes_closed(&log, 1);
+}
+
+fn a_standalone_coding_agent_asks_user_over_tools(bench: &Bench, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("ask-user.log");
+    let mut kernel = AcpAgentKernel::default();
+    let inputs = bench
+        .inputs(
+            r#"mcp-call ask_user {"prompt":"Which branch?","choices":["main","dev"]}"#,
+            toolset(root, &["ask_user"]),
+            Value::Null,
+            Value::Null,
+        )
+        .with(ARGS_CONTROL, format!("{} \"{}\"", scripted::FLAG, log.display()))
+        .with(TIMEOUT_CONTROL, 3);
+    let live = bench.start_titled(&mut kernel, &inputs, Some("Standalone"));
+    let question = until("the agent's question", || {
+        assert!(live.outcome().is_none(), "the run ended first: {:?}", live.outcome());
+        assert!(bench.runtime.decisions.list().is_empty(), "ask_user never asks for approval");
+        bench.runtime.decisions.questions().into_iter().find(|q| q.prompt == "Which branch?")
+    });
+    assert_eq!(question.chain, vec!["Standalone".to_string()]);
+    assert_eq!(question.choices, Some(vec!["main".to_string(), "dev".to_string()]));
+    assert!(live.displays(DECISION_CONTROL).iter().all(Value::is_null), "a question never fills the control");
+    assert_eq!(progress_messages(&live).last().map(String::as_str), Some(WAITING_TEXT));
+    let worker_id = question.run_id.clone();
+    let worker_run = bench.runtime.runs.get(&RunId::from(worker_id)).expect("the agent run");
+    assert_eq!(worker_run.snapshot().node.as_deref(), Some("uid-acp-tools"));
+
+    // The work clock is paused while the question waits: a three-second turn
+    // still finishes after waiting longer than that for the answer.
+    std::thread::sleep(Duration::from_millis(3300));
+    assert!(live.outcome().is_none(), "the open question paused the work clock: {:?}", live.outcome());
+    assert!(bench.runtime.decisions.questions().iter().any(|q| q.id == question.id));
+    bench
+        .runtime
+        .decisions
+        .answer_question(&question.id, &QuestionAnswer::Text { text: "release".into() })
+        .unwrap();
+    let (outputs, _, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("mcp: release"), "{response}");
+    let recorded = last_mcp(&log, "mcp.call");
+    assert_eq!(recorded["error"], false, "{recorded}");
+    assert_eq!(recorded["text"], "release");
+    assert!(bench.runtime.decisions.questions().is_empty());
+    drop(kernel);
+    wait_processes_closed(&log, 1);
+}
+
+fn a_model_lead_gets_a_coding_agent_workers_question(bench: &Bench, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let worker_log = tmp.path().join("model-lead-worker.log");
+    let descriptor = describe_worker_titled(bench, &worker_log, "Coder", |inputs| {
+        inputs
+            .with("worker_name", "coder")
+            .with("description", "asks the person")
+            .with("toolset", toolset(root, &["ask_user"]))
+    });
+    assert_eq!(descriptor["title"], "Coder");
+    let task = r#"mcp-call ask_user {"prompt":"Which colour?","choices":["red","blue"]}"#;
+    let mut kernel =
+        orchestrator::OrchestratorKernel::new().with_engine_factory(scripted_factory(vec![vec![
+            Reply::Native(
+                "delegating".into(),
+                vec![model_call("p1", "delegate", json!({"worker": "coder", "task": task}))],
+            ),
+            Reply::Text("lead done".into()),
+        ]]));
+    let live = RecordingDetachedLive::shared();
+    let inputs = PortValues::new()
+        .with("model_obj", model())
+        .with("user_prompt", "delegate")
+        .with("transcript_ledger", false)
+        .with("workers", json!([descriptor]))
+        .with("max_depth", 2);
+    let root_id = {
+        let mut sink = RecordingSink::new();
+        let mut cx = SilkCx::new(&bench.runtime, "uid-model-lead", &mut sink)
+            .with_detached_live(live.clone())
+            .with_title(Some("Lead".into()));
+        match kernel.compute_or_detach(&inputs, &mut cx).expect("the orchestrator starts") {
+            ComputeOutcome::Detached { token } => token,
+            ComputeOutcome::Done(_) => panic!("the orchestrator should detach"),
+        }
+    };
+    let question = wait_question_answering_delegation(bench, "Which colour?");
+    assert_eq!(question.chain, vec!["Lead".to_string(), "Coder".to_string()]);
+    let worker_id = format!("delegate-{root_id}-coder");
+    assert_eq!(question.run_id, worker_id);
+    let root_run = bench.runtime.runs.get(&RunId::from(root_id.clone())).expect("the model lead's run");
+    let children: Vec<String> =
+        root_run.control().children().iter().map(|child| child.label().to_string()).collect();
+    assert_eq!(children, vec!["Coder".to_string()], "the lead's control shows its coding-agent worker");
+    assert!(bench.runtime.runs.get(&RunId::from(worker_id.clone())).is_some());
+    assert_eq!(
+        bench.runtime.runs.get(&RunId::from(worker_id)).expect("worker run").snapshot().agent,
+        "coder"
+    );
+    bench
+        .runtime
+        .decisions
+        .answer_question(&question.id, &QuestionAnswer::Text { text: "blue".into() })
+        .unwrap();
+    let outcome = live.wait_outcome(WAIT).expect("the lead finishes");
+    let outputs = match outcome {
+        DetachedOutcome::Complete { outputs, .. } => outputs,
+        DetachedOutcome::Failed { message } => panic!("the lead failed: {message}"),
+    };
+    assert_eq!(outputs.get(RESPONSE_PORT).and_then(Value::as_str), Some("lead done"));
+    assert!(bench.runtime.decisions.questions().is_empty());
+    assert!(bench.runtime.runs.is_empty());
+    let recorded = last_mcp(&worker_log, "mcp.call");
+    assert_eq!(recorded["error"], false, "{recorded}");
+    assert_eq!(recorded["text"], "blue");
+    wait_processes_closed(&worker_log, 1);
+}
+
+fn a_coding_agent_lead_gets_a_model_workers_question(bench: &Bench, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let lead_log = tmp.path().join("lead-asks-worker.log");
+    let worker = json!({
+        "name": "asker",
+        "title": "Asker",
+        "description": "asks the person",
+        "role": {"name": "asker", "instructions": "obey the task"},
+        "model": model(),
+        "toolset": toolset(root, &["ask_user"]),
+        "usage_limits": null,
+    });
+    let (worker_factory, seen) = scripted_factory_with_seen(vec![vec![
+        Reply::Native("asking".into(), vec![model_call("w1", "ask_user", json!({"prompt": "Which env?"}))]),
+        Reply::Text("worker done".into()),
+    ]]);
+    let mut lead = AcpAgentKernel::default().with_worker_engine_factory(worker_factory);
+    let inputs = bench
+        .node(&lead_log, r#"mcp-call delegate {"worker":"asker","task":"ask the person"}"#)
+        .with("toolset", toolset(root, &["read_file"]))
+        .with("team", json!([worker]))
+        .with("max_depth", 2);
+    let live = bench.start_titled(&mut lead, &inputs, Some("Lead"));
+    let question = wait_question_answering_delegation(bench, "Which env?");
+    assert_eq!(question.chain, vec!["Lead".to_string(), "Asker".to_string()]);
+    let worker_id = question.run_id.clone();
+    let lead_id = worker_id
+        .strip_prefix("delegate-")
+        .and_then(|rest| rest.strip_suffix("-asker"))
+        .expect("the unique per-team run id")
+        .to_string();
+    let lead_run = bench.runtime.runs.get(&RunId::from(lead_id)).expect("the coding agent lead's run");
+    let children: Vec<String> =
+        lead_run.control().children().iter().map(|child| child.label().to_string()).collect();
+    assert_eq!(children, vec!["Asker".to_string()], "the lead node shows its model worker");
+    assert_eq!(progress_messages(&live).last().map(String::as_str), Some(WAITING_TEXT));
+    bench
+        .runtime
+        .decisions
+        .answer_question(&question.id, &QuestionAnswer::Text { text: "staging".into() })
+        .unwrap();
+    let (outputs, _, _) = ended(&live);
+    let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
+    assert!(response.contains("worker done"), "{response}");
+    let history = serde_json::to_string(&*seen.lock().unwrap_or_else(|error| error.into_inner())).unwrap();
+    assert!(history.contains("staging"), "the answer reached the worker: {history}");
+    assert!(bench.runtime.decisions.questions().is_empty());
+    assert!(bench.runtime.runs.is_empty());
+    drop(lead);
+    wait_processes_closed(&lead_log, 1);
+}
+
 fn worker_mode_describes_the_node_and_passes_the_chain(bench: &Bench) {
     let tmp = tempfile::tempdir().unwrap();
     let folder = tmp.path().join("worker-cwd");
@@ -629,6 +913,7 @@ fn an_orchestrator_delegates_to_a_coding_agent_worker(bench: &Bench) {
         run_id: "orchestrator-run".into(),
         control: RunControl::new("orchestrator"),
         signals: Default::default(),
+        decisions: Default::default(),
     };
     let args = json!({"worker": "coder", "task": "do it"}).as_object().unwrap().clone();
     let answer = bench
@@ -694,6 +979,7 @@ fn a_missing_program_is_reported_plainly(bench: &Bench) {
         run_id: "lead-run".into(),
         control: RunControl::new("lead"),
         signals: Default::default(),
+        decisions: Default::default(),
     };
     let args = json!({"worker": "ghost", "task": "boo"}).as_object().unwrap().clone();
     bench.runtime.handle().block_on(async {
@@ -725,6 +1011,7 @@ fn a_worker_that_does_not_report_usage_says_so(bench: &Bench) {
         run_id: "lead-run".into(),
         control: RunControl::new("lead"),
         signals: Default::default(),
+        decisions: Default::default(),
     };
     let args = json!({"worker": "quiet", "task": "no-usage"}).as_object().unwrap().clone();
     let answer = bench
@@ -751,7 +1038,8 @@ fn a_worker_that_does_not_report_usage_says_so(bench: &Bench) {
 fn a_coding_agent_worker_question_has_the_workers_chain(bench: &Bench) {
     let tmp = tempfile::tempdir().unwrap();
     let worker_log = tmp.path().join("ask-worker.log");
-    let descriptor = describe_worker(bench, &worker_log, |inputs| inputs.with("worker_name", "asker"));
+    let descriptor =
+        describe_worker_titled(bench, &worker_log, "Asker", |inputs| inputs.with("worker_name", "asker"));
     let roster = orchestrator::workers_of_value(&json!([descriptor])).expect("a roster");
     let tools = orchestrator::delegation_tools(
         Some(bench.runtime.clone()),
@@ -765,6 +1053,7 @@ fn a_coding_agent_worker_question_has_the_workers_chain(bench: &Bench) {
         run_id: "lead-run".into(),
         control: RunControl::new("lead"),
         signals: Default::default(),
+        decisions: DecisionScope::new(Arc::new(bench.runtime.decisions.clone())).named("Lead"),
     };
     let args = json!({"worker": "asker", "task": "ask-permission"}).as_object().unwrap().clone();
     bench.runtime.handle().block_on(async {
@@ -781,7 +1070,7 @@ fn a_coding_agent_worker_question_has_the_workers_chain(bench: &Bench) {
         .await
         .expect("the worker's question came");
         assert_eq!(asked.tool, "write_file");
-        assert_eq!(asked.chain, vec!["asker".to_string()]);
+        assert_eq!(asked.chain, vec!["Lead".to_string(), "Asker".to_string()]);
         let run = bench.runtime.runs.get(&RunId::from(asked.run_id.clone())).expect("the worker run");
         assert_eq!(run.snapshot().agent, "asker", "not owned by the coding agent's preset name");
         assert!(bench.runtime.decisions.answer(&asked.id, Decision::AllowOnce));
@@ -814,6 +1103,7 @@ fn stopping_the_lead_stops_a_delegated_coding_agent(bench: &Bench) {
         run_id: "lead-run".into(),
         control: parent.clone(),
         signals: Default::default(),
+        decisions: Default::default(),
     };
     let args = json!({"worker": "stopper", "task": "ask-permission"}).as_object().unwrap().clone();
     bench.runtime.handle().block_on(async {
@@ -947,6 +1237,7 @@ fn a_worker_stays_single_and_others_run_in_parallel(bench: &Bench) {
         run_id: "lead-run".into(),
         control: RunControl::new("lead"),
         signals: Default::default(),
+        decisions: Default::default(),
     };
     let args = |worker: &str| json!({"worker": worker, "task": "wait"}).as_object().unwrap().clone();
     // The same worker twice at once: one starts, the other is refused.
@@ -962,7 +1253,7 @@ fn a_worker_stays_single_and_others_run_in_parallel(bench: &Bench) {
     let oks = [first.as_ref(), second.as_ref()].iter().filter(|result| result.is_ok()).count();
     assert_eq!(oks, 1, "only one run of the same worker: {first:?} / {second:?}");
     let refused = first.err().or(second.err()).expect("one refusal");
-    assert!(refused.contains("still running"), "{refused}");
+    assert!(refused.contains("already running on this team"), "{refused}");
     wait_processes_closed(&solo_log, 1);
 
     // Two different workers run at once, each with its own process and session.
@@ -977,6 +1268,122 @@ fn a_worker_stays_single_and_others_run_in_parallel(bench: &Bench) {
     });
     assert_eq!(first.expect("one answers"), "Waiting");
     assert_eq!(second.expect("two answers"), "Waiting");
+    wait_processes_closed(&one_log, 1);
+    wait_processes_closed(&two_log, 1);
+    assert!(bench.runtime.runs.is_empty());
+    assert!(bench.runtime.decisions.is_empty());
+}
+
+fn two_teams_run_the_same_named_coding_agent_worker_side_by_side(bench: &Bench) {
+    let tmp = tempfile::tempdir().unwrap();
+    let one_log = tmp.path().join("team-one-coder.log");
+    let two_log = tmp.path().join("team-two-coder.log");
+    let one = describe_worker_titled(bench, &one_log, "Coder", |inputs| {
+        inputs.with("worker_name", "coder").with("description", "team one's coder")
+    });
+    let two = describe_worker_titled(bench, &two_log, "Coder", |inputs| {
+        inputs.with("worker_name", "coder").with("description", "team two's coder")
+    });
+    let tools_one = orchestrator::delegation_tools(
+        Some(bench.runtime.clone()),
+        orchestrator::workers_of_value(&json!([one])).unwrap(),
+        2,
+        Arc::new(UsageLimits::unlimited()),
+        None,
+    );
+    let tools_two = orchestrator::delegation_tools(
+        Some(bench.runtime.clone()),
+        orchestrator::workers_of_value(&json!([two])).unwrap(),
+        2,
+        Arc::new(UsageLimits::unlimited()),
+        None,
+    );
+    let control_one = RunControl::new("lead-one");
+    let control_two = RunControl::new("lead-two");
+    let one_id = "delegate-lead-one-coder".to_string();
+    let two_id = "delegate-lead-two-coder".to_string();
+    let args = json!({"worker": "coder", "task": "ask-permission"}).as_object().unwrap().clone();
+    bench.runtime.handle().block_on(async {
+        let ctx_one = ToolCtx {
+            call_id: "c1".into(),
+            run_id: "lead-one".into(),
+            control: control_one.clone(),
+            signals: Default::default(),
+            decisions: DecisionScope::new(Arc::new(bench.runtime.decisions.clone())).child("Team One"),
+        };
+        let ctx_two = ToolCtx {
+            call_id: "c2".into(),
+            run_id: "lead-two".into(),
+            control: control_two.clone(),
+            signals: Default::default(),
+            decisions: DecisionScope::new(Arc::new(bench.runtime.decisions.clone())).child("Team Two"),
+        };
+        let tool_one = tools_one[1].clone();
+        let tool_two = tools_two[1].clone();
+        let args_one = args.clone();
+        let args_two = args.clone();
+        let one_task = tokio::spawn(async move { tool_one.call(args_one, &ctx_one).await });
+        let two_task = tokio::spawn(async move { tool_two.call(args_two, &ctx_two).await });
+        let open = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let open = bench.runtime.decisions.list();
+                if open.len() >= 2 {
+                    break open;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both teams' workers asked");
+        let rows: Vec<(String, Vec<String>)> =
+            open.iter().map(|row| (row.run_id.clone(), row.chain.clone())).collect();
+        assert!(
+            rows.contains(&(one_id.clone(), vec!["Team One".to_string(), "Coder".to_string()])),
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&(two_id.clone(), vec!["Team Two".to_string(), "Coder".to_string()])),
+            "{rows:?}"
+        );
+        assert_eq!(
+            control_one.children().iter().map(|child| child.label().to_string()).collect::<Vec<_>>(),
+            vec!["Coder".to_string()]
+        );
+        assert_eq!(
+            control_two.children().iter().map(|child| child.label().to_string()).collect::<Vec<_>>(),
+            vec!["Coder".to_string()]
+        );
+
+        // Stop only team one: its worker and its question go, team two stays.
+        control_one.request_stop(true);
+        let remaining = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let open = bench.runtime.decisions.list();
+                if open.len() == 1 && open[0].run_id == two_id {
+                    break open;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("team one's question was withdrawn: {:?}", bench.runtime.decisions.list())
+        });
+        let _ =
+            tokio::time::timeout(Duration::from_secs(20), one_task).await.expect("team one's worker ends");
+        assert!(bench.runtime.runs.get(&RunId::from(one_id)).is_none(), "team one's run is gone");
+        assert!(
+            bench.runtime.runs.get(&RunId::from(two_id.clone())).is_some(),
+            "team two's worker stays live"
+        );
+        assert!(bench.runtime.decisions.answer(&remaining[0].id, Decision::AllowOnce));
+        let answer = tokio::time::timeout(Duration::from_secs(20), two_task)
+            .await
+            .expect("team two's worker ends")
+            .expect("join")
+            .expect("team two's worker answers");
+        assert_eq!(answer, "permitted");
+    });
     wait_processes_closed(&one_log, 1);
     wait_processes_closed(&two_log, 1);
     assert!(bench.runtime.runs.is_empty());
@@ -1317,6 +1724,7 @@ fn a_dropped_delegations_stop_children(bench: &Bench) {
         run_id: "lead-run".into(),
         control: RunControl::new("lead"),
         signals: Default::default(),
+        decisions: Default::default(),
     };
 
     // Dropping a single delegate call cuts its child.

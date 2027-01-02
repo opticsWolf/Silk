@@ -47,6 +47,7 @@ fn ctx() -> ToolCtx {
         run_id: "r".into(),
         control: silk_core::RunControl::new("t"),
         signals: Default::default(),
+        decisions: Default::default(),
     }
 }
 

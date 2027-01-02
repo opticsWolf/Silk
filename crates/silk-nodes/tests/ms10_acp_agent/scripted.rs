@@ -30,6 +30,9 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 pub const FLAG: &str = "--acp-scripted-peer";
 const NO_CURSORS: &str = "--no-cursors";
+/// List the tools once and ignore `notifications/tools/list_changed`, as an
+/// agent with a simpler MCP client does.
+pub const LIST_TOOLS_ONCE: &str = "--list-tools-once";
 
 #[derive(Clone)]
 struct Recorder {
@@ -278,6 +281,7 @@ async fn open_mcp(
     retired: &Arc<Mutex<Vec<McpServerStdio>>>,
     session: &str,
     servers: Vec<McpServerStdio>,
+    list_once: bool,
 ) {
     {
         let mut held = sessions.lock().await;
@@ -289,10 +293,14 @@ async fn open_mcp(
     let mut clients = Vec::new();
     for server in &servers {
         if let Ok(mut client) = McpClient::spawn(server, None).await {
-            // Like a real agent: connect and list the tools during session
-            // setup, refresh when the server announces a change, so the first
-            // prompt already sees them.
-            let _ = client.list_tools_ready().await;
+            if list_once {
+                let _ = client.request("tools/list", json!({})).await;
+            } else {
+                // Like a real agent: connect and list the tools during session
+                // setup, refresh when the server announces a change, so the
+                // first prompt already sees them.
+                let _ = client.list_tools_ready().await;
+            }
             clients.push(client);
         }
     }
@@ -452,6 +460,7 @@ fn cursor(cx: &ConnectionTo<Client>, session: &str, id: &str) -> Result<(), agen
 pub fn peer() {
     let log = PathBuf::from(std::env::args().nth(2).expect("the request log path"));
     let no_cursors = std::env::args().any(|arg| arg == NO_CURSORS);
+    let list_once = std::env::args().any(|arg| arg == LIST_TOOLS_ONCE);
     let recorder = Recorder::new(&log);
     let next = Arc::new(AtomicU64::new(1));
     let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
@@ -523,7 +532,7 @@ pub fn peer() {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     let id = fresh(&new_next, "session");
                     lock(&new_sessions).insert(id.clone(), ("sonnet".into(), "high".into()));
-                    open_mcp(&new_mcp, &new_retired, &id, mcp).await;
+                    open_mcp(&new_mcp, &new_retired, &id, mcp, list_once).await;
                     new_log.record(
                         json!({"request": "session/opened", "session": id, "pid": std::process::id()}),
                     );
@@ -542,7 +551,7 @@ pub fn peer() {
                     if session == "no-such-session" {
                         return responder.respond_with_internal_error("no such session");
                     }
-                    open_mcp(&load_mcp, &load_retired, &session, mcp).await;
+                    open_mcp(&load_mcp, &load_retired, &session, mcp, list_once).await;
                     let (model, effort) = choices(&load_sessions, &session);
                     responder
                         .respond(LoadSessionResponse::new().config_options(script_options(&model, &effort)))
@@ -564,7 +573,7 @@ pub fn peer() {
                     let id = fresh(&fork_next, "fork");
                     let (model, effort) = choices(&fork_sessions, &source);
                     lock(&fork_sessions).insert(id.clone(), (model.clone(), effort.clone()));
-                    open_mcp(&fork_mcp, &fork_retired, &id, mcp).await;
+                    open_mcp(&fork_mcp, &fork_retired, &id, mcp, list_once).await;
                     responder
                         .respond(ForkSessionResponse::new(id).config_options(script_options(&model, &effort)))
                 },

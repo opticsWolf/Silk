@@ -11,8 +11,9 @@
 //! variables.
 //!
 //! A delegated ACP worker always gets a fresh session and its own process,
-//! closed when the delegation ends. Its run id is still `delegate-<name>`, the
-//! one rule that keeps the same worker from running twice at once.
+//! closed when the delegation ends. Its run id is
+//! `delegate-<parent run id>-<worker>`, unique per team while keeping one team
+//! from running the same worker twice at once.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -65,13 +66,25 @@ pub struct TeamSpec {
     pub workspace: Option<Workspace>,
 }
 
-/// The one place a delegated worker's run id is formed.
+/// The one place a delegated worker's run id is formed, for model workers and
+/// coding-agent workers alike.
 ///
-/// The runtime refuses a second live run with the same id, which is what keeps
-/// one worker from running twice at once; different workers have different ids
-/// and run in parallel.
-pub fn delegation_run_id(worker_name: &str) -> RunId {
-    RunId::new(format!("delegate-{worker_name}"))
+/// The parent run id makes the id unique to its team; the runtime refuses a
+/// second live run with the same id, which keeps one worker from running twice
+/// at once on that team while another team may run the same worker name.
+pub fn delegation_run_id(parent_run_id: &str, worker_name: &str) -> RunId {
+    RunId::new(format!("delegate-{parent_run_id}-{worker_name}"))
+}
+
+/// The one message when a delegated worker's run cannot start, by its relay
+/// label (node title, else name), for model workers and coding agents alike.
+pub fn worker_start_error(label: &str, error: silk_runtime::RunError) -> String {
+    match error {
+        silk_runtime::RunError::AlreadyRunning => format!(
+            "'{label}' is already running on this team; wait for it to finish or delegate to another worker"
+        ),
+        other => format!("'{label}' could not start: {other}"),
+    }
 }
 
 /// Whether an ACP node is switched on as a team worker.
@@ -91,8 +104,9 @@ pub fn chain_of(inputs: &PortValues) -> Result<Vec<Value>, NodeError> {
     }
 }
 
-/// Build the worker descriptor from an ACP node's inputs and controls.
-pub fn describe_worker(inputs: &PortValues) -> Result<Value, String> {
+/// Build the worker descriptor from an ACP node's inputs, controls and display
+/// title.
+pub fn describe_worker(inputs: &PortValues, title: Option<&str>) -> Result<Value, String> {
     let name = controls::text_trimmed(inputs, WORKER_NAME_CONTROL, "").map_err(|error| error.message)?;
     if name.is_empty() {
         return Err("it has no worker name; fill in worker_name so a team can address it".to_string());
@@ -144,7 +158,7 @@ pub fn describe_worker(inputs: &PortValues) -> Result<Value, String> {
 
     // The descriptor is shared and saved: env_passthrough holds names only,
     // and no session, secret or bridge port exists in it.
-    Ok(json!({
+    let mut descriptor = json!({
         "kind": ACP_KIND,
         "name": name,
         "description": description,
@@ -159,7 +173,13 @@ pub fn describe_worker(inputs: &PortValues) -> Result<Value, String> {
         "timeout_s": limit,
         "cwd": cwd.to_string_lossy(),
         "workspace": workspace_value,
-    }))
+    });
+    if let Some(title) = title.and_then(crate::kernel::clean_title) {
+        if let Some(fields) = descriptor.as_object_mut() {
+            fields.insert("title".to_string(), json!(title));
+        }
+    }
+    Ok(descriptor)
 }
 
 fn parse_choice<T>(
@@ -250,7 +270,7 @@ fn descriptor_folder(descriptor: &Value) -> String {
 /// starts a program or opens a tool-server port.
 pub fn evaluate_as_worker(inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
     let chain = chain_of(inputs)?;
-    match describe_worker(inputs) {
+    match describe_worker(inputs, cx.title()) {
         Ok(descriptor) => {
             let name = descriptor.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
             if chain.iter().any(|row| row.get("name").and_then(Value::as_str) == Some(name.as_str())) {
@@ -285,6 +305,9 @@ pub fn evaluate_as_worker(inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Ou
 #[derive(Clone, Debug, PartialEq)]
 pub struct AcpWorker {
     pub name: String,
+    /// The node's display title, cleaned; relay labels prefer it and fall back
+    /// to `name`. Display only, never an address.
+    pub title: Option<String>,
     pub description: String,
     pub role: Value,
     pub toolset: Value,
@@ -363,6 +386,7 @@ impl AcpWorker {
         let cwd = PathBuf::from(cwd_text);
         Ok(AcpWorker {
             name,
+            title: row.get("title").and_then(Value::as_str).and_then(crate::kernel::clean_title),
             description,
             role: row.get("role").cloned().unwrap_or(Value::Null),
             toolset,
@@ -376,6 +400,12 @@ impl AcpWorker {
             cwd,
             workspace,
         })
+    }
+
+    /// The label a relay chain uses: its node title when the host gave one,
+    /// else the worker's name.
+    pub fn relay_label(&self) -> String {
+        self.title.clone().filter(|title| !title.is_empty()).unwrap_or_else(|| self.name.clone())
     }
 
     /// `coder — writes code (ACP: Claude Code)`.
@@ -416,6 +446,8 @@ pub async fn run_delegated(
     live: Option<Arc<dyn DetachedLive>>,
     limits: Arc<UsageLimits>,
 ) -> Result<String, String> {
+    let worker_label =
+        worker.title.clone().filter(|title| !title.is_empty()).unwrap_or_else(|| worker_name.to_string());
     let role = worker.role_spec();
     let spec = launch(
         worker.preset,
@@ -429,16 +461,16 @@ pub async fn run_delegated(
         ports::validate("file_permissions", &worker.permissions).map_err(|error| error.message)?;
     }
     let own = Workspace::from_value(&worker.workspace)
-        .map_err(|message| format!("'{worker_name}'s workspace {message}"))?;
+        .map_err(|message| format!("'{worker_label}'s workspace {message}"))?;
     let toolset_workspace = ToolMount::from_toolset(&worker.toolset).workspace;
     let workspace =
-        choose_workspace(own, toolset_workspace, lead_workspace, &format!("worker '{worker_name}'"))?;
+        choose_workspace(own, toolset_workspace, lead_workspace, &format!("worker '{worker_label}'"))?;
     let cwd = match &workspace {
         Some(workspace) => {
             let folder = PathBuf::from(&workspace.folder);
             if !folder.is_dir() {
                 return Err(format!(
-                    "'{worker_name}'s workspace folder '{}' is not a directory",
+                    "'{worker_label}'s workspace folder '{}' is not a directory",
                     folder.display()
                 ));
             }
@@ -446,7 +478,10 @@ pub async fn run_delegated(
         }
         None => {
             if !worker.cwd.is_dir() {
-                return Err(format!("'{worker_name}'s folder '{}' is not a directory", worker.cwd.display()));
+                return Err(format!(
+                    "'{worker_label}'s folder '{}' is not a directory",
+                    worker.cwd.display()
+                ));
             }
             worker.cwd.clone()
         }
@@ -455,9 +490,10 @@ pub async fn run_delegated(
     if ports::truthy(&worker.permissions) {
         plan = plan.with_permissions(worker.permissions.clone());
     }
-    plan.resolve(workspace.clone()).map_err(|message| format!("'{worker_name}': {message}"))?;
+    plan.resolve(workspace.clone()).map_err(|message| format!("'{worker_label}': {message}"))?;
 
     let cwd_text = cwd.display().to_string();
+    let decision_chain = ctx.decisions.child(&worker_label).chain().to_vec();
     let order = Order {
         prompt: task.to_string(),
         preset: worker.preset,
@@ -472,16 +508,19 @@ pub async fn run_delegated(
         permissions: worker.permissions.clone(),
         tools_wired: !worker.toolset.is_null(),
         workers_in: Value::Null,
-        decision_chain: vec![worker_name.to_string()],
-        parent_control: Some(ctx.control.clone()),
+        decision_chain,
         team: None,
         usage_limits: Some(limits.clone()),
     };
-    let run_id = delegation_run_id(worker_name);
+    let run_id = delegation_run_id(&ctx.run_id, worker_name);
     let registration = runtime
         .runs
-        .start(silk_runtime::RunSpec::new(run_id.clone()).agent(worker_name.to_string()))
-        .map_err(|error| format!("'{worker_name}' could not start: {error}"))?;
+        .start(
+            silk_runtime::RunSpec::new(run_id.clone())
+                .agent(worker_name.to_string())
+                .child_of(ctx.control.clone(), worker_label.clone()),
+        )
+        .map_err(|error| worker_start_error(&worker_label, error))?;
     let run_control = registration.control().clone();
     let memory: SharedMemory = Arc::new(Mutex::new(Memory::default()));
     let branch = {
@@ -492,32 +531,31 @@ pub async fn run_delegated(
     };
     let sink = Arc::new(WorkerLive::new(worker_name.to_string(), live));
     sink.emit("status", format!("Working in {cwd_text}"));
-    let job = AcpJob { runtime: runtime.clone(), order, memory: memory.clone(), run_id, branch };
+    let job = AcpJob {
+        runtime: runtime.clone(),
+        order,
+        memory: memory.clone(),
+        run_id,
+        branch,
+        worker_engines: None,
+    };
     let sink_dyn: Arc<dyn DetachedLive> = sink.clone();
     // Declared before the pinned run so that if this future is dropped
     // (cancelled, timed out or its bridge closed), the run is cut and any
     // connection it left in memory is closed after the run future drops.
     let mut cleanup = CloseOnDrop { memory: memory.clone(), run_control: run_control.clone(), armed: true };
     let mut running = std::pin::pin!(job.run(registration, sink_dyn));
-    let parent = ctx.control.clone();
-    let mut stop = std::pin::pin!(parent.stopped());
-    let mut watched = false;
-    loop {
-        tokio::select! {
-            () = running.as_mut() => break,
-            () = stop.as_mut(), if !watched => {
-                watched = true;
-                run_control.request_stop(true);
-            }
-        }
-    }
+    // The run control is a child of the delegating run's: a stop or interrupt
+    // above reaches this run through the registry, so no separate watch of the
+    // parent's stop is needed here.
+    running.as_mut().await;
     // The fresh session's process, connection and tool-server port end here.
     cleanup.armed = false;
     close_memory(&memory).await;
     drop(memory);
 
     let Some(outcome) = sink.outcome() else {
-        return Err(format!("'{worker_name}' ended without a result"));
+        return Err(format!("'{worker_label}' ended without a result"));
     };
     match outcome {
         DetachedOutcome::Complete { outputs, displays, .. } => {
@@ -529,12 +567,12 @@ pub async fn run_delegated(
                     .find(|(name, _)| name == STATUS_CONTROL)
                     .and_then(|(_, value)| value.as_str())
                     .unwrap_or("nothing was said");
-                Ok(format!("'{worker_name}' answered nothing: {line}"))
+                Ok(format!("'{worker_label}' answered nothing: {line}"))
             } else {
                 Ok(text)
             }
         }
-        DetachedOutcome::Failed { message } => Err(format!("'{worker_name}' failed: {message}")),
+        DetachedOutcome::Failed { message } => Err(format!("'{worker_label}' failed: {message}")),
     }
 }
 

@@ -295,10 +295,8 @@ pub struct Order {
     pub tools_wired: bool,
     /// The chain written to the `workers` output after this run.
     pub workers_in: Value,
-    /// The relay chain this run's questions carry, innermost last.
+    /// The relay chain this run's questions carry, outermost first.
     pub decision_chain: Vec<String>,
-    /// The lead run this workspace turn belongs under, when delegated.
-    pub parent_control: Option<RunControl>,
     /// The roster and ceiling when this agent is a team lead.
     pub team: Option<TeamSpec>,
     /// The shared ceiling this agent's reported token use counts against.
@@ -598,6 +596,8 @@ pub struct AcpJob {
     pub run_id: RunId,
     /// The branch this run started on, with its origin and session metadata.
     pub branch: Branch,
+    /// A test's engine seam for model workers this coding agent leads.
+    pub worker_engines: Option<super::agent::EngineFactory>,
 }
 
 /// What a run has to show when it ends.
@@ -662,6 +662,9 @@ impl AcpJob {
             over_budget: Mutex::new(None),
         });
         let control = registration.control().clone();
+        // A delegated run's control is a child of its delegating run's, so the
+        // workspace lease can still see its parent's turn without a copy on Order.
+        let parent_control = control.parent();
         // Before the program starts, which may take a while or fail.
         ears.asked(&self.order.prompt, true);
         let _turn = match self.order.workspace.as_ref() {
@@ -671,7 +674,7 @@ impl AcpJob {
                     workspace,
                     self.order.preset.label(),
                     Some(&control),
-                    self.order.parent_control.as_ref(),
+                    parent_control.as_ref(),
                     move |line| waiting.status(line),
                     control.stopped(),
                 )
@@ -898,6 +901,7 @@ impl AcpJob {
                 team.depth,
                 team.limits.clone(),
                 live,
+                self.worker_engines.clone(),
                 team.workspace.clone(),
                 lead_run.clone(),
             ) {
@@ -946,7 +950,11 @@ impl AcpJob {
         };
         let mut tools_changed = false;
         if let Some(old) = kept.as_ref() {
-            if old.tools_fingerprint != wanted {
+            // Without a Silk tool server on either side there is nothing to
+            // rebuild: switching branches changes the conversation id but must
+            // still resume the branch's session, not open a new one.
+            let has_tools = old.tools_fingerprint.wired || wanted.wired;
+            if has_tools && old.tools_fingerprint != wanted {
                 tools_changed = true;
                 // Close the old tool server and drop its secret, but keep the
                 // child process so the session can be reopened in it.

@@ -300,6 +300,11 @@ pub async fn mount(runtime: Option<&Arc<SilkRuntime>>, plan: &ToolMount) -> Moun
     let core_selection: Vec<String> =
         plan.selection.iter().filter(|name| name.as_str() != MCP_STAR).cloned().collect();
     let mut boxed = agent::toolbox_for(runtime, &core_selection, &plan.roots, &plan.permissions);
+    // Asking the person needs no sandbox or root: when a toolset ticks it, it
+    // is there even in a chat-only setup.
+    if plan.selection.iter().any(|name| name == silk_tools::ASK_USER) {
+        boxed.add(silk_tools::ask_user());
+    }
     if let Some(runtime) = runtime {
         // MCP and the other mounted tools must never get a quiet pass because
         // the file selection happened to be empty or its root was gone.

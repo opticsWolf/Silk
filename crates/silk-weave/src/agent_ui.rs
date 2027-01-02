@@ -21,29 +21,32 @@
 //! ([`silk_ledger::PreviewCache`]).
 //!
 //! [`AgentUiView`] sits between an agent's coalescer and its frame target:
-//! streamed chat text is mirrored onto the `transcript` port, each tool call and
-//! result becomes a transcript entry, and a decision request republishes the
+//! streamed chat text is mirrored onto the `transcript` port and each tool call
+//! and result becomes a transcript entry. The service watches the decision
+//! registry's change signal so an open approval or question republishes the
 //! node's pending list on the `decisions` display.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value as J};
+use silk_core::decision::QuestionAnswer;
 use silk_core::pictures;
 use silk_ledger::{LedgerKind, PreviewCache};
 use silk_nodes::kinds::talk::{self as talk, AgentOption as TalkOption, SharedTalk, Talk, TalkEdit};
 use silk_nodes::{ActionOutcome, DetachedLive, SilkCx, SilkKernel};
+use silk_runtime::InboxItem;
 use silk_runtime::SilkRuntime;
 use silk_wire::NodeUid;
 use weave_contracts::agent_ui::{
     self as ui, Abilities, Ack, AgentChoice, AgentOption, AgentOptions, AgentOptionsParams, BlobChunk,
-    BlobGet, BlobHash, BlobPut, BlobRef, BlobStored, Branch as UiBranch, Content, ContextUse, DecisionList,
-    DecisionListParams, DecisionResolve, DecisionsEvent, Entry, EntryBody, GrantKind, GrantList,
-    GrantListParams, GrantRow, GrantSet, HistoryPage, HistoryPageParams, Method, PromptCancel, PromptSubmit,
-    QueueItem, QueueMode, Role, RunAction, RunActionParams, RunList, RunListParams, RunRow, RunState,
-    SessionEdit, SessionEdited, SessionOp, SessionTree, SessionTreeParams, SubmitMode, Submitted,
-    TranscriptEvent, Verdict, WorkerItem, WorkerState,
+    BlobGet, BlobHash, BlobPut, BlobRef, BlobStored, Branch as UiBranch, Content, ContextUse, DecisionAnswer,
+    DecisionAnswerParams, DecisionList, DecisionListParams, DecisionQuestion, DecisionResolve,
+    DecisionsEvent, Entry, EntryBody, GrantKind, GrantList, GrantListParams, GrantRow, GrantSet, HistoryPage,
+    HistoryPageParams, Method, PromptCancel, PromptSubmit, QueueItem, QueueMode, Role, RunAction,
+    RunActionParams, RunList, RunListParams, RunRow, RunState, SessionEdit, SessionEdited, SessionOp,
+    SessionTree, SessionTreeParams, SubmitMode, Submitted, TranscriptEvent, Verdict, WorkerItem, WorkerState,
 };
 
 use crate::blobs::BlobStore;
@@ -208,6 +211,9 @@ pub struct AgentUi {
     first_options: Mutex<VecDeque<(String, String, String)>>,
     /// Files the composer has not finished sending.
     uploads: Mutex<VecDeque<Upload>>,
+    /// The pending list last shown for each node, so the decisions display and
+    /// waiting progress are only sent when something changed.
+    decision_pending: Mutex<BTreeMap<String, Vec<ui::DecisionRequest>>>,
     /// The host, for `node.trigger` when a real document `$uid` is known.
     pub channel: Option<Arc<ControlChannel>>,
     /// The protocol frame writer, for emitting `set_state` when `pulse_run`
@@ -228,6 +234,7 @@ impl AgentUi {
             first_prompts: Mutex::default(),
             first_options: Mutex::default(),
             uploads: Mutex::default(),
+            decision_pending: Mutex::default(),
             channel: None,
             out: None,
         }
@@ -267,6 +274,9 @@ impl AgentUi {
             }
             Method::DecisionResolve => {
                 parse(&name, params).and_then(|p| self.decision_resolve(p)).and_then(|r| reply(&r))
+            }
+            Method::DecisionAnswer => {
+                parse(&name, params).and_then(|p| self.decision_answer(p)).and_then(|r| reply(&r))
             }
             Method::RunList => parse(&name, params).and_then(|p| self.run_list(p)).and_then(|r| reply(&r)),
             Method::RunAction => {
@@ -990,13 +1000,99 @@ impl AgentUi {
         decisions_of(&self.runtime, &self.blobs, uid)
     }
 
-    /// `silk.decision.list`.
+    /// `silk.decision.list`. A host that can show typed answers says so with
+    /// `typed_answers: true`; that is remembered for this process so a
+    /// question asked early does not wait for someone to open the panel.
     pub fn decision_list(&self, params: DecisionListParams) -> Result<DecisionList, RpcError> {
+        if params.typed_answers {
+            self.runtime.decisions.mark_typed_answers();
+        }
         Ok(DecisionList { decisions: self.decisions(params.uid.as_deref()) })
+    }
+
+    /// Send each live node its `decisions` display and waiting progress when
+    /// its pending list changed. The registry's change signal calls this for
+    /// approvals and questions alike, so an open question shows on the node
+    /// and clears at once when answered, declined, withdrawn or stopped.
+    pub fn sync_decisions(&self) {
+        let mut live = BTreeSet::new();
+        for node in self.nodes.all() {
+            let (coalescer, view) = {
+                let slot = node.live();
+                (slot.coalescer.clone(), slot.view.clone())
+            };
+            if coalescer.is_none() && view.is_none() {
+                self.decision_pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&node.uid);
+                continue;
+            }
+            live.insert(node.uid.clone());
+            let pending = decisions_of(&self.runtime, &self.blobs, Some(&node.uid));
+            let changed = {
+                let mut last = self.decision_pending.lock().unwrap_or_else(|e| e.into_inner());
+                if last.get(&node.uid) == Some(&pending) {
+                    false
+                } else {
+                    last.insert(node.uid.clone(), pending.clone());
+                    true
+                }
+            };
+            if changed {
+                self.show_decisions(&node.uid, &coalescer, &view, pending);
+            }
+        }
+        self.decision_pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|uid, _| live.contains(uid));
+    }
+
+    /// Send node *uid*'s `decisions` display and waiting progress now, even if
+    /// its pending list looks unchanged, for an answer that races the watcher.
+    pub fn refresh_decisions(&self, uid: &str) {
+        let Some(node) = self.nodes.by_uid(uid) else { return };
+        let (coalescer, view) = {
+            let slot = node.live();
+            (slot.coalescer.clone(), slot.view.clone())
+        };
+        if coalescer.is_none() && view.is_none() {
+            return;
+        }
+        let pending = decisions_of(&self.runtime, &self.blobs, Some(uid));
+        self.decision_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(uid.to_string(), pending.clone());
+        self.show_decisions(uid, &coalescer, &view, pending);
+    }
+
+    fn show_decisions(
+        &self,
+        uid: &str,
+        coalescer: &Option<Arc<crate::live::CoalescingDetachedLive>>,
+        view: &Option<Arc<dyn crate::live::LiveTarget>>,
+        pending: Vec<ui::DecisionRequest>,
+    ) {
+        let event = DecisionsEvent { uid: uid.to_string(), pending: pending.clone() };
+        let payload = serde_json::to_value(&event).unwrap_or(J::Null);
+        let waiting = !pending.is_empty();
+        // Go through the coalescer when live so buffered chat text flushes
+        // strictly before this decisions frame.
+        if let Some(coalescer) = coalescer {
+            coalescer.display(ui::DECISIONS_DISPLAY, payload);
+            coalescer.set_waiting(waiting);
+        } else if let Some(view) = view {
+            view.display(ui::DECISIONS_DISPLAY, payload);
+            if waiting {
+                view.progress(0.0, Some(silk_nodes::kinds::agent::WAITING_TEXT));
+            }
+        }
     }
 
     /// `silk.decision.resolve`, then the owner's `decisions` display again.
     pub fn decision_resolve(&self, params: DecisionResolve) -> Result<Ack, RpcError> {
+        if self.runtime.decisions.is_question(&params.id) {
+            return Err(RpcError::new(
+                RpcError::REFUSED,
+                format!("decision {} is a question; answer it with decision.answer", params.id),
+            ));
+        }
         let owner = self
             .runtime
             .decisions
@@ -1016,26 +1112,40 @@ impl AgentUi {
                 format!("decision {} is no longer open", params.id),
             ));
         }
-        if let Some(uid) = owner {
-            if let Some(node) = self.nodes.by_uid(&uid) {
-                let (coalescer, view) = {
-                    let live = node.live();
-                    (live.coalescer.clone(), live.view.clone())
-                };
-                if coalescer.is_some() || view.is_some() {
-                    let event = DecisionsEvent { uid: uid.clone(), pending: self.decisions(Some(&uid)) };
-                    let payload = serde_json::to_value(&event).unwrap_or(J::Null);
-                    // Go through the coalescer when live so buffered chat text
-                    // flushes strictly before this decisions frame.
-                    if let Some(coalescer) = coalescer {
-                        coalescer.display(ui::DECISIONS_DISPLAY, payload);
-                    } else if let Some(view) = view {
-                        view.display(ui::DECISIONS_DISPLAY, payload);
-                    }
-                }
-            }
+        match owner {
+            Some(uid) => self.refresh_decisions(&uid),
+            None => self.sync_decisions(),
         }
         Ok(Ack {})
+    }
+
+    /// `silk.decision.answer`: a question is answered with text or a decline;
+    /// an approval is refused. Then the owner's `decisions` display again.
+    pub fn decision_answer(&self, params: DecisionAnswerParams) -> Result<Ack, RpcError> {
+        let answer = match &params.answer {
+            DecisionAnswer::Text { text } => QuestionAnswer::Text { text: text.clone() },
+            DecisionAnswer::Declined => QuestionAnswer::Declined,
+        };
+        let owner = self
+            .runtime
+            .decisions
+            .questions()
+            .into_iter()
+            .find(|request| request.id == params.id)
+            .map(|request| control::question_owner(&self.runtime, &request).0);
+        match self.runtime.decisions.answer_question(&params.id, &answer) {
+            Ok(()) => {
+                match owner {
+                    Some(uid) => self.refresh_decisions(&uid),
+                    None => self.sync_decisions(),
+                }
+                Ok(Ack {})
+            }
+            Err(silk_runtime::QuestionError::NotFound(why)) => Err(RpcError::new(RpcError::NOT_FOUND, why)),
+            Err(silk_runtime::QuestionError::NotAQuestion(why)) => Err(RpcError::new(RpcError::REFUSED, why)),
+            Err(silk_runtime::QuestionError::OverLimit(why)) => Err(RpcError::new(RpcError::LIMIT, why)),
+            Err(silk_runtime::QuestionError::Invalid(why)) => Err(RpcError::params(why)),
+        }
     }
 
     // ── run queue ────────────────────────────────────────────────────────
@@ -1292,23 +1402,47 @@ fn listed(message: &J) -> Vec<pictures::Picture> {
         .collect()
 }
 
-/// The open decisions as the contract's rows; only *uid*'s when given.
+/// The open approvals and questions as the contract's rows, in the order
+/// asked; only *uid*'s when given. A question carries `question` and never
+/// approval wording; an old host that never announced typed answers never
+/// receives one here because the plugin did not open it.
 pub fn decisions_of(runtime: &SilkRuntime, blobs: &BlobStore, uid: Option<&str>) -> Vec<ui::DecisionRequest> {
     runtime
         .decisions
-        .list()
+        .inbox()
         .into_iter()
-        .map(|request| {
-            let (owner, agent) = control::decision_owner(runtime, &request);
-            ui::DecisionRequest {
-                id: request.id.clone(),
-                uid: owner,
-                agent,
-                tool: format!("{} · {}", request.tool, request.risk.as_str()),
-                args: Content::for_text(&request.args_preview, "text/plain", |bytes| blobs.put(bytes)),
-                reason: request.reason.clone(),
-                chain: request.chain.clone(),
-                preview: None,
+        .map(|item| match item {
+            InboxItem::Decision(request) => {
+                let (owner, agent) = control::decision_owner(runtime, &request);
+                ui::DecisionRequest {
+                    id: request.id.clone(),
+                    uid: owner,
+                    agent,
+                    tool: format!("{} · {}", request.tool, request.risk.as_str()),
+                    args: Content::for_text(&request.args_preview, "text/plain", |bytes| blobs.put(bytes)),
+                    reason: request.reason.clone(),
+                    chain: request.chain.clone(),
+                    preview: None,
+                    question: None,
+                }
+            }
+            InboxItem::Question(request) => {
+                let (owner, agent) = control::question_owner(runtime, &request);
+                ui::DecisionRequest {
+                    id: request.id.clone(),
+                    uid: owner,
+                    agent,
+                    tool: "ask_user".to_string(),
+                    args: Content::inline(""),
+                    reason: String::new(),
+                    chain: request.chain.clone(),
+                    preview: None,
+                    question: Some(DecisionQuestion {
+                        prompt: request.prompt.clone(),
+                        reason: request.reason.clone(),
+                        choices: request.choices.clone(),
+                    }),
+                }
             }
         })
         .filter(|row| uid.is_none_or(|uid| row.uid == uid))
@@ -1451,9 +1585,6 @@ impl LiveTarget for AgentUiView {
         let sent = self.inner.display(name, value);
         if let Some(text) = mirror {
             self.inner.stream(ui::TRANSCRIPT_PORT, text);
-        }
-        if name == silk_nodes::kinds::agent::DECISION_CONTROL {
-            self.inner.display(ui::DECISIONS_DISPLAY, self.decisions_event());
         }
         sent
     }
