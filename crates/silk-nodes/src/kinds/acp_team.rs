@@ -1,14 +1,8 @@
 // Copyright (c) 2026 opticsWolf
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Coding agents in a team: an ACP agent described as a worker, and an ACP
-//! agent that delegates to a roster of workers.
-//!
-//! The descriptor this module builds is plain JSON: the same worker chain
-//! `silk.worker` appends to, with `kind: "acp"` marking an external coding
-//! agent instead of a model. It carries only names and settings — never a
-//! secret, never a tool-server port, and only the names of environment
-//! variables.
+//! Delegation from a coding agent to a roster of selected workers, including
+//! coding-agent workers described by `silk.acp_worker`.
 //!
 //! A delegated ACP worker always gets a fresh session and its own process,
 //! closed when the delegation ends. Its run id is
@@ -26,7 +20,7 @@ use silk_core::{RoleSpec, UsageLimits};
 use silk_runtime::SilkRuntime;
 use silk_wire::RunId;
 
-use crate::kernel::{DetachedLive, DetachedOutcome, NodeError, Outputs, PortValues, SilkCx};
+use crate::kernel::{DetachedLive, DetachedOutcome, PortValues};
 use crate::ports;
 use crate::workspace::{self, Workspace};
 
@@ -34,28 +28,15 @@ use super::acp_agent::{DEFAULT_TIMEOUT_S, EVENTS_PORT, RESPONSE_PORT, STATUS_CON
 use super::acp_presets::{launch, Approval, Preset};
 use super::acp_run::{close_memory, lock as lock_memory, AcpJob, Memory, Order, SharedMemory};
 use super::agent;
-use super::controls;
 use super::mount::ToolMount;
 use super::orchestrator::WorkerSpec;
 
-/// The bool switch that makes an ACP node describe itself as a team worker.
-pub const AS_WORKER_CONTROL: &str = "as_worker";
-/// The name the team addresses this worker by.
-pub const WORKER_NAME_CONTROL: &str = "worker_name";
-/// Its speciality, shown in the team roster.
-pub const DESCRIPTION_CONTROL: &str = "description";
-/// The worker chain arriving at this node.
-pub const WORKERS_IN_PORT: &str = "workers_in";
-/// The worker chain leaving this node.
-pub const WORKERS_OUT_PORT: &str = "workers";
 /// The roster a coding agent may delegate to.
 pub const TEAM_PORT: &str = "team";
 /// How deep a coding agent lead may delegate.
 pub const MAX_DEPTH_PORT: &str = "max_depth";
 /// The team's shared budget.
 pub const BUDGET_PORT: &str = "budget";
-/// The descriptor's marker for a coding-agent worker.
-pub const ACP_KIND: &str = "acp";
 
 /// The roster and shared ceiling a coding agent leads with.
 #[derive(Clone, Debug)]
@@ -85,129 +66,6 @@ pub fn worker_start_error(label: &str, error: silk_runtime::RunError) -> String 
         ),
         other => format!("'{label}' could not start: {other}"),
     }
-}
-
-/// Whether an ACP node is switched on as a team worker.
-pub fn as_worker(inputs: &PortValues) -> Result<bool, NodeError> {
-    controls::flag(inputs, AS_WORKER_CONTROL, false)
-}
-
-/// The chain arriving on `workers_in`: a list of worker specs.
-pub fn chain_of(inputs: &PortValues) -> Result<Vec<Value>, NodeError> {
-    match inputs.get(WORKERS_IN_PORT) {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => Ok(items.clone()),
-        Some(other) => Err(NodeError::new(format!(
-            "'{WORKERS_IN_PORT}' needs a list of worker specs, got {}; chain Worker nodes into it",
-            crate::kernel::kind_of(other)
-        ))),
-    }
-}
-
-/// Build the worker descriptor from an ACP node's inputs, controls and display
-/// title.
-pub fn describe_worker(inputs: &PortValues, title: Option<&str>) -> Result<Value, String> {
-    let name = controls::text_trimmed(inputs, WORKER_NAME_CONTROL, "").map_err(|error| error.message)?;
-    if name.is_empty() {
-        return Err("it has no worker name; fill in worker_name so a team can address it".to_string());
-    }
-    let description = controls::text(inputs, DESCRIPTION_CONTROL, "").map_err(|error| error.message)?;
-    let description = description.trim().to_string();
-    let preset = parse_choice(inputs, super::acp_agent::AGENT_CONTROL, Preset::ClaudeCode, Preset::parse)?;
-    let approval = parse_choice(inputs, super::acp_agent::APPROVAL_CONTROL, Approval::Ask, Approval::parse)?;
-    let limit = controls::int(inputs, super::acp_agent::TIMEOUT_CONTROL, DEFAULT_TIMEOUT_S)
-        .map_err(|error| error.message)?;
-    if limit < 1 {
-        return Err(format!(
-            "'{}' must be at least 1 second, got {limit}",
-            super::acp_agent::TIMEOUT_CONTROL
-        ));
-    }
-    let command = controls::text_trimmed(inputs, super::acp_agent::COMMAND_CONTROL, "")
-        .map_err(|error| error.message)?;
-    let args =
-        controls::text_trimmed(inputs, super::acp_agent::ARGS_CONTROL, "").map_err(|error| error.message)?;
-    let env =
-        controls::text_trimmed(inputs, super::acp_agent::ENV_CONTROL, "").map_err(|error| error.message)?;
-    let names = AgentSpec::names(&env);
-    let env_text = names.join(", ");
-    launch(preset, approval, &command, &args, &env_text)?;
-
-    let toolset = inputs.get("toolset").cloned().unwrap_or(Value::Null);
-    if !toolset.is_null() {
-        ports::validate("silk_toolset", &toolset).map_err(|error| error.message)?;
-    }
-    let role = inputs.get("role").cloned().unwrap_or(Value::Null);
-    let permissions = inputs.get("permissions").cloned().unwrap_or(Value::Null);
-    if !permissions.is_null() {
-        ports::validate("file_permissions", &permissions).map_err(|error| error.message)?;
-    }
-    let workspace_value = inputs.get("workspace").cloned().unwrap_or(Value::Null);
-    ports::validate("silk_workspace", &workspace_value).map_err(|error| error.message)?;
-    let own_workspace =
-        Workspace::from_value(&workspace_value).map_err(|message| format!("'workspace' {message}"))?;
-    let toolset_workspace = ToolMount::from_toolset(&toolset).workspace;
-    let effective = choose_workspace(own_workspace, toolset_workspace, None, "this agent")?;
-    if let Some(workspace) = &effective {
-        let folder = PathBuf::from(&workspace.folder);
-        if !folder.is_dir() {
-            return Err(format!("'workspace' folder '{}' is not a directory", folder.display()));
-        }
-    }
-    let cwd = resolve_cwd(inputs)?;
-
-    // The descriptor is shared and saved: env_passthrough holds names only,
-    // and no session, secret or bridge port exists in it.
-    let mut descriptor = json!({
-        "kind": ACP_KIND,
-        "name": name,
-        "description": description,
-        "role": role,
-        "toolset": toolset,
-        "permissions": permissions,
-        "agent": preset.id(),
-        "approval": approval.id(),
-        "command": command,
-        "args": args,
-        "env_passthrough": names,
-        "timeout_s": limit,
-        "cwd": cwd.to_string_lossy(),
-        "workspace": workspace_value,
-    });
-    if let Some(title) = title.and_then(crate::kernel::clean_title) {
-        if let Some(fields) = descriptor.as_object_mut() {
-            fields.insert("title".to_string(), json!(title));
-        }
-    }
-    Ok(descriptor)
-}
-
-fn parse_choice<T>(
-    inputs: &PortValues,
-    name: &str,
-    default: T,
-    parse: fn(&str) -> Option<T>,
-) -> Result<T, String> {
-    let text = controls::text_trimmed(inputs, name, "").map_err(|error| error.message)?;
-    if text.is_empty() {
-        return Ok(default);
-    }
-    parse(&text).ok_or_else(|| format!("'{name}' has no choice '{text}'"))
-}
-
-/// The directory a run opens in when it has no workspace at all.
-pub fn resolve_cwd(inputs: &PortValues) -> Result<PathBuf, String> {
-    let named =
-        controls::text_trimmed(inputs, super::acp_agent::CWD_PORT, "").map_err(|error| error.message)?;
-    let cwd = if named.is_empty() {
-        std::env::current_dir().map_err(|error| format!("this process has no directory: {error}"))?
-    } else {
-        PathBuf::from(&named)
-    };
-    if !cwd.is_dir() {
-        return Err(format!("'cwd' is '{}', which is not a directory", cwd.display()));
-    }
-    Ok(cwd)
 }
 
 /// Pick the folder for a run, in the agreed order: the node's own workspace,
@@ -252,53 +110,6 @@ pub fn effective_workspace_from_inputs(
     }
     let toolset_workspace = ToolMount::from_toolset(&toolset).workspace;
     choose_workspace(own, toolset_workspace, lead, "this node")
-}
-
-/// The effective folder of a descriptor, for a status line.
-fn descriptor_folder(descriptor: &Value) -> String {
-    let own = descriptor.get("workspace").and_then(|value| Workspace::from_value(value).ok().flatten());
-    let toolset =
-        descriptor.get("toolset").map(|toolset| ToolMount::from_toolset(toolset).workspace).unwrap_or(None);
-    if let Some(workspace) = own.or(toolset) {
-        return workspace.folder;
-    }
-    descriptor.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string()
-}
-
-/// Evaluate an ACP node in worker mode: append its descriptor to the chain,
-/// or show why it cannot be a worker and pass the chain on unchanged. It never
-/// starts a program or opens a tool-server port.
-pub fn evaluate_as_worker(inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-    let chain = chain_of(inputs)?;
-    match describe_worker(inputs, cx.title()) {
-        Ok(descriptor) => {
-            let name = descriptor.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-            if chain.iter().any(|row| row.get("name").and_then(Value::as_str) == Some(name.as_str())) {
-                let line = format!("Worker '{name}' is already in chain — this agent is not added.");
-                cx.display(STATUS_CONTROL, json!(line));
-                return Ok(Outputs::new().with(WORKERS_OUT_PORT, json!(chain)));
-            }
-            let folder = descriptor_folder(&descriptor);
-            let label = descriptor
-                .get("agent")
-                .and_then(Value::as_str)
-                .and_then(Preset::parse)
-                .map(Preset::label)
-                .unwrap_or("Custom");
-            let mut grown = chain;
-            let count = grown.len() + 1;
-            grown.push(descriptor);
-            cx.display(
-                STATUS_CONTROL,
-                json!(format!("Worker '{name}' ready (ACP: {label}, in {folder}). {count} in chain.")),
-            );
-            Ok(Outputs::new().with(WORKERS_OUT_PORT, json!(grown)))
-        }
-        Err(message) => {
-            cx.display(STATUS_CONTROL, json!(format!("{message} — this agent is not added.")));
-            Ok(Outputs::new().with(WORKERS_OUT_PORT, json!(chain)))
-        }
-    }
 }
 
 /// A coding agent's descriptor, parsed back into what a delegation needs.
@@ -507,7 +318,6 @@ pub async fn run_delegated(
         role,
         permissions: worker.permissions.clone(),
         tools_wired: !worker.toolset.is_null(),
-        workers_in: Value::Null,
         decision_chain,
         team: None,
         usage_limits: Some(limits.clone()),

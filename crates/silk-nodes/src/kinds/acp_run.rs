@@ -58,7 +58,7 @@ use super::acp_session::{
     choice_for, choice_name, conversation_text, first_choices, last_cursor, remember_cursor, resume_of,
     set_resume, sync_options, Resume,
 };
-use super::acp_team::{TeamSpec, WORKERS_OUT_PORT};
+use super::acp_team::TeamSpec;
 use super::acp_told::{Heard, Told};
 use super::acp_tools::{RunLender, StartedTools, ToolBridge, ToolReport};
 use super::agent::{CHAT_CONTROL, DECISION_CONTROL};
@@ -293,8 +293,6 @@ pub struct Order {
     pub permissions: Value,
     /// Whether a Silk tool server should be started for this session.
     pub tools_wired: bool,
-    /// The chain written to the `workers` output after this run.
-    pub workers_in: Value,
     /// The relay chain this run's questions carry, outermost first.
     pub decision_chain: Vec<String>,
     /// The roster and ceiling when this agent is a team lead.
@@ -751,8 +749,7 @@ impl AcpJob {
                 let outputs = Outputs::new()
                     .with(RESPONSE_PORT, json!(ending.turn.text))
                     .with(SESSION_PORT, json!(ending.session))
-                    .with(EVENTS_PORT, said)
-                    .with(WORKERS_OUT_PORT, self.order.workers_in.clone());
+                    .with(EVENTS_PORT, said);
                 live.finish(DetachedOutcome::Complete {
                     outputs,
                     pulses: vec![(DONE_PORT.to_string(), json!(true))],

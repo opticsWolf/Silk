@@ -12,6 +12,7 @@
     "6eea6b66-6009-4d8c-afe9-c17087e39c9e",
     "a36e9a5c-a85a-497f-937e-0a257facd21e",
     "48ec808d-8c80-4659-bf4a-77b2431572ff",
+    "9c7e6a1d-3f42-4b8e-8a55-2d9f1c6b7a10",
     "f28e2dea-7604-486b-a21b-6c7a2d5bf68d",
     "b5e8dfa1-a3fb-4442-b60d-3d20ab3e78e0",
     "2eaa6640-d421-47c7-9d92-316555e54321",
@@ -668,10 +669,6 @@
       "file_permissions"
      ],
      [
-      "workers_in",
-      "silk_workers"
-     ],
-     [
       "team",
       "silk_workers"
      ],
@@ -704,10 +701,6 @@
      [
       "transcript",
       "any"
-     ],
-     [
-      "workers",
-      "silk_workers"
      ]
     ],
     "params": {
@@ -719,11 +712,99 @@
      "args": "",
      "env_passthrough": "",
      "timeout_s": 7200,
-     "as_worker": false,
-     "worker_name": "",
-     "description": "",
      "max_depth": 2,
      "budget": ""
+    }
+   }
+  },
+  {
+   "id": "9c7e6a1d-3f42-4b8e-8a55-2d9f1c6b7a10",
+   "class": "silk.acp_worker",
+   "document": {
+    "uid": "9c7e6a1d-3f42-4b8e-8a55-2d9f1c6b7a10",
+    "class": "silk.acp_worker",
+    "title": "Silk ACP Worker",
+    "state": "NORMAL",
+    "recorded": false,
+    "meta": {
+     "pos": [
+      1500.0,
+      300.0
+     ],
+     "size": null,
+     "minimized": false,
+     "color": null
+    },
+    "inputs": [
+     [
+      "cwd",
+      "dirpath"
+     ],
+     [
+      "agent",
+      "string"
+     ],
+     [
+      "approval",
+      "string"
+     ],
+     [
+      "command",
+      "string"
+     ],
+     [
+      "args",
+      "string"
+     ],
+     [
+      "env_passthrough",
+      "string"
+     ],
+     [
+      "timeout_s",
+      "int"
+     ],
+     [
+      "workspace",
+      "silk_workspace"
+     ],
+     [
+      "toolset",
+      "silk_toolset"
+     ],
+     [
+      "role",
+      "silk_role"
+     ],
+     [
+      "permissions",
+      "file_permissions"
+     ],
+     [
+      "description",
+      "string"
+     ],
+     [
+      "workers_in",
+      "silk_workers"
+     ]
+    ],
+    "outputs": [
+     [
+      "workers",
+      "silk_workers"
+     ]
+    ],
+    "params": {
+     "worker_name": "",
+     "description": "",
+     "agent": "claude-code",
+     "approval": "ask",
+     "cwd": "",
+     "command": "",
+     "args": "",
+     "env_passthrough": "",
+     "timeout_s": 7200
     }
    }
   },

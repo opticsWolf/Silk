@@ -28,8 +28,8 @@
 //!
 //! ## Two ways to answer, one bridge
 //!
-//! A kind may answer inside [`SilkKernel::compute`] — forty-seven of the
-//! fifty-one do — or hand the work to a run and name it (§15.3). The second
+//! A kind may answer inside [`SilkKernel::compute`] — forty-eight of the
+//! fifty-two do — or hand the work to a run and name it (§15.3). The second
 //! is one method more, not one seam more: [`SilkKernel::compute_or_detach`]
 //! defaults to the first, [`SilkCx::detached_live`] is the only sink a detached
 //! run touches, and a detached run still reaches everything through
@@ -447,7 +447,7 @@ impl FromIterator<(String, Value)> for Outputs {
 ///
 /// A kernel that never detaches keeps the default
 /// [`SilkKernel::compute_or_detach`], which wraps [`SilkKernel::compute`]: the
-/// forty-seven kinds that answered in a `compute` need no change at all.
+/// forty-eight kinds that answered in a `compute` need no change at all.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComputeOutcome {
     /// The node answered now.

@@ -66,7 +66,11 @@ fn the_schema_copy_is_the_bytes_the_digest_names() {
 #[test]
 fn every_registered_kinds_declaration_keeps_the_contract() {
     let kinds = catalog();
-    assert_eq!(kinds.len(), 51, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds + workspace");
+    assert_eq!(
+        kinds.len(),
+        52,
+        "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds + acp_worker + workspace"
+    );
     for entry in kinds {
         let problems = violations(&entry.declaration());
         assert!(problems.is_empty(), "{}: {problems:#?}", entry.id);
@@ -361,7 +365,7 @@ fn every_markdown_control_has_a_placeholder() {
     assert_eq!(
         markdown.len(),
         3,
-        "`silk.worker.description`, `silk.role.instructions` and `silk.acp_agent.description`"
+        "`silk.worker.description`, `silk.role.instructions` and `silk.acp_worker.description`"
     );
     for (kind, control) in &markdown {
         let name = control["name"].as_str().unwrap_or_default();

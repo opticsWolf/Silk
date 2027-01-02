@@ -80,13 +80,23 @@ one there.
 
 ## The three counts
 
-All **51 kinds** are registered (41 form D + 7 form C + 3 form R: §15.1 rows 1, 2
+All **52 kinds** are registered (42 form D + 7 form C + 3 form R: §15.1 rows 1, 2
 and 4 — `silk.agent`, `silk.orchestrator`, `silk.prompt`). 37 of them are §15.1's
-rows; 13 are §20's new kinds (`silk.vram_manager` in M8 plus M-S10's 12 kinds:
+rows; 14 are §20's new kinds (`silk.vram_manager` in M8 plus M-S10's 12 kinds:
 `silk.okf_tools`, `silk.memory`, `silk.tool_loader`, `silk.sub_agent`,
 `silk.graph_invoke`, `silk.map`, `silk.verify_gate`, `silk.human_gate`,
-`silk.debate`, `silk.contract_net`, `silk.model_router`, and `silk.acp_agent`),
-and one is `silk.workspace` for git worktrees.
+`silk.debate`, `silk.contract_net`, `silk.model_router`, and `silk.acp_agent`,
+plus `silk.acp_worker`), and one is `silk.workspace` for git worktrees.
+
+`silk.acp_worker` is the coding-agent worker node. It describes one external
+coding agent — program, permissions, folder, toolset, role, a name and a
+description — and appends it to a worker chain (`workers_in` to `workers`). It
+never starts a program or opens a tool server, and because its declaration is
+`native`, Weave evaluates it without anyone pressing Run. Wire its `workers`
+output into an Orchestrator or a coding agent's `team`. A name that is missing
+or already in the chain, or settings that cannot be used, show in its status
+line and leave the chain unchanged. `silk.acp_agent` itself only runs the
+coding agent; it no longer has a worker switch or a worker output.
 The three knowledge-graph kinds (`silk.knowledge_graph`, `silk.okf_ingest`,
 `silk.okf_query`) moved to the `opticswolf/brocart` plugin. **Zero `widget_class`
 controls** remain:
@@ -145,7 +155,7 @@ it — `weave-silk` maps each piece to `weave_core` one for one.
 | `SilkKernel::cancel_detached` | `Kernel::cancel_detached` |
 | `SilkKernel::on_pulse` | an exec pulse on the context |
 
-Every method is defaulted, so the forty-seven kinds that answer inside `compute`
+Every method is defaulted, so the forty-eight kinds that answer inside `compute`
 are untouched: `compute_or_detach` is `compute` wrapped in `Done`. A kind that
 detaches registers its run **before** it returns the token (so a Stop one
 microsecond later still finds the control), forwards its events to

@@ -79,8 +79,6 @@ pub const ARGS_CONTROL: &str = "args";
 pub const ENV_CONTROL: &str = "env_passthrough";
 /// How long one turn may work, in seconds.
 pub const TIMEOUT_CONTROL: &str = "timeout_s";
-/// The worker chain written by an ACP node used as a team worker.
-pub use super::acp_team::WORKERS_OUT_PORT;
 /// What the agent said.
 pub const RESPONSE_PORT: &str = "response";
 /// The ACP session this node keeps with that agent.
@@ -141,8 +139,6 @@ pub struct AcpAgentKernel {
     memory: SharedMemory,
     /// The run this node started, while it is live.
     active: Option<RunId>,
-    /// Run or a message asked for a run, as opposed to a graph evaluation.
-    run_requested: bool,
     /// A test's engine seam for model workers this coding agent leads; `None`
     /// (the production default) resolves them through the runtime.
     worker_engines: Option<super::agent::EngineFactory>,
@@ -168,13 +164,6 @@ impl SilkKernel for AcpAgentKernel {
     /// The run in one call, for a host that cannot wait for a detached one: what
     /// it told while it worked is told again when it ends.
     fn compute(&mut self, inputs: &PortValues, cx: &mut SilkCx<'_>) -> Result<Outputs, NodeError> {
-        let as_worker = acp_team::as_worker(inputs)?;
-        if as_worker && !self.run_requested {
-            return acp_team::evaluate_as_worker(inputs, cx);
-        }
-        if as_worker {
-            self.run_requested = false;
-        }
         let (job, registration) = self.open(inputs, cx)?;
         let patience = LAUNCH_WAIT + job.order.limit + ANSWER_WAIT;
         let heard = RecordingDetachedLive::shared();
@@ -210,13 +199,6 @@ impl SilkKernel for AcpAgentKernel {
         inputs: &PortValues,
         cx: &mut SilkCx<'_>,
     ) -> Result<ComputeOutcome, NodeError> {
-        let as_worker = acp_team::as_worker(inputs)?;
-        if as_worker && !self.run_requested {
-            return acp_team::evaluate_as_worker(inputs, cx).map(ComputeOutcome::Done);
-        }
-        if as_worker {
-            self.run_requested = false;
-        }
         let Some(live) = cx.detached_live() else {
             return self.compute(inputs, cx).map(ComputeOutcome::Done);
         };
@@ -247,21 +229,12 @@ impl SilkKernel for AcpAgentKernel {
             _ => {}
         }
         match prompt::text_of(payload)? {
-            Some(text) => {
-                let outcome = self.message(&text, &prompt::mode_of(payload), cx);
-                if outcome == ActionOutcome::Reevaluate {
-                    self.run_requested = true;
-                }
-                Ok(outcome)
-            }
+            Some(text) => Ok(self.message(&text, &prompt::mode_of(payload), cx)),
             None if self.running(cx).is_some() => {
                 show(cx, "It is still working.");
                 Ok(ActionOutcome::Continue)
             }
-            None => {
-                self.run_requested = true;
-                Ok(ActionOutcome::Reevaluate)
-            }
+            None => Ok(ActionOutcome::Reevaluate),
         }
     }
 
@@ -269,10 +242,7 @@ impl SilkKernel for AcpAgentKernel {
         match action {
             // Run on a live run is a stop, as on `silk.agent`.
             "btn_run" | "run" if self.running(cx).is_some() => self.stop(cx),
-            "btn_run" | "run" => {
-                self.run_requested = true;
-                return Ok(ActionOutcome::Reevaluate);
-            }
+            "btn_run" | "run" => return Ok(ActionOutcome::Reevaluate),
             "btn_clear" | "clear" => self.clear(cx),
             _ => {}
         }
@@ -521,7 +491,6 @@ fn order(inputs: &PortValues, pending: Option<String>, title: Option<&str>) -> R
         ports::validate("file_permissions", &wired_permissions)
             .map_err(|error| NodeError::new(error.message))?;
     }
-    let as_worker = acp_team::as_worker(inputs)?;
     let workspace_value = inputs.get("workspace").cloned().unwrap_or(Value::Null);
     ports::validate("silk_workspace", &workspace_value).map_err(|error| NodeError::new(error.message))?;
     let own_workspace = Workspace::from_value(&workspace_value)
@@ -558,11 +527,7 @@ fn order(inputs: &PortValues, pending: Option<String>, title: Option<&str>) -> R
     let team = if team_value.is_null() {
         None
     } else {
-        let mut workers = super::orchestrator::workers_of_value(&team_value)?;
-        let worker_name = controls::text_trimmed(inputs, acp_team::WORKER_NAME_CONTROL, "")?;
-        if as_worker && !worker_name.is_empty() {
-            workers.retain(|worker| worker.name != worker_name);
-        }
+        let workers = super::orchestrator::workers_of_value(&team_value)?;
         Some((workers, super::orchestrator::delegation_depth(inputs)))
     };
     let caps = super::worker::parse_budget(inputs.get("budget").cloned().unwrap_or(Value::Null))
@@ -580,24 +545,6 @@ fn order(inputs: &PortValues, pending: Option<String>, title: Option<&str>) -> R
         workspace: workspace.clone(),
     });
     let tools_wired = !toolset.is_null() || team.is_some();
-    let workers_in = if as_worker {
-        let chain = acp_team::chain_of(inputs)?;
-        match acp_team::describe_worker(inputs, title) {
-            Ok(descriptor) => {
-                let name = descriptor.get("name").and_then(Value::as_str).unwrap_or_default();
-                if chain.iter().any(|row| row.get("name").and_then(Value::as_str) == Some(name)) {
-                    json!(chain)
-                } else {
-                    let mut grown = chain;
-                    grown.push(descriptor);
-                    json!(grown)
-                }
-            }
-            Err(_) => json!(chain),
-        }
-    } else {
-        inputs.get(acp_team::WORKERS_IN_PORT).cloned().unwrap_or(Value::Null)
-    };
     Ok(Order {
         prompt,
         preset,
@@ -611,7 +558,6 @@ fn order(inputs: &PortValues, pending: Option<String>, title: Option<&str>) -> R
         role,
         permissions: wired_permissions,
         tools_wired,
-        workers_in,
         decision_chain: vec![label],
         team,
         usage_limits: if has_budget || has_team { Some(limits) } else { None },
@@ -671,6 +617,20 @@ mod tests {
         assert_eq!(declaration["ports"]["outputs"][2]["type"], "events", "the turn's stream events");
         assert_eq!(declaration["ports"]["outputs"][3]["name"], "done");
         assert_eq!(declaration["ports"]["outputs"][3]["type"], "exec", "the pulse when the turn ends");
+        assert_eq!(
+            declaration["ports"]["outputs"].as_array().unwrap().len(),
+            4,
+            "an agent run has no worker chain output"
+        );
+        let controls: Vec<&str> = declaration["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|control| control["name"].as_str().unwrap())
+            .collect();
+        for removed in ["as_worker", "worker_name", "description"] {
+            assert!(!controls.contains(&removed), "{removed} belongs to silk.acp_worker, not silk.acp_agent");
+        }
         let inputs: Vec<&str> = declaration["ports"]["inputs"]
             .as_array()
             .unwrap()
@@ -693,7 +653,6 @@ mod tests {
                 "toolset",
                 "role",
                 "permissions",
-                "workers_in",
                 "team",
                 "max_depth",
                 "budget"

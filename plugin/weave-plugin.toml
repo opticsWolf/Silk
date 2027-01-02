@@ -198,5 +198,6 @@ nodes = [
   "silk.contract_net",
   "silk.model_router",
   "silk.acp_agent",
+  "silk.acp_worker",
   "silk.workspace",
 ]

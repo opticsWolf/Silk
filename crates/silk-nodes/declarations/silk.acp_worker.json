@@ -1,0 +1,307 @@
+{
+  "format": "weave-declaration-2",
+  "kind": "silk.acp_worker",
+  "module": "silk",
+  "language": "rust",
+  "provider": "process",
+  "meta": {
+    "name": "Silk ACP Worker",
+    "class": "Silk AI",
+    "subclass": "Agents",
+    "summary": "Describes a coding agent as a team worker.",
+    "description": "Describes an external coding agent (Claude Code, OpenCode, Silk or a custom ACP program) as a team worker and appends it to the worker chain. Does not run on its own: wire the last worker's 'workers' output into an Orchestrator or a coding agent's team.",
+    "tags": [
+      "silk",
+      "agent",
+      "orchestration",
+      "worker",
+      "acp",
+      "external"
+    ],
+    "aliases": [
+      "acp worker",
+      "coding agent worker",
+      "external worker",
+      "orchestrator worker"
+    ],
+    "icon": "robot",
+    "title": "Silk ACP Worker",
+    "version": 2
+  },
+  "execution": "native",
+  "ports": {
+    "inputs": [
+      {
+        "name": "cwd",
+        "type": "dirpath",
+        "description": "The session's directory, and the root the external agent's file tools are granted. Empty means this process's own directory."
+      },
+      {
+        "name": "agent",
+        "type": "string",
+        "description": "The program that does the work. Claude Code and OpenCode use the login you already have."
+      },
+      {
+        "name": "approval",
+        "type": "string",
+        "description": "What the agent may do without asking you. Its questions appear in the Decisions panel."
+      },
+      {
+        "name": "command",
+        "type": "string",
+        "description": "The program to start, used by Custom only: a name on PATH, or a path."
+      },
+      {
+        "name": "args",
+        "type": "string",
+        "description": "Its arguments, used by Custom only. Put one with spaces in double quotes."
+      },
+      {
+        "name": "env_passthrough",
+        "type": "string",
+        "description": "Environment variable names copied from this process to the child, e.g. ANTHROPIC_API_KEY. Names only, never values."
+      },
+      {
+        "name": "timeout_s",
+        "type": "int",
+        "description": "How long one turn may work before it is stopped. Waiting for your answers does not count."
+      },
+      {
+        "name": "workspace",
+        "type": "silk_workspace",
+        "description": "Worktree from a Workspace node; the run works in its folder and takes its turn."
+      },
+      {
+        "name": "toolset",
+        "type": "silk_toolset",
+        "description": "Silk tools offered to the coding agent over MCP; unwired starts no tool server."
+      },
+      {
+        "name": "role",
+        "type": "silk_role",
+        "description": "Narrows the Silk tools offered and their risk ceiling and hooks; does not limit the coding agent's own tools (those follow 'approval'). Unwired is the unrestricted default role."
+      },
+      {
+        "name": "permissions",
+        "type": "file_permissions",
+        "description": "The file grant the Silk tools live inside; it narrows, never widens."
+      },
+      {
+        "name": "description",
+        "type": "string",
+        "description": "Its speciality, shown to the team in its roster."
+      },
+      {
+        "name": "workers_in",
+        "type": "silk_workers",
+        "description": "The chain so far."
+      }
+    ],
+    "outputs": [
+      {
+        "name": "workers",
+        "type": "silk_workers",
+        "description": "The chain plus this coding agent; wire the last one into the Orchestrator or a coding agent's team."
+      }
+    ]
+  },
+  "controls": [
+    {
+      "kind": "text",
+      "name": "worker_name",
+      "role": "INTERNAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "e.g. coder",
+      "description": "Name the team uses when delegating to this worker."
+    },
+    {
+      "kind": "markdown",
+      "name": "description",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "Describe this worker's speciality (Markdown)...",
+      "description": "What this worker is good at; shown to the team in its roster."
+    },
+    {
+      "kind": "choice",
+      "name": "agent",
+      "label": "Agent",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "claude-code",
+      "options": [
+        {
+          "label": "Claude Code",
+          "value": "claude-code",
+          "doc": "Needs Node.js: the first start downloads Claude Code's adapter with npx."
+        },
+        {
+          "label": "OpenCode",
+          "value": "opencode",
+          "doc": "Uses the installed OpenCode, or the one in its desktop app."
+        },
+        {
+          "label": "Silk",
+          "value": "silk",
+          "doc": "A second Silk, started with silk-cli."
+        },
+        {
+          "label": "Custom",
+          "value": "custom",
+          "doc": "Any other ACP agent: name its program under Program and limits."
+        }
+      ],
+      "description": "The program that does the work. Claude Code and OpenCode use the login you already have."
+    },
+    {
+      "kind": "choice",
+      "name": "approval",
+      "label": "Permissions",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "ask",
+      "options": [
+        {
+          "label": "Ask me first",
+          "value": "ask",
+          "doc": "It asks before it changes a file or runs a command that could change something."
+        },
+        {
+          "label": "Allow file edits",
+          "value": "accept-edits",
+          "doc": "It edits files without asking and asks before it runs a command."
+        },
+        {
+          "label": "Only plan",
+          "value": "plan",
+          "doc": "It reads and plans, and changes nothing."
+        },
+        {
+          "label": "The agent decides",
+          "value": "agent",
+          "doc": "It follows its own settings, which may allow everything."
+        }
+      ],
+      "description": "What the agent may do without asking you. Its questions appear in the Decisions panel."
+    },
+    {
+      "kind": "path",
+      "name": "cwd",
+      "label": "Folder",
+      "role": "BIDIRECTIONAL",
+      "datatype": "dirpath",
+      "persisted": true,
+      "default": "",
+      "mode": "folder",
+      "history": 10,
+      "description": "The session's directory. Empty is this process's directory."
+    },
+    {
+      "kind": "x-weave.section",
+      "name": "section_command",
+      "role": "DISPLAY",
+      "datatype": "any",
+      "persisted": false,
+      "default": null,
+      "description": "Show or hide these settings.",
+      "owns": [
+        "command",
+        "args",
+        "env_passthrough",
+        "timeout_s"
+      ],
+      "view": {
+        "format": "weave-control-view-1",
+        "ui": {
+          "open": false
+        },
+        "root": {
+          "section": {
+            "title": "Program and limits",
+            "open": "ui:open",
+            "children": [
+              {
+                "field": "command"
+              },
+              {
+                "field": "args"
+              },
+              {
+                "field": "env_passthrough"
+              },
+              {
+                "field": "timeout_s"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "kind": "text",
+      "name": "command",
+      "label": "Command",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "my-agent",
+      "description": "The program to start, used by Custom only: a name on PATH, or a path."
+    },
+    {
+      "kind": "text",
+      "name": "args",
+      "label": "Arguments",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "acp --flag",
+      "description": "Its arguments, used by Custom only. Put one with spaces in double quotes."
+    },
+    {
+      "kind": "text",
+      "name": "env_passthrough",
+      "label": "Environment",
+      "role": "BIDIRECTIONAL",
+      "datatype": "string",
+      "persisted": true,
+      "default": "",
+      "placeholder": "ANTHROPIC_API_KEY, GH_TOKEN (names, never values)",
+      "description": "Environment variable names copied to the child process; never values."
+    },
+    {
+      "kind": "int",
+      "name": "timeout_s",
+      "label": "Time limit (s)",
+      "role": "BIDIRECTIONAL",
+      "datatype": "int",
+      "persisted": true,
+      "default": 7200,
+      "minimum": 1,
+      "maximum": 86400,
+      "step": 30,
+      "suffix": "s",
+      "description": "How long one turn may work before it is stopped. Waiting for your answers does not count."
+    },
+    {
+      "kind": "display",
+      "name": "status",
+      "role": "DISPLAY",
+      "datatype": "str",
+      "persisted": false,
+      "default": "Not connected.",
+      "description": "Latest status line from the external ACP agent connection.",
+      "lines": 4
+    }
+  ],
+  "state": {
+    "api": 2
+  }
+}

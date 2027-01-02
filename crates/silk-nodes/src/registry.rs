@@ -86,8 +86,9 @@ pub const KINDS: &[KindEntry] = &[
     crate::kinds::vram_manager::ENTRY,
     // §20's M-S10 group: the knowledge tools, the persistent memory,
     // the WASM tool loader, the eight multi-agent topologies and model router,
-    // and the external ACP worker. They are new work like the VRAM manager, so
-    // they follow §15.1's rows rather than being threaded through them.
+    // and the external ACP agent and worker. They are new work like the VRAM
+    // manager, so they follow §15.1's rows rather than being threaded through
+    // them.
     // The knowledge-graph node kinds moved to `opticswolf/brocart` (§10.8, D12).
     crate::kinds::okf_tools::ENTRY,
     crate::kinds::memory::ENTRY,
@@ -101,6 +102,7 @@ pub const KINDS: &[KindEntry] = &[
     crate::kinds::contract_net::ENTRY,
     crate::kinds::model_router::ENTRY,
     crate::kinds::acp_agent::ENTRY,
+    crate::kinds::acp_worker::ENTRY,
     crate::kinds::workspace::ENTRY,
 ];
 
@@ -122,11 +124,16 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn the_catalog_is_fifty_one_kinds_in_plan_order() {
+    fn the_catalog_is_fifty_two_kinds_in_plan_order() {
         let kinds = catalog();
-        // §15.1's 37 rows + M8's `vram_manager` (1) + 12 M-S10 kinds (the
-        // knowledge-graph kinds moved to `opticswolf/brocart`) + workspace (1).
-        assert_eq!(kinds.len(), 51, "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds + workspace");
+        // §15.1's 37 rows + M8's `vram_manager` (1) + 12 M-S10 kinds + the
+        // ACP worker (1) (the knowledge-graph kinds moved to
+        // `opticswolf/brocart`) + workspace (1).
+        assert_eq!(
+            kinds.len(),
+            52,
+            "§15.1's 37 kinds + M8 vram_manager + 12 M-S10 kinds + acp_worker + workspace"
+        );
         for entry in kinds {
             assert!(entry.id.starts_with("silk."), "{}: not a Silk kind id", entry.id);
             assert_eq!(declaration::kind(&entry.declaration()), Some(entry.id));

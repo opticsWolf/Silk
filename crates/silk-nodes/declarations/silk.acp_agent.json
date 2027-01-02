@@ -118,11 +118,6 @@
         "description": "The file grant the Silk tools live inside; it narrows, never widens."
       },
       {
-        "name": "workers_in",
-        "type": "silk_workers",
-        "description": "The worker chain so far, when this node is used as a team worker."
-      },
-      {
         "name": "team",
         "type": "silk_workers",
         "description": "Workers this agent may give tasks to."
@@ -158,11 +153,6 @@
         "name": "done",
         "type": "exec",
         "description": "Pulses once, when the turn ends."
-      },
-      {
-        "name": "workers",
-        "type": "silk_workers",
-        "description": "When 'Use as a team worker' is on, the worker chain plus this agent; otherwise the chain arriving on 'workers_in' unchanged."
       }
     ]
   },
@@ -298,9 +288,6 @@
       "default": null,
       "description": "Show or hide these settings.",
       "owns": [
-        "as_worker",
-        "worker_name",
-        "description",
         "max_depth",
         "budget"
       ],
@@ -315,15 +302,6 @@
             "open": "ui:open",
             "children": [
               {
-                "field": "as_worker"
-              },
-              {
-                "field": "worker_name"
-              },
-              {
-                "field": "description"
-              },
-              {
                 "field": "max_depth"
               },
               {
@@ -332,49 +310,6 @@
             ]
           }
         }
-      }
-    },
-    {
-      "kind": "bool",
-      "name": "as_worker",
-      "label": "Use as a team worker",
-      "role": "INTERNAL",
-      "datatype": "bool",
-      "persisted": true,
-      "default": false,
-      "text": "Use as a team worker",
-      "description": "Show this node on an orchestrator's or lead's roster. Off: it runs as before and passes 'workers_in' through. On: evaluating the graph only describes it; Run or a message still runs it on its own."
-    },
-    {
-      "kind": "text",
-      "name": "worker_name",
-      "role": "INTERNAL",
-      "datatype": "string",
-      "persisted": true,
-      "default": "",
-      "placeholder": "e.g. coder",
-      "description": "Name the team uses when delegating to this worker.",
-      "show_when": {
-        "control": "as_worker",
-        "values": [
-          true
-        ]
-      }
-    },
-    {
-      "kind": "markdown",
-      "name": "description",
-      "role": "INTERNAL",
-      "datatype": "string",
-      "persisted": true,
-      "default": "",
-      "placeholder": "Describe this worker's speciality (Markdown)...",
-      "description": "What this worker is good at; shown to the team in its roster.",
-      "show_when": {
-        "control": "as_worker",
-        "values": [
-          true
-        ]
       }
     },
     {

@@ -13,22 +13,27 @@
   that is never logged or saved in the graph. The port and secret end with the
   session. `ask_user` works over that tool server too: the question waits in
   Decisions, pauses the run's work clock and never fills the Allow/Deny control.
-- **A coding agent can be a team worker.** *Use as a team worker* on
-  `silk.acp_agent` adds it to an Orchestrator's worker chain (`workers_in` to
-  `workers`), with a name and description; unfilled or duplicate names and
-  unfit settings show a status line and leave the chain unchanged. Evaluating
-  the graph only describes it; Run or a message still runs it on its own. A
-  delegated worker gets a fresh process and session, its own folder chosen from
-  the node workspace, toolset workspace, lead workspace and `cwd` (differing own
-  and toolset workspaces are refused), role instructions ahead of its first
-  prompt, a visible folder in its status, and its process is closed when the
-  delegation ends. The same worker never runs twice at once; different workers
-  run in parallel. Its questions carry the worker's chain.
+- **A coding agent can be a team worker.** The new `silk.acp_worker` node
+  describes one external coding agent and adds it to a team's worker chain
+  (`workers_in` to `workers`), with a name and description. It runs nothing on
+  its own: it never starts a program or opens a tool-server port, and because
+  it is a native node Weave evaluates it without anyone pressing Run, so an
+  Orchestrator or coding-agent lead sees the coding agent on its roster. A
+  missing or duplicate name and unfit settings show in its status line and
+  leave the chain unchanged. A delegated worker gets a fresh process and
+  session, its own folder chosen from the node workspace, toolset workspace,
+  lead workspace and `cwd` (differing own and toolset workspaces are refused),
+  role instructions ahead of its first prompt, a visible folder in its status,
+  and its process is closed when the delegation ends. The same worker never
+  runs twice at once; different workers run in parallel. Its questions carry
+  the worker's chain. `silk.acp_agent` itself now only runs the coding agent:
+  it has no worker switch, worker name, description, `workers_in` or `workers`
+  output, and Run always runs it.
 - **A coding agent can lead a team.** `silk.acp_agent` takes a `team` roster of
   workers it may give tasks to, a nesting depth (`max_depth`) and a shared
-  `budget`; it lists and delegates to them over its MCP tool server, never lists
-  itself, passes its workspace to them, and keeps their questions under the
-  team's decision chain. Reported token use counts against the shared budget;
+  `budget`; it lists and delegates to them over its MCP tool server, passes its
+  workspace to them, and keeps their questions under the team's decision chain.
+  Reported token use counts against the shared budget;
   ACP sends one context-token count (not separate input and output totals), so
   it is counted against the token cap or caps the budget sets, and when an agent
   reports none the status says so instead of inventing numbers. The `role` input

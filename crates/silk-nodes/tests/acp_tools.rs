@@ -22,6 +22,7 @@ use silk_nodes::kinds::acp_agent::{
     AcpAgentKernel, AGENT_CONTROL, APPROVAL_CONTROL, ARGS_CONTROL, COMMAND_CONTROL, CWD_PORT, ENV_CONTROL,
     PROMPT_PORT, RUN_PORT, STATUS_CONTROL, TIMEOUT_CONTROL,
 };
+use silk_nodes::kinds::acp_worker::AcpWorkerKernel;
 use silk_nodes::kinds::agent::{self, DECISION_CONTROL, RESPONSE_PORT, WAITING_TEXT};
 use silk_nodes::kinds::talk::TalkEdit;
 use silk_nodes::kinds::{model_wire, orchestrator};
@@ -67,13 +68,14 @@ fn main() {
     an_old_secret_stops_working(&bench, &mut kernel, &root, &log);
     two_sessions_stay_apart(&bench, &root, &log);
     stop_during_a_waiting_call_leaves_nothing(&bench, &mut kernel, &root, &log);
+    an_acp_worker_is_native_and_plain_compute_gives_workers(&bench);
     worker_mode_describes_the_node_and_passes_the_chain(&bench);
-    a_worker_node_still_runs_itself_when_asked(&bench);
+    a_coding_agent_node_always_runs_itself(&bench);
     an_orchestrator_delegates_to_a_coding_agent_worker(&bench);
     a_coding_agent_worker_question_has_the_workers_chain(&bench);
     stopping_the_lead_stops_a_delegated_coding_agent(&bench);
     a_coding_agent_lead_delegates_over_mcp(&bench, &root);
-    a_coding_agent_lead_excludes_itself(&bench, &root);
+    a_coding_agent_lead_lists_its_team_without_running_workers(&bench, &root);
     a_lead_and_its_coding_agent_worker_share_a_worktree(&bench);
     a_worker_stays_single_and_others_run_in_parallel(&bench);
     two_teams_run_the_same_named_coding_agent_worker_side_by_side(&bench);
@@ -441,7 +443,7 @@ fn stop_during_a_waiting_call_leaves_nothing(
     let _ = log;
 }
 
-fn evaluate_node(bench: &Bench, kernel: &mut AcpAgentKernel, inputs: &PortValues) -> (Outputs, String) {
+fn evaluate_node<K: SilkKernel>(bench: &Bench, kernel: &mut K, inputs: &PortValues) -> (Outputs, String) {
     let mut sink = RecordingSink::new();
     let outputs = {
         let mut cx = SilkCx::new(&bench.runtime, "uid-acp-tools", &mut sink);
@@ -452,8 +454,8 @@ fn evaluate_node(bench: &Bench, kernel: &mut AcpAgentKernel, inputs: &PortValues
 }
 
 fn describe_worker(bench: &Bench, log: &Path, extras: impl FnOnce(PortValues) -> PortValues) -> Value {
-    let mut kernel = AcpAgentKernel::default();
-    let inputs = extras(bench.node(log, "unused").with("as_worker", true));
+    let mut kernel = AcpWorkerKernel;
+    let inputs = extras(bench.node(log, "unused"));
     let (outputs, _) = evaluate_node(bench, &mut kernel, &inputs);
     let workers = outputs.get("workers").cloned().expect("the workers output");
     workers.as_array().and_then(|rows| rows.last()).cloned().expect("a worker descriptor")
@@ -511,8 +513,8 @@ fn describe_worker_titled(
     title: &str,
     extras: impl FnOnce(PortValues) -> PortValues,
 ) -> Value {
-    let mut kernel = AcpAgentKernel::default();
-    let inputs = extras(bench.node(log, "unused").with("as_worker", true));
+    let mut kernel = AcpWorkerKernel;
+    let inputs = extras(bench.node(log, "unused"));
     let mut sink = RecordingSink::new();
     let outputs = {
         let mut cx =
@@ -732,6 +734,30 @@ fn a_coding_agent_lead_gets_a_model_workers_question(bench: &Bench, root: &Path)
     wait_processes_closed(&lead_log, 1);
 }
 
+fn an_acp_worker_is_native_and_plain_compute_gives_workers(bench: &Bench) {
+    let declaration = AcpWorkerKernel::declaration();
+    assert_eq!(declaration["execution"], "native", "Weave evaluates it without a Run press");
+    assert!(
+        !matches!(declaration["execution"].as_str(), Some("manual" | "threaded_manual" | "process_manual")),
+        "a manual node is never computed by Weave on its own"
+    );
+    let log = bench.work.join("native-worker-never-started.log");
+    let mut kernel = AcpWorkerKernel;
+    let inputs = bench
+        .node(&log, "unused")
+        .with(CWD_PORT, bench.work.display().to_string())
+        .with("worker_name", "coder");
+    let (outputs, line) = evaluate_node(bench, &mut kernel, &inputs);
+    let workers = outputs.get("workers").cloned().expect("a plain compute gives workers");
+    let rows = workers.as_array().expect("a worker chain");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "acp");
+    assert_eq!(rows[0]["name"], "coder");
+    assert!(line.contains("Worker 'coder' ready"), "{line}");
+    assert!(!log.exists(), "describing the worker never starts its program");
+    assert!(bench.runtime.runs.is_empty(), "describing the worker starts no run");
+}
+
 fn worker_mode_describes_the_node_and_passes_the_chain(bench: &Bench) {
     let tmp = tempfile::tempdir().unwrap();
     let folder = tmp.path().join("worker-cwd");
@@ -739,13 +765,12 @@ fn worker_mode_describes_the_node_and_passes_the_chain(bench: &Bench) {
     let log = tmp.path().join("never-started.log");
     let secret = "team-secret-value-9f3a";
     std::env::set_var("SILK_TEAM_TEST_SECRET", secret);
-    let mut kernel = AcpAgentKernel::default();
+    let mut kernel = AcpWorkerKernel;
     let chain = json!([{"name": "first", "model": {}}]);
     let inputs = bench
         .node(&log, "ignored")
         .with(CWD_PORT, folder.display().to_string())
         .with(ENV_CONTROL, "SILK_TEAM_TEST_SECRET")
-        .with("as_worker", true)
         .with("worker_name", "coder")
         .with("description", " writes code ")
         .with("workers_in", chain.clone());
@@ -773,18 +798,15 @@ fn worker_mode_describes_the_node_and_passes_the_chain(bench: &Bench) {
 
     // A duplicate name is a status line, and the chain is unchanged.
     let duplicate = json!([{"name": "coder", "model": {}}]);
-    let inputs = bench
-        .node(&log, "ignored")
-        .with("as_worker", true)
-        .with("worker_name", "coder")
-        .with("workers_in", duplicate.clone());
+    let inputs =
+        bench.node(&log, "ignored").with("worker_name", "coder").with("workers_in", duplicate.clone());
     let (outputs, line) = evaluate_node(bench, &mut kernel, &inputs);
     assert_eq!(outputs.get("workers").unwrap(), &duplicate);
     assert!(line.contains("already in chain"), "{line}");
 
     // A missing name is a status line, and the chain is unchanged.
     let keep = json!([{"name": "keep", "model": {}}]);
-    let inputs = bench.node(&log, "ignored").with("as_worker", true).with("workers_in", keep.clone());
+    let inputs = bench.node(&log, "ignored").with("workers_in", keep.clone());
     let (outputs, line) = evaluate_node(bench, &mut kernel, &inputs);
     assert_eq!(outputs.get("workers").unwrap(), &keep);
     assert!(line.contains("no worker name"), "{line}");
@@ -809,7 +831,6 @@ fn worker_mode_describes_the_node_and_passes_the_chain(bench: &Bench) {
     let tool = json!({"recipe": [], "roots": [second.display().to_string()], "workspace": ws_two});
     let inputs = bench
         .node(&log, "ignored")
-        .with("as_worker", true)
         .with("worker_name", "coder")
         .with("workspace", ws_one)
         .with("toolset", tool);
@@ -820,55 +841,35 @@ fn worker_mode_describes_the_node_and_passes_the_chain(bench: &Bench) {
     assert!(bench.runtime.runs.is_empty());
 }
 
-fn a_worker_node_still_runs_itself_when_asked(bench: &Bench) {
+fn a_coding_agent_node_always_runs_itself(bench: &Bench) {
     let tmp = tempfile::tempdir().unwrap();
-    let folder = tmp.path().join("worker-cwd");
+    let folder = tmp.path().join("agent-cwd");
     std::fs::create_dir_all(&folder).unwrap();
-    let log = tmp.path().join("worker-run.log");
+    let log = tmp.path().join("agent-run.log");
     let mut kernel = AcpAgentKernel::default();
-    let inputs = bench
-        .node(&log, "hello")
-        .with(CWD_PORT, folder.display().to_string())
-        .with("as_worker", true)
-        .with("worker_name", "coder")
-        .with("workers_in", json!([]));
-    let (outputs, _) = evaluate_node(bench, &mut kernel, &inputs);
-    assert_eq!(outputs.get("workers").unwrap().as_array().unwrap().len(), 1);
-    assert!(!log.exists(), "a graph evaluation does not start the program");
-
-    bench.press_run(&mut kernel, "btn_run");
-    let live = bench.start(&mut kernel, &inputs);
-    let (outputs, line, _) = ended(&live);
-    assert_eq!(outputs.get("response"), Some(&json!("Ok")));
+    let inputs = bench.node(&log, "hello").with(CWD_PORT, folder.display().to_string()).with("max_depth", 2);
+    let (outputs, line) = evaluate_node(bench, &mut kernel, &inputs);
+    assert_eq!(outputs.get("response"), Some(&json!("Ok")), "a plain evaluation runs the agent");
+    assert!(outputs.get("workers").is_none(), "silk.acp_agent has no worker chain output");
     assert!(line.contains("Worked in"), "the folder is in the status: {line}");
     assert!(line.contains(&folder.display().to_string()), "{line}");
-    assert_eq!(outputs.get("workers").unwrap().as_array().unwrap().len(), 1);
     let prompts: Vec<Value> =
         scripted::requests(&log).into_iter().filter(|row| row["request"] == "session/prompt").collect();
     assert_eq!(prompts.len(), 1);
     assert_eq!(prompts[0]["text"], "hello");
 
+    bench.press_run(&mut kernel, "btn_run");
     bench.pulse(&mut kernel, json!({"text": "second"}));
     let live = bench.start(&mut kernel, &inputs);
     let (outputs, _, _) = ended(&live);
     assert_eq!(outputs.get("response"), Some(&json!("Ok")));
+    assert!(outputs.get("workers").is_none());
     let prompts: Vec<Value> =
         scripted::requests(&log).into_iter().filter(|row| row["request"] == "session/prompt").collect();
     assert_eq!(prompts.len(), 2);
     assert_eq!(prompts[1]["text"], "second");
     drop(kernel);
     wait_processes_closed(&log, 1);
-
-    // Off passes workers_in through unchanged.
-    let pass_log = tmp.path().join("plain-run.log");
-    let keep = json!([{"name": "keep", "model": {}}]);
-    let mut plain = AcpAgentKernel::default();
-    let inputs = bench.node(&pass_log, "plain").with("workers_in", keep.clone());
-    let live = bench.start(&mut plain, &inputs);
-    let (outputs, _, _) = ended(&live);
-    assert_eq!(outputs.get("workers").unwrap(), &keep);
-    drop(plain);
-    wait_processes_closed(&pass_log, 1);
 }
 
 fn an_orchestrator_delegates_to_a_coding_agent_worker(bench: &Bench) {
@@ -881,11 +882,10 @@ fn an_orchestrator_delegates_to_a_coding_agent_worker(bench: &Bench) {
         "instructions": "Follow the team rules.",
         "selector": {"allow_all": true},
     });
-    let mut worker_kernel = AcpAgentKernel::default();
+    let mut worker_kernel = AcpWorkerKernel;
     let worker_inputs = bench
         .node(&worker_log, "unused")
         .with(CWD_PORT, worker_dir.display().to_string())
-        .with("as_worker", true)
         .with("worker_name", "coder")
         .with("description", "writes code")
         .with("role", role);
@@ -1187,33 +1187,27 @@ fn a_coding_agent_lead_delegates_over_mcp(bench: &Bench, root: &Path) {
     wait_processes_closed(&lead_log, 1);
 }
 
-fn a_coding_agent_lead_excludes_itself(bench: &Bench, root: &Path) {
+fn a_coding_agent_lead_lists_its_team_without_running_workers(bench: &Bench, root: &Path) {
     let tmp = tempfile::tempdir().unwrap();
-    let lead_log = tmp.path().join("self-lead.log");
-    let helper_log = tmp.path().join("self-helper.log");
-    let leader = describe_worker(bench, &lead_log, |inputs| {
-        inputs.with("worker_name", "leader").with("description", "the lead")
-    });
+    let lead_log = tmp.path().join("team-lead-list.log");
+    let helper_log = tmp.path().join("team-helper-list.log");
     let helper = describe_worker(bench, &helper_log, |inputs| {
         inputs.with("worker_name", "helper").with("description", "the helper")
     });
     let mut lead = AcpAgentKernel::default();
     let inputs = bench
         .node(&lead_log, "mcp-call list_workers {}")
-        .with("as_worker", true)
-        .with("worker_name", "leader")
         .with("toolset", toolset(root, &["write_file"]))
         .with("permissions", write_grant(root))
-        .with("team", json!([leader, helper]));
-    bench.press_run(&mut lead, "btn_run");
+        .with("team", json!([helper]));
     let live = bench.start(&mut lead, &inputs);
     let (outputs, _, _) = ended(&live);
     let response = outputs.get("response").and_then(Value::as_str).unwrap_or_default();
     assert!(response.contains("helper"), "{response}");
-    assert!(!response.contains("- leader"), "the lead is not on its own team: {response}");
     drop(lead);
     wait_processes_closed(&lead_log, 1);
-    assert!(!helper_log.exists(), "the helper was never started");
+    assert!(!helper_log.exists(), "listing the team never started the helper");
+    assert!(bench.runtime.runs.is_empty());
 }
 
 fn a_worker_stays_single_and_others_run_in_parallel(bench: &Bench) {

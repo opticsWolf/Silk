@@ -219,10 +219,6 @@
       "file_permissions"
      ],
      [
-      "workers_in",
-      "silk_workers"
-     ],
-     [
       "team",
       "silk_workers"
      ],
@@ -255,10 +251,6 @@
      [
       "transcript",
       "any"
-     ],
-     [
-      "workers",
-      "silk_workers"
      ]
     ],
     "params": {
@@ -270,9 +262,6 @@
      "args": "",
      "env_passthrough": "",
      "timeout_s": 7200,
-     "as_worker": false,
-     "worker_name": "",
-     "description": "",
      "max_depth": 2,
      "budget": ""
     }
@@ -378,10 +367,6 @@
       "file_permissions"
      ],
      [
-      "workers_in",
-      "silk_workers"
-     ],
-     [
       "team",
       "silk_workers"
      ],
@@ -414,10 +399,6 @@
      [
       "transcript",
       "any"
-     ],
-     [
-      "workers",
-      "silk_workers"
      ]
     ],
     "params": {
@@ -429,9 +410,6 @@
      "args": "",
      "env_passthrough": "",
      "timeout_s": 7200,
-     "as_worker": false,
-     "worker_name": "",
-     "description": "",
      "max_depth": 2,
      "budget": ""
     }

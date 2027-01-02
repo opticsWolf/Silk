@@ -152,6 +152,7 @@ pub mod acp_session;
 pub mod acp_team;
 pub mod acp_told;
 pub mod acp_tools;
+pub mod acp_worker;
 pub mod agent;
 pub mod chat_display;
 pub mod chat_turn;

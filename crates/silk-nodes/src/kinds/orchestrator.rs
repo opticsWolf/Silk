@@ -231,7 +231,7 @@ pub fn workers_of_value(value: &Value) -> Result<Vec<WorkerSpec>, NodeError> {
                  so this orchestrator's model can address it"
             )));
         }
-        if row.get("kind").and_then(Value::as_str) == Some(acp_team::ACP_KIND) {
+        if row.get("kind").and_then(Value::as_str) == Some(super::acp_worker::ACP_KIND) {
             let acp = AcpWorker::from_value(row).map_err(|message| {
                 NodeError::new(format!(
                     "'{name}' on `workers` is not a usable coding-agent worker: {message}"
